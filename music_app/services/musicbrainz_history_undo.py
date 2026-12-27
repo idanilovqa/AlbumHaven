@@ -37,7 +37,7 @@ import ntpath
 import os
 import re
 import weakref
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -64,8 +64,11 @@ ALREADY_APART = "These bonus songs are already back on their own album."
 BONUS_ALBUM_GONE = "Cannot undo: the bonus album is no longer in the library. Nothing was changed."
 
 
-def _taken_apart_message(title: str, count: int, main_title: str) -> str:
-    """The Undo's Log History line, by the songs that went back; when none did, that they had left already."""
+def _taken_apart_message(title: str, count: int, main_title: str, elsewhere: Sequence[str] = ()) -> str:
+    """The Undo's Log History line, by the songs that went back; when none did, the albums they are on
+    (``elsewhere``), or that they had left already."""
+    if not count and elsewhere:
+        return f"The bonus songs of {title} are songs of {', '.join(elsewhere)} now. No file was moved."
     if not count:
         return (f"Bonus songs of {title} are no longer shown under {main_title or 'their main album'}. They had"
                 " already left it, so nothing was moved.")
@@ -323,11 +326,13 @@ _TAKE_APART_SQL = """
               and main.album_key = taken.main_album_key) as main_title
     from taken
 """
-# What the Undo gave back: of the songs that were away, those on the bonus album now and their files.
+# What the Undo gave back: of the songs that were away, those on the bonus album now and their files, and the
+# albums the others are on.
 _GIVEN_BACK_SQL = """
     select count(distinct tracks.id) filter (where held.album_key = %(bonus_key)s) as songs,
            array_agg(files.private_path order by files.private_path)
-             filter (where held.album_key = %(bonus_key)s and files.private_path is not null) as paths
+             filter (where held.album_key = %(bonus_key)s and files.private_path is not null) as paths,
+           array_agg(distinct held.title order by held.title) filter (where held.album_key <> %(bonus_key)s) as elsewhere
     from library.local_tracks tracks
     join library.local_albums held on held.id = tracks.album_id
     left join library.local_track_files files on files.track_id = tracks.id
@@ -694,7 +699,8 @@ class HistoryUndo:
             logged = append_params(history.entry(
                 "album_bonus_join_undo", album=record["album"], files=[str(path) for path in back["paths"] or []],
                 count=int(back["songs"]),
-                message=_taken_apart_message(title, int(back["songs"]), str(row.get("main_title") or ""))),
+                message=_taken_apart_message(title, int(back["songs"]), str(row.get("main_title") or ""),
+                                             [str(name) for name in back["elsewhere"] or []])),
                 scope=history.scope(library_id=library_id, account_id=actor_account_id))
             connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
                                              "actor": actor_account_id, **logged})

@@ -329,8 +329,7 @@ def _planned_albums(connection, previous_entries, updated_entries, changed_field
     for group in groups:
         # A track left with a blank Album or an Exception joins no named album (the save's own blank-album
         # persistence keeps it where it is stored), so it neither folds nor takes a destination album.
-        group = [path for path in group if str(updated[path].get("album") or "").strip()
-                 and not normalize_exception_value(updated[path].get("exception_type"))]
+        group = [path for path in group if not saves.is_on_no_album(updated[path])]
         if not group:
             continue
         source = edited[group[0]]

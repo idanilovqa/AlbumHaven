@@ -22,7 +22,14 @@ from music_app.services.album_local_cover_integrity import (
     inferred_local_cover_belongs_to_track,
     split_folder_covers,
 )
-from music_app.services.album_local_membership import physical_album_folder, physical_album_folder_sql, physical_album_root
+from music_app.services.album_local_membership import (
+    KEPT_LOOSE_LABEL,
+    keeps_loose_album,
+    missing_album_identity_tags,
+    physical_album_folder,
+    physical_album_folder_sql,
+    physical_album_root,
+)
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.publication_cancellation import NO_CANCELLATION
@@ -3029,7 +3036,7 @@ class PostgresScanCacheAdapter:
         identity_repairs = identity_repairs_by_path or {}
 
         detached_media_edit = normalized_changed_fields <= _TARGETED_MEDIA_EDIT_FIELDS and all(
-            not str(entry.get("album") or "").strip() or normalize_exception_value(entry.get("exception_type"))
+            is_on_no_album(entry)
             for entry in (*previous_entries.values(), *updated_entries.values())
         )
         targeted_inventory_edit = targeted_inventory_edit or detached_media_edit
@@ -3108,11 +3115,11 @@ class PostgresScanCacheAdapter:
             }
 
         previous_album_names = {
-            str(entry.get("album") or "").strip()
+            joined_album_name(entry)
             for entry in previous_entries.values()
         }
         destination_album_names = {
-            str(entry.get("album") or "").strip()
+            joined_album_name(entry)
             for entry in updated_entries.values()
         }
         exception_only_edit = bool(normalized_changed_fields & {"exception_type", "custom_collection_name"})
@@ -3566,7 +3573,7 @@ class PostgresScanCacheAdapter:
             return
         if targeted_inventory_edit or (
             normalized_changed_fields <= _TARGETED_MEDIA_EDIT_FIELDS and all(
-                not str(entry.get("album") or "").strip() or normalize_exception_value(entry.get("exception_type"))
+                is_on_no_album(entry)
                 for entry in (*previous_entries.values(), *updated_entries.values())
             )
         ):
@@ -3575,11 +3582,11 @@ class PostgresScanCacheAdapter:
                 assert_ordered_cover_edit_updates_allowed(connection, identity_updates)
             return
         destination_album_names = {
-            str(entry.get("album") or "").strip()
+            joined_album_name(entry)
             for entry in updated_entries.values()
         }
         previous_album_names = {
-            str(entry.get("album") or "").strip()
+            joined_album_name(entry)
             for entry in previous_entries.values()
         }
         exception_only_edit = bool(normalized_changed_fields & {"exception_type", "custom_collection_name"})
@@ -5699,7 +5706,7 @@ def assert_ordered_cover_edit_updates_allowed(
             continue
         if entry.get("album_id") in ordered_ids:
             raise OrderedCoverSelectionConflict(message)
-        if not next_exception:
+        if not next_exception and not keeps_loose_album(prospective):
             destination = _album_bucket_metadata(prospective.get("album"), prospective.get("edition"))
             # Owner/year depend on complete folder buckets, not one track. Use
             # native normalized title+edition as a conservative candidate set.
@@ -6231,6 +6238,27 @@ def _whole_source_album_groups(connection, groups):
     return whole
 
 
+def joined_album_name(entry: Mapping[str, object]) -> str:
+    """The album the entry's tag puts it on, "" for a loose track whose album the app filled in."""
+    return "" if keeps_loose_album(entry) else str(entry.get("album") or "").strip()
+
+
+def is_on_no_album(entry: Mapping[str, object]) -> bool:
+    return not joined_album_name(entry) or bool(normalize_exception_value(entry.get("exception_type")))
+
+
+def _take_stored_kept_album(path, kept, previous, updated) -> None:
+    """Both entries of one edited file with the ``kept_loose_album`` its stored entry holds (a loaded state may be
+    older), and the edited one with the label that says why it is on no album."""
+    for entries in (previous, updated):
+        entries[path] = {key: value for key, value in entries[path].items() if key != "kept_loose_album"}
+        if kept:
+            entries[path]["kept_loose_album"] = kept
+    if kept:
+        updated[path]["local_album_membership_problem"] = (
+            KEPT_LOOSE_LABEL if keeps_loose_album(updated[path]) else missing_album_identity_tags(updated[path]))
+
+
 def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
     if not fields or not set(fields) <= _TARGETED_TAG_EDIT_FIELDS:
         raise ValueError("Targeted tag persistence requires supported edit fields.")
@@ -6239,10 +6267,12 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
         return [paths], set(), set(), {}, {}
     rows = connection.execute("""
         with edited_files as materialized (
-          select files.private_path, files.track_id from library.local_track_files files
+          select files.private_path, files.track_id,
+            files.metadata #>> '{scan_cache,file_entry,kept_loose_album}' as kept_loose_album
+          from library.local_track_files files
           where files.private_path=any(%s::text[]))
         -- Keyed by construction: each file's track, album and owner by id (offset 0 keeps each a lookup).
-        select edited_files.private_path, tracks.id as track_id, tracks.album_id,
+        select edited_files.private_path, edited_files.kept_loose_album, tracks.id as track_id, tracks.album_id,
           tracks.metadata as track_metadata,
           albums.album_key, owner.name as album_owner
         from edited_files
@@ -6255,6 +6285,9 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
           and libraries.library_kind='local'
     """, (sorted({value for path in paths for value in (path, str(Path(path)))}),)).fetchall()
     by_path = {str(Path(row["private_path"])): row for row in rows}
+    for path in paths:
+        if (row := by_path.get(str(Path(path)))) is not None:
+            _take_stored_kept_album(path, row.get("kept_loose_album"), previous, updated)
     delta_fields = _structural_changed_fields(previous, updated)
     track_fields = {}
     for path in paths:
@@ -6263,7 +6296,7 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
             track_fields.setdefault(row['track_id'], set()).update(delta_fields[path])
     inventory_only = fields <= _TARGETED_INVENTORY_EDIT_FIELDS or (
         fields <= _TARGETED_MEDIA_EDIT_FIELDS and all(
-            not str(entry.get("album") or "").strip() or normalize_exception_value(entry.get("exception_type"))
+            is_on_no_album(entry)
             for entry in (*previous.values(), *updated.values())
         )
     )
@@ -6273,7 +6306,7 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
         if inventory_only:
             return (persisted.get("album_id"),)
         owner = new.get("album_artist") or persisted.get("album_owner") or new.get("artist")
-        return (persisted.get("album_id"), _key(new.get("album")), _key(owner),
+        return (persisted.get("album_id"), _key(joined_album_name(new)), _key(owner),
                 str(new.get("year") or "") if "year" in fields else None,
                 _key(new.get("edition")), normalize_exception_value(new.get("exception_type")))
     desired_by_track = {}
@@ -7522,6 +7555,7 @@ def _inventory_rows_from_albums(
                 album_owner
                 and album_title
                 and not normalize_exception_value(file_entry.get("exception_type"))
+                and not keeps_loose_album(file_entry)
             )
             else None
         )

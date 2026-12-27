@@ -537,6 +537,28 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return items;
   }
 
+  // The detail's cover, clicked: the shown picture's width on screen before, and the full-screen one's width on screen
+  // and in the file once it is loaded.
+  async openDetailCoverFullSize({ timeout = 30000 } = {}) {
+    const { detailCoverButton, lightbox, lightboxImage } = this.utilityProblematicFilesTab;
+    const thumbnail = await detailCoverButton.locator('img').boundingBox();
+    await detailCoverButton.click();
+    await expect(lightbox).toBeVisible({ timeout });
+    await expect(lightboxImage).toBeVisible({ timeout });
+    await expect.poll(() => lightboxImage.evaluate((image) => image.complete && image.naturalWidth), { timeout })
+      .toBeGreaterThan(0);
+    return {
+      thumbnailWidth: thumbnail.width,
+      fullWidth: (await lightboxImage.boundingBox()).width,
+      fileWidth: await lightboxImage.evaluate((image) => image.naturalWidth),
+    };
+  }
+
+  async closeDetailCoverWithEscape({ timeout = 15000 } = {}) {
+    await this.utilityProblematicFilesTab.page.keyboard.press('Escape');
+    await expect(this.utilityProblematicFilesTab.lightbox).toBeHidden({ timeout });
+  }
+
   async readDetailTrackCount() {
     const text = String(await this.utilityProblematicFilesTab.detailTrackCount.textContent() || '');
     return Number(text.replace(/^Tracks:\s*/u, ''));

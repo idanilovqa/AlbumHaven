@@ -599,16 +599,36 @@ def _differs(current: object, proposed: object) -> bool:
 
 def perfect_match(album: Mapping[str, object], quality: object, pairs) -> bool:
     """The album is its release: every local track pairs with a release track (in any order), and every pair
-    agrees on title (as the matcher compares titles) and length (within its tolerance)."""
-    if quality not in ("order_exact", "reordered") or not pairs:
+    agrees (``_every_pair_agrees``)."""
+    if not _every_pair_agrees(quality, pairs):
         return False
     paired = {(disc, number) for disc, number, _local, _remote in pairs}
     untagged = untagged_disc(local.get("disc_number") for local in album.get("tracks") or [])
     addressed = {(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
                  for local in album.get("tracks") or []}
-    return addressed <= paired and all(
+    return addressed <= paired
+
+
+def _every_pair_agrees(quality: object, pairs) -> bool:
+    """Whether every pair of a certain pairing agrees on title (as the matcher compares titles) and length (within
+    its tolerance), whatever tracks either side has beside them."""
+    return quality in ("order_exact", "reordered") and bool(pairs) and all(
         same_track_title(local.get("title"), remote.get("title")) and track_length_agrees(dict(local), dict(remote))
         for _disc, _number, local, remote in pairs)
+
+
+def _proven_places(quality: object, pairs, own, closest: bool) -> set[tuple[int, int, int]]:
+    """The places (and the track, where its place is shared) whose own pair proves the song on a partial match: its
+    length agrees, whatever its tag calls it. An edition that is only the closest one may hold another song of that
+    length there, so its title must agree too."""
+    if quality not in ("order_exact", "reordered"):
+        return set()
+    proven, doubted = set(), set()
+    for disc, number, local, remote in pairs:
+        song = track_length_agrees(dict(local), dict(remote)) and (
+            not closest or same_track_title(local.get("title"), remote.get("title")))
+        (proven if song else doubted).add((disc, number, int(own(local) or 0)))
+    return proven - doubted
 
 
 def _one_song(titles: set[str]) -> bool:
@@ -898,6 +918,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     holds the matcher's own changes (0281), which replace the compared change at their place. ``artist_rename``
     ({from, to}) is the artist's confirmed rename (0443), for an album still under its old name.
     ``edition`` is the album's edition tag, which takes the edition its title names.
+    ``partial_match`` ("closest" for the closest edition only) is a release that holds only part of the album, or the
+    album only part of it: a title or artist of a track its own pair proves carries ``pair_proven`` and is shown like
+    one of a certain match, and the tracks' artists apply once every pair agrees; the album's own fields still wait.
     Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
     exceptions = album.get("exceptions") or {}
@@ -1149,7 +1172,15 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # The album's own fields follow the match's stored certainty (``certain_match``); a source that stores none
     # (a Discogs release) is certain when every track agrees.
     certain = bool(album["certain_match"]) if "certain_match" in album else perfect
-    automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if perfect else frozenset())
+    partial = album.get("partial_match")
+    automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if perfect or partial and _every_pair_agrees(quality, pairs)
+                              else frozenset())
+    if partial and not review_whole:
+        proven = _proven_places(quality, pairs, own, partial == "closest")
+        for row in rows:
+            if row["field"] in ("title", "artist") and (row["disc_number"], row["track_number"],
+                                                        int(row.get("local_track_id") or 0)) in proven:
+                row["pair_proven"] = True
     for row in rows:
         kept, marker = row.pop("kept"), row.pop("marker")
         if row["field"] in ALBUM_OWN_FIELDS:

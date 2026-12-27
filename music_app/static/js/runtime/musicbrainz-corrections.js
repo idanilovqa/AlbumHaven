@@ -210,7 +210,7 @@ function buildMusicBrainzCorrectionProblemDetail(item) {
   }
   const title = String(item.name || 'Unknown Album');
   return `<div class="utility-detail-header">
-      <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}` })}</div>
+      <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}`, interactive: true })}</div>
       <div class="utility-detail-summary">
         <h3 class="utility-detail-title">${escapeHtml(title)}</h3>
         <div class="utility-detail-meta">${escapeHtml(item.album_artist || 'Unknown Artist')}</div>

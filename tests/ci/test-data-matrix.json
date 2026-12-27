@@ -88776,6 +88776,32 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/problematicDetailCover.functional.spec.js",
+    "case": "FTC-MBID-043 the cover in the detail of an album listed by a MusicBrainz label opens full size, and Escape returns to the open detail",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "problem-detail-cover",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:problem-detail-cover"
+    ],
+    "filesystemScenarios": [
+      "media-copy:problem-detail-cover"
+    ],
+    "expectedContracts": [
+      "detail-cover-opens-full-size-for-an-album-listed-by-a-label-alone",
+      "escape-closes-the-picture-and-keeps-the-detail"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:problem-detail-cover",
+      "filesystemCopy": "media/cases/problem-detail-cover"
+    },
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/artistHeaderLabelsFit.spec.js",

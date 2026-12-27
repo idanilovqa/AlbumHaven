@@ -1050,6 +1050,28 @@ def test_a_note_of_another_recording_stays_in_the_title(title):
     assert matching.album_title_without_edition(title) == title
 
 
+@pytest.mark.parametrize("album, edition, bare", [
+    ("Harbour Lights [Limited Digipack Edition]", None, "Harbour Lights"),
+    ("Harbour Lights [Limited Digipack Edition]", "Japanese Pressing", "Harbour Lights"),
+    ("Harbour Lights", "Limited Digipack Edition", "Harbour Lights"),
+    ("Harbour Lights", "[Deluxe Edition] (2011 Remaster)", "Harbour Lights"),
+    ("Harbour Lights", "2011", "Harbour Lights"),
+    ("Harbour Lights (Live)", "Limited Edition", "Harbour Lights (Live)"),
+    ("Harbour Lights", None, None),
+    ("Harbour Lights", " ", None),
+    ("Harbour Lights", "Live", None),
+    ("Harbour Lights", "Deluxe Live Edition", None),
+    ("Harbour Lights", "Demo", None),
+    ("Harbour Lights", "2011 Remix", None),
+    ("Harbour Lights", "Концерт", None),
+    ("Harbour Lights [Limited Edition]", "Acoustic", None),
+    ("[Limited Edition]", None, None),
+    ("", "Limited Edition", None),
+])
+def test_the_bare_title_leaves_out_an_edition_in_the_title_or_in_its_own_tag(album, edition, bare):
+    assert matching.bare_album_title(album, edition) == bare
+
+
 @pytest.mark.parametrize("artist, album, year, accepted", [
     ("Example Band", "Harbour Lights", 2010, True),
     ("Example Band", "Harbour Lights", None, True),

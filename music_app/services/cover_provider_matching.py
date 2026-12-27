@@ -53,6 +53,7 @@ _REMASTER_VARIANT_KEYWORDS = {"remaster", "remastered"}
 _REMIX_VARIANT_KEYWORDS = {"remix", "remixed", "remixes", "remixing"}
 # A trailing bracket is an edition or packaging note only when every word in it is listed here (or is a number)
 # and at least one word names the edition. An unlisted word (live, demo, EP, volume, a language) keeps the bracket.
+# The edition tag needs no such name: any listed word in it is about the edition.
 _EDITION_NOTE_NAMES = _REMASTER_VARIANT_KEYWORDS | {
     "anniversary", "bonus", "boxset", "cd", "collector", "collectors", "deluxe", "digibook", "digipac", "digipack",
     "digipak", "disc", "disk", "edition", "expanded", "jewelcase", "limited", "lp", "mediabook", "pressing",
@@ -298,18 +299,35 @@ def build_query_variants(
     return deduped
 
 
+def _edition_note_words(text: str) -> set[str] | None:
+    """The words of an edition or packaging note without its numbers; None when it says anything else."""
+    note = _REGION_EDITION_NOTE.sub("", normalize(text))
+    words = {word for word in note.split() if not re.fullmatch(r"\d+(?:st|nd|rd|th)?", word)}
+    return None if words - _EDITION_NOTE_NAMES - _EDITION_NOTE_DETAILS or _NUMBERED_LP.search(note) else words
+
+
 def album_title_without_edition(album: str) -> str:
     """The title without its trailing edition or packaging brackets; the title itself when it has none."""
     title = str(album or "").strip()
     while match := _TRAILING_BRACKET.search(title):
-        note = _REGION_EDITION_NOTE.sub("", normalize(next(filter(None, match.groups()), "")))
-        words = {word for word in note.split() if not re.fullmatch(r"\d+(?:st|nd|rd|th)?", word)}
+        words = _edition_note_words(next(filter(None, match.groups()), ""))
         bare = title[:match.start()].strip()
-        names_edition = words & _EDITION_NOTE_NAMES and not words - _EDITION_NOTE_NAMES - _EDITION_NOTE_DETAILS
-        if not bare or not names_edition or _NUMBERED_LP.search(note):
+        if not bare or not words or not words & _EDITION_NOTE_NAMES:
             break
         title = bare
     return title
+
+
+def bare_album_title(album: str, edition: str | None) -> str | None:
+    """The title to search once more when the title with its edition found nothing.
+
+    The edition stands in the title's trailing brackets or in its own tag. None without one, and for a tag
+    that may name another recording (live, demo, remix)."""
+    tag = str(edition or "").strip()
+    if tag and _edition_note_words(tag) is None:
+        return None
+    bare = album_title_without_edition(album)
+    return bare if bare and (tag or bare != str(album or "").strip()) else None
 
 
 def bare_title_match_score(

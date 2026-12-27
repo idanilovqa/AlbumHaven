@@ -710,22 +710,44 @@ def _record_primary_searches(monkeypatch, *, finds=lambda _provider, _album: Fal
     return asked
 
 
-def _search_album(album, *, has_local_cover=False):
+def _search_album(album, *, edition=None, has_local_cover=False):
     return cover_refresh_provider.search_primary_remote_cover(
-        "Example Band", album, None, 2010, "AlbumHavenTests/1.0",
+        "Example Band", album, edition, 2010, "AlbumHavenTests/1.0",
         allow_apple_web_fallback=False, has_local_cover=has_local_cover,
     )
 
 
 def test_a_title_with_its_edition_is_searched_once_more_without_it(monkeypatch):
     asked = _record_primary_searches(
-        monkeypatch, finds=lambda provider, album: provider == "deezer" and album == "Harbour Lights",
+        monkeypatch, finds=lambda provider, album: provider == "spotify" and album == "Harbour Lights",
     )
     selected, _trace = _search_album(_EDITION_TITLE)
-    assert selected.source == "deezer"
+    assert selected.source == "spotify"
     assert asked == {
         name: [_EDITION_TITLE, "Harbour Lights"] for name in ("apple", "deezer", "youtube_music", "spotify")
     }
+
+
+@pytest.mark.parametrize("edition, searches", [("Limited Digipack Edition", 2), ("Live", 1), ("2011 Remix", 1)])
+def test_an_edition_in_its_own_tag_is_left_out_of_one_more_search(monkeypatch, edition, searches):
+    asked = _record_primary_searches(monkeypatch)
+    _search_album("Harbour Lights", edition=edition)
+    assert asked == {name: ["Harbour Lights"] * searches for name in ("apple", "deezer", "youtube_music", "spotify")}
+
+
+def test_the_bare_search_names_no_edition(monkeypatch):
+    queries = []
+
+    def get_json(url, _user_agent, *, service="remote", context="", **_kwargs):
+        queries.append(context)
+        return {"data": []}
+
+    monkeypatch.setattr(cover_refresh_provider, "_http_get_json", get_json)
+    cover_refresh_provider._run_automatic_provider(
+        cover_refresh_provider._search_deezer, ("Example Band", "Harbour Lights", "Digipack Edition", 2010, "Tests/1.0"),
+        5.0, bare_album="Harbour Lights",
+    )
+    assert ["Digipack" in query for query in queries] == [True, True, False]
 
 
 def test_the_bare_title_is_not_searched_when_the_full_title_was_found(monkeypatch):

@@ -882,7 +882,7 @@ _EIGHT_ALBUMS = "".join(_album_link(f"record-{word}", f"Record {word.title()}") 
 ))
 
 
-def _search_known_account(pages, album="Harbour Lights", *, label=False, account_albums=None, on_request=None, **options):
+def _search_known_account(pages, album="Harbour Lights", *, edition=None, label=False, account_albums=None, on_request=None, **options):
     """The automatic lookup with one account MusicBrainz links; returns its candidate and the addresses requested."""
     from music_app.services import cover_provider_bandcamp as bandcamp
     from music_app.services.cover_provider_deadline import automatic_cover_budget
@@ -901,7 +901,7 @@ def _search_known_account(pages, album="Harbour Lights", *, label=False, account
     accounts = {"label_account_urls" if label else "artist_account_urls": [f"{_BAND_PAGE}/"]}
     with automatic_cover_budget(5.0):
         candidate = bandcamp.search_bandcamp_cover(
-            "Example Strings", album, None, 2010, "AlbumHavenTests/1.0",
+            "Example Strings", album, edition, 2010, "AlbumHavenTests/1.0",
             http_get_text=get_text,
             match_score=cover_provider_matching.match_score,
             similarity=cover_provider_matching.similarity,
@@ -1038,3 +1038,20 @@ def test_a_page_under_the_bare_title_counts_only_when_asked_for():
     assert candidate.matched_album == "Harbour Lights"
     assert requested == ["/", "/album/harbour-lights"]
     assert _search_known_account(pages, album=title) == (None, ["/"])
+
+
+@pytest.mark.parametrize("listed, found", [
+    (["Harbour Lights"], "Harbour Lights"),
+    (["Harbour Lights", "Harbour Lights (2011 Remaster)"], "Harbour Lights (2011 Remaster)"),
+    (["Harbour Lights (2011 Remaster)", "Harbour Lights"], "Harbour Lights (2011 Remaster)"),
+])
+def test_a_page_of_the_plain_album_counts_when_no_page_has_the_tagged_edition(listed, found):
+    slugs = {"Harbour Lights": "harbour-lights", "Harbour Lights (2011 Remaster)": "harbour-lights-2011-remaster"}
+    pages = {"/": "".join(_album_link(slugs[title], title) for title in listed)}
+    pages.update({f"/album/{slugs[title]}": _album_page(title) for title in listed})
+    candidate, requested = _search_known_account(
+        pages, edition="2011 Remaster", bare_album="Harbour Lights",
+        bare_match_score=cover_provider_matching.bare_title_match_score,
+    )
+    assert candidate.matched_album == found
+    assert len(requested) == len(set(requested)) <= 3

@@ -404,9 +404,9 @@ def _build_bandcamp_label_catalog_matches(
         variant: str,
     ) -> list[tuple[float, str, dict]]:
         matches: list[tuple[float, str, dict]] = []
+        only_bare_matches = True
         for album_url, fit in albums:
-            full_title = fit < 2
-            if stopped() or (matches and not full_title):
+            if stopped() or (matches and fit == 2):
                 break
             album_html = http_get_text(
                 album_url,
@@ -422,16 +422,23 @@ def _build_bandcamp_label_catalog_matches(
                 extract_meta_content=extract_meta_content,
             )
             direct_slug_match = any(album_url.rstrip("/").endswith(f"/album/{slug}") for slug in slug_variants)
-            score = (match_score if full_title else bare_match_score)(
-                target_artist=artist,
-                target_album=album if full_title else bare_album,
-                target_edition=edition if full_title else None,
-                target_year=year,
-                candidate_artist=candidate_artist,
-                candidate_album=candidate_album,
-                candidate_year=candidate_year,
-                enforce_year=False,
-            )
+
+            def page_score(score_match: MatchScore, title: str, title_edition: str | None) -> float:
+                return score_match(
+                    target_artist=artist,
+                    target_album=title,
+                    target_edition=title_edition,
+                    target_year=year,
+                    candidate_artist=candidate_artist,
+                    candidate_album=candidate_album,
+                    candidate_year=candidate_year,
+                    enforce_year=False,
+                )
+
+            score = page_score(match_score, album, edition) if fit < 2 else 0.0
+            full_title = score > 0 or not bare_album
+            if not full_title:
+                score = page_score(bare_match_score, bare_album, None)
             candidate_similarity = similarity(artist, candidate_artist)
             active_roster = roster or []
             automatic_artist_match_allowed = (
@@ -511,7 +518,7 @@ def _build_bandcamp_label_catalog_matches(
                 candidate_year=candidate_year,
                 score=round(float(score), 4),
             )
-            matches.append((
+            match = (
                 score,
                 image_url,
                 {
@@ -522,10 +529,15 @@ def _build_bandcamp_label_catalog_matches(
                     "variant": variant,
                     "account_url": base_url,
                 },
-            ))
-            if automatic:
-                if len(matches) == 1:
-                    found.append((_account_query_mode(base_url), matches))
+            )
+            if full_title and only_bare_matches:
+                matches[:] = [match]  # A page of the wanted edition replaces those of the plain album.
+                only_bare_matches = False
+            else:
+                matches.append(match)
+            if automatic and all(kept is not matches for _mode, kept in found):
+                found.append((_account_query_mode(base_url), matches))
+            if automatic and (full_title or fit == 2):
                 exact_title = normalize(candidate_album) in (full_titles if full_title else {normalize(bare_album)})
                 if exact_title and (not year or not candidate_year or abs(year - candidate_year) <= 1):
                     break

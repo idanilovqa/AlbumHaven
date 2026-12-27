@@ -765,9 +765,8 @@ def search_primary_remote_cover(
     primary_candidates: list[CoverCandidate] = []
     effective_logger = logger or _LOGGER
     album_deadline = time.perf_counter() + _AUTOMATIC_ALBUM_BUDGET_SECONDS
-    # Only an album without any cover is also searched without the edition in its title.
-    title_without_edition = "" if has_local_cover else cover_provider_matching.album_title_without_edition(album)
-    bare_album = title_without_edition if title_without_edition != album.strip() else None
+    # Only an album without any cover is also searched without its edition.
+    bare_album = None if has_local_cover else cover_provider_matching.bare_album_title(album, edition)
     def run_resolver(resolver_name: str, resolver) -> tuple[CoverCandidate | None, dict[str, object]]:
         """One provider's search and its trace entry, on its own thread."""
         started_at = time.perf_counter()

@@ -277,9 +277,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [1000, 400, 1400],
       ci: [920, 459, 1379],
     },
-    // A trivial read during each step of a scan in the server's own process: 1.5 times the
-    // largest of six runs with the cure (three for the publication), and at least 50 ms above it for the slowest read.
-    // The middle and the 95th percentile get no such room: one slow read moves neither.
+    // A trivial read during each step of a scan in the server's own process: 1.5 times the largest of six runs with
+    // the cure (three for the publication), and at least 50 ms above it for the slowest read. The middle and the
+    // 95th percentile get no such room: one slow read moves neither. The publication is sampled in its first 20 s.
+    // Its 282 and 958 hold two known waits: one of 580 to 640 ms a scan, 6 to 7 s after the grouping, and those of
+    // 200 to 320 ms while a gallery is published again. When these are cured, the two limits come down.
     'search-during-scan.loadPressP50Ms': {
       local: [50, 200, 250],
       ci: [20, 9, 29],

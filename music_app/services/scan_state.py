@@ -455,7 +455,7 @@ def refresh_library_state(
     if loaded_revisions is None or published_since_load or not existing_cache:
         snapshot_started_at = time.perf_counter()
         try:
-            # A scan cancelled during this read (a Cancel, a stopping worker) leaves it between two pages.
+            # A scan cancelled during this read (a Cancel, a stopping worker) leaves it at its next pause.
             with without_full_passes(), stoppable_snapshot_read(
                     lambda: int(library_state.get("scan_generation") or 0) != scan_generation):
                 file_cache, disk_last_scan, disk_relation_views, disk_relations_last_built, disk_error = (

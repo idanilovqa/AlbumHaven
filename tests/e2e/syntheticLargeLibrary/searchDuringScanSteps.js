@@ -19,6 +19,7 @@ const EXACT_ARTIST_QUERY = ARTIST;
 // What a rescan logs at the end of a step. The trivial read is sampled through the load of the stored library, the
 // grouping into albums and the first 20 s of the publication, where the relations are saved and the first gallery is
 // published again; each step has limits of its own, so that a slow step cannot hide in the others' many fast reads.
+// Not sampled: the rest of the publication, about 50 s more, and what follows it.
 const SCAN_STEP_ENDS = Object.freeze({ load: 'Scan cache read pages=', grouping: 'Library scan cache grouped' });
 export const SCAN_STEPS = Object.freeze(['load', 'grouping', 'publication']);
 const PUBLICATION_SAMPLING_MS = 20_000;

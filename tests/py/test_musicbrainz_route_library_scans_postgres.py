@@ -30,7 +30,7 @@ from tests.py.test_musicbrainz_album_info import RELEASE as INFO_RELEASE
 from tests.py.test_musicbrainz_album_info import BAND, GROUP as INFO_GROUP, Client, _group, _release
 from tests.py.test_musicbrainz_artist_undecided_postgres import ARTISTS, GERMAN, _suggestion
 from tests.py.test_musicbrainz_corrections_postgres import _credit, _decide, _medium, _store_release
-from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW
+from tests.py.test_musicbrainz_release_identity_postgres import NOW
 from tests.py.test_route_library_sql_scans_postgres import _Library
 
 SMALL, PRODUCTION = 20, 1000
@@ -144,30 +144,32 @@ class _MusicBrainzLibrary(_Library):
 
     def _add_release_decisions(self, connection) -> None:
         """Every album has its release: "applied" albums differ by case alone (applied automatically), every other
-        by an edition suffix (waiting for approval). All are in one series."""
-        params = {"library_id": self.library_id, "group": GROUP, "series": SERIES, "now": NOW}
+        by an edition suffix (waiting for approval). Each release is in a group of its own, as a library's albums are
+        (albums of one group are editions of each other), and all are in one series."""
+        params = {"library_id": self.library_id, "series": SERIES, "now": NOW}
+        albums = (" from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id"
+                  " where albums.library_id = %(library_id)s and artists.name not in"
+                  " ('Split Artist', 'Info Artist', 'One File Artist', 'Combine Artist')")
         connection.execute(
             "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
-            " values (%(group)s, 'Scan Group', %(now)s) on conflict (mbid) do nothing", params)
+            " select md5('scan group' || albums.album_key)::uuid, albums.title, %(now)s"
+            + albums + " on conflict (mbid) do nothing", params)
         connection.execute(
             "insert into integration.musicbrainz_series (mbid, name, series_type, refreshed_at)"
             " values (%(series)s, 'Scan Series', 'Release group series', %(now)s) on conflict (mbid) do nothing", params)
         connection.execute(
             "insert into integration.musicbrainz_release_group_series (release_group_mbid, series_mbid)"
-            " values (%(group)s, %(series)s) on conflict do nothing", params)
-        albums = (" from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id"
-                  " where albums.library_id = %(library_id)s and artists.name not in"
-                  " ('Split Artist', 'Info Artist', 'One File Artist', 'Combine Artist')")
+            " select md5('scan group' || albums.album_key)::uuid, %(series)s" + albums + " on conflict do nothing", params)
         connection.execute(
             "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, refreshed_at)"
-            " select md5('scan' || albums.album_key)::uuid, %(group)s,"
+            " select md5('scan' || albums.album_key)::uuid, md5('scan group' || albums.album_key)::uuid,"
             "        case when albums.title like 'applied %%' then initcap(albums.title) else albums.title || ' (Deluxe)' end,"
             "        jsonb_build_array(jsonb_build_object('name', artists.name, 'join_phrase', '')), %(now)s"
             + albums + " on conflict (mbid) do nothing", params)
         connection.execute(
             "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
             " release_mbid, matcher_version, observed_at, match_quality, certainty_tier, uncertain_evidence)"
-            " select albums.library_id, albums.album_key, 'release', %(group)s,"
+            " select albums.library_id, albums.album_key, 'release', md5('scan group' || albums.album_key)::uuid,"
             "        md5('scan' || albums.album_key)::uuid, 4, %(now)s, 'order_exact',"
             # The matcher holds back on every release but an "applied" album's: its album title waits for approval.
             "        case when albums.title not like 'applied %%' then 'cautious' end,"

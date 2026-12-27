@@ -520,10 +520,6 @@ export class AlbumCard extends BasePage {
       .locator(this.ratingRowWithinCardSelector);
   }
 
-  ratingChoiceByArtistAndAlbum(artistName, albumName, choice) {
-    return this.ratingRowByArtistAndAlbum(artistName, albumName).locator(`[data-rating-choice="${choice}"]`);
-  }
-
   ratingStarsByArtistAndAlbum(artistName, albumName) {
     return this.cardByArtistAndAlbum(artistName, albumName, { visible: true })
       .locator(this.ratingStarsWithinCardSelector);

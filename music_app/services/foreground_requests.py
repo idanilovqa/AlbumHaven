@@ -189,19 +189,28 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
     return monotonic() - started
 
 
+def give_way() -> None:
+    """The part of `pause` that waits for no request, for a scan's work in a transaction: a request could be waiting
+    for that transaction's locks. A request passes between threads many times, and each time it waited while such
+    work computed: 0.3 to 1.1 s in all while a full rescan saved the relations."""
+    if not _gives_up.get() or _handling_request.get():
+        return
+    now = perf_counter()
+    if now >= getattr(_yielded, "next_at", 0.0):
+        sleep(YIELD_SECONDS)
+        woke = perf_counter()
+        _yielded.next_at = woke + max(YIELD_EVERY_SECONDS, (woke - now) * YIELD_WORK_RATIO)
+
+
 def pause(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
     """A long loop's pause point: step aside for requests in flight and, in a scan (`giving_the_interpreter_up`),
     let other threads have the interpreter; a request's own code does neither.
     Returns the seconds it waited for requests."""
     waited = step_aside(max_wait_seconds)
-    if _gives_up.get() and not _handling_request.get():
-        now = perf_counter()
-        if waited:
-            _yielded.next_at = now + YIELD_EVERY_SECONDS
-        elif now >= getattr(_yielded, "next_at", 0.0):
-            sleep(YIELD_SECONDS)
-            woke = perf_counter()
-            _yielded.next_at = woke + max(YIELD_EVERY_SECONDS, (woke - now) * YIELD_WORK_RATIO)
+    if waited:
+        _yielded.next_at = perf_counter() + YIELD_EVERY_SECONDS
+    else:
+        give_way()
     if (check := _pause_check.get()) is not None:
         check()
     return waited
@@ -216,7 +225,7 @@ def pause_every(count: int, interval: int = 250, max_wait_seconds: float = STEP_
 
 @contextmanager
 def giving_the_interpreter_up() -> Iterator[None]:
-    """For work nobody waits for, a library scan: inside, each `pause` on this thread may also sleep. A person can
+    """For work nobody waits for, a library scan and its cover lookup: inside, each `pause` on this thread may also sleep. A person can
     wait for the other long loops (a tag edit, a move, the start of the app), so those only step aside."""
     token = _gives_up.set(True)
     try:

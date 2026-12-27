@@ -1808,7 +1808,7 @@ class PostgresScanCacheAdapter:
         _SNAPSHOT_PAGE_ROWS (by private path, the unique index's order) inside one repeatable-read
         transaction, so every page sees the same snapshot: nothing is missed or read twice. After every
         _SNAPSHOT_STEP_ROWS entries the scan steps aside for requests in flight: read whole, the library's
-        160,000 entries held the database and the interpreter away from searches and /status (owner 11-30)."""
+        160,000 entries held the database and the interpreter away from searches and /status."""
         with self._connect_to_database() as connection:
             connection.execute("set transaction isolation level repeatable read, read only")
             _ensure_bootstrap_context(connection)

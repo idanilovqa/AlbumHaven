@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.230 - 2026-12-27
+
+- Playback: a song you start right after reloading the page goes on where it stopped, also when you press Play very early.
+
 ## 0.12.227 - 2026-12-26
 
 - Edit Tags: a save now waits about three seconds for a file that another program holds, such as a virus scanner. Before, it failed at once.

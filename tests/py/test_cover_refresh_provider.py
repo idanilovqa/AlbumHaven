@@ -1767,7 +1767,7 @@ def test_a_miss_with_a_timeout_is_remembered_for_twelve_hours(tmp_path, monkeypa
     monkeypatch.setattr(cover_refresh_provider.time, "time", lambda: now[0])
     searched, detail = _search_with_statuses(tmp_path, cache, statuses)
     assert (searched, detail["reason"]) == (True, "remote_search_timed_out")
-    assert cache.get(detail["cache_key"])["incomplete"] is True
+    assert cache.get(detail["cache_key"])["incomplete"] == "timeout"
 
     now[0] += 11 * 3600
     searched, detail = _search_with_statuses(tmp_path, cache, statuses)
@@ -1785,9 +1785,22 @@ def test_a_miss_with_a_timeout_is_remembered_for_twelve_hours(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("statuses", [
-    ["timeout", "timeout"], ["failed", "failed"], ["no_candidate", "timeout", "failed"], ["no_candidate", "exception"],
+    ["no_candidate", "failed"], ["no_candidate", "timeout", "failed"], ["exception", "no_candidate"],
 ])
-def test_a_search_without_an_answer_or_with_a_failure_is_not_remembered(tmp_path, statuses):
+def test_a_miss_with_a_failure_is_remembered_for_one_hour(tmp_path, monkeypatch, statuses):
+    cache, now = CoverSearchCache(), [1_000_000.0]
+    monkeypatch.setattr(cover_refresh_provider.time, "time", lambda: now[0])
+    assert _search_with_statuses(tmp_path, cache, statuses)[0] is True
+    now[0] += 0.9 * 3600
+    assert _search_with_statuses(tmp_path, cache, statuses)[0] is False
+    now[0] += 0.2 * 3600
+    assert _search_with_statuses(tmp_path, cache, statuses)[0] is True
+
+
+@pytest.mark.parametrize("statuses", [
+    ["timeout", "timeout"], ["failed", "failed"], ["timeout", "exception"], ["failed"],
+])
+def test_a_search_without_any_answer_is_not_remembered(tmp_path, statuses):
     cache = CoverSearchCache()
     _searched, detail = _search_with_statuses(tmp_path, cache, statuses)
     assert cache.get(detail["cache_key"]) is None

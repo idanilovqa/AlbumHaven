@@ -1239,12 +1239,13 @@ def ensure_best_cover_for_folder(
         failed = any(item.get("status") in {"failed", "exception"} for item in resolver_trace)
         detail["reason"] = "remote_search_timed_out" if timed_out else "remote_search_failed" if failed else "remote_search_returned_no_candidate"
         detail["elapsed_ms"] = round((time.perf_counter() - fetch_started_at) * 1000, 2)
-        if not timed_out and not failed:
+        no_answer = "failure" if failed else "timeout" if timed_out else None
+        if not no_answer:
             cache.set(cache_key, {"updated_at": now, "missing": True, "minimum_cover_edge": minimum_edge})
-        elif not failed and any(item.get("status") == "no_candidate" for item in resolver_trace):
-            # Some providers found nothing and the others only ran out of time: a miss, but not a full one.
+        elif any(item.get("status") == "no_candidate" for item in resolver_trace):
+            # Some providers found nothing and the others gave no answer: a miss, but not a full one.
             cache.set(cache_key, {
-                "updated_at": now, "missing": True, "incomplete": True, "minimum_cover_edge": minimum_edge,
+                "updated_at": now, "missing": True, "incomplete": no_answer, "minimum_cover_edge": minimum_edge,
             })
         return local_cover, False, detail
     detail["source"] = candidate.source

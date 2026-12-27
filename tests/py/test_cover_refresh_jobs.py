@@ -256,13 +256,14 @@ def test_background_selection_passes_over_folders_that_are_not_one_album(tracks,
 
 
 @pytest.mark.parametrize("incomplete, age_hours, searched", [
-    (False, 11, False), (False, 13, False), (True, 11, False), (True, 13, True),
+    (None, 11, False), (None, 13, False), ("timeout", 11, False), ("timeout", 13, True),
+    ("failure", 0.9, False), ("failure", 1.1, True),
 ])
-def test_background_selection_believes_an_incomplete_miss_for_twelve_hours(incomplete, age_hours, searched):
+def test_background_selection_believes_an_incomplete_miss_for_a_shorter_time(incomplete, age_hours, searched):
     entry = {"updated_at": time.time() - age_hours * 3600, "missing": True,
              "minimum_cover_edge": cover_refresh_jobs.automatic_cover_repair_minimum_edge()}
     if incomplete:
-        entry["incomplete"] = True
+        entry["incomplete"] = incomplete
     job = {"folder": "Music/Album", "needs_cover_fetch": True, "artist": "Artist", "album": "Album",
            "track_paths": ["Music/Album/01.mp3"]}
 

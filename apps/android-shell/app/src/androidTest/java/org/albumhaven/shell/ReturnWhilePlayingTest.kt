@@ -185,8 +185,10 @@ class ReturnWhilePlayingTest {
     /**
      * FTC-SHELL-029 (owner report, 2026-12-27): the album plays to its end while the app is away. On
      * return, within [CURRENT_WITHIN_MS], the mini player shows the album's last song finished: its
-     * title, its full time, Play, and its cover drawn. Every frame drawn since the return showed the
-     * page as it was left or that finished song: never the songs and positions played meanwhile.
+     * title, its full time, Play, and its cover drawn. Every frame drawn since the return, and every
+     * change of the mini player's text, drawn or not, showed the page as it was left or that finished
+     * song: never the songs and positions played meanwhile. The phone the bug was seen on draws that
+     * replay for seconds; the emulator runs through this test's shorter one between two frames.
      */
     @Test
     fun ftcShell029AReturnAfterTheAlbumEndedAwayShowsItsLastSongFinishedAtOnce() {
@@ -200,6 +202,7 @@ class ReturnWhilePlayingTest {
                 coverDrawn(screen) && shown(screen).takeIf { it.plays(SHORT_TRACK) }?.also { left = it } != null
         }
         val asLeft = checkNotNull(left)
+        phone.js(screen, BAR_CHANGES)
 
         // Another app's screen covers this one, and the page does not run until the app is back.
         screen.onActivity {
@@ -262,6 +265,14 @@ class ReturnWhilePlayingTest {
             }
         }
         assertTrue("the page drew $LONG_TRACK finished after the return: $frames", finished > 0)
+
+        val changes = record.getJSONArray("bar").objects().filter { it.getLong("at") >= heldUntilWall }
+            .map { Shown(listOf(it.getString("title")), it.getString("time"), emptyList(), "") }
+        val replayed = changes.filterNot { change ->
+            change.finished(LONG_TRACK) || change.titles.all { SHORT_TRACK in it } &&
+                change.barSeconds?.let { abs(it - asLeft.barSeconds!!) <= 1 } == true
+        }
+        assertTrue("the returned page ran through ${replayed.size} earlier states of the player, the first: ${replayed.take(5)}", replayed.isEmpty())
     }
 
     /** Whether the middle of the shown player's cover box has the fixture cover's colour on the phone's screen. */
@@ -345,6 +356,17 @@ class ReturnWhilePlayingTest {
 
         /** Past the foreground watchdog (5 s) and the return picture's longest stay (6 s). */
         const val SETTLED_AFTER_MS = 9_000L
+
+        /** Records, beside [RECORDER], the player's title and time after every change of either, drawn or not. */
+        const val BAR_CHANGES = """(() => {
+          const title = document.querySelector('#player-title');
+          const time = document.querySelector('#player-time');
+          const text = (element) => String(element.textContent || '').trim();
+          const bar = window.__ahReturn.bar = [];
+          const observer = new MutationObserver(() => bar.push({ at: Date.now(), title: text(title), time: text(time) }));
+          for (const element of [title, time]) observer.observe(element, { childList: true, characterData: true, subtree: true });
+          return true;
+        })()"""
 
         /**
          * Records, in the page, every playback event the shell delivers with its arrival time, and what

@@ -17,7 +17,7 @@ const RATIO = 1.5;
 // Under this many milliseconds above the largest one, a time is listed apart: one slow frame does that.
 const SMALL_MS = 50;
 // Not values of the app: the judged rows themselves (read on their own), the limits, and what disturbed a clock.
-const NOT_REPORTED = /^(benchmark.*|checkpoints|clockDisturbances|.*EpochMs|.*(Limit|Target|Grace|HardCeiling)(Ms|Bytes))$/u;
+const NOT_REPORTED = /^(benchmark.*|timingsBeforeFailure|checkpoints|clockDisturbances|.*EpochMs|.*(Limit|Target|Grace|HardCeiling)(Ms|Bytes))$/u;
 
 function numbersOf(value, trail, found) {
   if (Number.isFinite(value)) {
@@ -37,11 +37,13 @@ function numbersOf(value, trail, found) {
 }
 
 // One report's values: { values: Map(id -> number), judged: Set(id) }. A judged row carries its measure's id.
+// A failed case keeps the rows it had measured before it ended (timingsBeforeFailure).
 function valuesOfReport(report, metrics) {
   const values = new Map();
   const judged = new Set();
   const keep = (id, value) => values.set(id, Math.max(values.get(id) ?? -Infinity, value));
-  for (const row of metrics.rawMetrics?.benchmarkValidation?.results || []) {
+  const { benchmarkValidation, timingsBeforeFailure } = metrics.rawMetrics || {};
+  for (const row of [...(benchmarkValidation?.results || []), ...(timingsBeforeFailure || [])]) {
     if (!Number.isFinite(row.actual)) continue;
     const id = row.metricId || `${report}.${row.key}`;
     keep(id, row.actual);
@@ -55,7 +57,7 @@ function valuesOfReport(report, metrics) {
 }
 
 // A run's values over all its reports and attempts, each by its largest: { values, judged, reports, failed }.
-// failed names the reports with a failed case: such a case can end before its values are written, so its log must be read.
+// failed names the reports with a failed case: such a case can end before all its values are taken, so its log must be read.
 // onlyPassed leaves out a report whose case failed: its values must not widen what counts as usual.
 function valuesOfRun(directory, { onlyPassed = false } = {}) {
   const run = { values: new Map(), judged: new Set(), reports: new Set(), failed: new Set() };

@@ -7,6 +7,14 @@
 - Server: very long lists of byte ranges are ignored, and the size of a JSON request is limited: 64 KB before sign-in, 48 MB after.
 - Covers: images from the web are fetched from public addresses only and shown only when they are real pictures (JPEG, PNG, GIF, WebP, AVIF and similar). SVG files are no longer accepted.
 - Covers: a proxy set only in the Windows settings is no longer used for these images; one set in the environment still is. A proxy or image server on your own network must be named in `ALBUM_HAVEN_OUTBOUND_PRIVATE_HOSTS` (see `.env.example`).
+- Server: every page tells the browser that no other site may show it in a frame. `ALBUM_HAVEN_HSTS_SECONDS` can also tell browsers to use only HTTPS; it is off by default.
+- Last.fm: with `ALBUM_HAVEN_SECRETS_KEY` set, connections are saved encrypted, and those saved earlier are encrypted at the next start. Keep the key: without it, accounts must connect Last.fm again.
+- Settings: where the server names the folders open to the library (`ALBUM_HAVEN_LIBRARY_BROWSE_BASES`), a new library folder must be inside one of them. Folders saved earlier stay.
+- Sign-in: wrong passwords from one IPv6 connection are counted together.
+- Server: `MUSIC_APP_HOST` sets the address it listens on, and the sign-in secret can be replaced without breaking open pages (`ALBUM_HAVEN_AUTH_HMAC_PREVIOUS_SECRET`).
+- Server: the old address `/refresh`, which started a scan when opened, is gone. The app's own scan buttons are unchanged.
+- Android: the page inside the Sandbox app can no longer be inspected over USB. Debug builds still allow it.
+- Server: the Python packages are pinned to the versions the tests run on.
 
 ## 0.12.227 - 2026-12-26
 

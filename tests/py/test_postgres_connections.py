@@ -652,6 +652,62 @@ def test_a_start_warms_what_its_first_page_needs_before_everything_else(driver):
         "cover-references", "track-references", "browse", "default", "cover_inventory"]
 
 
+def test_a_gallery_answers_added_reads_take_the_pages_idle_connection_and_never_wait_for_a_lent_one(driver):
+    with postgres_connections.pooled_connection(_URL, workload="browse"):
+        pass  # the page is read and its connection is back
+    with postgres_connections.gallery_addition_connection(_URL):
+        pass
+    assert list(postgres_connections._pools) == [(_URL, "browse")] and len(driver.connections) == 1
+
+    # Four other pages hold every gallery connection until the added read is done.
+    done, held = threading.Event(), threading.Barrier(5)
+
+    def page():
+        with postgres_connections.pooled_connection(_URL, workload="browse"):
+            held.wait(10)
+            done.wait(10)
+
+    pages = [threading.Thread(target=page) for _ in range(4)]
+    for thread in pages:
+        thread.start()
+    held.wait(10)
+    try:
+        with postgres_connections.gallery_addition_connection(_URL):
+            assert not done.is_set()
+        assert (_URL, "default") in postgres_connections._pools
+    finally:
+        done.set()
+        for thread in pages:
+            thread.join(10)
+
+
+def test_many_pages_at_once_ask_for_no_connection_while_holding_one(driver):
+    """Twelve gallery answers, three times the gallery's connections: each gives its page's connection back before it
+    asks for the next, so none waits for one that waits for it. A connection asked for while one is held comes from a
+    deeper pool, and none is opened."""
+    together, failures = threading.Barrier(12), []
+
+    def answer():
+        try:
+            together.wait(10)
+            with postgres_connections.pooled_connection(_URL, workload="browse"):
+                time.sleep(0.01)
+            for _read in ("corrections", "labels"):
+                with postgres_connections.gallery_addition_connection(_URL):
+                    time.sleep(0.001)
+        except Exception as error:
+            failures.append(error)
+
+    answers = [threading.Thread(target=answer) for _ in range(12)]
+    for thread in answers:
+        thread.start()
+    for thread in answers:
+        thread.join(20)
+
+    assert not failures and not any(thread.is_alive() for thread in answers)
+    assert set(postgres_connections._pools) <= {(_URL, "browse"), (_URL, "default")}
+
+
 def test_a_failing_warm_statement_never_fails_the_prewarm_or_leaves_a_transaction_open(driver, monkeypatch):
     # The warm-up retries a connection that stays cold until this ends, once per browse pool (two of them).
     monkeypatch.setattr(postgres_connections, "_WARM_WAIT_SECONDS", 0.3)

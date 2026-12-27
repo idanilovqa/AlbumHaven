@@ -43,11 +43,23 @@ def test_every_gallery_connection_runs_a_gallery_pages_correction_and_label_read
     assert all("albumhavenwarmupnone" in key for keys in label_reads for key in keys)
 
 
+def test_a_request_connection_runs_them_too_for_the_pages_that_find_every_gallery_connection_lent():
+    connection = _Recording()
+
+    @contextmanager
+    def connect(*_arguments, **_options):
+        yield connection
+
+    first_request_warmers(CONFIG)["default"](connect)
+
+    assert musicbrainz_correction_display._PAYLOAD_SQL in dict(connection.statements)
+
+
 def test_the_warm_reads_change_no_real_page(monkeypatch):
     """They are the page's own functions with their own connection: a page's call takes the pool's, as before."""
     asked = []
-    monkeypatch.setattr(musicbrainz_correction_display, "pooled_connection", lambda url, **_options: asked.append(url) or 1 / 0)
-    monkeypatch.setattr(artist_labels, "pooled_connection", lambda url, **_options: asked.append(url) or 1 / 0)
+    monkeypatch.setattr(musicbrainz_correction_display, "gallery_addition_connection", lambda url: asked.append(url) or 1 / 0)
+    monkeypatch.setattr(artist_labels, "gallery_addition_connection", lambda url: asked.append(url) or 1 / 0)
 
     @contextmanager
     def connect(*_arguments, **_options):

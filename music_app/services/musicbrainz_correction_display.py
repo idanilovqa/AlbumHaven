@@ -31,7 +31,7 @@ from music_app.services.discogs_album_matches_postgres import discogs_edition_sq
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows, artist_not_shown_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _connect, _row_mapping
-from music_app.services.postgres_connections import pooled_connection
+from music_app.services.postgres_connections import gallery_addition_connection
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 from music_app.services.track_transliteration import latin_form_language
 
@@ -209,14 +209,14 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     while the library holds another edition of the album), ``edition_on_tracks`` where Album Details heads the edition's own
     songs with its name, and ``album_artist_mbid``, the MusicBrainz artist the album resolves to
     (its own identity, else its artist's match), by which a gallery header joins only one artist's spellings.
-    One indexed read per response, on the connections the gallery itself reads through, so background work never
-    delays it; a failure changes nothing."""
+    One indexed read per response, on the connections requests use, so background work never delays it; a
+    failure changes nothing."""
     albums = list(_album_cards(payload))
     database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     if not albums or not database_url:
         return payload
     try:
-        with (connect(database_url) if connect else pooled_connection(database_url, workload="browse")) as connection:
+        with (connect or gallery_addition_connection)(database_url) as connection:
             rows = {str(row["album_key"]): row for row in map(_row_mapping, connection.execute(
                 _PAYLOAD_SQL, {"album_keys": sorted({str(album["key"]) for album in albums})}).fetchall())}
     except Exception:

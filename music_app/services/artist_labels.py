@@ -17,7 +17,7 @@ from music_app.services.library_browse_postgres import _split_album_groups_cte_s
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _row_mapping
 from music_app.services.musicbrainz_matching import needs_romanized_name, romanized_name
-from music_app.services.postgres_connections import pooled_connection
+from music_app.services.postgres_connections import gallery_addition_connection
 from music_app.services.track_transliteration import latin_form_language
 
 _NAME_FIELDS = ("artist", "artist_display", "album_artist", "display_artist", "selected_artist", "group_label")
@@ -60,7 +60,7 @@ def attach_artist_labels(config: Mapping[str, object], payload: object, *,
         return payload
     labels: dict[str, dict[str, str]] = {}
     try:
-        with (connect(database_url) if connect else pooled_connection(database_url, workload="browse")) as connection:
+        with (connect or gallery_addition_connection)(database_url) as connection:
             if originals:
                 labels.update(_romanized_labels(connection, originals))
             if split_labels:

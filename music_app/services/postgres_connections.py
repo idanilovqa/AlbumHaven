@@ -365,6 +365,15 @@ def pooled_connection(
     )
 
 
+def gallery_addition_connection(database_url: str):
+    """For the short reads a gallery answer adds once its page is built and the page's connection is returned. An idle
+    gallery connection serves them, mostly the page's own. When all are lent they take a request connection, so many
+    pages at once never wait on each other for these reads."""
+    pool = _pools.get(_pool_key(database_url, "browse", _held.get(get_ident(), 0)))
+    idle = pool is not None and pool.get_stats().get("pool_available", 0)
+    return pooled_connection(database_url, workload="browse" if idle else "default")
+
+
 def tcp_keepalives(database_url: str) -> dict:
     """The keepalive settings to pass to `psycopg.connect` (or a pool) for this URL, for every connection the app
     opens: keyword arguments override the URL's, so only the settings the URL leaves out are returned."""

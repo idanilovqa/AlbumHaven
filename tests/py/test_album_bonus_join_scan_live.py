@@ -154,8 +154,8 @@ def test_live_an_edit_tags_rename_of_the_joined_album_takes_the_bonus_songs_with
         stored = _stored(connection, library_id, bonus)
         assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "album_changed", None)
         (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
-        assert ended["message"] == ("The bonus songs of Solenium Extras are songs of Solenium II now: their album "
-                                    "tag was changed. No file was moved.")
+        assert ended["message"] == ("The bonus songs of Solenium Extras now belong to Solenium II, where you moved "
+                                    "them. No file was moved.")
         assert _gallery(connection, library_id, main["album_key"], bonus["album_key"],
                         albums["Solenium II"]["album_key"]) == {albums["Solenium II"]["album_key"]}
 

@@ -330,7 +330,7 @@ def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object
     elif not record.get("bonus_exists") and len(on_joined) == len(stayed):
         message = f"The bonus songs of {bonus_title} stay songs of {names}: {bonus_title} is no longer in the library."
     elif all(song.get("tag_names_album") for song in stayed):
-        message = f"The bonus songs of {bonus_title} are songs of {names} now: their album tag was changed."
+        message = f"The bonus songs of {bonus_title} now belong to {names}, where you moved them."
     else:
         left = "" if on_joined else f", no longer of {main_title}"
         message = f"The bonus songs of {bonus_title} are songs of {names} now{left}."

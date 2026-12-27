@@ -60,16 +60,15 @@ _RELOCATED = "relocate"
 
 NOT_RECORDED = "This write is no longer recorded, so it cannot be undone."
 ALREADY_APART = "These bonus songs are already back on their own album."
-BONUS_ALBUM_GONE = ("The album these bonus songs came from is no longer in the library, so they cannot be given back"
-                    " to it. Nothing was changed.")
+# The bonus album's row is gone, and its name with it: no record of the join keeps the name.
+BONUS_ALBUM_GONE = "Cannot undo: the bonus album is no longer in the library. Nothing was changed."
 
 
-def _taken_apart_message(title: str, count: int, elsewhere: list[str]) -> str:
-    """The Undo's Log History line, by the songs that went back; when none did, where they are."""
+def _taken_apart_message(title: str, count: int, main_title: str) -> str:
+    """The Undo's Log History line, by the songs that went back; when none did, that they had left already."""
     if not count:
-        where = (f"Its bonus songs are songs of {', '.join(elsewhere)} now" if elsewhere
-                 else "Its bonus songs are no longer in the library")
-        return f"The join of {title} is taken apart. {where}, so nothing was moved. It is not joined again by itself."
+        return (f"Bonus songs of {title} are no longer shown under {main_title or 'their main album'}. They had"
+                " already left it, so nothing was moved.")
     from music_app.services.album_bonus_join_apply import songs_text
 
     if count == 1:
@@ -319,16 +318,16 @@ _TAKE_APART_SQL = """
             where tracks.id = any(taken.bonus_track_ids) and tracks.library_id = taken.library_id
               and held.album_key <> taken.bonus_album_key) as away,
            exists (select 1 from library.local_albums bonus where bonus.library_id = taken.library_id
-                   and bonus.album_key = taken.bonus_album_key) as bonus_exists
+                   and bonus.album_key = taken.bonus_album_key) as bonus_exists,
+           (select main.title from library.local_albums main where main.library_id = taken.library_id
+              and main.album_key = taken.main_album_key) as main_title
     from taken
 """
-# What the Undo gave back: of the songs that were away, those on the bonus album now and their files, and the
-# albums the others are on.
+# What the Undo gave back: of the songs that were away, those on the bonus album now and their files.
 _GIVEN_BACK_SQL = """
     select count(distinct tracks.id) filter (where held.album_key = %(bonus_key)s) as songs,
            array_agg(files.private_path order by files.private_path)
-             filter (where held.album_key = %(bonus_key)s and files.private_path is not null) as paths,
-           array_agg(distinct held.title) filter (where held.album_key <> %(bonus_key)s) as elsewhere
+             filter (where held.album_key = %(bonus_key)s and files.private_path is not null) as paths
     from library.local_tracks tracks
     join library.local_albums held on held.id = tracks.album_id
     left join library.local_track_files files on files.track_id = tracks.id
@@ -695,7 +694,7 @@ class HistoryUndo:
             logged = append_params(history.entry(
                 "album_bonus_join_undo", album=record["album"], files=[str(path) for path in back["paths"] or []],
                 count=int(back["songs"]),
-                message=_taken_apart_message(title, int(back["songs"]), sorted(back["elsewhere"] or []))),
+                message=_taken_apart_message(title, int(back["songs"]), str(row.get("main_title") or ""))),
                 scope=history.scope(library_id=library_id, account_id=actor_account_id))
             connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
                                              "actor": actor_account_id, **logged})

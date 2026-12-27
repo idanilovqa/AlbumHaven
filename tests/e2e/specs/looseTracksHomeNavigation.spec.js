@@ -81,7 +81,7 @@ test('FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after def
 
   let collectionMutated = false;
   // Both tracks go back on their album from the artist's Loose Tracks page. Edit Tags takes that page's place (as on
-  // main, f4ac22797), so the saved notice is read on the Status page, as main's Loose Tracks saves read it.
+  // main, f4ac22797), so the saved notice is read over the gallery.
   const restoreFixture = async () => {
     await page.setViewportSize(DESKTOP_VIEWPORT);
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
@@ -93,7 +93,7 @@ test('FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after def
     // The Album tag goes back, which removes the Custom Collection exception after the shared confirm.
     await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
     await tagEditorActions.clearException();
-    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     collectionMutated = false;
   };
 
@@ -114,8 +114,8 @@ test('FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after def
     }
     collectionMutated = true;
     await tagEditorActions.applyAndWaitForSavedFiles({
-      savedNotificationDelivery: 'status-page',
-      beforeSavedNotification: () => trackModalActions.close(),
+      savedNotificationDelivery: 'where-shown',
+      afterSavedNotification: () => trackModalActions.close(),
     });
 
     await page.setViewportSize({ width: 390, height: 844 });

@@ -97,112 +97,76 @@ function timedToast(...recorded) {
 
 const PLACED = { rendered: true, withinViewport: true, overlaps: [] };
 
-test('status delivery installs its Status-gated recorder before navigation', () => {
-  const helperSource = fs.readFileSync(
-    path.join(__dirname, '..', 'e2e', 'helpers', 'savedNotificationDelivery.js'),
-    'utf8',
-  );
-  const recorderStart = helperSource.indexOf('recordRepairAlertPresentations');
-  const navigationStart = helperSource.indexOf('beforeNavigation?.()');
+function whereShownEditor(recorded = [{ message: 'Tag changes saved.', ...PLACED, overlaps: ['A card under the toast'] }]) {
+  const { editor, events, page } = savedEditor();
+  const presentations = { jsonValue: async () => { events.push('read-presentations'); return recorded; } };
+  let recorderStopped = 0;
+  Object.assign(editor, {
+    // The toast closes on its own, so its hidden state is not tied to a click.
+    repairAlert: { ...editor.repairAlert, _expect: async (expression) => { events.push(`alert:${expression}`); return { matches: true, received: { value: true }, log: [] }; } },
+    recordRepairAlertPresentations: async () => { events.push('record'); return presentations; },
+    stopRecordingRepairAlertPresentations: async (received) => {
+      assert.equal(received, presentations);
+      recorderStopped += 1;
+    },
+    waitForPostSaveViewRequestFinished: async ({ timeout }) => { assert.equal(timeout, 60000); events.push('view-settled'); },
+  });
+  return { editor, events, page, stopped: () => recorderStopped };
+}
 
-  assert.ok(recorderStart >= 0 && recorderStart < navigationStart, helperSource);
-  assert.match(helperSource, /recordRepairAlertPresentations\(\{\s*surfaceSelector:\s*'#library-loader'/u);
-});
-
-test('status delivery prearms its recorder before save confirmation can show the timed toast', () => {
-  const actionsSource = fs.readFileSync(
-    path.join(__dirname, '..', 'e2e', 'actions', 'tagEditorActions.js'),
-    'utf8',
-  );
-  const applyStart = actionsSource.indexOf('async applyAndWaitForSavedFiles(options = {})');
-  const recorderStart = actionsSource.indexOf('recordRepairAlertPresentations', applyStart);
-  const confirmationStart = actionsSource.indexOf('await this.tagEditor.confirmButton.click()', applyStart);
-
-  assert.ok(applyStart >= 0 && recorderStart > applyStart, actionsSource);
-  assert.ok(recorderStart < confirmationStart, actionsSource);
-});
-
-test('status delivery transfers one prearmed recorder into protected helper cleanup', async () => {
+test('a saved notice is proven on the page where it appeared, and only then does the case go on', async () => {
   const { TagEditorActions } = await import('../e2e/actions/tagEditorActions.js');
-  const { editor, events } = savedEditor();
-  const presentations = {};
-  let armed = false;
-  let stopCount = 0;
-  editor.recordRepairAlertPresentations = async () => {
-    armed = true;
-    events.push('record');
-    return presentations;
-  };
-  editor.confirmButton.click = async () => {
-    assert.equal(armed, true, 'confirmation must not outrun recorder installation');
-    events.push('confirm');
-  };
-  editor.stopRecordingRepairAlertPresentations = async (received) => {
-    assert.equal(received, presentations);
-    stopCount += 1;
-  };
-
-  await assert.rejects(
-    new TagEditorActions(editor).applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' }),
-    /Immediate delivery must not navigate/,
-  );
-  assert.ok(events.indexOf('record') < events.indexOf('confirm'), JSON.stringify(events));
-  assert.equal(stopCount, 1);
+  const { editor, events, page, stopped } = whereShownEditor();
+  await new TagEditorActions(editor).applyAndWaitForSavedFiles({
+    savedNotificationDelivery: 'where-shown',
+    onSaveTaskCompleted: () => events.push('save-committed'),
+    afterSavedNotification: () => events.push('close-details'),
+  });
+  const sequence = ['record', 'confirm', 'save-committed', 'read-presentations', 'alert:to.be.hidden', 'view-settled', 'close-details'];
+  for (let index = 0; index < sequence.length; index++) {
+    assert.ok(events.includes(sequence[index]), JSON.stringify(events));
+    if (index) assert.ok(events.indexOf(sequence[index - 1]) < events.indexOf(sequence[index]), JSON.stringify(events));
+  }
+  assert.equal(events.includes('dismiss'), false);
+  assert.equal(stopped(), 1);
+  assert.equal(page.listenerCount('request'), 0);
+  assert.equal(page.listenerCount('response'), 0);
 });
 
-test('status delivery retains operation and recorder cleanup failures after ownership transfer', async () => {
+test('a failure after the save and a failing recorder clean-up are both reported', async () => {
   const { TagEditorActions } = await import('../e2e/actions/tagEditorActions.js');
-  const { editor } = savedEditor();
-  const presentations = {};
-  let stopCount = 0;
-  editor.recordRepairAlertPresentations = async () => presentations;
-  editor.stopRecordingRepairAlertPresentations = async (received) => {
-    assert.equal(received, presentations);
-    stopCount += 1;
-    throw new Error('Recorder cleanup failed');
-  };
-
+  const { editor } = whereShownEditor();
+  editor.waitForPostSaveViewRequestFinished = async () => { throw new Error('The view never settled'); };
+  editor.stopRecordingRepairAlertPresentations = async () => { throw new Error('Recorder cleanup failed'); };
   await assert.rejects(
-    new TagEditorActions(editor).applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' }),
+    new TagEditorActions(editor).applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' }),
     (error) => {
       assert.equal(error instanceof AggregateError, true);
-      assert.deepEqual(error.errors.map(item => item.message), [
-        'Immediate delivery must not navigate to another surface',
-        'Recorder cleanup failed',
-      ]);
+      assert.deepEqual(error.errors.map(item => item.message), ['The view never settled', 'Recorder cleanup failed']);
       return true;
     },
   );
-  assert.equal(stopCount, 1);
 });
 
-test('status delivery cleans up recording failures and restores only after Status opens', () => {
-  const helperSource = fs.readFileSync(
-    path.join(__dirname, '..', 'e2e', 'helpers', 'savedNotificationDelivery.js'),
-    'utf8',
-  );
-  const statusClicked = helperSource.indexOf('await scan.scanPage.openStatusPage.click()');
-  const restoreEnabled = helperSource.indexOf('restoreRequired = true');
-  const restoreGuard = helperSource.indexOf('if (!restoreRequired)');
-  const backNavigation = helperSource.indexOf('await scan.clickBack()');
-
-  assert.ok(statusClicked >= 0 && statusClicked < restoreEnabled, helperSource);
-  assert.ok(restoreEnabled < restoreGuard && restoreGuard < backNavigation, helperSource);
-  assert.match(
-    helperSource,
-    /try\s*\{\s*await tagEditor\.stopRecordingRepairAlertPresentations\(presentations\);\s*\}\s*catch \(cleanupError\) \{[\s\S]*?deliveryError = deliveryError/u,
-  );
+test('every case names a delivery the shared save knows', () => {
+  const specs = path.join(__dirname, '..', 'e2e', 'specs');
+  const named = fs.readdirSync(specs).filter(name => name.endsWith('.js')).flatMap((name) => (
+    [...fs.readFileSync(path.join(specs, name), 'utf8').matchAll(/savedNotificationDelivery: '([^']+)'/gu)].map(match => `${name}: ${match[1]}`)
+  ));
+  assert.ok(named.length > 0);
+  assert.deepEqual(named.filter(entry => !/: (?:current-view|where-shown)$/u.test(entry)), []);
 });
 
-test('the presentation recorder ignores Gallery and captures the same toast when Status activates', async () => {
+test('the recorder keeps a running notice that becomes the saved one, and not a notice from before it', async () => {
   const { inspectRepairAlert } = await import('../e2e/poms/tagEditor.js');
   const observers = [];
-  const surface = { hidden: true };
+  let visible = true;
+  let message = 'Saved changes to 1 track.';
   const alert = {
-    classList: { contains: value => value === 'is-visible' },
+    classList: { contains: value => value === 'is-visible' && visible },
     contains: () => false,
     getBoundingClientRect: () => ({ left: 10, top: 10, right: 210, bottom: 70, width: 200, height: 60 }),
-    querySelector: () => ({ textContent: 'Tag changes saved.' }),
+    querySelector: () => ({ textContent: message }),
   };
   const previous = {
     MutationObserver: global.MutationObserver,
@@ -211,40 +175,31 @@ test('the presentation recorder ignores Gallery and captures the same toast when
     innerHeight: global.innerHeight,
     innerWidth: global.innerWidth,
   };
-
   global.MutationObserver = class {
     constructor(callback) { this.callback = callback; observers.push(this); }
-    disconnect() {}
+    disconnect() { this.stopped = true; }
     observe(target) { this.target = target; }
   };
-  global.document = {
-    elementsFromPoint: () => [],
-    querySelector: selector => (selector === '#library-loader' ? surface : null),
-    querySelectorAll: () => [],
-  };
+  global.document = { elementsFromPoint: () => [], querySelectorAll: () => [] };
   global.getComputedStyle = () => ({ display: 'block', opacity: '1', visibility: 'visible' });
   global.innerHeight = 800;
   global.innerWidth = 1200;
-
   try {
-    const presentations = inspectRepairAlert(alert, {
-      messageSelector: '#repair-alert-message',
-      surfaceSelector: '#library-loader',
-    });
-    assert.deepEqual(Array.from(presentations), []);
-
-    surface.hidden = false;
-    observers.find(observer => observer.target === surface).callback();
-    assert.deepEqual(Array.from(presentations), [{ message: 'Tag changes saved.', ...PLACED }]);
+    const presentations = inspectRepairAlert(alert, '#repair-alert-message');
+    assert.deepEqual(Array.from(presentations), [], 'an earlier notice proves nothing about this save');
+    const [observer] = observers;
+    assert.equal(observer.target, alert);
+    for (const next of [message, 'Updating 1 track.', 'Saved changes to 1 track.', 'Saved changes to 1 track.']) {
+      message = next;
+      observer.callback();
+    }
+    visible = false;
+    observer.callback();
+    assert.deepEqual(Array.from(presentations), [
+      { message: 'Updating 1 track.', ...PLACED }, { message: 'Saved changes to 1 track.', ...PLACED },
+    ]);
     presentations.stop();
-
-    global.document.querySelector = () => null;
-    const missingSurfacePresentations = inspectRepairAlert(alert, {
-      messageSelector: '#repair-alert-message',
-      surfaceSelector: '#library-loader',
-    });
-    assert.deepEqual(Array.from(missingSurfacePresentations), []);
-    missingSurfacePresentations.stop();
+    assert.equal(observer.stopped, true);
   } finally {
     Object.assign(global, previous);
   }
@@ -265,11 +220,10 @@ test('a timed saved toast that was never recorded as shown fails even though its
   assert.equal(events.includes('dismiss'), false);
 });
 
-test('a timed saved toast shown off screen, over a control, unrendered or with another message still fails', async () => {
+test('a timed saved toast shown off screen, unrendered or with another message still fails', async () => {
   const { confirmTimedSavedNotification } = await import('../e2e/helpers/savedNotificationDelivery.js');
   for (const recorded of [
     { message: 'Tag changes saved.', ...PLACED, withinViewport: false },
-    { message: 'Tag changes saved.', ...PLACED, overlaps: ['Save'] },
     { message: 'Tag changes saved.', rendered: false, withinViewport: false, overlaps: [] },
     { message: 'Another notice.', ...PLACED },
   ]) {

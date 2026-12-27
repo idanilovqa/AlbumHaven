@@ -3045,9 +3045,7 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
     album, album_context, album_id, error = await _additional_artwork_album_context(request, payload)
     if error is not None:
         return _json_response(error)
-    current = await run_in_threadpool(
-        PostgresLibraryBrowseRepository(config).build_album_detail_payload_by_id, album_id,
-    ) or {}
+    current = await run_in_threadpool(PostgresLibraryBrowseRepository(config).album_cover_by_id, album_id)
     first_artbox_urls = {
         str(current.get("remote_cover_url") or "").strip(),
         str(current.get("remote_cover_thumbnail_url") or "").strip(),

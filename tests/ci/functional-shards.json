@@ -1315,6 +1315,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+      "case": "FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a search opened before the gallery is published read its tree once each",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/gallerySoundtrackDuration.spec.js",
       "case": "FTC-GALLERY-030 counts each Mulan soundtrack track once across artist credits",
       "area": "gallery-search",

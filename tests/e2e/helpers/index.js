@@ -61,7 +61,7 @@ export {
   summarizePeakMemory,
   watchImageRequests,
 } from './performanceHelpers.js';
-export { samplePresses } from './pressSampler.js';
+export { samplePresses, summarizePresses } from './pressSampler.js';
 export { readLiveBackgroundWork } from './backgroundWorkStatus.js';
 export {
   observeProductionAppLiveness,

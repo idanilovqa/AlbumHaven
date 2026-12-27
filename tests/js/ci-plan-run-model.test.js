@@ -240,7 +240,9 @@ test('a fallback plan is set to the reference machine by the fallback level; a s
 
 test('the rule takes the shortest whole-run p90 among the targets whose slowest functional job stays within 17.5 min', () => {
   assert.equal(model.MODEL.slowestFunctionalP90Seconds, 1050);
-  const chosen = model.chooseFunctionalTarget((target) => planAt(target));
+  // From 10 min on, so that the made-up plans reach both sides of the limit.
+  const chosen = model.chooseFunctionalTarget((target) => planAt(target),
+    { ...model.MODEL, functionalTargets: { ...model.MODEL.functionalTargets, fromSeconds: 600 } });
   const limit = model.MODEL.slowestFunctionalP90Seconds / 60;
   const within = chosen.candidates.filter((candidate) => candidate.slowestFunctionalP90Minutes <= limit);
   assert.ok(within.length > 0 && within.length < chosen.candidates.length, 'some targets pass the limit and some do not');
@@ -252,11 +254,11 @@ test('the rule takes the shortest whole-run p90 among the targets whose slowest 
 // Run 51303958530: with the times of 51282626774 the functional suite needed more than 60 shared lanes at 10 min, and
 // that one candidate stopped the whole plan. A target that cannot be planned is now named, never chosen.
 test('a functional target that cannot be planned is skipped and named; with none plannable the plan fails', () => {
-  const chosen = model.chooseFunctionalTarget((target) => (target === 600 ? null : planAt(target)));
-  assert.deepEqual(chosen.candidates.find((candidate) => candidate.targetSeconds === 600), { targetSeconds: 600, unplannable: true });
-  assert.notEqual(chosen.targetSeconds, 600);
-  assert.equal(chosen.candidates.length, (1080 - 600) / 60 + 1, 'every target stays a candidate row');
-  assert.throws(() => model.chooseFunctionalTarget(() => null), /^Error: functional cannot be planned at any target from 10 to 18 min$/);
+  const chosen = model.chooseFunctionalTarget((target) => (target === 900 ? null : planAt(target)));
+  assert.deepEqual(chosen.candidates.find((candidate) => candidate.targetSeconds === 900), { targetSeconds: 900, unplannable: true });
+  assert.notEqual(chosen.targetSeconds, 900);
+  assert.equal(chosen.candidates.length, (1080 - 900) / 60 + 1, 'every target stays a candidate row');
+  assert.throws(() => model.chooseFunctionalTarget(() => null), /^Error: functional cannot be planned at any target from 15 to 18 min$/);
 
   const { planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
   const ciTimes = require('../../scripts/ci/ci-times.cjs');

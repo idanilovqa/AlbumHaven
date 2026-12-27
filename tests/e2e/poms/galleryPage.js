@@ -1849,7 +1849,8 @@ export class GalleryPage extends BasePage {
   }
 
   async waitForRootGalleryBoundaryProgress(previous, options = {}) {
-    const timeout = Math.min(5000, (options.deadline ?? Date.now() + 5000) - Date.now());
+    const now = Date.now();
+    const timeout = Math.min(5000, (options.deadline ?? now + 5000) - now);
     if (timeout <= 0) throw new Error('Root gallery boundary exceeded its original deadline.');
     await this.waitForPageCondition(({ galleryScrollSelector, previousMaxScrollTop, cursor, revision }) => {
       const gallery = document.querySelector(galleryScrollSelector);

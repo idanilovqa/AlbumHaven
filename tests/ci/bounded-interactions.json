@@ -4833,7 +4833,7 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree",
-      "action": "Load the paged root's whole artist tree through the one tree loader (fetchArtistTree): a scope not yet published answers pending and the read waits for /status to report a later gallery_publication_revision, then asks once; polls reporting the same publication ask nothing",
+      "action": "Load the paged root's whole artist tree through the one tree loader (fetchArtistTree): a scope not yet published answers pending and the read waits for /status to report a later gallery_publication_revision, then asks once; polls reporting the same publication ask nothing; an artist's page, whose start-up read missed the publication, waits here too and nowhere else",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree:request:fetchArtistTree",
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#fetchArtistTree:request:fetchProjectionOnce"
@@ -17447,38 +17447,6 @@
       "rollback": "Reverting removes the pruner and its contract; expired rows then stay in the table until replaced."
     },
     {
-      "id": "py:services/cover_provider_discogs.py#search_discogs_cover_candidates",
-      "action": "Search Discogs for one album's cover candidates",
-      "entrypoints": [
-        "py:music_app/services/cover_provider_discogs.py#search_discogs_cover_candidates:background:executor"
-      ],
-      "owners": [
-        "music_app/services/cover_provider_discogs.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/cover_provider_musicbrainz_caa.py#search_cover_art_archive_candidates",
-      "action": "Search MusicBrainz and the Cover Art Archive for one album's cover candidates",
-      "entrypoints": [
-        "py:music_app/services/cover_provider_musicbrainz_caa.py#search_cover_art_archive_candidates:background:executor"
-      ],
-      "owners": [
-        "music_app/services/cover_provider_musicbrainz_caa.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "py:services/cover_provider_registry.py#CoverLookupProviderRegistry.search_artist_website_matches",
       "action": "Search the artist website for one album's cover candidates",
       "entrypoints": [
@@ -17527,10 +17495,58 @@
       "proof": "static"
     },
     {
+      "id": "py:services/cover_provider_registry.py#CoverLookupProviderRegistry.search_discogs_and_cover_art_archive_matches.<locals>.search_archive",
+      "action": "Search MusicBrainz and the Cover Art Archive for one album's cover candidates",
+      "entrypoints": [
+        "py:music_app/services/cover_provider_registry.py#CoverLookupProviderRegistry.search_discogs_and_cover_art_archive_matches.<locals>.search_archive:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_provider_registry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/cover_provider_registry.py#CoverLookupProviderRegistry.search_discogs_and_cover_art_archive_matches.<locals>.search_discogs",
+      "action": "Search Discogs for one album's cover candidates",
+      "entrypoints": [
+        "py:music_app/services/cover_provider_registry.py#CoverLookupProviderRegistry.search_discogs_and_cover_art_archive_matches.<locals>.search_discogs:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_provider_registry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_provider_registry.py#CoverLookupProviderRegistry.search_music_service_matches",
       "action": "Search the music services for one album's cover candidates",
       "entrypoints": [
         "py:music_app/services/cover_provider_registry.py#CoverLookupProviderRegistry.search_music_service_matches:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_provider_registry.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/cover_provider_registry.py#_search_by_title",
+      "action": "Search one provider for an album's cover candidates, and once more by the title without its edition",
+      "entrypoints": [
+        "py:music_app/services/cover_provider_registry.py#_search_by_title:background:executor"
       ],
       "owners": [
         "music_app/services/cover_provider_registry.py"

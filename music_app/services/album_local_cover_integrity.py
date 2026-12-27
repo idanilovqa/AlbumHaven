@@ -1,12 +1,12 @@
 """Select artwork only from the album's accepted physical sources."""
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from collections.abc import Mapping
 
 from music_app.services import foreground_requests
 from music_app.services.album_local_membership import physical_album_folder, physical_album_root
-from music_app.services.covers import image_dimensions, score_image
+from music_app.services.covers import image_dimensions, is_scans_folder, score_image
 from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
 
 _IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
@@ -50,6 +50,18 @@ def _chosen_cover(entry: Mapping[str, object]) -> bool:
     )
 
 
+def is_scans_fallback(entry: Mapping[str, object]) -> bool:
+    """The cover is a scan nobody chose: it stands in for a picture in the album folder."""
+    cover_path = str(entry.get("cover_path") or "").strip()
+    return is_scans_folder(PureWindowsPath(cover_path).parent) and not _chosen_cover(entry)
+
+
+def _cover_album_folder(cover_path: str) -> str:
+    """The album folder a cover belongs to: its own folder, or the one above its "Scans"."""
+    folder = physical_album_folder(cover_path)
+    return physical_album_folder(folder) if is_scans_folder(PureWindowsPath(folder)) else folder
+
+
 def clear_ambiguous_folder_covers(
     file_cache: dict[str, dict[str, object]],
     *,
@@ -89,7 +101,7 @@ def clear_ambiguous_folder_covers(
             roots_by_cover_path.setdefault(cover_path.casefold(), set()).add(
                 physical_album_root(path)
             )
-            if physical_album_folder(cover_path) == folder and not _chosen_cover(entry):
+            if _cover_album_folder(cover_path) == folder and not _chosen_cover(entry):
                 automatic_images_by_folder.setdefault(folder, set()).add(cover_path.casefold())
 
     ambiguous_folders = {
@@ -105,7 +117,7 @@ def clear_ambiguous_folder_covers(
         cover_path = str(entry.get("cover_path") or "").strip()
         ambiguous_inferred_cover = (
             folder_by_cache_path.get(cache_path) in ambiguous_folders
-            and physical_album_folder(cover_path) == folder_by_cache_path.get(cache_path)
+            and _cover_album_folder(cover_path) == folder_by_cache_path.get(cache_path)
         )
         foreign_inferred_cover = (
             str(entry.get("cover_selection_origin") or "").casefold() == "automatic"

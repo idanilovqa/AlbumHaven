@@ -177,3 +177,71 @@ test('each cover body read is stamped on the test\'s clock and counted in the re
   assert.deepEqual([counted.seen, counted.bodiesRead], [2, 1]);
   assert.ok(counted.bodyReadMs >= 0);
 });
+
+// notification-history's press on a notification waited 750 ms for the card to stand still while three of these reads ran
+// (PR Gates run 52110143190); it checks one picture, and cover-lookup two. They read a picture when they check it.
+test('a timed case that checks single pictures reads those only, when it asks for them', async () => {
+  const { EventEmitter } = require('node:events');
+  const { CoverLookupActions } = await import('../e2e/actions/coverLookupActions.js');
+  const page = new EventEmitter();
+  page.url = () => 'http://127.0.0.1:4173/';
+  const shown = 'http://127.0.0.1:4173/cover/fixtureCoverReference0?size=480';
+  const actions = new CoverLookupActions({ page }, { readsCoverBytes: 'when asked' });
+  const reads = [];
+  for (const url of [shown, 'http://127.0.0.1:4173/cover/fixtureCoverReference1?size=480']) {
+    page.emit('response', {
+      request: () => ({ resourceType: () => 'image' }), url: () => url, finished: async () => null, ok: () => true,
+      body: async () => { reads.push(url); return Buffer.from('bytes'); },
+    });
+  }
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(reads, [], 'nothing is read while no check asks');
+  const evidence = await actions.imageEvidenceFor(shown);
+  assert.equal(evidence.error, null);
+  assert.equal(evidence.value.src, shown);
+  assert.match(evidence.value.sha256, /^[0-9A-F]{64}$/u);
+  await actions.imageEvidenceFor(shown);
+  assert.deepEqual(reads, [shown], 'the picture asked for, once');
+  assert.equal(await actions.imageEvidenceFor('http://127.0.0.1:4173/cover/neverServed'), undefined);
+  for (const name of ['notificationHistoryPerformance', 'coverLookupPerformance']) {
+    assert.match(read(`tests/e2e/syntheticLargeLibrary/${name}.spec.js`), /^\s*test\.use\(\{ readsCoverBytes: 'when asked' \}\);$/mu, name);
+  }
+});
+
+// The picture's file is looked up through a Python process and the database, about 245 ms in the same run, and
+// notification-history's check inside its clock uses only the picture.
+test('the picture check inside notification-history\'s clock does not look up the picture\'s file', () => {
+  const spec = read('tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js');
+  assert.equal([...spec.matchAll(/readDisplayedImageEvidence\(/gu)].length, 1);
+  assert.match(spec, /\{ timeout: MEASURED_WAIT_TIMEOUT_MS, findsCoverFile: false \},/u);
+  assert.doesNotMatch(spec, /notificationArtEvidence\.coverPath/u);
+  assert.match(read('tests/e2e/actions/coverLookupActions.js'), /const coverPath = options\.findsCoverFile === false\n\s+\? null\n\s+: await this\.coverReferences\.coverPathForReference\(coverReferenceFromUrl\(src\)\);/u);
+});
+
+// Main's run 52129009607: the read of the browser's cookies before a /status took 104 ms of its 149, the request 25.
+test('the /status probes of the consecutive saves read the browser\'s cookies before the clock', () => {
+  const spec = read('tests/e2e/syntheticLargeLibrary/editTagsApiConsecutivePerformance.spec.js');
+  const probe = spec.slice(spec.indexOf('const probeStatus ='), spec.indexOf('const mediaSnapshot ='));
+  assert.match(probe, /const startedAt = performance\.now\(\);\n\s+const response = observe\(label, await page\.request\.get\(statusRequest\.target, statusRequest\.options\)\);/u);
+  assert.doesNotMatch(probe, /authenticatedPage/u);
+  const prepared = spec.indexOf("statusRequest = await authenticatedPageGetRequest(page, '/status', { timeout: 30000 });");
+  assert.ok(prepared > spec.indexOf("galleryActions.goto('/')"), 'once the app is open');
+  assert.ok(prepared < spec.indexOf("await probeStatus('statusProbeMs', 'baseline /status')"), 'before the first probe');
+});
+
+// Seen on 2026-12-27: a timed album open waited 527 ms for its button while four of these reads ran.
+test('a case that checks no cover bytes reads none, and says so when asked for them', async () => {
+  const { EventEmitter } = require('node:events');
+  const { CoverLookupActions } = await import('../e2e/actions/coverLookupActions.js');
+  const page = new EventEmitter();
+  const actions = new CoverLookupActions({ page }, { readsCoverBytes: false });
+  assert.equal(page.listenerCount('response'), 0);
+  await assert.rejects(actions.readDisplayedImageEvidence(null, 'cover'), /reads no cover bytes/u);
+  assert.match(read('tests/e2e/support/baseFixtures.js'), /new CoverLookupActions\(new CoverLookup\(page, testInfo\), \{ readsCoverBytes \}\)/u);
+  assert.match(read('tests/e2e/support/baseFixtures.js'), /coverLookupActions: new CoverLookupActions\(new CoverLookup\(page, testInfo\), \{ readsCoverBytes \}\)/u);
+  for (const name of ['selectedArtist', 'editTagsPostEditPerformance', 'looseTracksOpenPerformance', 'longSessionGalleryMemory']) {
+    const spec = read(`tests/e2e/syntheticLargeLibrary/${name}.spec.js`);
+    assert.match(spec, /test\.use\(\{ (?:longTaskEvidence: false, )?readsCoverBytes: false \}\);/u, name);
+    assert.doesNotMatch(spec, /read(?:DisplayedImage|RemoteCandidate|LocalCoverCard)Evidence/u, name);
+  }
+});

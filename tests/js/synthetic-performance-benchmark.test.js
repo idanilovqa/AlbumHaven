@@ -62,7 +62,7 @@ test('shared millisecond benchmarks enforce ordinary grace limits', async () => 
     benchmark.expectations.filter((expectation) => expectation.units === 'ms')
   ));
 
-  assert.equal(timingExpectations.length, 57);
+  assert.equal(timingExpectations.length, 60);
   for (const expectation of timingExpectations) {
     assert.ok(Number.isFinite(expectation.targetMaximum), `${expectation.key} target`);
     assert.ok(expectation.graceMs >= 200 && expectation.graceMs <= 400, `${expectation.key} grace`);
@@ -91,6 +91,7 @@ test('local real-data benchmark evaluation passes when metrics stay within the d
     initialMemory: { peakBytes: 17267052 },
     selectedArtistSelectionMs: 100,
     selectedArtistGalleryMs: 800,
+    selectedArtistCoversMs: 255,
     allArtistsSelectionMs: 100,
     allArtistsFirstAlbumsMs: 800,
     allArtistsCoversMs: 2500,
@@ -134,6 +135,7 @@ test('local real-data benchmark evaluation reports a clear failure when one metr
     initialMemory: { peakBytes: 17267052 },
     selectedArtistSelectionMs: 100,
     selectedArtistGalleryMs: 800,
+    selectedArtistCoversMs: 255,
     allArtistsSelectionMs: 100,
     allArtistsFirstAlbumsMs: 800,
     allArtistsCoversMs: 2500,
@@ -171,7 +173,7 @@ test('shared benchmark terminal lines report target, grace, hard ceiling, and cl
   ];
   const lines = evaluations.flatMap(benchmarks.formatBenchmarkTimingResults);
 
-  assert.equal(lines.length, 57);
+  assert.equal(lines.length, 60);
   for (const line of lines) {
     assert.match(line, /^\[performance-budget\] \S+: (TARGET MET|GRACE USED|HARD FAIL):/);
     assert.match(line, /target/);
@@ -194,6 +196,7 @@ test('local real-data benchmark ignores a one-sample return-memory spike when la
     initialMemory: { peakBytes: 17267052 },
     selectedArtistSelectionMs: 100,
     selectedArtistGalleryMs: 800,
+    selectedArtistCoversMs: 255,
     allArtistsSelectionMs: 100,
     allArtistsFirstAlbumsMs: 800,
     allArtistsCoversMs: 2500,
@@ -235,6 +238,7 @@ test('local real-data benchmark fails when return-memory stays above the ceiling
     initialMemory: { peakBytes: 17267052 },
     selectedArtistSelectionMs: 100,
     selectedArtistGalleryMs: 800,
+    selectedArtistCoversMs: 255,
     allArtistsSelectionMs: 100,
     allArtistsFirstAlbumsMs: 800,
     allArtistsCoversMs: 2500,
@@ -277,6 +281,7 @@ test('benchmark validation payload keeps retained threshold overlay fields for a
     initialMemory: { peakBytes: 17267052 },
     selectedArtistSelectionMs: 100,
     selectedArtistGalleryMs: 800,
+    selectedArtistCoversMs: 255,
     allArtistsSelectionMs: 100,
     allArtistsFirstAlbumsMs: 800,
     allArtistsCoversMs: 2500,
@@ -335,6 +340,7 @@ test('benchmark validation payload keeps retained threshold overlay fields for a
     nealFirstAlbumCloseMs: 500,
     nealSecondAlbumOpenMs: 500,
     nealSecondAlbumCloseMs: 500,
+    numericArtistFamilyGalleryReadyMs: 388,
     combineSimilarOnMs: 900,
     combineSimilarOffMs: 900,
     clearSearchReadyMs: 2500,
@@ -522,6 +528,7 @@ test('utility problematic-files benchmark guards the cold API, payload size, vis
 
   const passingEvaluation = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1200,
+    coldFirstVisibleMs: 320,
     problematicResponseBytes: 2097152,
     problematicReadyMs: 700,
     problematicCachedEnterMs: 175,
@@ -535,6 +542,7 @@ test('utility problematic-files benchmark guards the cold API, payload size, vis
   });
   const filterFailure = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1000,
+    coldFirstVisibleMs: 320,
     problematicResponseBytes: 2097152,
     problematicReadyMs: 500,
     problematicCachedEnterMs: 175,
@@ -548,6 +556,7 @@ test('utility problematic-files benchmark guards the cold API, payload size, vis
   });
   const readinessFailure = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1000,
+    coldFirstVisibleMs: 320,
     problematicResponseBytes: 2097152,
     problematicReadyMs: 701,
     problematicCachedEnterMs: 175,
@@ -561,6 +570,7 @@ test('utility problematic-files benchmark guards the cold API, payload size, vis
   });
   const coldApiFailure = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1201,
+    coldFirstVisibleMs: 320,
     problematicResponseBytes: 2097152,
     problematicReadyMs: 500,
     problematicCachedEnterMs: 175,
@@ -574,6 +584,7 @@ test('utility problematic-files benchmark guards the cold API, payload size, vis
   });
   const responseSizeFailure = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1000,
+    coldFirstVisibleMs: 320,
     problematicResponseBytes: 2097153,
     problematicReadyMs: 500,
     problematicCachedEnterMs: 175,
@@ -706,6 +717,10 @@ test('utility problematic-files benchmark guards the cold API, payload size, vis
       },
     ])),
     {
+      coldFirstVisibleMs: {
+        observedBaseline: null,
+        observedRange: { min: null, max: null },
+      },
       coldProblematicApiMs: {
         observedBaseline: null,
         observedRange: { min: null, max: null },
@@ -778,6 +793,7 @@ test('utility benchmark fails closed when a required metric is absent or non-fin
   const invalidValues = [undefined, null, '', Number.NaN, Number.POSITIVE_INFINITY];
   const validMetrics = {
     coldProblematicApiMs: 1000,
+    coldFirstVisibleMs: 320,
     problematicResponseBytes: 2097152,
     problematicReadyMs: 500,
     problematicCachedEnterMs: 175,

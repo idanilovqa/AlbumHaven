@@ -264,6 +264,22 @@ def test_a_card_read_during_a_library_scan_leaves_the_marks_to_the_background_pa
         _forget(repository)
 
 
+@pytest.mark.parametrize("job, evaluated", [({"state": "running"}, []), ({"state": "queued"}, ["albums"]), (None, ["albums"])])
+def test_a_card_read_during_the_workers_library_scan_leaves_the_marks_to_the_background_pass(monkeypatch, job, evaluated):
+    """In worker mode the scan runs in the other process: only its job row says so here."""
+    evaluations, opened, queued, asked = [], [], [], []
+    repository = _marked_index_repository(20, opened)
+    _ready_index(monkeypatch, evaluations, queued)
+    monkeypatch.setattr(problematic_index, "_in_worker", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_live_job", lambda _repository, kind: asked.append(kind) or job)
+    try:
+        assert problematic_index.duplicate_results_readable(repository) is True
+    finally:
+        _forget(repository)
+    assert asked == ["library.scan"], "the scan's job is read once"
+    assert evaluations == evaluated
+
+
 def test_a_card_read_with_no_library_scan_still_evaluates_a_saves_few_marks_inline(monkeypatch):
     """FTC-TAGS-015 stays as it was: with no scan running, the next card read evaluates the few
     albums a save marked, so a pair it formed or broke shows on both cards at once."""

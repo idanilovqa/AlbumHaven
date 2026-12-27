@@ -1,9 +1,11 @@
 """What MusicBrainz says of one loose track (Delivery 2, 0761).
 
 A loose track is matched by itself: by its named album and its song there, else by its artist's recording of that
-title. The album tag is trusted, also where it is spelled nearly right. A title and a length alone fit many releases, so the rules are stricter than an album's, where the other songs
-agree too: the length is known on both sides, the title agrees, and both name the same version. The track stays a
-loose track whatever is found (``album_local_membership.keeps_loose_album``); no album decision is stored for it.
+title. The album tag is trusted, also where it is spelled nearly right. A title and a length alone fit many releases,
+so the rules are stricter than an album's, where the other songs agree too: the length is known on both sides, the
+title agrees, and both name the same version. Only its very title, album and length may name another artist than its
+tag, for a person to approve. The track stays a loose track whatever is found
+(``album_local_membership.keeps_loose_album``); no album decision is stored for it.
 
 ``decide_loose_track`` reads nothing: it is given the artist's recordings of the title, or the editions of the album
 the file names.
@@ -12,8 +14,20 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from music_app.services.musicbrainz_correction_kinds import classify, edit_distance, one_tag_change, plain_letters
-from music_app.services.musicbrainz_evidence import _misspelt_with_its_length, title_agreement, version_kinds
+from music_app.services.filename_evidence import is_placeholder
+from music_app.services.musicbrainz_correction_kinds import (
+    VARIOUS_ARTISTS_MBID,
+    classify,
+    edit_distance,
+    one_tag_change,
+    plain_letters,
+)
+from music_app.services.musicbrainz_evidence import (
+    _misspelt_with_its_length,
+    name_relation,
+    title_agreement,
+    version_kinds,
+)
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_track_order import same_track_title
 
@@ -30,9 +44,9 @@ def decide_loose_track(track: Mapping[str, object], *, recordings: Iterable[Mapp
     """The ``state`` of one loose track ("certain", "review" or "none") with the ``title`` and the ``album`` to
     write, each None where the tag stays. ``editions``: those of the album the file names, each with its ``tracks``
     (title, length in ms), ``near``, the album's title, where the tag spells it otherwise, its first-release ``year``
-    and the artists ``credited`` with it; ``recordings``: the
-    artist's recordings of the title, each with its ``length`` and the ``releases`` it is on. The named album decides
-    where it holds the song; a file naming none, or one that does not, is its artist's recording."""
+    and the artists ``credited`` with it; ``recordings``: the artist's recordings of the title, each with its
+    ``length`` and the ``releases`` it is on. The named album decides where it holds the song; a file naming none, or
+    one that does not, is its artist's recording."""
     album = str(track.get("album") or "").strip()
     held = _of_its_album(track, editions) if album else None
     if held:
@@ -95,6 +109,7 @@ def _named_groups(album: str, recording: Mapping[str, object]) -> list[tuple[Map
 
 # How far a misspelt artist may be from the name matched, and the letters it takes for that to mean anything.
 _ARTIST_EDITS, _ARTIST_LETTERS = 2, 6
+_MAX_VALUE = 1024  # As a correction stores it (0939).
 _SPELLINGS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "leading_the"})
 
 
@@ -109,7 +124,9 @@ def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> 
     if decision["year"] and str(track.get("year") or "").startswith(str(decision["year"])):
         del proposed["year"]  # A full date of that year.
     name = track.get("artist_name")
-    if decision["credited"] and name:
+    if decision.get("artist"):
+        proposed["artist"] = (decision["artist"], state)
+    elif decision["credited"] and name:
         if classify("artist", track.get("artist"), name) in _SPELLINGS:
             proposed["artist"] = (name, state)
         elif len(letters := plain_letters(str(name))) >= _ARTIST_LETTERS and edit_distance(
@@ -117,7 +134,7 @@ def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> 
             proposed["artist"] = (name, "review")
     return [{"field": field, "current_value": str(track.get(field) or ""), "proposed_value": value, "state": how}
             for field, (found, how) in proposed.items()
-            if (value := one_tag_change(field, track.get(field), found)) is not None]
+            if (value := one_tag_change(field, track.get(field), found)) is not None and len(value) <= _MAX_VALUE]
 
 
 def _names_album(album: str, title: object) -> str | None:
@@ -178,8 +195,46 @@ _ANSWERED = frozenset({"complete", "not_found", None})
 
 def match_loose_track(track: Mapping[str, object], client) -> tuple[str, dict[str, object]]:
     """What MusicBrainz says of ``track`` (its title, artist, album and ``artist_mbid``): the provider's classification
-    ("complete" also where nothing was found) and the decision. The album the file names is asked first; its artist's
-    recordings where the file names none or that album does not hold the song."""
+    ("complete" also where nothing was found) and the decision. Where its artist has no certain match, or no such
+    song, the album, title and length may name another artist."""
+    if track.get("artist_mbid"):
+        classification, decision = _of_its_artist(track, client)
+        if classification != "complete" or decision["state"] != "none":
+            return classification, decision
+    return _of_another_artist(track, client) if _names_a_song(track) else ("complete", dict(_NOTHING))
+
+
+def _names_a_song(track: Mapping[str, object]) -> bool:
+    """Whether the tags name one song without its artist: a title and an album of their own, and a length."""
+    return bool(track.get("duration_seconds")) and not any(
+        is_placeholder(field, track.get(field)) for field in ("title", "album"))
+
+
+def _of_another_artist(track: Mapping[str, object], client) -> tuple[str, dict[str, object]]:
+    """The one artist whose song of exactly this title and length is on an album of exactly this title, to replace a
+    wrong artist tag: always for a person to approve. None where the songs that fit are of several artists, or the tag
+    names that artist among others."""
+    found = client.search_recordings(track.get("title"), [], on_release=track.get("album"))
+    if found.get("classification") not in _ANSWERED:
+        return str(found.get("classification")), dict(_NOTHING)
+    fitting = [recording for recording in found.get("recordings") or []
+               if (apart := _fits(track, recording)) is not None and apart <= CERTAIN_SECONDS
+               and title_agreement(track.get("title"), recording.get("title")) == "exact"
+               and any(how == "exact" for _group, how in _named_groups(str(track["album"]), recording))]
+    artists = {tuple(zip(recording.get("artist_mbids") or (), recording.get("artist_names") or ()))
+               for recording in fitting}
+    if len(artists) != 1 or len(credit := next(iter(artists))) != 1:
+        return "complete", dict(_NOTHING)
+    [(mbid, name)] = credit
+    if mbid in (track.get("artist_mbid"), VARIOUS_ARTISTS_MBID) or name_relation(
+            track.get("artist"), {"canonical_name": name}) in {"contains", "collaboration"}:
+        return "complete", dict(_NOTHING)
+    return "complete", {**_NOTHING, "state": "review", "artist": name}
+
+
+def _of_its_artist(track: Mapping[str, object], client) -> tuple[str, dict[str, object]]:
+    """The album the file names is asked first; its artist's recordings where the file names none or that album does
+    not hold the song."""
     if str(track.get("album") or "").strip():
         classification, editions = _named_editions(track, client)
         if classification != "complete":
@@ -230,17 +285,20 @@ def _named_editions(track: Mapping[str, object], client) -> tuple[str, list[dict
 
 
 def skipped_reason(track: Mapping[str, object]) -> str | None:
-    """Why a track is not asked about at all: it is a known copy, its tags name no artist or no title, its artist has
-    no certain MusicBrainz match, or a person set it apart (an interview, a rarity, a collection)."""
+    """Why a track is not asked about at all: it is a known copy, a person set it apart (an interview, a rarity, a
+    collection), its tags name no title, or no artist with a certain MusicBrainz match and no album to know the song
+    by."""
     if track.get("known_copy"):
         return "known_copy"
     if track.get("set_apart"):
         return "set_apart"
-    if not str(track.get("title") or "").strip() or not str(track.get("artist") or "").strip():
+    if not str(track.get("title") or "").strip():
         return "missing_tags"
-    if not track.get("artist_mbid"):
-        return "artist_not_matched"
-    return None
+    if _names_a_song(track):
+        return None
+    if not str(track.get("artist") or "").strip():
+        return "missing_tags"
+    return None if track.get("artist_mbid") else "artist_not_matched"
 
 
 class LooseTrackProcessor:
@@ -249,6 +307,10 @@ class LooseTrackProcessor:
 
     def __init__(self, *, jobs, client, now) -> None:
         self._jobs, self._client, self._now = jobs, client, now
+
+    def queue_artist(self, local_artist_id: int) -> None:
+        """The artist has a MusicBrainz match now: its loose tracks that waited for one are asked about."""
+        self._jobs.queue_artist(local_artist_id, observed_at=self._now())
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         from music_app.services.enrichment_job_leases import RENEWED_LEASE
@@ -287,6 +349,8 @@ class LooseTrackProcessor:
                 self._jobs.asked(track, observed_at=self._now())
                 return finish("exhausted", classification)
             return finish("retry_wait", classification, retry_at=self._now() + delay)
-        self._jobs.store(track, decision, tag_changes(track, decision), observed_at=self._now(),
-                         reason="matched" if decision["state"] != "none" else "no_certain_song")
+        # Asked again once its artist is matched (``queue_artist``), whatever the album said of it.
+        reason = "artist_not_matched" if not track.get("artist_mbid") \
+            else "matched" if decision["state"] != "none" else "no_certain_song"
+        self._jobs.store(track, decision, tag_changes(track, decision), reason=reason, observed_at=self._now())
         return finish("succeeded", str(decision["state"]))

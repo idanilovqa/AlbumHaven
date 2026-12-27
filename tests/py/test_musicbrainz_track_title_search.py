@@ -276,3 +276,14 @@ def test_a_recording_search_by_the_words_of_a_credited_name():
 
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(asked[0]).query)["query"][0]
     assert query == 'recording:"Cold Harbour" AND artist:("Ada North" OR "North Quartet") AND tracks:5'
+
+
+def test_a_recording_can_be_searched_by_the_release_it_is_on():
+    client = MusicBrainzClient(base_url="http://mirror.invalid/ws/2", user_agent="test")
+    asked = []
+    client.get_json = lambda url, _agent: (asked.append(url) or ({"recordings": []}, {}))
+
+    client.search_recordings("Cold Harbour", [], on_release="Salt Roads")
+
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(asked[0]).query)["query"][0]
+    assert query == 'recording:"Cold Harbour" AND release:"Salt Roads"'

@@ -2612,13 +2612,16 @@ test('a loose track\'s title is listed under Loose Tracks by its track, counted 
     proposed_value: 'Harbour Glass', kind: 'loose_track', mode: 'auto', state: 'applied', source: 'musicbrainz',
     track_title: 'Harbuor Glass', local_track_id: 7 };
   const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: {
-    ...APPLIED, kinds: [...APPLIED.kinds, { kind: 'loose_track', albums: 1, rows: 1 }],
+    ...APPLIED, kinds: [...APPLIED.kinds, { kind: 'loose_track', albums: 1, rows: 2 }],
     pages: { ...FIRST_PAGES.applied, loose_track: { albums: [{ album_key: 'loose-track:7', album_title: '',
-      artist_name: 'Copper Tide', source: 'musicbrainz', track_count: 1, rows: [row] }], next_after: null } } } } });
+      artist_name: 'Copper Tide', source: 'musicbrainz', track_count: 1,
+      rows: [row, { ...row, field: 'year', current_value: '', proposed_value: '1998', label: 'Year' }] }],
+      next_after: null } } } } });
   await context.loadUtilityEditsQueue(true);
   const html = detail.innerHTML;
 
-  assert.match(text(html), /Loose Tracks 1 track, 1 change/);
+  assert.match(text(html), /Loose Tracks 1 track, 2 changes/);
+  assert.match(text(html), /Year none → 1998 Applied Undo/, 'each corrected tag is a row of its own');
   const shown = shownRow(html, 'Harbuor Glass');
   assert.match(shown, /data-cdt-column="artist"[^>]*>Copper Tide</);
   assert.match(shown, /data-cdt-column="album"[^>]*></, 'a file that names no album shows none');

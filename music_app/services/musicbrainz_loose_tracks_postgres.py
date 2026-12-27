@@ -17,9 +17,8 @@ _TITLE, _ARTIST, _ALBUM, _YEAR, _LABEL, _SET_APART = (_ENTRY % key for key in (
 _ASKED = f"""(coalesce(nullif(btrim({_TITLE}), ''), tracks.title), coalesce(btrim({_ARTIST}), ''),
                   coalesce(btrim({_ALBUM}), ''), coalesce(btrim({_YEAR}), ''), coalesce(tracks.duration_seconds, 0))"""
 
-# When a stored match is asked again: MusicBrainz gains recordings and albums, and an artist not matched then may be
-# matched now.
-_ASKED_AGAIN_AFTER, _UNMATCHED_ASKED_AGAIN_AFTER = "interval '30 days'", "interval '7 days'"
+# When a stored match is asked again: MusicBrainz gains recordings and albums.
+_ASKED_AGAIN_AFTER = "interval '30 days'"
 
 # The leased job's track with what it is asked with, each read by key: the file, its track, the artist's certain
 # match, the stored match, and whether a local album of the artist holds a song of that title and length (a copy).
@@ -81,9 +80,10 @@ _DROP_CHANGES_SQL = """
 """
 # A track is one item of the queue, so all its changes sort alike.
 _SORT_CHANGES_SQL = """
-    update library.local_track_musicbrainz_corrections set sort_title = lower(%(artist)s::text || ' ' || %(title)s::text)
+    update library.local_track_musicbrainz_corrections
+    set sort_title = left(lower(%(artist)s::text || ' ' || %(title)s::text), 256)
     where library_id = %(library_id)s and track_id = %(track_id)s
-      and sort_title <> lower(%(artist)s::text || ' ' || %(title)s::text)
+      and sort_title <> left(lower(%(artist)s::text || ' ' || %(title)s::text), 256)
 """
 # A certain change is listed as applied from the moment it is found, and leaves the Edits Queue with the applied rows
 # (0768); one that waits for a person stays until it is decided.
@@ -91,7 +91,7 @@ _STORE_CHANGES_SQL = f"""
     insert into library.local_track_musicbrainz_corrections as kept (
       library_id, track_id, field, state, current_value, proposed_value, sort_title, leaves_at)
     select %(library_id)s, %(track_id)s, found.field, found.state, found.current_value, found.proposed_value,
-           lower(%(artist)s::text || ' ' || %(title)s::text),
+           left(lower(%(artist)s::text || ' ' || %(title)s::text), 256),
            case when found.state = 'certain' then {leaving_hour_sql("%(observed_at)s::timestamptz")}
                 else 'infinity' end
     from unnest(%(fields)s::text[], %(states)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
@@ -109,47 +109,57 @@ _STORE_CHANGES_SQL = f"""
           and kept.proposed_value = excluded.current_value
         or kept.pending_write is not distinct from 'put_back')
 """
-
-
-# The matches asked longest ago, the oldest first and a batch at a time, each read by 0939's two indexes: one job for
-# each track's live file; a track with none counts as asked.
-_QUEUE_DUE_SQL = _active_library_cte() + f"""
-    , due as materialized (
-      (select matches.library_id, matches.track_id
-       from active_library
-       join library.local_track_musicbrainz_matches matches on matches.library_id = active_library.library_id
-       where matches.observed_at < %(observed_at)s - {_ASKED_AGAIN_AFTER}
-       order by matches.observed_at limit %(limit)s)
-      union
-      (select matches.library_id, matches.track_id
-       from active_library
-       join library.local_track_musicbrainz_matches matches on matches.library_id = active_library.library_id
-       where matches.reason = 'artist_not_matched'
-         and matches.observed_at < %(observed_at)s - {_UNMATCHED_ASKED_AGAIN_AFTER}
-       order by matches.observed_at limit %(limit)s)
-    ), files as materialized (
-      select due.library_id, due.track_id, file.id as file_id
-      from due
-      left join lateral (
-        select files.id from library.local_track_files files
-        where files.track_id = due.track_id and files.scan_cache_stale is false
-        order by files.id limit 1
-      ) file on true
-    ), without_file as (
-      update library.local_track_musicbrainz_matches matches set observed_at = %(observed_at)s
-      from files
-      where files.file_id is null and matches.library_id = files.library_id and matches.track_id = files.track_id
-    ), queued as (
+_QUEUE_FILES = f"""
       insert into ops.metadata_enrichment_jobs (
         library_id, local_track_file_id, target_kind, job_kind, reason, state, priority, next_attempt_at, created_at,
         updated_at)
-      select files.library_id, files.file_id, 'track_file', '{JOB_KIND}', 'loose_track_asked_again', 'queued', -10,
+      select files.library_id, files.file_id, 'track_file', '{JOB_KIND}', %(reason)s, 'queued', -10,
              %(observed_at)s, %(observed_at)s, %(observed_at)s
       from files where files.file_id is not null
       on conflict (library_id, local_track_file_id, job_kind)
         where state in ('queued', 'leased', 'retry_wait') and local_track_file_id is not null
       do nothing
-      returning 1
+      returning 1"""
+_LIVE_FILE = """left join lateral (
+        select files.id from library.local_track_files files
+        where files.track_id = due.track_id and files.scan_cache_stale is false
+        order by files.id limit 1
+      ) file on true"""
+# The matches asked longest ago, the oldest first and a batch at a time, read by 0939's index: one job for each
+# track's live file; a track with none counts as asked.
+_QUEUE_DUE_SQL = _active_library_cte() + f"""
+    , due as materialized (
+      select matches.library_id, matches.track_id
+      from active_library
+      join library.local_track_musicbrainz_matches matches on matches.library_id = active_library.library_id
+      where matches.observed_at < %(observed_at)s - {_ASKED_AGAIN_AFTER}
+      order by matches.observed_at limit %(limit)s
+    ), files as materialized (
+      select due.library_id, due.track_id, file.id as file_id from due {_LIVE_FILE}
+    ), without_file as (
+      update library.local_track_musicbrainz_matches matches set observed_at = %(observed_at)s
+      from files
+      where files.file_id is null and matches.library_id = files.library_id and matches.track_id = files.track_id
+    ), queued as ({_QUEUE_FILES}
+    )
+    select count(*)::integer as queued from queued
+"""
+# The artist's loose tracks that waited for its match, through the artist's own tracks.
+_QUEUE_ARTIST_SQL = _active_library_cte() + f"""
+    , due as materialized (
+      select matches.library_id, matches.track_id
+      from active_library
+      join library.local_tracks tracks
+        on tracks.library_id = active_library.library_id and tracks.artist_id = %(local_artist_id)s
+      join library.local_artist_musicbrainz_matches artist_match
+        on artist_match.library_id = tracks.library_id and artist_match.local_artist_id = tracks.artist_id
+       and artist_match.state = 'matched'
+      join library.local_track_musicbrainz_matches matches
+        on matches.library_id = tracks.library_id and matches.track_id = tracks.id
+       and matches.reason = 'artist_not_matched'
+    ), files as materialized (
+      select due.library_id, due.track_id, file.id as file_id from due {_LIVE_FILE}
+    ), queued as ({_QUEUE_FILES}
     )
     select count(*)::integer as queued from queued
 """
@@ -189,7 +199,14 @@ class LooseTrackJobs(EnrichmentJobQueue):
 
     def queue_due(self, *, observed_at: datetime) -> int:
         """Queue a batch of the tracks asked longest ago; how many were queued."""
-        return int(self._one(_QUEUE_DUE_SQL, {"observed_at": observed_at, "limit": _ASK_AGAIN_BATCH}).get("queued") or 0)
+        return int(self._one(_QUEUE_DUE_SQL, {
+            "observed_at": observed_at, "limit": _ASK_AGAIN_BATCH, "reason": "loose_track_asked_again"}).get("queued") or 0)
+
+    def queue_artist(self, local_artist_id: int, *, observed_at: datetime) -> int:
+        """Queue the artist's loose tracks that had no matched artist when they were asked; how many were queued."""
+        return int(self._one(_QUEUE_ARTIST_SQL, {
+            "observed_at": observed_at, "local_artist_id": _positive_id(local_artist_id),
+            "reason": "loose_track_artist_matched"}).get("queued") or 0)
 
     def asked(self, track: Mapping[str, object], *, observed_at: datetime) -> None:
         """The track's stored match, if any, counts as asked now and stays as it is."""

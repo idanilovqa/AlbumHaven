@@ -265,7 +265,7 @@ def test_a_misspelt_album_tag_finds_its_album_and_at_most_three_are_read():
     many = _groups(*["Salt Roads"] * 7)
     asked = _process(_stored_track(album="Salt Roads"), search_release_groups=many, release_group_editions={
         "classification": "complete", "releases": []}, search_recordings={"classification": "not_found"})[2]
-    assert asked == ["search_release_groups", *["release_group_editions"] * 3, "search_recordings"]
+    assert asked == ["search_release_groups", *["release_group_editions"] * 3, *["search_recordings"] * 2]
 
 
 @pytest.mark.parametrize("groups", [{"classification": "not_found", "release_groups": []}, _groups("Low Water")])
@@ -400,3 +400,65 @@ def test_a_year_that_cannot_be_read_now_is_asked_again():
         _stored_track(), search_recordings={"classification": "complete", "recordings": [_recording()]},
         lookup_release_group={"classification": "provider_unavailable"})
     assert stored == [] and finished[0][0] == "retry_wait"
+
+
+# -- a wrong artist tag ------------------------------------------------------------------------------------------------
+OTHER = "22222222-2222-4222-8222-222222222222"
+
+
+def _by(name="Mira Vale", mbid=OTHER, **recording):
+    return {**_recording(**recording), "artist_mbids": [mbid], "artist_names": [name]}
+
+
+def _another(track, *recordings):
+    from music_app.services.musicbrainz_loose_tracks import match_loose_track, tag_changes
+
+    client = _Client(search_recordings={"classification": "complete", "recordings": list(recordings)})
+    track = {**_track(album="Salt Roads"), "artist": "Low Water", "artist_mbid": None, "year": "", **track}
+    _classification, decision = match_loose_track(track, client)
+    return [(change["field"], change["proposed_value"], change["state"]) for change in tag_changes(track, decision)]
+
+
+def test_the_exact_album_title_and_length_name_a_wrong_artist_for_a_person_to_approve():
+    assert _another({}, _by()) == [("artist", "Mira Vale", "review")]
+    assert _another({"artist": "Unknown Artist"}, _by()) == [("artist", "Mira Vale", "review")]
+
+
+@pytest.mark.parametrize(("track", "recordings"), [
+    ({}, [_by(), _by("Tidal Four", ALBUM["id"])]),                                 # two artists have such a song
+    ({}, [_by(seconds=204)]),                                                      # another length
+    ({}, [_by("Mira Vale", title="Harbour Glasz")]),                               # not the very title
+    ({}, [_by(releases=(_on("Salt Road", ALBUM),))]),                              # not the very album
+    ({"artist": "Mira Vale & Low Water"}, [_by()]),                                # the tag names them already
+    ({"album": ""}, [_by()]), ({"album": "Unknown Album"}, [_by()]), ({"duration_seconds": 0}, [_by()])])
+def test_less_than_that_names_no_other_artist(track, recordings):
+    assert _another(track, *recordings) == []
+
+
+def test_an_artist_without_the_song_is_asked_by_its_album_last():
+    stored, _finished, asked = _process(
+        _stored_track(title="Harbour Glass", album="Salt Roads"), search_release_groups=_groups("Low Water"),
+        search_recordings={"classification": "not_found", "recordings": []})
+    assert asked == ["search_release_groups", "search_recordings", "search_recordings"]
+    assert stored == [("none", None, None, "no_certain_song")]
+
+
+def test_a_matched_artists_waiting_loose_tracks_are_queued_by_the_chain():
+    from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+    queued = []
+
+    class Artists:
+        def process_next(self, **_options):
+            return {"processed": True, "state": "succeeded", "local_artist_id": 7}
+
+    class Albums:
+        def queue_artist(self, _artist):
+            pass
+
+    class Loose:
+        def queue_artist(self, artist):
+            queued.append(artist)
+
+    MusicBrainzEnrichmentChain(Artists(), Albums(), loose_tracks_processor=Loose()).process_next(worker_id="w")
+    assert queued == [7]

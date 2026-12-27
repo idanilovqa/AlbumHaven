@@ -684,19 +684,21 @@ class MusicBrainzClient:
 
     def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25,
                           track_count: int | None = None, credit_name: object = None,
-                          credit_within: tuple[str, ...] = ()) -> JsonDict:
+                          credit_within: tuple[str, ...] = (), on_release: object = None) -> JsonDict:
         """Recordings titled like a local track and credited to one of ``artist_mbids`` (or,
         without them, to an artist named like ``credit_name``, or with ``credit_within`` by one of
         those names, each a phrase), with each one's credited artists and their names and the releases it is on (for
         a split name's undecided album); with ``track_count``, only on a medium of that many tracks
-        and naming only its releases of that many tracks."""
-        query_title = _text(title)
+        and naming only its releases of that many tracks. ``on_release`` asks by a release's title instead of any
+        artist (a loose track whose artist tag is wrong)."""
+        query_title, release = _text(title), _text(on_release)
         artists = [mbid for mbid in (_valid_mbid(value) for value in artist_mbids) if mbid]
         name = _text(credit_name)
-        if not query_title or not (artists or name):
+        if not query_title or not (artists or name or release):
             return {"classification": "invalid_request", "recordings": []}
         query_text = (f'recording:"{_escape_phrase(query_title)}" AND '
                       + ("(" + " OR ".join(f"arid:{mbid}" for mbid in artists) + ")" if artists
+                         else f'release:"{_escape_phrase(release)}"' if release
                          else "artist:(" + " OR ".join(f'"{_escape_phrase(held)}"' for held in credit_within) + ")"
                          if credit_within
                          else f'artist:"{_escape_phrase(name)}"'))

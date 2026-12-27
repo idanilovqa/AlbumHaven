@@ -43,7 +43,8 @@ def _found_again(fixture, track, *changes, observed_at=DUE, title=None):
     _jobs(fixture).store(
         {"library_id": library["library_id"], "track_id": track, "title": title or f"Harbuor Glass {track}",
          "artist": "Copper Tide", "album": "", "year": "", "duration_seconds": 200},
-        {"state": "certain"}, [dict(zip(("field", "current_value", "proposed_value", "state"), change)) for change in changes],
+        {"state": "certain"},
+        [dict(zip(("field", "current_value", "proposed_value", "state"), change)) for change in changes],
         reason="matched", observed_at=observed_at)
 
 
@@ -73,12 +74,21 @@ def test_live_a_match_is_asked_again_after_its_days_once(watcher_repair_inventor
     assert jobs.queue_due(observed_at=DUE) == 0
 
 
-def test_live_a_track_whose_artist_had_no_match_is_asked_again_after_a_week(watcher_repair_inventory):
+def test_live_a_track_whose_artist_had_no_match_is_asked_once_the_artist_is_matched(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     unmatched, _other = _seeded(fixture, "review", "review")
+    (track,) = _run(fixture, "select library_id, artist_id from library.local_tracks where id = %s", (unmatched,))
     _run(fixture, "update library.local_track_musicbrainz_matches set state = 'none', reason = 'artist_not_matched'"
                   " where track_id = %s", (unmatched,))
-    assert _jobs(fixture).queue_due(observed_at=NOW + timedelta(days=8)) == 1 and _queued(fixture) == [unmatched]
+    assert _jobs(fixture).queue_artist(track["artist_id"], observed_at=NOW) == 0, "still not matched"
+    mbid = "11111111-1111-4111-8111-111111111111"
+    _run(fixture, "insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at) values (%s, 'Owner', now())"
+                  " on conflict do nothing", (mbid,))
+    _run(fixture, "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, state, artist_mbid,"
+                  " decision_source, evidence_summary) values (%s, %s, 'matched', %s, 'automatic', 'x') on conflict (library_id, local_artist_id) do update"
+                  " set state = 'matched', artist_mbid = excluded.artist_mbid",
+         (track["library_id"], track["artist_id"], mbid))
+    assert _jobs(fixture).queue_artist(track["artist_id"], observed_at=NOW) == 1 and _queued(fixture) == [unmatched]
 
 
 def test_live_a_track_with_no_live_file_is_not_queued_and_leaves_the_front(watcher_repair_inventory):
@@ -110,7 +120,8 @@ def test_live_the_same_change_found_again_stays_cleared_or_approved_and_another_
 def test_live_a_change_no_longer_found_goes_but_a_written_or_undone_one_stays(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     gone, undone, written = _seeded(fixture, "review", "certain", "certain")
-    _run(fixture, "update library.local_track_musicbrainz_corrections set decision = 'undone' where track_id = %s", (undone,))
+    _run(fixture, "update library.local_track_musicbrainz_corrections set decision = 'undone' where track_id = %s",
+         (undone,))
     _run(fixture, "update library.local_track_musicbrainz_corrections set written_at = %s where track_id = %s",
          (NOW, written))
 
@@ -124,7 +135,8 @@ def test_live_a_change_no_longer_found_goes_but_a_written_or_undone_one_stays(wa
 
 
 def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written(watcher_repair_inventory):
-    """Saved, then scanned in full: the file has its album tag, is on no album, and a changed tag ends it."""
+    """Saved, scanned in full, then read again by the watcher from the file alone: the file has its album tag and is
+    on no album; a changed tag ends it."""
     fixture = watcher_repair_inventory
     loose = fixture.entry("Copper Tide/Strays/Harbour Glass.flac", album="")
     fixture.seed(loose)
@@ -132,15 +144,24 @@ def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written
     _edits(fixture).keep_loose({"file_id": file["id"], "changes": [
         {"field": "album", "current_value": "", "proposed_value": "Salt Roads", "put_back": False}]})
 
-    def scanned(album):
-        stored = fixture.adapter.load_file_entries({loose["path"]})[loose["path"]]
-        fixture.adapter.save_snapshot({loose["path"]: {**stored, "album": album}}, "watcher-repair", 3.0,
-                                      observed_library_root_ids={root["id"] for root in fixture.roots})
+    def placed():
         (row,) = _run(fixture, "select tracks.album_id, files.metadata #>> '{scan_cache,file_entry,album}' as album"
                                " from library.local_track_files files join library.local_tracks tracks"
                                " on tracks.id = files.track_id where files.id = %s", (file["id"],))
         return row["album"], row["album_id"] is None
 
+    def scanned(album):
+        stored = fixture.adapter.load_file_entries({loose["path"]})[loose["path"]]
+        fixture.adapter.save_snapshot({loose["path"]: {**stored, "album": album}}, "watcher-repair", 3.0,
+                                      observed_library_root_ids={root["id"] for root in fixture.roots})
+        return placed()
+
+    def watched(album):
+        fixture.adapter.persist_targeted_inventory_mutation(
+            root_id="repair-main", active_file_entries={loose["path"]: {**loose, "album": album}})
+        return placed()
+
     assert scanned("Salt Roads") == ("Salt Roads", True)
     assert scanned("Salt Roads") == ("Salt Roads", True), "every later scan"
-    assert scanned("My Harbour Songs") == ("My Harbour Songs", False)
+    assert watched("Salt Roads") == ("Salt Roads", True), "no tag of the file says it is loose"
+    assert watched("My Harbour Songs") == ("My Harbour Songs", False)

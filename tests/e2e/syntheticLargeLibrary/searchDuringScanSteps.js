@@ -87,17 +87,20 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
         row.playbackMs = Math.round(performance.now() - startedAt);
         row.playbackStatus = playback.status();
         startedAt = performance.now();
-        const response = await postEditTags(page, album, { [track.path]: { title: number % 2 ? `${title} (timing edit)` : title } });
+        const response = await postEditTags(page, album, { [track.path]: { title: `${title} (edit ${number})` } });
         row.acceptedMs = Math.round(performance.now() - startedAt);
         const payload = await response.json();
         row.saveStatus = response.status();
         let status = payload.save_task_status;
-        while (status !== 'completed' && status !== 'failed' && performance.now() - startedAt < 200000) {
+        if (!payload.save_task_id) row.answer = JSON.stringify(payload).slice(0, 600);
+        while (payload.save_task_id && status !== 'completed' && status !== 'failed' && performance.now() - startedAt < 200000) {
           await new Promise((resolve) => { setTimeout(resolve, 200); });
           status = (await (await authenticatedPageGet(page, `/utilities/save-task/${encodeURIComponent(payload.save_task_id)}`)).json()).status;
         }
         row.completedMs = Math.round(performance.now() - startedAt);
         row.result = status;
+        const shown = (await readDdtAlbumPayload(page, REMIXES_ALBUM)).tracks.find((entry) => entry.path === track.path);
+        row.shown = String(shown?.title).slice(title.length);
         rounds.push(row);
         console.log(`[save-during-scan] ${JSON.stringify(row)}`);
       };
@@ -108,8 +111,7 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
         await round('publication', number);
         await new Promise((resolve) => { setTimeout(resolve, 2000); });
       }
-      number += number % 2;
-      for (let more = 0; more < 6; more += 1) await round('after the scan', number + more + 1);
+      for (let more = 0; more < 3; more += 1) await round('after the scan', number + more + 1);
       return { ...presses, later: presses };
     },
 

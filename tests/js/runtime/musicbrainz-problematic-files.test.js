@@ -756,6 +756,27 @@ test('an edition MusicBrainz lacks says where it is known', () => {
   assert.doesNotMatch(files, /discogs|utility-detected-actions/);
 });
 
+test('the cover of an album listed by a label alone opens in the cover lightbox, and an album without one does nothing', () => {
+  const item = { key: 'musicbrainz-album:a', entity_kind: 'musicbrainz_album', name: 'Example', album_artist: 'Example Artist',
+    problem_reasons: [] };
+  const { context } = loadContext({ item });
+  let cover = '/covers/example?size=thumb';
+  context.buildAlbumDisplayCoverUrl = () => cover;
+  context.buildAlbumLightboxCoverUrl = () => (cover ? '/covers/example' : '');
+  vm.runInContext(read('music_app/static/js/runtime/album-artbox.js'), context);
+
+  const html = context.buildMusicBrainzAlbumProblemDetail(item);
+  // The shared artbox trigger: the full picture is named, not loaded, until the lightbox opens.
+  assert.match(html, /<div class="utility-detail-cover"><button type="button" class="utility-artbox-trigger" data-open-lightbox="1" data-cover-src="\/covers\/example" data-cover-alt="Album cover for Example" aria-label="Enlarge Album cover for Example">/);
+  assert.equal((html.match(/src="\/covers\/example\?size=thumb"/g) || []).length, 1);
+  assert.doesNotMatch(html, /<img[^>]* src="\/covers\/example"/);
+
+  cover = '';
+  const none = context.buildMusicBrainzAlbumProblemDetail(item);
+  assert.doesNotMatch(none, /data-open-lightbox|utility-artbox-trigger/);
+  assert.match(none, /data-album-artbox-state="missing"/);
+});
+
 test('a detail links the pages its findings name once, in its header, Discogs before MusicBrainz', () => {
   const release = `https://musicbrainz.org/release/${GERMAN}`;
   const discogs = 'https://www.discogs.com/release/14129724';

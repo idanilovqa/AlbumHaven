@@ -25,7 +25,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
-from music_app.services.musicbrainz_release_identity_postgres import JOB_KIND as ALBUM_JOB_KIND
+from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, JOB_KIND as ALBUM_JOB_KIND
 
 # Above every automatic job (priority 0): the claim order is priority first.
 MANUAL_LOOKUP_PRIORITY = 100
@@ -37,6 +37,9 @@ RELEASE_NOT_FOUND_LABEL = "Release not found on MusicBrainz"
 LOOKUP_INCOMPLETE_LABEL = "MusicBrainz lookup incomplete"
 PROVIDER_UNAVAILABLE_LABEL = "MusicBrainz: Provider unavailable"
 ARTIST_NOT_FOUND_LABEL = "MBID: Not found"
+# An album the matcher never compares, whatever MusicBrainz holds: none of its files is there, or all are loose tracks.
+NO_FILES_LABEL = "Not compared: no files found"
+ONLY_LOOSE_TRACKS_LABEL = "Not compared: only loose tracks"
 _RECENT_BATCHES = 20
 # The waiting lookups one read answers with; the next page starts after its last.
 QUEUED_PAGE = 100
@@ -283,6 +286,8 @@ _SETTLE_SQL = _active_library_cte() + """
              case
                when done.job_state = 'exhausted' then '""" + PROVIDER_UNAVAILABLE_LABEL + """'
                when done.target_kind = 'artist' then coalesce(problem.label, '""" + ARTIST_NOT_FOUND_LABEL + """')
+               when compared.found is false then case when present.found
+                 then '""" + ONLY_LOOSE_TRACKS_LABEL + """' else '""" + NO_FILES_LABEL + """' end
                when releases.diagnostic = 'budget_exhausted' then '""" + LOOKUP_INCOMPLETE_LABEL + """'
                -- Not compared again (its artist has no MusicBrainz identity): the artist's label.
                when releases.album_key is null or releases.observed_at < done.started_at
@@ -302,6 +307,19 @@ _SETTLE_SQL = _active_library_cte() + """
         order by problem.observed_at desc, problem.id desc
         limit 1
       ) problem on true
+      left join library.local_albums albums on done.target_kind = 'album'
+        and albums.library_id = done.library_id and albums.album_key = done.album_key
+      left join lateral (
+        select exists (select 1 from library.local_tracks tracks
+                       where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                         and """ + COMPARED_TRACK_SQL + """) as found
+      ) compared on albums.id is not null
+      left join lateral (
+        select exists (select 1 from library.local_tracks tracks
+                       join library.local_track_files files on files.track_id = tracks.id
+                       where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                         and files.scan_cache_stale is false) as found
+      ) present on compared.found is false
     )
     update ops.musicbrainz_lookup_requests requests
     set state = 'finished', finished_at = %(now)s,

@@ -127,7 +127,7 @@ export class MobileLayoutPage {
     this.playerEmptyMessage = page.locator('.global-player [data-player-elsewhere] .player-elsewhere-label');
     this.albumRows = page.locator('#track-modal .album-track-table__row');
     this.albumDetailsTrackLines = page.locator('#track-modal').locator([
-      '.album-track-table__disc-title', '.album-track-table__section-title', '.album-track-table__row',
+      '.album-track-table__disc-heading', '.album-track-table__section-title', '.album-track-table__row',
       '.album-track-table__main-total', '.album-track-table__disc-total', '.album-track-table__bonus-total',
       '.album-track-table__aggregate-total'].join(', '));
     this.pageOutlet = page.locator('#mobile-page-outlet');
@@ -1054,7 +1054,7 @@ export class MobileLayoutPage {
     // parity-check: allow-read-only-measurement-evaluate -- read the open track table's headings, songs and length lines in order
     return this.albumDetailsTrackLines.evaluateAll((nodes) => nodes.map((node) => {
       const text = (element) => String(element?.textContent || '').replace(/\s+/gu, ' ').trim();
-      if (node.matches('.album-track-table__disc-title')) return `disc: ${text(node)}`;
+      if (node.matches('.album-track-table__disc-heading')) return `disc: ${text(node)}`;
       if (node.matches('.album-track-table__section-title')) return `section: ${text(node)}`;
       if (node.matches('.album-track-table__row')) {
         const number = text(node.querySelector('.album-track-table__number')).match(/\d+/u)?.[0] || '';

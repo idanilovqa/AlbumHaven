@@ -3389,6 +3389,7 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     editionDiscs.get(number).tracks.push(track);
   });
   editionDiscs.forEach((disc) => {
+    disc.isJoinedBonus = disc.tracks.every((track) => Boolean(rowOf(track).joined_bonus));
     if (!disc.tracks.every(joinedPosition)) return;
     disc.tracks = disc.tracks.sort((left, right) => joinedPosition(left) - joinedPosition(right))
       .map((track) => ({ ...track, continuedNumber: joinedPosition(track) }));
@@ -3597,6 +3598,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       discSubtitle: group.discSubtitle,
       discMatchesSearch,
       isBonus: Boolean(group.isBonus),
+      isJoinedBonus: Boolean(group.isJoinedBonus),
       lengthDisplay: discSeconds > 0 ? (formatTrackDuration(discSeconds) || formatAlbumDuration(discSeconds)) : '',
       discRating: discRatingByKey.get(getTrackDiscRatingKey(group.tracks[0])) ?? null,
       tracks: componentTracks,
@@ -3610,7 +3612,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
     && componentGroups.some((group) => !group.isBonus);
   // A later disc with its own name (e.g. Kultivator CD 2 "Waiting Paths") gets its own length.
-  const hasNamedLaterDisc = componentGroups.some((group, index) => index > 0 && Boolean(group.discSubtitle));
+  // A joined bonus disc always has a name, and closes with the main album's, its own and the total length instead.
+  const hasNamedLaterDisc = componentGroups.some((group, index) => (
+    index > 0 && Boolean(group.discSubtitle) && !group.isJoinedBonus));
   const durationForGroups = (isBonus) => componentGroups
     .filter((group) => group.isBonus === isBonus)
     .reduce((total, group) => total + group.tracks.reduce((seconds, track) => (

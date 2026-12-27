@@ -635,6 +635,34 @@ def test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_productio
     assert not failures, "\n".join(failures)
 
 
+def test_a_release_save_reads_no_more_of_the_relation_queue_when_thousands_of_albums_wait_in_it(library):
+    """The save's triggers journal its album (0495, 0941, 0947): they find that album's row, never the others'."""
+    queue, waiting = "library.local_relation_dirty_albums", 4000
+    library.grow(SMALL)
+    _unlinked(library)
+    _save_identity(library)  # uncounted: settles process-wide setup and caches
+    read = {}
+    for rows in (0, waiting):
+        settle_background_writes()
+        _unlinked(library)
+        settle_background_writes()
+        # Albums that do not exist: the journal holds no reference to its albums.
+        library.execute(f"insert into {queue} (library_id, album_id, album_keys, first_inventory_revision,"
+                        " first_gallery_generation) select %s, 900000000 + n, array['waiting ' || n], 0, 1"
+                        " from generate_series(1, %s::int) n", library.library_id, rows)
+        counts = OperationCounts()
+        # Opened before the count starts, so what it reads is not the save's.
+        with isolatedPostgres._connect(library.fixture.setup_url) as uncounted:
+            with counting_postgres(library.monkeypatch, counts):
+                _save_identity(library)
+                # Gone before the held replay is queued: it has nothing to find for them.
+                uncounted.execute(f"delete from {queue} where album_id > 900000000")
+                uncounted.commit()
+        read[rows] = getattr(counts, "scanned_by_table", {}).get(queue, 0)
+        print(f"release save, {rows} albums waiting: {read[rows]} queue rows, {counts.scanned_rows} rows in all")
+    assert read[waiting] <= read[0] + 5, read
+
+
 def _split_every_artist(library) -> None:
     """Every sibling artist is split per album; the first two are named and matched for the labels test."""
     with isolatedPostgres._connect(library.fixture.setup_url) as connection:

@@ -1310,3 +1310,69 @@ def test_hydration_rejects_shared_art_for_multiple_releases_in_one_folder(tmp_pa
     assert all(entry["cover_path"] is None for entry in sanitized.values())
 
 
+def _picture(path: Path, size=(600, 590)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, "red").save(path)
+    return path
+
+
+@pytest.mark.parametrize("name", ["front.png", "Example Band - Front Cover.png", "01-cover.png"])
+@pytest.mark.parametrize("scans", ["Scans", "scans", "SCANS"])
+def test_the_front_scan_is_the_cover_of_an_album_folder_without_a_picture(tmp_path: Path, scans, name):
+    front = _picture(tmp_path / scans / name)
+    _picture(tmp_path / scans / "booklet 1.png", (900, 900))
+    assert find_cover_for_track_folder(tmp_path, {".png"}) == front
+    assert find_cover_for_track_folder(tmp_path, {".png"}, listing=tuple(tmp_path.iterdir())) == front
+
+
+@pytest.mark.parametrize("path, size", [
+    ("Scans/booklet.png", (600, 600)),  # Not named front or cover.
+    ("Scans/back cover.png", (600, 600)),
+    ("Scans/front inside.png", (600, 600)),
+    ("Scans/front and back cover.png", (1200, 600)),
+    ("Scans/cover.png", (600, 490)),  # 18.3 % from square.
+    ("Artwork/front.png", (600, 600)),
+    ("Scans/Booklet/front.png", (600, 600)),
+])
+def test_no_other_picture_of_a_subfolder_becomes_the_cover(tmp_path: Path, path, size):
+    _picture(tmp_path / path, size)
+    assert find_cover_for_track_folder(tmp_path, {".png"}) is None
+
+
+def test_the_front_scan_comes_before_a_cover_scan_and_a_near_square_one_counts(tmp_path: Path):
+    _picture(tmp_path / "Scans" / "cover.png", (900, 900))
+    front = _picture(tmp_path / "Scans" / "front.png", (600, 500))  # 16.7 % from square.
+    assert find_cover_for_track_folder(tmp_path, {".png"}) == front
+
+
+def test_a_picture_in_the_album_folder_comes_before_its_scans(tmp_path: Path):
+    _picture(tmp_path / "Scans" / "front.png", (900, 900))
+    own = _picture(tmp_path / "picture.png", (300, 300))
+    assert find_cover_for_track_folder(tmp_path, {".png"}) == own
+
+
+def test_a_disc_folder_takes_the_scans_of_its_album_folder_last(tmp_path: Path):
+    disc = tmp_path / "CD1"
+    disc.mkdir()
+    front = _picture(tmp_path / "Scans" / "front.png")
+    assert find_cover_for_track_folder(disc, {".png"}) == front
+    own = _picture(tmp_path / "folder.png")
+    assert find_cover_for_track_folder(disc, {".png"}) == own
+
+
+def test_the_scans_cost_one_listing_only_for_an_album_folder_without_a_picture(tmp_path: Path, monkeypatch):
+    listed = []
+    iterdir = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda folder: listed.append(folder.name) or iterdir(folder))
+    for album in ("named", "other", "scans", "bare"):
+        (tmp_path / album).mkdir()
+    _picture(tmp_path / "named" / "cover.png")
+    _picture(tmp_path / "other" / "picture.png")
+    for album in ("named", "other", "scans"):
+        _picture(tmp_path / album / "Scans" / "front.png")
+    listings = {}
+    for album in ("named", "other", "scans", "bare"):
+        listed.clear()
+        find_cover_for_track_folder(tmp_path / album, {".png"})
+        listings[album] = list(listed)
+    assert listings == {"named": [], "other": ["other"], "scans": ["scans", "Scans"], "bare": ["bare"]}

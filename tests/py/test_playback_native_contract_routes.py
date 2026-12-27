@@ -15,7 +15,8 @@ from tests.py.test_playback_stream_asgi import decoder_factory, media_path, open
 from tests.py.asgi_websocket_testing import websocket_session
 
 
-def test_logical_playback_reference_becomes_track_identity_without_source_path(monkeypatch):
+@pytest.mark.parametrize("album_artist", ["Band", None])
+def test_logical_playback_reference_becomes_track_identity_without_source_path(monkeypatch, album_artist):
     request = SimpleNamespace(state=SimpleNamespace(current_actor=object()))
 
     async def allowed(_request):
@@ -25,7 +26,7 @@ def test_logical_playback_reference_becomes_track_identity_without_source_path(m
         class Service:
             def resolve_listen_identity(self, _actor, playback_ref):
                 assert playback_ref == "opaque-segment"
-                return {"library_track_id": "41"}
+                return {"library_track_id": "41", "album_artist": album_artist}
 
         return callback(Service())
 
@@ -35,10 +36,13 @@ def test_logical_playback_reference_becomes_track_identity_without_source_path(m
     resolved = asyncio.run(playback_control_asgi.resolve_listen_track(request, {
         "playbackRef": "opaque-segment",
         "title": "Logical track",
+        "album_artist": "Guest",
     }))
 
+    # The library names the album's artist; what a native player sent stays only for a song without an album.
     assert resolved == {
         "title": "Logical track",
+        "album_artist": album_artist or "Guest",
         "canonical_match": {"library_track_id": "41"},
     }
 

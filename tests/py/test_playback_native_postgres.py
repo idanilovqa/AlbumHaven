@@ -2106,6 +2106,9 @@ def test_reference_listen_writes_store_the_same_history_as_path_writes(playback_
     try:
         for form, track in forms.items():
             body = measured_listen_body(client_id, token, session_id=sessions[form], track=track, started=started)
+            if form == "ref":
+                # An app that names the song's own artist as the album's: the library knows better.
+                body["album_artist"] = "Guest"
             for effect, sequence in (("now-playing", 0), ("scrobble", 1), ("complete", 2)):
                 status, _, raw = run_asgi_request(playback_app, "POST", "/playback/session/" + effect,
                                                   json_body={**body, "sequence": sequence,
@@ -2133,6 +2136,7 @@ def test_reference_listen_writes_store_the_same_history_as_path_writes(playback_
     row, payload = stored("ref")
     assert payload["path"] == fixture.paths[1] and "cover_path" not in payload and "playbackRef" not in payload
     assert row["last_sequence"] == 2 and row["finalized"] is True
+    assert payload["album_artist"] == "Owner"
     assert len(provider) == 4 and provider[:2] == provider[2:], "provider calls must not depend on the track form"
 
 

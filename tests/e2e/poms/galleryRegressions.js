@@ -125,6 +125,27 @@ export function normalizeCdpResponseEpoch(responseTime) {
   return value < 1e12 ? value * 1000 : value;
 }
 
+// From the frame samples of several scroll stretches: the rows the gallery measured during them that came out
+// taller than the height it had laid them out with, from its own measurement record. Without one the stretches
+// crossed nothing that could move the card, and a case would pass whatever the gallery did.
+export function nativeScrollTallerRowsMet(stretches) {
+  const startedAt = Math.max(0, ...(stretches[0]?.[0]?.gridEvents || []).map(event => event.sequence));
+  const measurements = new Map();
+  for (const sample of stretches.flat()) {
+    for (const event of sample.gridEvents || []) {
+      if (event.sequence > startedAt && event.type === 'measure-completed') measurements.set(event.sequence, event);
+    }
+  }
+  return [...measurements.values()].flatMap(event => (event.rowMeasurements || [])
+    .filter(row => !row.skipped && row.measuredHeight - row.modeledHeight >= 1)
+    .map(row => ({
+      sectionKey: row.sectionKey,
+      blockIndex: row.blockIndex,
+      estimated: row.modeledHeight,
+      measured: row.measuredHeight,
+    })));
+}
+
 export function nativeScrollStepsMatchCommand(signedStepDeltas, maximumForwardStep) {
   const maximum = Number(maximumForwardStep);
   return Array.isArray(signedStepDeltas)

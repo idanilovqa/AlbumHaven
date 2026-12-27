@@ -6741,18 +6741,20 @@ function galleryArtistGenrePillsHtml(artistMusicBrainz) {
     .map((genre) => `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>`);
 }
 
-// Metadata pill list (cards, Album Details): compact pills on one line. Album Details shows at most four whole ones, then a
-// "…" pill that opens the rest in a popover anchored to the list, so nothing around it moves or grows. A card
+// Metadata pill list (cards, Album Details): pills on one line, compact on a card and the size of a header label
+// (size: 'label') in Album Details. Album Details shows at most four whole ones, then a "…" pill that opens the
+// rest in a popover anchored to that pill, so nothing around it moves or grows. A card
 // (wholeOnly) shows only as many as its line holds whole, with no "…" and no popover. fitMetadataPillLists takes
 // away what does not fit.
 const METADATA_PILL_LIST_MAX = 4;
 // A card line never holds more compact pills than this, so a card renders no more.
 const METADATA_PILL_LINE_MAX = 8;
-function metadataPillHtml(value, tone) {
-  return `<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre">${escapeHtml(value)}</span>`;
+const metadataPillSize = (size) => (size === 'label' ? 'label' : 'compact');
+function metadataPillHtml(value, tone, size) {
+  return `<span class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre">${escapeHtml(value)}</span>`;
 }
 
-function buildMetadataPillListHtml(values, { className = '', wholeOnly = false } = {}) {
+function buildMetadataPillListHtml(values, { className = '', wholeOnly = false, size = 'compact' } = {}) {
   const names = (Array.isArray(values) ? values : []).map((value) => String(value ?? '').trim()).filter(Boolean);
   if (!names.length) return '';
   const tone = 'gold';
@@ -6761,8 +6763,8 @@ function buildMetadataPillListHtml(values, { className = '', wholeOnly = false }
     return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-fit="whole">${names.slice(0, METADATA_PILL_LINE_MAX).map((name) => metadataPillHtml(name, tone)).join('')}</div>`;
   }
   // Every list has its "…": the fit shows it for values the line leaves out, or for a first name it ellipsizes.
-  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
-  return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone)).join('')}${more}</div>`;
+  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
+  return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-size="${metadataPillSize(size)}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone, size)).join('')}${more}</div>`;
 }
 
 // Fits each newly rendered list once: every width is read before any pill is hidden, so a rendered window costs
@@ -6816,33 +6818,48 @@ function fitMetadataPillLists(root) {
     if (more) more.hidden = (shown >= total && !truncated) || (shown === 0 && moreWidth > width + 0.5);
     if (truncated && shown) list.dataset.metadataPillTruncated = '';
     list.dataset.metadataPillShown = String(shown);
+    bindMetadataPillListReveal(list, more);
   });
 }
 
+// The open list's own dismissal, on the window while it is open so it comes before every page and dialog handler:
+// a press outside the list closes it at once and still acts where it landed; Escape closes it and nothing else, so
+// the dialog under it stays open for the next Escape.
+let metadataPillDismissal = null;
 function closeMetadataPillPopover(list) {
   const popover = list?.querySelector?.(':scope > .ui-metadata-pill-popover');
   if (!popover) return;
   popover.remove();
+  delete list.dataset.metadataPillOpen;
   list.querySelector(':scope > [data-metadata-pill-more]')?.setAttribute('aria-expanded', 'false');
+  if (metadataPillDismissal?.list === list) {
+    window.removeEventListener('pointerdown', metadataPillDismissal.press, true);
+    window.removeEventListener('keydown', metadataPillDismissal.key, true);
+    metadataPillDismissal = null;
+  }
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(popover);
 }
 
-// "…" opens the values the line does not show; a second press, Escape or a press outside closes them.
-// The rest opens below, inside whatever clips the list: it is never taller than the room between the list and that
-// edge, and scrolls when it holds more.
-function fitMetadataPillPopover(list, popover) {
+// The rest opens under its "…", inside whatever clips the list: its left edge at the pill's, or its right edge at
+// the pill's where it would otherwise leave that box; never taller than the room below, scrolling when it holds more.
+function fitMetadataPillPopover(list, popover, button) {
   let clip = list.parentElement;
   while (clip && clip !== document.body && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
-  const edge = clip && clip !== document.body ? clip.getBoundingClientRect() : { bottom: window.innerHeight };
-  const own = (popover.offsetParent || list).getBoundingClientRect();
-  const room = Math.floor(edge.bottom - own.bottom - 8);
+  const edge = clip && clip !== document.body ? clip.getBoundingClientRect()
+    : { left: 0, right: document.documentElement.clientWidth, bottom: window.innerHeight };
+  const origin = (popover.offsetParent || list).getBoundingClientRect();
+  const anchor = button.getBoundingClientRect();
+  const width = popover.getBoundingClientRect().width;
+  const left = anchor.left + width <= edge.right - 8 ? anchor.left : Math.max(edge.left + 8, anchor.right - width);
+  popover.style.left = `${left - origin.left}px`;
+  const room = Math.floor(edge.bottom - origin.bottom - 8);
   if (popover.getBoundingClientRect().height > room) popover.style.maxHeight = `${Math.max(room, 24)}px`;
 }
 
-function toggleMetadataPillPopover(button) {
+// how: 'pinned' (a press on "…": stays until dismissed) or 'reveal' (hover or keyboard focus: also closes on leave).
+function openMetadataPillPopover(button, how) {
   const list = button?.closest?.('[data-metadata-pill-list]');
-  if (!list) return;
-  if (list.querySelector(':scope > .ui-metadata-pill-popover')) { closeMetadataPillPopover(list); return; }
+  if (!list || list.querySelector(':scope > .ui-metadata-pill-popover')) return;
   const values = JSON.parse(list.dataset.metadataPillValues || '[]');
   const shown = list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more]):not([hidden])').length
     - (list.hasAttribute('data-metadata-pill-truncated') ? 1 : 0);
@@ -6850,11 +6867,48 @@ function toggleMetadataPillPopover(button) {
   popover.className = 'ui-metadata-pill-popover';
   popover.setAttribute('role', 'group');
   popover.setAttribute('aria-label', 'More genres');
-  popover.innerHTML = values.slice(shown).map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold')).join('');
+  popover.innerHTML = values.slice(shown)
+    .map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold', list.dataset.metadataPillSize)).join('');
   list.append(popover);
-  fitMetadataPillPopover(list, popover);
+  fitMetadataPillPopover(list, popover, button);
+  list.dataset.metadataPillOpen = how;
   button.setAttribute('aria-expanded', 'true');
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
+  if (metadataPillDismissal) closeMetadataPillPopover(metadataPillDismissal.list);
+  metadataPillDismissal = {
+    list,
+    press: (event) => { if (!list.contains(event.target)) closeMetadataPillPopover(list); },
+    key: (event) => {
+      if (event.key !== 'Escape') return;
+      // A list that left the page with its dialog takes no key from what is on screen now.
+      if (list.isConnected) { event.preventDefault(); event.stopImmediatePropagation(); }
+      closeMetadataPillPopover(list);
+    },
+  };
+  window.addEventListener('pointerdown', metadataPillDismissal.press, true);
+  window.addEventListener('keydown', metadataPillDismissal.key, true);
+}
+
+// A press on "…" keeps open what hover or focus revealed; a press on a kept-open list closes it.
+function toggleMetadataPillPopover(button) {
+  const list = button?.closest?.('[data-metadata-pill-list]');
+  if (!list) return;
+  if (!list.dataset.metadataPillOpen) openMetadataPillPopover(button, 'pinned');
+  else if (list.dataset.metadataPillOpen === 'pinned') closeMetadataPillPopover(list);
+  else list.dataset.metadataPillOpen = 'pinned';
+}
+
+// Hover over "…" and keyboard focus on it reveal the rest; leaving the list (its "…", pills and open rest) with the
+// pointer, or with the focus, closes what was only revealed, at once. Bound once per list, when it is fitted.
+const metadataPillRevealBound = new WeakSet();
+function bindMetadataPillListReveal(list, more) {
+  if (!more || metadataPillRevealBound.has(list)) return;
+  metadataPillRevealBound.add(list);
+  const closeRevealed = () => { if (list.dataset.metadataPillOpen === 'reveal') closeMetadataPillPopover(list); };
+  more.addEventListener('mouseenter', () => openMetadataPillPopover(more, 'reveal'));
+  more.addEventListener('focus', () => { if (more.matches(':focus-visible')) openMetadataPillPopover(more, 'reveal'); });
+  list.addEventListener('mouseleave', closeRevealed);
+  list.addEventListener('focusout', (event) => { if (!list.contains(event.relatedTarget)) closeRevealed(); });
 }
 
 function openMetadataPillList(root) {
@@ -6897,15 +6951,6 @@ function isHtmlAroundMetadataPillList(root, [before, after]) {
   if (!list || after === undefined) return !list && after === undefined && html === before;
   return html.length === before.length + list.outerHTML.length + after.length
     && html.startsWith(before) && html.endsWith(after);
-}
-
-// Escape closes an open "…" list and returns focus to its "…"; true when one was open.
-function closeOpenMetadataPillPopover() {
-  const list = openMetadataPillList(document);
-  if (!list) return false;
-  closeMetadataPillPopover(list);
-  list.querySelector(':scope > [data-metadata-pill-more]')?.focus({ preventScroll: true });
-  return true;
 }
 
 // The gallery bar wraps each pill for its header fit.
@@ -8626,7 +8671,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   });
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
   // The album's genres (the gallery card's values) end the line, after all that names the album: at most four, then "…".
-  const genreHtml = buildMetadataPillListHtml(config.genres, { className: 'album-details-header__genres' });
+  const genreHtml = buildMetadataPillListHtml(config.genres, { className: 'album-details-header__genres', size: 'label' });
   const tagHtml = sourceMarkersHtml + tagParts.join('') + genreHtml;
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
@@ -8662,19 +8707,13 @@ function renderAlbumArtQualityAlert(coverElement, album) {
   }));
 }
 
-const ALBUM_SERVICE_LINK_PROVIDERS = Object.freeze({
-  discogs: Object.freeze({ label: 'Discogs', host: /(^|\.)discogs\.com$/, icon: '/static/images/icons/service-discogs.png' }),
-  musicbrainz: Object.freeze({ label: 'MusicBrainz', host: /(^|\.)musicbrainz\.org$/, icon: '/static/images/icons/service-musicbrainz.png' }),
-});
-
-// One release page's badge (icon and service name), as under the album art and after a tracklist heading that
-// names a release. Only an HTTPS page on the service's own host renders.
+// One release page's link (the service's icon and name), as under the album art and in a tracklist heading that
+// names a release: the shared external service link, which accepts only the service's own page and turns the
+// Discogs record white on dark themes.
 function buildAlbumServiceLinkHtml(link) {
-  const provider = ALBUM_SERVICE_LINK_PROVIDERS[String(link?.provider || '')];
-  let url = null;
-  try { url = new URL(String(link?.url || '')); } catch { url = null; }
-  if (!provider || !url || url.protocol !== 'https:' || !provider.host.test(url.hostname)) return '';
-  return `<a class="album-details-service-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer"><img class="album-details-service-link__icon" src="${provider.icon}" alt="" width="16" height="16"><span class="album-details-service-link__label">${provider.label}</span></a>`;
+  const service = String(link?.provider || '');
+  if (!['discogs', 'musicbrainz'].includes(service) || typeof ButtonComponent === 'undefined') return '';
+  return ButtonComponent.renderExternalServiceLink({ service, href: String(link?.url || ''), subject: 'this release' });
 }
 
 // Known release pages under the album art.
@@ -8862,7 +8901,7 @@ function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
 // Phone: the album's genres under the cover, in Centered cover under the album's text there (at most four, then
 // "…"); the page header carries none.
 function buildAlbumDetailsGenresHtml(album) {
-  const list = buildMetadataPillListHtml(album?.musicbrainz_genres);
+  const list = buildMetadataPillListHtml(album?.musicbrainz_genres, { size: 'label' });
   return list ? `<div class="album-details-genres" data-album-details-genres>${list}</div>` : '';
 }
 
@@ -12409,10 +12448,6 @@ function initGalleryMain() {
   }
   document.addEventListener('keydown', (event) => {
     if (handleSplitAlbumsSwitchKeydown(event)) return;
-    if (event.key === 'Escape' && typeof closeOpenMetadataPillPopover === 'function' && closeOpenMetadataPillPopover()) {
-      event.preventDefault();
-      return;
-    }
     if (event.key === 'Escape' && galleryMainSurfaceController?.current?.()) {
       event.preventDefault();
       closeGalleryMainSurface(true);
@@ -72629,8 +72664,8 @@ class VirtualArtistGrid {
 
     // A scroll draws rows the gallery has not measured yet at their real height, and one above the view that is
     // taller than its estimate would push the view down. The card in view is held across such a draw.
-    const heldAnchor = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
-      ? this.captureScrollAnchor()
+    const heldCard = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
+      ? this.captureCardInView()
       : null;
     this.topSpacerEl.style.height = `${visible.length ? visible[0].top : 0}px`;
     const bottomHeight = visible.length
@@ -72656,7 +72691,7 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
-    if (heldAnchor) this.restoreScrollAnchor(heldAnchor);
+    if (heldCard) this.holdCardInView(heldCard);
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -73380,6 +73415,38 @@ class VirtualArtistGrid {
     });
   }
 
+  // The first card showing in the view, and where it stands on screen. After a jump (the scroll bar, End) the cards
+  // still drawn are the ones left behind, none of them in view: there is nothing to hold then.
+  captureCardInView() {
+    const view = this.scrollEl.getBoundingClientRect();
+    for (const card of this.containerEl.querySelectorAll('.album-card[data-gallery-card-key]')) {
+      const { top, bottom } = card.getBoundingClientRect();
+      if (bottom < view.top + 1) continue;
+      if (top >= view.bottom) return null;
+      return {
+        cardKey: card.getAttribute('data-gallery-card-key'),
+        sectionOccurrenceKey: this.getRenderedSectionOccurrenceKey(card, this.containerEl),
+        top,
+      };
+    }
+    return null;
+  }
+
+  // Puts that card back where it stood, by the scroll position alone. The target is kept inside the scroll range, so
+  // at the gallery's end the content settles against the end. What the browser rounds off the scroll position is
+  // the whole visual phase afterwards: an earlier remainder is taken into the target, never added to.
+  holdCardInView(held) {
+    const card = Array.from(this.containerEl.querySelectorAll('.album-card[data-gallery-card-key]')).find((candidate) => (
+      candidate.getAttribute('data-gallery-card-key') === held.cardKey
+      && this.getRenderedSectionOccurrenceKey(candidate, this.containerEl) === held.sectionOccurrenceKey
+    ));
+    const moved = card ? card.getBoundingClientRect().top - held.top : 0;
+    if (Math.abs(moved) < 1 / 64) return;
+    const phase = Number(this._scrollAnchorVisualPhase || 0);
+    this.applyScrollAnchorVisualPhase(0);
+    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved, { clampToScrollRange: true });
+  }
+
   getVisibleBlockRange(section, start, end) {
     if (section.kind !== 'artist') return null;
     const blocks = Array.isArray(section.blocksData) ? section.blocksData : [];
@@ -73747,6 +73814,15 @@ function playerShownArtist(track) {
   return albumTrackShownArtist(track, typeof state === 'undefined' ? null : state.player?.playbackQueue?.albumSnapshot);
 }
 
+// The title and album a playing track is named by, as Album Details names them: the track's and the album's
+// applied corrections in place of their tags. Display only, like the artist.
+function playerShownNames(track) {
+  const album = typeof state === 'undefined' ? null : state.player?.playbackQueue?.albumSnapshot;
+  const albumTrack = Array.isArray(album?.tracks) ? album.tracks.find((item) => item?.path === track?.path) : null;
+  return { title: albumTrack?.display_title || track?.title || '',
+    album: (albumTrack && album.display_title) || track?.album || '' };
+}
+
 function renderGlobalPlayerMetadata(els, track) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   const setText = (row, text) => {
@@ -73759,11 +73835,12 @@ function renderGlobalPlayerMetadata(els, track) {
     els.artist.hidden = !mobile || !track;
     setText(els.artist, playerShownArtist(track));
   }
-  const parts = (mobile ? [track?.title] : [playerShownArtist(track), track?.title]).filter(Boolean);
-  setText(els.title, parts.length ? `${parts.join(' - ')}${!mobile && track?.album ? ' /' : ''}` : '');
+  const shown = playerShownNames(track);
+  const parts = (mobile ? [shown.title] : [playerShownArtist(track), shown.title]).filter(Boolean);
+  setText(els.title, parts.length ? `${parts.join(' - ')}${!mobile && shown.album ? ' /' : ''}` : '');
   if (els.albumLink) {
-    setText(els.albumLink, track?.album || '');
-    els.albumLink.hidden = !track?.album;
+    setText(els.albumLink, shown.album);
+    els.albumLink.hidden = !shown.album;
   }
   syncGlobalPlayerMetadataMotion(els, mobile);
 }
@@ -81250,7 +81327,7 @@ function currentClientProfile() { return window.AlbumHavenDevicePreferences?.pro
 function mobileUtilityPageTitle() { return MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings'; }
 function mobilePageDescriptor(kind, album = null, options = {}) {
   const albumKey = album ? mobileHistoryAlbumKey(album) : '';
-  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, kind === 'album' ? '' : album.total_duration_display].filter(Boolean).join(' · ') : '';
+  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.display_year || album.year, kind === 'album' ? '' : album.total_duration_display].filter(Boolean).join(' · ') : '';
   // An album's length stands once on its page, under the tracks.
   return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.display_title || album?.display_name || album?.name || 'Album'),
     titleEdition: kind === 'album' && album && typeof albumTitleEdition === 'function' ? albumTitleEdition(album) : '',
@@ -82040,17 +82117,24 @@ function promoteVisibleMobileDialogs() {
   }
 }
 
+// An open album's tab title is its header's own text, "Artist • Title": the artist and title Album Details shows
+// (a MusicBrainz correction where one is shown, else the tags), without the edition its header shows as a label.
+function albumPageTabTitle(album) {
+  if (!album) return '';
+  const title = String(album.display_title || album.display_name || album.name || '').trim();
+  const artist = String(typeof albumDisplayArtist === 'function' ? albumDisplayArtist(album) || '' : '').trim();
+  return [artist, title].filter(Boolean).join(' • ');
+}
+
 // Owner 2026-11-17: the browser tab names what is on screen and follows every navigation: the open page
 // (Cover Look Up, Album Details, Settings, a collection), else the gallery's artist or search, else the app.
 function currentAlbumHavenPageTitle() {
   const active = usesMobilePageLayout() ? mobilePageState.pages.at(-1) : null;
-  if (active) return active.title;
+  const shownAlbum = () => albumPageTabTitle(typeof getCurrentTrackModalAlbum === 'function' ? getCurrentTrackModalAlbum() : null);
+  if (active) return active.kind === 'album' ? shownAlbum() || active.title : active.title;
   const open = id => document.getElementById(id)?.hidden === false;
   if (open('cover-lookup-modal')) return 'Cover Art Look Up';
-  if (open('track-modal')) {
-    const album = typeof getCurrentTrackModalAlbum === 'function' ? getCurrentTrackModalAlbum() : null;
-    return String(album?.display_name || album?.name || 'Album');
-  }
+  if (open('track-modal')) return shownAlbum() || 'Album';
   if (open('utility-modal')) return 'Settings';
   if (open('non-album-modal')) return String(state.ui?.nonAlbumCollectionName || '').trim() || 'Loose Tracks';
   const query = String(state.view?.query || '').trim();

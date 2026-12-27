@@ -10061,6 +10061,67 @@ def test_live_the_artist_statements_return_the_same_rows_reading_only_their_own_
     assert {"Owner (Poland)", "Owner (Spain)", "Avlen"} <= labels, "the split rows are among those compared"
 
 
+def test_live_the_artist_statements_return_the_same_rows_reading_the_artist_facts_once_per_artist(
+    watcher_repair_inventory, monkeypatch,
+):
+    """An artist with a certain Discogs identity and one settled as a collaboration, alone and together with a split
+    artist: each artist statement returns what it returned while every album row read those facts by key."""
+    from music_app.services import library_browse_postgres as browse
+
+    fixture = watcher_repair_inventory
+    albums = _seed_same_name_split(fixture)
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    state = {"visible_library_categories": ["main_library", "new_arrivals", "hoard"]}
+    once_per_artist = browse._artist_musicbrainz_projection_joins_sql
+
+    def read():
+        return {(loader, tuple(options), tuple(artists)): [dict(row) for row in getattr(repository, loader)(list(artists), state, **options)]
+                for artists in (["Owner"], ["Avlen"], ["Owner", "Avlen"])
+                for loader, options in (("_load_selected_artist_rows", {}), ("_load_selected_artist_preview_rows", {}),
+                                        ("_load_selected_artist_preview_rows", {"keep_split_groups": True}),
+                                        ("_load_artist_preview_rows", {}), ("_load_artist_preview_rows", {"family_only": True}))}
+
+    def read_both_ways():
+        monkeypatch.setattr(browse, "_artist_musicbrainz_projection_joins_sql", once_per_artist)
+        assert "left join target_artist_facts" in browse._selected_artist_preview_sql()
+        once = read()
+        monkeypatch.setattr(browse, "_artist_musicbrainz_projection_joins_sql",
+                            lambda **names: once_per_artist(**{**names, "target_artist_facts": False}))
+        assert "left join target_artist_facts" not in browse._selected_artist_preview_sql()
+        assert read() == once
+        return [row for rows in once.values() for row in rows]
+
+    avlen, owner = albums["Amber Cry"], albums["Hunt"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("insert into integration.discogs_artists (id, name, country, refreshed_at)"
+                           " values (53, 'Avlen', 'BR', now()), (54, 'Owner', 'PL', now())")
+        connection.execute(
+            "insert into library.local_artist_discogs_identities (library_id, local_artist_id, state, discogs_artist_id,"
+            " source, genres, observed_at) values (%s, %s, 'found', 53, 'discogs_fallback', '{Rock}', now()),"
+            " (%s, %s, 'found', 54, 'discogs_fallback', '{Folk}', now())",
+            (avlen["library_id"], avlen["artist_id"], owner["library_id"], owner["artist_id"]))
+        connection.commit()
+    rows = read_both_ways()
+    assert {row["artist_discogs_identity_id"] for row in rows} == {53, 54}
+    assert {(row["artist_discogs_country"], tuple(row["artist_discogs_genres"])) for row in rows} == {
+        ("BR", ("Rock",)), ("PL", ("Folk",))}
+    assert all(row["artist_collaboration"] is None for row in rows)
+
+    credit = [{"artist_mbid": _SPLIT_AVLEN, "name": "Avlen", "artist_name": "Avlen", "join_phrase": " & "},
+              {"artist_mbid": _SPLIT_SPAIN, "name": "Varnok", "artist_name": "Varnok", "join_phrase": ""}]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_artist_musicbrainz_matches set state = 'collaboration',"
+                           " artist_mbid = null, confidence = 0 where local_artist_id = %s", (avlen["artist_id"],))
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_collaborations (library_id, local_artist_id, credit,"
+            " album_evidence, status, matched_at) values (%s, %s, %s::jsonb, '[]'::jsonb, 'auto', now())",
+            (avlen["library_id"], avlen["artist_id"], json.dumps(credit)))
+        connection.commit()
+    rows = read_both_ways()
+    assert [row["artist_collaboration"] for row in rows if row["artist_collaboration"]], "a collaboration is compared"
+    assert all(row["artist_collaboration"] == credit for row in rows if row["artist_collaboration"])
+
+
 def test_live_album_details_and_search_carry_the_split_group(watcher_repair_inventory):
     from music_app.services.artist_labels import attach_artist_labels
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository, _root_sidebar_view_state

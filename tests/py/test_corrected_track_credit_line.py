@@ -55,3 +55,52 @@ def test_a_corrected_artist_replaces_the_tag_line_and_one_that_is_the_album_arti
 
     assert (rows[0]["secondary_artist"], rows[0]["secondary_credit"]) == (None, None)
     assert rows[1]["secondary_artist"] != "Other Band" and "Mira Halden" in rows[1]["secondary_artist"]
+
+
+def _credit(*names_and_joins):
+    return [{"name": name, "join_phrase": join, "artist_mbid": f"mbid-{index}"}
+            for index, (name, join) in enumerate(names_and_joins)]
+
+
+def _media(*credits):
+    return [{"position": 1, "tracks": [{"position": index, "artist_credit": credit}
+                                       for index, credit in enumerate(credits, start=1)]}]
+
+
+def test_the_matched_release_names_each_guest_of_a_corrected_credit_though_they_are_joined_by_an_ampersand_or_comma():
+    two = _credit(("Stonewake", " feat. "), ("Mira Halden", " & "), ("Oren Vale", ""))
+    three = _credit(("Stonewake", " feat. "), ("Mira Halden", ", "), ("Oren Vale", " & "), ("Lys Arden", ""))
+    album = _album(_track(1, display_artist="Stonewake feat. Mira Halden & Oren Vale"),
+                   _track(2, display_artist="Stonewake feat. Mira Halden, Oren Vale & Lys Arden"),
+                   _track(3))
+
+    rows = _apply_corrected_track_credits(album, _media(two, three))["track_rows"]
+
+    assert rows[0]["secondary_credit"] == [{"lead": "feat. ", "name": "Mira Halden", "join": " & "},
+                                           {"name": "Oren Vale", "join": ""}]
+    assert rows[0]["secondary_artist"] == "feat. Mira Halden & Oren Vale"
+    assert [part["name"] for part in rows[1]["secondary_credit"]] == ["Mira Halden", "Oren Vale", "Lys Arden"]
+    assert rows[1]["secondary_artist"] == "feat. Mira Halden, Oren Vale & Lys Arden"
+    assert rows[2]["secondary_artist"] is None, "an uncorrected track keeps its tag's line"
+    linked = _link_track_credits(album, {"mira halden": "Mira Halden", "oren vale": "Oren Vale"})["track_rows"][0]
+    assert [part["artist"] for part in linked["secondary_credit"]] == ["Mira Halden", "Oren Vale"], "two links"
+
+
+def test_a_band_whose_name_holds_an_ampersand_stays_one_name_as_the_release_credits_it():
+    credit = _credit(("Stonewake", " feat. "), ("Halden & Vale", ""))
+    album = _album(_track(1, display_artist="Stonewake feat. Halden & Vale"))
+
+    row = _apply_corrected_track_credits(album, _media(credit))["track_rows"][0]
+
+    assert row["secondary_credit"] == [{"lead": "feat. ", "name": "Halden & Vale", "join": ""}]
+
+
+def test_a_credit_without_the_album_artist_names_everyone_and_one_no_release_track_holds_is_split_as_a_tag():
+    credit = _credit(("Other Band", " & "), ("Oren Vale", ""))
+    album = _album(_track(1, display_artist="Other Band & Oren Vale"),
+                   _track(2, display_artist="Stonewake feat. Mira Halden"))
+
+    rows = _apply_corrected_track_credits(album, _media(credit))["track_rows"]
+
+    assert rows[0]["secondary_credit"] == [{"name": "Other Band", "join": " & "}, {"name": "Oren Vale", "join": ""}]
+    assert rows[1]["secondary_credit"] == [{"lead": "feat. ", "name": "Mira Halden", "join": ""}], "the tag's splitting"

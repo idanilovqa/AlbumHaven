@@ -19,6 +19,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import time
 from collections.abc import Callable, Mapping
 from threading import Lock
 from typing import Any
@@ -101,6 +102,7 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
     publish = publish or publish_affected_relation_projection
     connection.execute(relations.inventory_publication_advisory_lock_sql())
     connection.execute(relations.relation_projection_advisory_lock_sql())
+    held_from = time.perf_counter()  # every save waits for these two locks: a batch says how long it held them
     context = _first_row(connection.execute(_CONTEXT))
     if context is None:
         connection.rollback()
@@ -133,6 +135,8 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
     if waiting_ids:
         connection.execute(_WAIT_SQL, parameters)
     connection.commit()
+    _LOGGER.info("Album separation batch albums=%s changed=%s waiting=%s held_ms=%.0f", len(album_ids),
+                 len(changed or ()), len(waiting_ids), (time.perf_counter() - held_from) * 1000)
     return {"albums": len(album_ids), "changed": len(changed), "waiting": len(waiting_ids),
             "remaining": max(int(taken[0]["remaining"]) - len(album_ids), 0)}
 

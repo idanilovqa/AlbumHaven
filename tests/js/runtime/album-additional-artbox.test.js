@@ -172,18 +172,21 @@ test('saving the second artbox updates the hydrated Album Details cache used on 
 });
 
 test('Album Details link row shows only known Discogs and MusicBrainz release pages', () => {
-  const context = vm.createContext({ URL, escapeHtml: (value) => String(value ?? '').replaceAll('"', '&quot;') });
+  const context = vm.createContext({ URL, escapeHtml: (value) => String(value ?? '').replaceAll('"', '&quot;'),
+    ButtonComponent: require(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'button-component.js')) });
   vm.runInContext(read('album-details-components.js'), context);
   const html = context.buildAlbumServiceLinksHtml([
     { provider: 'discogs', url: 'https://www.discogs.com/release/663181' },
-    { provider: 'musicbrainz', url: 'https://musicbrainz.org/release/abc' },
+    { provider: 'musicbrainz', url: 'https://musicbrainz.org/release/11111111-2222-4333-8444-555555555555' },
     { provider: 'discogs', url: 'https://evil.example/release/1' },
-    { provider: 'musicbrainz', url: 'http://musicbrainz.org/release/abc' },
+    { provider: 'musicbrainz', url: 'http://musicbrainz.org/release/11111111-2222-4333-8444-555555555555' },
     { provider: 'spotify', url: 'https://open.spotify.com/album/x' },
   ]);
-  assert.equal((html.match(/album-details-service-link"/g) || []).length, 2);
-  assert.match(html, /service-discogs\.png" alt="" width="16" height="16"><span class="album-details-service-link__label">Discogs</);
-  assert.match(html, /service-musicbrainz\.png[^>]*><span class="album-details-service-link__label">MusicBrainz</);
+  // Each is the shared external service link, so the one dark-theme rule for the Discogs record covers it.
+  assert.equal((html.match(/<a class="ui-external-link /g) || []).length, 2);
+  assert.match(html, /<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/release\/663181" target="_blank" rel="noopener noreferrer"[^>]*><span class="ui-external-link__icon" aria-hidden="true"><\/span><span class="ui-external-link__text">Discogs</);
+  assert.match(html, /ui-external-link--musicbrainz"[^>]*>.*<span class="ui-external-link__text">MusicBrainz</);
+  assert.doesNotMatch(html, /<img|album-details-service-link[_"]/, 'no page-local copy of the link or its icon');
   assert.equal(context.buildAlbumServiceLinksHtml([]), '', 'no known release page, no link row');
 });
 

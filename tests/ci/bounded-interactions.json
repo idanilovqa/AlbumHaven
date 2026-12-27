@@ -4349,6 +4349,40 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/gallery-main-components.js#bindMetadataPillListReveal",
+      "action": "Hover or keyboard focus on a genre list's \"…\" opens the rest of that one list; leaving the list closes it",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-main-components.js#bindMetadataPillListReveal:event:focus",
+        "js:music_app/static/js/runtime/gallery-main-components.js#bindMetadataPillListReveal:event:focusout",
+        "js:music_app/static/js/runtime/gallery-main-components.js#bindMetadataPillListReveal:event:mouseenter",
+        "js:music_app/static/js/runtime/gallery-main-components.js#bindMetadataPillListReveal:event:mouseleave"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-main-components.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/gallery-main-components.js#openMetadataPillPopover",
+      "action": "While a genre list's rest is open: a press outside it or Escape closes that one list",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-main-components.js#openMetadataPillPopover:event:keydown",
+        "js:music_app/static/js/runtime/gallery-main-components.js#openMetadataPillPopover:event:pointerdown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-main-components.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/gallery-main-components.js#readGalleryArtistMusicBrainzStatusPages",
       "action": "fetch requests installed by readGalleryArtistMusicBrainzStatusPages",
       "entrypoints": [

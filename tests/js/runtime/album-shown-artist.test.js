@@ -88,7 +88,7 @@ test('the version chooser names each album\'s artist as the card does', () => {
 
 function playerText({ mobile, album, track }) {
   const els = { artist: { hidden: false }, title: {} };
-  const context = load('player-loop-playback.js', ['albumTrackShownArtist', 'playerShownArtist', 'renderGlobalPlayerMetadata'], {
+  const context = load('player-loop-playback.js', ['albumTrackShownArtist', 'playerShownArtist', 'playerShownNames', 'renderGlobalPlayerMetadata'], {
     state: { player: { playbackQueue: album ? { albumSnapshot: album } : null } },
     usesMobilePageLayout: () => mobile,
     syncGlobalPlayerMetadataMotion: () => {},
@@ -114,6 +114,29 @@ test('the player names the artist as the card does on phone and desktop, and kee
   assert.equal(playerText({ mobile: true, album: null, track }), 'Brackenfold Choir');
 });
 
+test('the player names a track and its album by their corrections, as Album Details does, and keeps the tags', () => {
+  const album = { ...plain(), name: 'Winter Embers (Deluxe Edition)', display_title: 'Winter Embers', tracks: [
+    { path: 'corrected', title: 'Reconfort', display_title: 'Réconfort', artist: 'Brackenfold Choir' },
+    { path: 'plain', title: 'First Embers', artist: 'Brackenfold Choir' },
+  ] };
+  const read = (track, mobile = false) => {
+    const els = { artist: { hidden: false }, title: {}, albumLink: {} };
+    const context = load('player-loop-playback.js', ['albumTrackShownArtist', 'playerShownArtist', 'playerShownNames', 'renderGlobalPlayerMetadata'], {
+      state: { player: { playbackQueue: { albumSnapshot: album } } }, usesMobilePageLayout: () => mobile, syncGlobalPlayerMetadataMotion: () => {},
+    });
+    context.renderGlobalPlayerMetadata(els, track);
+    return [els.title.textContent, els.albumLink.textContent];
+  };
+  const corrected = { path: 'corrected', title: 'Reconfort', artist: 'Brackenfold Choir', album: 'Winter Embers (Deluxe Edition)' };
+  assert.deepEqual(read(corrected), ['Brackenfold Choir - Réconfort /', 'Winter Embers']);
+  assert.deepEqual(read(corrected, true), ['Réconfort', 'Winter Embers']);
+  assert.equal(corrected.title, 'Reconfort', 'the queued track keeps its tag');
+  assert.deepEqual(read({ path: 'plain', title: 'First Embers', artist: 'Brackenfold Choir', album: 'Winter Embers (Deluxe Edition)' }),
+    ['Brackenfold Choir - First Embers /', 'Winter Embers']);
+  // A track of another album keeps its own names.
+  assert.deepEqual(read({ path: 'elsewhere', title: 'Other', artist: 'Someone', album: 'Other Album' }), ['Someone - Other /', 'Other Album']);
+});
+
 test('the phone page header shows the corrected title with its edition beside it', () => {
   const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
     getAlbumRequestKey: (album) => album.key, state: { utility: {} }, albumTitleEdition: (album) => album.display_edition || '',
@@ -123,4 +146,14 @@ test('the phone page header shows the corrected title with its edition beside it
   assert.deepEqual([title, titleEdition], ['Winter Embers', 'Deluxe Edition']);
   assert.equal(context.mobilePageDescriptor('album', plain()).titleEdition, '');
   assert.equal(context.mobilePageDescriptor('cover-lookup', album).titleEdition, '');
+});
+
+test('the phone page header shows the year the card shows: the original year, else the tag year', () => {
+  const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
+    getAlbumRequestKey: (album) => album.key, state: { utility: {} },
+  });
+  const reissue = { ...plain(), album_artist: 'Brackenfold Choir', year: '2011', display_year: '1994' };
+  assert.equal(context.mobilePageDescriptor('album', reissue).subtitle, 'Brackenfold Choir · 1994');
+  assert.equal(context.mobilePageDescriptor('cover-lookup', reissue).subtitle.includes('1994'), true);
+  assert.equal(context.mobilePageDescriptor('album', { ...reissue, display_year: '' }).subtitle, 'Brackenfold Choir · 2011');
 });

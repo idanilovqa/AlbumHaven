@@ -53,6 +53,8 @@ export class GenrePills {
         pills: pills.map((pill) => pill.textContent.trim()),
         tops: pills.map((pill) => Math.round(pill.getBoundingClientRect().top)),
         compact: pills.every((pill) => pill.classList.contains('ui-metadata-pill--compact')),
+        // Album Details: the size of the header's own labels.
+        label: pills.every((pill) => pill.classList.contains('ui-metadata-pill--label')),
         // Each drawn pill shows its whole name and ends inside the list's line.
         whole: pills.every((pill) => pill.scrollWidth <= pill.clientWidth
           && pill.getBoundingClientRect().left >= list.getBoundingClientRect().left - 0.5
@@ -84,6 +86,33 @@ export class GenrePills {
         tracks: box(element.querySelector('.track-count')),
         length: box(element.querySelector('.album-length')),
       };
+    });
+  }
+
+  // The Album Details header's line of labels as drawn: the year's text (where the layout puts it on this line),
+  // the type and edition labels, each genre label and "…", each with its box's height and centre and its text's.
+  async readAlbumDetailsLabelLine() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the drawn boxes of one header line's labels
+    return this.page.locator('#track-modal .album-details-header').evaluate((header) => {
+      const line = header.querySelector('.album-details-header__secondary, .album-details-header__tags');
+      const read = (node, kind) => {
+        const box = node.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const text = range.getBoundingClientRect();
+        return { kind, height: box.height, centre: box.top + box.height / 2, textCentre: text.top + text.height / 2 };
+      };
+      const items = [];
+      for (const node of line.children) {
+        if (node.matches('[data-metadata-pill-list]')) {
+          for (const pill of node.querySelectorAll(':scope > .ui-metadata-pill:not([hidden])')) {
+            items.push(read(pill, pill.matches('[data-metadata-pill-more]') ? 'more' : 'genre'));
+          }
+        } else if (node.matches('.album-details-header__release-type')) items.push(read(node, 'type'));
+        else if (node.matches('.album-details-header__tag')) items.push(read(node, 'edition'));
+        else if (!node.className && node.textContent.trim()) items.push(read(node, 'year'));
+      }
+      return items;
     });
   }
 }

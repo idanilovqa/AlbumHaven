@@ -33,6 +33,30 @@ test('a value without a limit that got much slower is listed, though the run is 
   assert.match(formatComparison('3', { outliers, unknown: [] }, ['1', '2']), /\| targetLocal: pressP95Ms \| 528\.8 \| 24\.6 \| 21\.5, 21\.4 \| NONE \|/u);
 });
 
+test('each value is printed with the processor it was measured on, a run without that record with none', (t) => {
+  const on = (model, value) => {
+    const directory = runWith(t, { raw: { pressMs: value } });
+    if (model) fs.writeFileSync(path.join(directory, 'performance-result-target-1', 'ci-job.json'), JSON.stringify({ machine: { before: { model } } }));
+    return valuesOfRun(directory);
+  };
+  const others = [on('INTEL(R) XEON(R) PLATINUM 8573C', 21.5), on('AMD EPYC 7763 64-Core Processor', 30), on(null, 28)];
+  const text = formatComparison('3', compare(on('AMD EPYC 9V74 80-Core Processor', 298.3), others), ['1', '2', '4']);
+  assert.match(text, /\| 298\.3 \(EPYC 9V74\) \| 9\.9 \| 21\.5 \(XEON 8573C\), 30 \(EPYC 7763\), 28 \|/u);
+});
+
+test('of two jobs that measured one value, the processor of the larger number is printed', (t) => {
+  const directory = runWith(t, { raw: { pressMs: 40 } });
+  const first = path.join(directory, 'performance-result-target-1');
+  const second = path.join(directory, 'performance-result-target-2');
+  fs.cpSync(first, second, { recursive: true });
+  const metrics = path.join(second, 'history', 'targetLocal', 'runs', 'stamp-0', 'metrics.json');
+  fs.writeFileSync(metrics, fs.readFileSync(metrics, 'utf8').replace('40', '90'));
+  for (const [folder, model] of [[first, 'AMD EPYC 7763 64-Core Processor'], [second, 'AMD EPYC 9V45 96-Core Processor']]) {
+    fs.writeFileSync(path.join(folder, 'ci-job.json'), JSON.stringify({ machine: { before: { model } } }));
+  }
+  assert.equal(valuesOfRun(directory).processors.get('targetLocal: pressMs'), 'EPYC 9V45');
+});
+
 test('exactly the ratio is not above it, a small step in milliseconds is marked, a former 0 is an outlier', (t) => {
   const before = valuesOfRun(runWith(t, { raw: { atMs: 20, stepMs: 20, count: 0, rows: 2 } }));
   const run = valuesOfRun(runWith(t, { raw: { atMs: 30, stepMs: 31, count: 1, rows: 4 } }));

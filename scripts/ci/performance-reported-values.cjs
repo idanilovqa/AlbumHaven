@@ -4,7 +4,8 @@
 // A target can report a value that nothing judges, and then a run stays green however slow it gets; this script shows it.
 // It reads the performance-result-* artifacts of whole runs; it judges nothing and always exits 0 once it could compare.
 //   node scripts/ci/performance-reported-values.cjs compare --run <id> --against <id,id,...> [--artifacts <dir>]
-// lists each value of the run that is above `RATIO` times the largest of the other runs, the furthest first.
+// lists each value of the run that is above `RATIO` times the largest of the other runs, the furthest first, each with
+// the processor its job ran on: the machines differ by more than half, so compare like with like.
 //   node scripts/ci/performance-reported-values.cjs unlimited --against <id,id,...> [--artifacts <dir>]
 // lists each reported value without a limit, with its value in each of those runs.
 // <dir> holds one folder per run id; a run it does not hold is downloaded into it.
@@ -56,14 +57,24 @@ function valuesOfReport(report, metrics) {
   return { values, judged };
 }
 
-// A run's values over all its reports and attempts, each by its largest: { values, judged, reports, failed }.
+// The processor an artifact's job ran on, in short ("EPYC 9V74"), as its own record says; '' where it has none.
+function processorOfArtifact(directory) {
+  const file = path.join(directory, 'ci-job.json');
+  const { machine } = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  return ((machine?.before || machine?.after)?.model || '')
+    .replace(/\(R\)|\bAMD\b|\bIntel\b|\bPlatinum\b|\b\d+-Core Processor\b|\bCPU\b.*/giu, ' ').trim().replace(/\s+/gu, ' ');
+}
+
+// A run's values over all its reports and attempts, each by its largest: { values, processors, judged, reports, failed }.
+// processors holds, for each value, the processor of the job that measured that largest number.
 // failed names the reports with a failed case: such a case can end before all its values are taken, so its log must be read.
 // onlyPassed leaves out a report whose case failed: its values must not widen what counts as usual.
 function valuesOfRun(directory, { onlyPassed = false } = {}) {
-  const run = { values: new Map(), judged: new Set(), reports: new Set(), failed: new Set() };
+  const run = { values: new Map(), processors: new Map(), judged: new Set(), reports: new Set(), failed: new Set() };
   for (const artifact of fs.readdirSync(directory).filter((name) => name.startsWith('performance-result-')).sort()) {
     const history = path.join(directory, artifact, 'history');
     if (!fs.existsSync(history)) continue;
+    const processor = processorOfArtifact(path.join(directory, artifact));
     for (const report of fs.readdirSync(history)) {
       const runs = path.join(history, report, 'runs');
       if (!fs.existsSync(runs)) continue;
@@ -78,7 +89,9 @@ function valuesOfRun(directory, { onlyPassed = false } = {}) {
         run.reports.add(report);
         const { values, judged } = valuesOfReport(report, metrics);
         for (const [id, value] of values) {
-          run.values.set(id, Math.max(run.values.get(id) ?? -Infinity, value));
+          if (value <= (run.values.get(id) ?? -Infinity)) continue;
+          run.values.set(id, value);
+          run.processors.set(id, processor);
         }
         for (const id of judged) run.judged.add(id);
       }
@@ -109,7 +122,8 @@ function compare(run, others) {
   const unknown = [];
   for (const id of distinctIds([run, ...others]).filter((name) => run.values.has(name))) {
     const value = run.values.get(id);
-    const before = others.map((other) => other.values.get(id)).filter((entry) => entry !== undefined);
+    const known = others.filter((other) => other.values.has(id));
+    const before = known.map((other) => other.values.get(id));
     if (!before.length) {
       unknown.push({ id, value });
       continue;
@@ -118,6 +132,7 @@ function compare(run, others) {
     if (value > largest * RATIO && value > 0) {
       outliers.push({
         id, value, before, largest, judged: run.judged.has(id), ratio: largest > 0 ? value / largest : Infinity,
+        processor: run.processors.get(id), processorsBefore: known.map((other) => other.processors.get(id)),
         small: /Ms\b|\(ms\)$/u.test(id) && value - largest < SMALL_MS,
       });
     }
@@ -132,11 +147,12 @@ function unlimited(runs) {
 }
 
 const shown = (value) => (value === undefined ? '-' : String(Math.round(value * 10) / 10));
+const shownOn = (value, processor) => `${shown(value)}${processor ? ` (${processor})` : ''}`;
 
 function formatComparison(runId, { outliers, unknown }, others, failed = new Set()) {
   const table = (rows) => ['| value | this run | times the largest | before | limit |', '|---|---|---|---|---|',
-    ...rows.map((row) => `| ${row.id} | ${shown(row.value)} | ${Number.isFinite(row.ratio) ? shown(row.ratio) : 'was 0'} | `
-      + `${row.before.map(shown).join(', ')} | ${row.judged ? 'yes' : 'NONE'} |`)];
+    ...rows.map((row) => `| ${row.id} | ${shownOn(row.value, row.processor)} | ${Number.isFinite(row.ratio) ? shown(row.ratio) : 'was 0'} | `
+      + `${row.before.map((value, index) => shownOn(value, row.processorsBefore[index])).join(', ')} | ${row.judged ? 'yes' : 'NONE'} |`)];
   const large = outliers.filter((row) => !row.small);
   const small = outliers.filter((row) => row.small);
   return `${[

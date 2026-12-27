@@ -390,7 +390,7 @@ const FUNCTIONAL_CASE_COUNT = 473;
 const FUNCTIONAL_SUITES = Object.freeze({
   'gallery-search-visual': { cases: 168, maximumWave: 4 },
   'cover-providers': { cases: 75, maximumWave: 4 },
-  'metadata-mutations': { cases: 94, maximumWave: 3 },
+  'metadata-mutations': { cases: 95, maximumWave: 3 },
   'playback-utilities': { cases: 135, maximumWave: 6 },
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every

@@ -153,12 +153,12 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " where stored.library_id = counted.library_id and stored.album_key = counted.album_key")
     synthetic_ids = [row["id"] for row in connection.execute(
         "select id from library.local_albums where album_key like 's4-correction::%%'").fetchall()]
-# Rows written directly: store those albums' Edits Queue groups and totals (0260), 500 albums a call as above. The
-# rows just written are analysed first: unanalysed, the groups statement rescans its whole list once per album.
+# Rows written directly: store those albums' Edits Queue groups and totals (0260). This one call covers every
+# synthetic album, far more than the application ever refreshes at once (a job's albums, or 200 marks), so the rows
+# just written are analysed first: unanalysed, the groups statement rescans its whole list once per album.
 with psycopg.connect(database_url, autocommit=True) as connection:
     connection.execute("analyze")
-for start in range(0, len(synthetic_ids), 500):
-    repository.refresh(album_ids=synthetic_ids[start:start + 500])
+repository.refresh(album_ids=synthetic_ids)
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
     connection.execute("analyze")
     stored = connection.execute(

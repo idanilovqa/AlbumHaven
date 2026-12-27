@@ -214,6 +214,7 @@ test('FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gall
   const home = await stepLogger.step('SMALL-10: Home resets the tree, the gallery, Artist Family and the search', async () => {
     const recording = await frames.record();
     await appBarActions.openLibraryHome();
+    await galleryActions.switchToAllArtistsFromHome();
     await searchToolbarActions.waitForQuery('');
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     await galleryActions.waitForGalleryReady();

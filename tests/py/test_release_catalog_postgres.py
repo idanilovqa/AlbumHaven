@@ -39,11 +39,13 @@ def catalog(runtime_url):
 
 
 @pytest.fixture
-def owned(runtime_url):
+def owned(runtime_url, monkeypatch):
     """A unique artist, a library and two accounts; everything is removed afterwards."""
     artist = f"Artist {uuid.uuid4().hex[:10]}"
     handle = "releases-" + artist[-10:]
-    with isolatedPostgres._connect(runtime_url) as connection:
+    # The app's own role may not create libraries, so the setup role owns this fixture's rows.
+    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
         accounts = [
             connection.execute(
                 "insert into app.accounts (display_name, account_kind, username_display, username_normalized,"
@@ -56,7 +58,7 @@ def owned(runtime_url):
             "insert into library.libraries (owner_account_id, name) values (%s, %s) returning id", (accounts[0], artist)
         ).fetchone()["id"]
     yield {"artist": artist, "library": library, "adder": accounts[0], "other": accounts[1]}
-    with isolatedPostgres._connect(runtime_url) as connection:
+    with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from integration.release_catalog where artist = %s", (artist,))
         connection.execute("delete from integration.release_shop_links where artist = %s", (artist,))
         connection.execute("delete from library.libraries where id = %s", (library,))

@@ -64,6 +64,26 @@ def filed(watcher_repair_inventory):  # noqa: F811
     return fixture, entries, album
 
 
+def test_filing_leaves_one_owner_in_place_and_keeps_every_one_the_tags_gave(filed):
+    fixture, _entries, _album = filed
+    owners = """select credits.id, artists.name, credits.metadata from library.local_album_featured_artists credits
+        join library.local_artists artists on artists.id = credits.artist_id
+        join library.local_albums albums on albums.id = credits.album_id
+        where albums.title = 'Paper Boats' and credits.featured_kind = 'owner' order by credits.id"""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)
+            select albums.library_id, albums.id, artists.id, 'owner' from library.local_albums albums
+            join library.local_artists artists on artists.library_id = albums.library_id
+            where albums.title = 'Paper Boats' and artists.name = 'Harbourline'""")
+        before = connection.execute(owners).fetchall()
+    assert [row["name"] for row in before] == ["Rowan Vale", "Harbourline"]
+    _file(fixture, "Paper Boats", "Third Tide")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        [after] = connection.execute(owners).fetchall()
+    assert after["name"] == "Third Tide" and after["id"] in {row["id"] for row in before}
+    assert {kept["name"] for kept in after["metadata"]["filed_by_choice"]} == {"Rowan Vale", "Harbourline"}
+
+
 def test_a_full_scan_and_a_watcher_update_leave_it_there(filed):
     fixture, entries, album = filed
     republish_loaded_snapshot(fixture)

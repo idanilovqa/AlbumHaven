@@ -59,7 +59,7 @@ def save_album_identity(request: Request, body: dict):
     repository = _repository(request)
     verified = artist = None
     if not clear:
-        context = _context(request, album_key, actor_id)
+        context = _context(request, album_key, actor_id, with_band=False)  # The save answers no band.
         verified = _verify(request, body["reference"], context)
         if verified.get("status") == "unavailable":
             raise HTTPException(503, "MusicBrainz did not answer, so nothing was saved. Try again shortly.")
@@ -96,9 +96,9 @@ def _actor_id(request: Request, album_key: object) -> int:
     return account_id
 
 
-def _context(request: Request, album_key: str, actor_id: int) -> dict[str, object]:
+def _context(request: Request, album_key: str, actor_id: int, *, with_band: bool = True) -> dict[str, object]:
     context = _guarded(request, "read", lambda: _repository(request).verify_context(
-        album_key=album_key, actor_account_id=actor_id))
+        album_key=album_key, actor_account_id=actor_id, with_band=with_band))
     if context is None:
         raise HTTPException(404, "Album was not found.")
     return context

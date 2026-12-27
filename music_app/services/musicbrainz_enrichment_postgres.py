@@ -1453,10 +1453,11 @@ def _loose_name_key_sql(column: str) -> str:
     )
 
 
-def _active_library_cte() -> str:
+def _active_library_cte(*, owner: bool = False) -> str:
+    """``active_library``: its ``library_id``; with ``owner`` also ``owner_account_id``."""
     return """
         with active_library as (
-          select library.libraries.id as library_id
+          select library.libraries.id as library_id""" + (", library.libraries.owner_account_id" if owner else "") + """
           from app.bootstrap_owners
           join library.libraries
             on library.libraries.owner_account_id = app.bootstrap_owners.account_id

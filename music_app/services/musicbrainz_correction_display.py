@@ -257,6 +257,11 @@ _LISTEN_SQL = """
     select tracks.corrected_title as title, tracks.corrected_artist as artist, albums.corrected_title as album,
            tracks.corrected_track_number as track_number,
            albums.corrected_album_artist as album_artist,
+           -- The album artist's tag, by which a track by the album artist is told from a guest's; read only where
+           -- another name is shown for it.
+           case when albums.corrected_album_artist is not null or releases.mbid is not null then (
+             select artists.name from library.local_artists artists where artists.id = albums.artist_id
+           ) end as tag_album_artist,
            -- Without a credit of the release there is none to hold back, so the changes are not read.
            case when releases.mbid is null then null
                 when not """ + artist_not_shown_sql("albums") + """ then releases.artist_credit end as artist_credit
@@ -266,10 +271,10 @@ _LISTEN_SQL = """
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key and decision.state = 'release'
     left join integration.musicbrainz_releases releases
       on releases.mbid = decision.release_mbid
-     and releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name'
-     -- One artist credited without a main name shows no credit (credited_artist_name): it is none here either.
+     -- A credit the app shows (credited_artist_name): of several artists, or of one under another than its main name.
      and (jsonb_array_length(releases.artist_credit) > 1
-          or btrim(releases.artist_credit -> 0 ->> 'artist_name') <> '')
+          or btrim(releases.artist_credit -> 0 ->> 'artist_name') <> ''
+             and releases.artist_credit -> 0 ->> 'name' <> releases.artist_credit -> 0 ->> 'artist_name')
     where tracks.id = coalesce(%(track_id)s::bigint, (
       select files.track_id from library.local_track_files files where files.private_path = %(path)s));
 """
@@ -279,8 +284,9 @@ def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, 
                                 connect=None) -> dict:
     """A listen write's payload with its track named as the player shows it: the shown
     corrections of the track (title, artist, track number) and its album, written to files or not, and the album's
-    credited name; the track artist follows the shown album artist where it is the album artist's
-    tag. A field nothing corrects, and an undone change, keep the tags the payload sent. The track
+    credited name; the track artist follows the shown album artist only where it is the album artist's
+    tag in the library, as in the player (albumTrackShownArtist): a guest keeps its name, whatever album artist the
+    payload names. A field nothing corrects, and an undone change, keep the tags the payload sent. The track
     is the resolved ``path`` or CUE ``canonical_match``, read by key in ``library_id`` with one
     indexed statement; a failure changes nothing."""
     match = payload.get("canonical_match") if isinstance(payload.get("canonical_match"), Mapping) else {}
@@ -300,7 +306,6 @@ def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, 
         return payload
     row = _row_mapping(row)
     album_artist = row.get("album_artist") or credited_artist_name(row.get("artist_credit"))
-    tag_album_artist = str(payload.get("album_artist") or payload.get("albumArtist") or "").strip()
     names = {key: row[key] for key in ("title", "album") if row.get(key)}
     if row.get("track_number"):
         names["track_number"] = str(row["track_number"])
@@ -308,6 +313,6 @@ def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, 
         names["album_artist"] = album_artist
     if row.get("artist"):
         names["artist"] = row["artist"]
-    elif album_artist and str(payload.get("artist") or "").strip() == tag_album_artist:
+    elif album_artist and str(payload.get("artist") or "").strip() == str(row.get("tag_album_artist") or "").strip():
         names["artist"] = album_artist
     return {**payload, **names} if names else payload

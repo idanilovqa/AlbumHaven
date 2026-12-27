@@ -10,7 +10,7 @@ from datetime import timedelta
 
 import pytest
 
-from music_app.services.musicbrainz_correction_display import apply_correction_display
+from music_app.services.musicbrainz_correction_display import apply_correction_display, project_correction_display
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from music_app.services.musicbrainz_corrections_postgres import (
     MusicBrainzCorrectionsPostgresRepository,
@@ -220,6 +220,19 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
         connection.execute("delete from library.local_album_musicbrainz_correction_rows"
                            " where album_key = 'rel-cedar' and field = 'album_artist'")
     assert named(path=path)["album_artist"] == "Robin Ex.", "with no change of the album artist its credit is"
+
+    # A joint credit, its first artist under the main name: the album artist the card and the player show.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set artist_credit = %s::jsonb where mbid = %s",
+                           (json.dumps(_credit("Robin Example", "Casey Example")), RELEASE))
+    [card] = project_correction_display(config, {"albums": [
+        {"key": "rel-cedar", "name": first["album"], "album_artist": first["artist"]}]}, connect=connect)["albums"]
+    assert card["display_artist"] == "Robin Example & Casey Example"
+    joint = named(path=path)
+    assert (joint["album_artist"], joint["artist"]) == (card["display_artist"], card["display_artist"])
+    # The web player names a track's own artist as its album artist too: a guest's track keeps the guest.
+    guest = named(path=path, artist="Guest Singer", album_artist="Guest Singer")
+    assert (guest["album_artist"], guest["artist"]) == (card["display_artist"], "Guest Singer")
 
 
 def test_an_untagged_album_matched_by_file_names_fills_its_placeholder_artists_automatically(monkeypatch):

@@ -339,8 +339,21 @@ jobs:
             scripts/run-regression-gate.ps1
             scripts/ci/warm-system-fonts.cjs
             .github/actions/windows-postgres/
+            scripts/ci/cpu-sample.cjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      # A fixed CPU measurement, so runs on different machines can be told apart (scripts/ci/cpu-sample.cjs).
+      # The trusted copy, so a tested ref from before the script still runs its gates. The results artifact keeps it
+      # beside the measured values.
+      - name: Sample this machine's CPU speed
+        continue-on-error: true
+        run: |
+          $line = node .trusted-ci/scripts/ci/cpu-sample.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $line
+          New-Item -ItemType Directory -Force -Path test-results | Out-Null
+          $line -replace '^\[cpu-sample\] ', '' | Out-File -FilePath test-results/cpu-sample.json -Encoding utf8
 
       # A replayed functional job: the PR Gates run's plan, as data in a folder of its own.
       - name: Download the replayed run's plan
@@ -652,6 +665,7 @@ jobs:
             test-results/playwright-artifacts
             test-results/regression-gates
             test-results/repetitions
+            test-results/cpu-sample.json
           if-no-files-found: ignore
           retention-days: 14
 

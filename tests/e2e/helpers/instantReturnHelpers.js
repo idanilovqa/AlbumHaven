@@ -163,18 +163,27 @@ export async function slowConnection(page, latency, { replyMs = WORKER_REPLY_MS 
 }
 
 // The /static/ paths the copy keeps, read from the browser's own storage.
-export async function keptStaticPaths(page) {
-  // parity-check: allow-read-only-measurement-evaluate: lists the copy's static files without changing the storage.
-  return page.evaluate(async () => {
+export const keptStaticPaths = page => keptPathsUnder(page, '/static/');
+
+const KEPT_COVERS = '/__album-haven-cover/';
+
+// The covers the copy keeps, by the reference in their address (/cover/<reference>).
+export async function keptCoverReferences(page) {
+  return (await keptPathsUnder(page, KEPT_COVERS)).map(path => path.slice(KEPT_COVERS.length).split('/')[0]);
+}
+
+async function keptPathsUnder(page, prefix) {
+  // parity-check: allow-read-only-measurement-evaluate: lists the copy's files without changing the storage.
+  return page.evaluate(async (start) => {
     const paths = [];
     for (const name of (await caches.keys()).filter(key => key.startsWith('album-haven-app-copy-'))) {
       for (const request of await (await caches.open(name)).keys()) {
         const url = new URL(request.url);
-        if (url.pathname.startsWith('/static/')) paths.push(url.pathname);
+        if (url.pathname.startsWith(start)) paths.push(url.pathname);
       }
     }
     return paths;
-  });
+  }, prefix);
 }
 
 // Same-origin /static/ requests of [page] that fail from now on, by path.
@@ -185,6 +194,34 @@ export function failedStaticRequests(page) {
     if (url.pathname.startsWith('/static/')) failed.push(url.pathname);
   });
   return failed;
+}
+
+// Empties the browser's own cache of files, as time or its size limit does; the copy's storage stays.
+export async function clearBrowserHttpCache(page) {
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send('Network.clearBrowserCache');
+  } finally {
+    await session.detach();
+  }
+}
+
+// The same-origin pictures [page] asks for from now on, by path: all of them, and those not answered yet.
+export function recordPictures(page) {
+  const pictures = new Map();
+  const ended = (request) => { if (pictures.has(request)) pictures.get(request).ended = true; };
+  page.on('request', (request) => {
+    if (request.resourceType() === 'image' && request.url().startsWith('http')) {
+      pictures.set(request, { path: new URL(request.url()).pathname, ended: false });
+    }
+  });
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
+  const paths = entries => [...new Set(entries.map(({ path }) => path))];
+  return {
+    asked: () => paths([...pictures.values()]),
+    waiting: () => paths([...pictures.values()].filter(entry => !entry.ended)),
+  };
 }
 
 // Records the page's Offline line from now on: each change of whether it shows and of its reason,

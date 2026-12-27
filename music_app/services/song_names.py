@@ -17,7 +17,10 @@ _TITLE_LABEL = re.compile(rf"\s*[\(\[]\s*(?:{_SAME_RECORDING})\s*[\)\]]|\s+-\s+(
 _EDITION = (r"[^)\]]*\b(?:edition|deluxe|expanded|re-?master(?:ed)?|re-?issue|bonus|explicit|anniversary|digipak"
             r"|limited|version)\b[^)\]]*")
 _ALBUM_LABEL = re.compile(
-    rf"\s*[\(\[](?![^)\]]*\b(?:remix(?:ed)?|live|demos?|acoustic|orchestral|instrumental)\b){_EDITION}[\)\]]|\s*[\(\[,]?\s*\b(?:cd|dis[ck])\s*\.?\s*\d+\s*[\)\]]?\s*$"
+    rf"\s*[\(\[](?![^)\]]*\b(?:remix(?:ed)?|live|demos?|acoustic|orchestral|instrumental)\b){_EDITION}[\)\]]|\s*[\(\[,]?\s*\b(?:cd|dis[ck])\s*\.?\s*(?:\d+|[ivx]+)\s*[\)\]]?\s*$"
+    # Whose pressing it is: "[2004, Example Records XX 0000 CD]".
+    r"|\s*\[(?![^\]]*\b(?:remix(?:ed)?|live|demos?|acoustic|orchestral|instrumental|vol|volume|part|pt)\b)"
+    r"[^\]]*(?:\b[a-z]{2,5}[ .-]?\d{2,}|\b\d{5,})(?:\s*cd)?\s*\]"
     r"|\s+-\s+(?:single|ep|(?:\d{4}\s+)?re-?master(?:ed)?)\s*$", re.I)
 OTHER_RECORDING = re.compile(
     r"\b(?:remix(?:ed|es)?|live|demos?|acoustic|orchestral|instrumentals?|unplugged|karaoke|концерт\w*|акусти\w*)\b", re.I)
@@ -34,7 +37,7 @@ TITLE_NUMBER = re.compile(r"^\s*(?:\d{1,3}\s*[.\-)]|[IVXLC]+\.)\s*(?=\S)")
 TITLE_NOTE = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*$")
 # "02 Song": a track number left in the title.
 _LEADING_PLACE = re.compile(r"^\s*0\d\s+(?=\S)")
-_SHORT_WORDS = {"pt": "part", "pts": "parts", "vol": "volume"}
+_SHORT_WORDS = {"pt": "part", "pts": "parts", "vol": "volume", "mr": "mister"}
 _TENS_AND_ONE = re.compile(r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
                            r" (one|two|three|four|five|six|seven|eight|nine)\b")
 # "№1" and "No. 1" are "1".

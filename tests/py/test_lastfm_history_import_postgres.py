@@ -320,6 +320,43 @@ def test_a_song_credited_to_someone_else_is_found_whichever_comes_first(library)
     assert _track_plays(library) == {river: (1, 0), storm: (1, 0)}
 
 
+def test_matching_one_artist_again_keeps_what_the_plays_of_others_between_them_prove(library):
+    # Two recordings of one title: only how long it was heard, up to another artist's song, tells which was played.
+    [short] = _add_album(library, "Ada Vale", "Rivers", ["Stillwater"])
+    [long] = _add_album(library, "Ada Vale", "Winter Light", ["Stillwater"])
+    _add_album(library, "Moss Choir", "Fern", ["Bracken"])
+    lengths = {row["id"]: int(row["duration_seconds"]) for row in _rows(
+        library, "select id, duration_seconds from library.local_tracks where library_id = "
+                 "(select id from library.libraries where owner_account_id = %s)")}
+    assert abs(lengths[short] - lengths[long]) >= 20
+    library.lastfm.plays = [
+        LastfmScrobble(START, "Ada Vale", "Stillwater"),
+        LastfmScrobble(START + lengths[long], "Moss Choir", "Bracken", "Fern"),
+        LastfmScrobble(START + lengths[long] + 210, "Ada Vale", "Stillwater")]
+    _start(library)
+    _run(library)
+    stored = "select played_at, track_id, evidence from integration.lastfm_plays where account_id = %s order by 1"
+    first = _rows(library, stored)
+    assert (first[0]["track_id"], first[0]["evidence"]) == (long, "length")
+
+    with library.connect() as connection:
+        history.rematch_artists(connection, library.account_id, library.library_id, ["ada vale"])
+        connection.commit()
+
+    assert _rows(library, stored) == first
+
+
+def test_songs_are_read_with_the_name_of_the_folder_they_are_in(library):
+    [plain, inner] = _add_album(library, "Ada Vale", "Rivers", ["Stillwater", "Bracken"])
+    with library.owner_connect() as connection:
+        for track_id, path in ((plain, "/music/Rivers/1.flac"), (inner, "D:\\music\\Rivers\\CD2 (instrumental)\\1.flac")):
+            connection.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)",
+                               (track_id, path))
+        connection.commit()
+        songs, _artists = history.store.read_songs(connection, library.library_id)
+    assert {song.id: song.folder for song in songs} == {plain: "Rivers", inner: "CD2 (instrumental)"}
+
+
 def test_plays_that_fit_two_songs_are_divided_and_marked_as_estimated(library):
     first_overture, first_other = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
     second_overture, _second_other = _add_album(library, "Northern Lights", "Dusk", ["Overture", "Harbour"])

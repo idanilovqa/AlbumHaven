@@ -19,7 +19,9 @@ _NAME_IDENTITY = "md5({0}artist || chr(31) || {0}title || chr(31) || {0}album ||
 _SONGS_SQL = """
     select t.id, t.album_id, t.artist_id, a.artist_id as album_artist_id, ta.name as artist, aa.name as album_artist,
            t.title, coalesce(a.title, '') as album, t.disc_number, t.track_number,
-           t.duration_seconds::float as duration, coalesce(t.mbid::text, '') as mbid, a.release_year
+           t.duration_seconds::float as duration, coalesce(t.mbid::text, '') as mbid, a.release_year,
+           case when t.album_id is null then (select files.scan_file_album from library.local_track_files files
+             where files.track_id = t.id order by files.id limit 1) end as tag_album
     from library.local_tracks t
     left join library.local_albums a on a.id = t.album_id
     left join library.local_artists ta on ta.id = t.artist_id
@@ -105,17 +107,30 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         (library_id, list({row["album_id"] for row in rows if row["album_id"]}))).fetchall()}
     fingerprints = read_fingerprints(
         connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
+    folders = _read_folders(connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
     songs = [LocalSong(
         id=row["id"], album_id=row["album_id"],
         artists=tuple(dict.fromkeys(name for name in (row["artist"], row["album_artist"]) if name)),
         title=row["title"], album=row["album"], disc=row["disc_number"], number=row["track_number"],
         duration=row["duration"], mbid=row["mbid"], year=row["release_year"],
-        collection=row["album_id"] in collections,
+        tag_album=row["tag_album"] or "",
+        collection=row["album_id"] in collections, folder=folders.get(row["id"], ""),
         fingerprint=fingerprints.get(row["id"], b"")) for row in rows]
     # The song's own artist; its album's only when it has none. Names are tied to this one artist, so a
     # compilation never ties its artists to each other.
     artists = {row["id"]: row["artist_id"] or row["album_artist_id"] for row in rows}
     return songs, artists
+
+
+def _read_folders(connection: Any, library_id: int, track_ids: Sequence[int] | None) -> dict[int, str]:
+    """The name of the folder each of these songs is in, or of every song."""
+    only = "" if track_ids is None else "and files.track_id = any(%s)"
+    rows = connection.execute(
+        f"""select files.track_id, substring(files.private_path from '([^/\\\\]+)[/\\\\][^/\\\\]*$') as folder
+            from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
+            where tracks.library_id = %s {only} order by files.id desc""",
+        (library_id,) if track_ids is None else (library_id, list(track_ids))).fetchall()
+    return {row["track_id"]: row["folder"] or "" for row in rows}
 
 
 def read_fingerprints(connection: Any, library_id: int, track_ids: Sequence[int] | None = None) -> dict[int, bytes]:
@@ -150,8 +165,10 @@ def want_fingerprints(connection: Any, track_ids: Sequence[int]) -> None:
 
 
 def read_plays(connection: Any, account_id: int, artist_keys: Sequence[str] | None = None,
-               ) -> list[tuple[int, Play]]:
-    """Plays in the order they were heard, each with its name row's id: all of them, or some artists'."""
+               ) -> list[tuple[int | None, Play]]:
+    """Plays in the order they were heard, each with its name row's id: all of them, or some artists'. Between some
+    artists' plays stands each other play right before or after one, without id and names: how long a song was
+    heard, and which songs were played one after another, show only with those."""
     only = "" if artist_keys is None else "and names.artist_key = any(%s)"
     rows = connection.execute(
         f"""select plays.played_at, plays.name_id, names.artist, names.title, names.album, names.mbid
@@ -160,8 +177,27 @@ def read_plays(connection: Any, account_id: int, artist_keys: Sequence[str] | No
             where names.account_id = %s {only}
             order by plays.played_at, plays.name_id""",
         (account_id,) if artist_keys is None else (account_id, list(artist_keys))).fetchall()
-    return [(row["name_id"], Play(row["played_at"], row["artist"], row["title"], row["album"], row["mbid"]))
-            for row in rows]
+    plays = {(row["played_at"], row["name_id"]):
+             (row["name_id"], Play(row["played_at"], row["artist"], row["title"], row["album"], row["mbid"]))
+             for row in rows}
+    if artist_keys is None:
+        return list(plays.values())
+    beside = connection.execute(
+        """select distinct beside.played_at, beside.name_id
+           from unnest(%(times)s::bigint[], %(names)s::bigint[]) as own(played_at, name_id)
+           cross join lateral (
+             (select played_at, name_id from integration.lastfm_plays
+              where account_id = %(account)s and (played_at, name_id) > (own.played_at, own.name_id)
+              order by played_at, name_id limit 1)
+             union all
+             (select played_at, name_id from integration.lastfm_plays
+              where account_id = %(account)s and (played_at, name_id) < (own.played_at, own.name_id)
+              order by played_at desc, name_id desc limit 1)) beside""",
+        {"account": account_id, "times": [played_at for played_at, _name_id in plays],
+         "names": [name_id for _played_at, name_id in plays]}).fetchall()
+    for row in beside:
+        plays.setdefault((row["played_at"], row["name_id"]), (None, Play(row["played_at"], "", "")))
+    return [plays[place] for place in sorted(plays)]
 
 
 def unmatched_artist_keys(connection: Any, account_id: int) -> list[str]:

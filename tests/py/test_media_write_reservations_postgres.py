@@ -317,14 +317,14 @@ def test_live_a_large_reservation_waits_for_a_save_whose_grant_raced_it(queue, t
         stall.autocommit = True
         stall.execute("select pg_advisory_lock(hashtextextended(%s, 0))", (shared,))
         saves: list[object] = []
-        save = threading.Thread(target=lambda: saves.append(media_writes.acquire({shared})))
+        save = threading.Thread(target=lambda: saves.append(media_writes.acquire({shared}, caller="duplicate_removal")))
         save.start()
         waiting = 0
         for _attempt in range(250):
             waiting = stall.execute(
                 "select count(*) as waiting from pg_stat_activity where datname = current_database()"
                 " and wait_event_type = 'Lock' and query like %s",
-                (reservations.GRANT_STATEMENT_MARK + "%",),
+                (reservations.GRANT_STATEMENT_MARK + " /* duplicate_removal, up to 1024 keys asked */%",),
             ).fetchone()["waiting"]
             if waiting:
                 break

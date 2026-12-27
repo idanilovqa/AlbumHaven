@@ -1,3 +1,4 @@
+import { waitForState } from '../helpers/clockScope.js';
 import { NavigationPanel } from './navigationPanel.js';
 
 export function keepWheelActiveUntilResponseBoundary(
@@ -482,10 +483,10 @@ export class GalleryRegressions {
           if (list.ownerDocument.querySelector(selector)) done();
         }), `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(normalizedArtist)}]`);
       }
-      await row.waitFor({ state: 'attached', timeout: 1000 });
+      await waitForState(row, { state: 'attached', timeout: 1000 });
     }
     await row.scrollIntoViewIfNeeded();
-    await row.waitFor({ state: 'visible', timeout: 1000 });
+    await waitForState(row, { state: 'visible', timeout: 1000 });
     return row;
   }
   async openArtistTreeContextMenu(artist) {

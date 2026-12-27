@@ -551,6 +551,137 @@ test('offline, a cover never seen fails as it would without the copy; the page s
   await assert.rejects(handle(resource(OTHER_COVER_URL)), TypeError);
 });
 
+// A copy filled before the players asked for the small cover holds a played song's cover only as the original.
+for (const failure of ['unreachable', 'gateway error']) {
+  test(`a small cover not kept is answered by the kept original (${failure})`, async () => {
+    let online = true;
+    const { handle, settled } = setup({
+      respond: (request) => {
+        if (online) return new URL(request.url).pathname === '/' ? libraryPage() : coverResponse(12);
+        return failure === 'unreachable' ? new TypeError('Failed to fetch') : new Response('', { status: 530 });
+      },
+    });
+    await handle(navigation('/'));
+    await handle(resource(`/cover/${coverReference('played')}`));
+    await settled();
+    online = false;
+
+    const shown = await handle(resource(`/cover/${coverReference('played')}?size=480&v=process-start`));
+    assert.equal(shown.status, 200);
+    assert.equal((await shown.arrayBuffer()).byteLength, 12);
+  });
+}
+
+test('offline, an older original never answers for a sharper size of a newer kept cover', async () => {
+  let online = true;
+  let bytes = 12;
+  const { handle, settled } = setup({
+    respond: (request) => {
+      if (!online) return new TypeError('Failed to fetch');
+      return new URL(request.url).pathname === '/' ? libraryPage() : coverResponse(bytes);
+    },
+  });
+  const cover = `/cover/${coverReference('rewritten')}`;
+  await handle(navigation('/'));
+  await handle(resource(cover));
+  await settled();
+  bytes = 7;
+  await handle(resource(`${cover}?size=480&v=saved`));
+  await settled();
+  online = false;
+
+  assert.equal((await (await handle(resource(`${cover}?size=480&v=saved`))).arrayBuffer()).byteLength, 7);
+  await assert.rejects(handle(resource(`${cover}?size=1000&v=saved`)), TypeError);
+});
+
+test('after a confirmed cover save no kept picture of that reference comes back, whatever the server does', async () => {
+  let failure = null;
+  const { worker, handle, settled } = setup({
+    noAnswerMs: 5,
+    respond: (request) => {
+      if (failure === 'silent' && request.url.includes('/cover/')) {
+        return new Promise(resolve => { setTimeout(() => resolve(coverResponse(9)), 60); });
+      }
+      if (failure === 'unreachable') return new TypeError('Failed to fetch');
+      return new URL(request.url).pathname === '/' ? libraryPage() : coverResponse(12);
+    },
+  });
+  const saved = `/cover/${coverReference('rewritten')}`;
+  const other = `/cover/${coverReference('other')}`;
+  await handle(navigation('/'));
+  for (const url of [saved, `${saved}?size=480&v=before`, `${other}?size=480&v=before`]) await handle(resource(url));
+  await settled();
+
+  await worker.message({ type: 'covers-saved', references: [coverReference('rewritten')] });
+
+  failure = 'unreachable';
+  await assert.rejects(handle(resource(`${saved}?size=480&v=after`)), TypeError);
+  await assert.rejects(handle(resource(saved)), TypeError);
+  assert.equal((await handle(resource(`${other}?size=480&v=before`))).status, 200, 'other covers stay kept');
+  failure = 'silent';
+  const shown = await handle(resource(`${saved}?size=480&v=after`));
+  assert.equal((await shown.arrayBuffer()).byteLength, 9, 'the slow server\'s new picture, not the old one');
+});
+
+test('an old picture still on its way when its cover was saved is not kept', async () => {
+  let answer;
+  let online = true;
+  const { worker, handle, settled } = setup({
+    respond: (request) => {
+      if (!online) return new TypeError('Failed to fetch');
+      return new URL(request.url).pathname === '/' ? libraryPage() : new Promise((resolve) => { answer = resolve; });
+    },
+  });
+  const url = `/cover/${coverReference('rewritten')}?size=480`;
+  await handle(navigation('/'));
+  const asked = handle(resource(`${url}&v=before`));
+  await new Promise(resolve => { setTimeout(resolve, 5); });
+  await worker.message({ type: 'covers-saved', references: [coverReference('rewritten')] });
+  answer(coverResponse(12));
+  await asked;
+  await settled();
+  online = false;
+
+  await assert.rejects(handle(resource(`${url}&v=after`)), TypeError);
+});
+
+test('a cover saved since its page was read is not fetched again at its old address', async () => {
+  const reference = coverReference('rewritten');
+  const { calls, worker, handle } = setup({
+    respond: (request) => {
+      const url = new URL(request.url);
+      if (url.pathname !== '/') return coverResponse(12);
+      return page('acct-a', { body: url.search ? 'Mono' : `<img src="/cover/${reference}?size=480&amp;v=before">` });
+    },
+  });
+  await handle(navigation('/'));
+  await worker.message({ type: 'covers-saved', references: [reference] });
+  // Leaving another view, which does not show the cover, keeps the covers seen so far.
+  await worker.message({ type: 'save', url: `${ORIGIN}/?artist=Mono` });
+
+  assert.deepEqual(calls.map(call => call.url).filter(url => url.includes(reference)), []);
+});
+
+test('the worker and the page name the same display size', () => {
+  const read = (file, pattern) => pattern.exec(fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', file), 'utf8',
+  ))?.[1];
+  const shown = read('runtime/modal-and-overlay-helpers.js', /^const DISPLAY_COVER_MAX_SIZE = (\d+);/m);
+  assert.ok(shown);
+  assert.equal(read('app-copy-worker.js', /const DISPLAY_COVER_KEY_END = '\/(\d+)';/), shown);
+});
+
+test('offline, a small cover never stands in for the original', async () => {
+  let online = true;
+  const { handle, settled } = setup({ respond: request => (online ? libraryServer()(request) : new TypeError('Failed to fetch')) });
+  await handle(navigation('/'));
+  await handle(resource(COVER_URL));
+  await settled();
+  online = false;
+
+  await assert.rejects(handle(resource(`/cover/${REFERENCE}`)), TypeError);
+});
+
 test('covers still load from the server online, as today, and each size is kept apart', async () => {
   const { calls, handle, settled } = setup({
     respond: request => (new URL(request.url).pathname === '/'
@@ -1529,6 +1660,120 @@ test('IAR-W14: a versioned asset missing from the copy fails after the no-answer
   const waited = Date.now() - started;
   assert.ok(waited >= 35 && waited < 1000, `failed after ${waited} ms, not at the 40 ms wait`);
 });
+
+// A page's `load` waits for its images. Behind a server that holds every request, one asked for again
+// (the browser's own cache no longer fresh) kept the page loading for as long as the server stayed away.
+for (const [name, path] of [['an unversioned image', '/static/images/mark.svg'], ['a cover', COVER_URL]]) {
+  // The picture's version one is kept; [server.holding] holds every request from then on, but the check.
+  const keptPicture = async (options = {}) => {
+    const server = { holding: false, held: [] };
+    const picture = body => new Response(body, { headers: { 'Content-Type': 'image/png' } });
+    const context = setup({
+      mode: 'web', noAnswerMs: 60, ...options,
+      respond: (request) => {
+        const { pathname } = new URL(request.url);
+        if (pathname === '/app-copy/account') return new TypeError('Failed to fetch');
+        if (server.holding) return new Promise((resolve) => { server.held.push({ pathname, resolve }); });
+        return pathname === '/' ? libraryPage() : picture('one');
+      },
+    });
+    await context.handle(navigation('/'));
+    await context.handle(resource(path));
+    await context.settled();
+    context.calls.length = 0;
+    server.holding = true;
+    const { worker, event } = context;
+    const ask = (asked = path) => worker.handle(worker.route(resource(asked)), resource(asked), event);
+    const answerPicture = body => server.held.find(({ pathname }) => pathname !== '/').resolve(picture(body));
+    return { ...context, server, ask, answerPicture };
+  };
+  // [work]'s answer, or null when it takes longer than [ms].
+  const within = async (ms, work) => {
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+    try { return await Promise.race([work, limit]); } finally { clearTimeout(timer); }
+  };
+  const answered = async (work) => {
+    const answer = await within(5000, work);
+    assert.ok(answer, 'still waiting long after the no-answer wait');
+    return answer;
+  };
+  const pathsOf = calls => calls.map(({ url }) => new URL(url).pathname);
+
+  test(`IAR-W14: ${name} the copy keeps is answered from it once the server gives no answer, instead of hanging`, async () => {
+    const { ask, calls } = await keptPicture();
+    const started = performance.now();
+
+    const answer = await answered(ask());
+
+    assert.ok(performance.now() - started >= 55, 'never before the wait ends');
+    assert.equal(await answer.text(), 'one');
+    assert.equal(calls.length, 1, 'one request, and no check of its own');
+  });
+
+  test(`IAR-W14: with the server just found unavailable, ${name} the copy keeps is answered from it without waiting`, async () => {
+    // The page's navigation finds the server down; a picture waiting as long again would take 3000 ms.
+    const { worker, event, ask, calls } = await keptPicture({ noAnswerMs: 3000, checkMs: 3000 });
+    assert.match(await (await worker.handle('page', navigation('/'), event)).text(), /data-unanswered="1"/);
+    calls.length = 0;
+    const started = performance.now();
+
+    const answer = await answered(ask());
+
+    assert.equal(await answer.text(), 'one');
+    assert.ok(performance.now() - started < 2500, 'answered without the wait');
+    assert.equal(calls.length, 1, 'one request, and no check of its own');
+  });
+
+  test(`${name} that answers after the wait is kept for the next time`, async () => {
+    const { ask, answerPicture, settled } = await keptPicture();
+    assert.equal(await (await answered(ask())).text(), 'one');
+
+    answerPicture('later');
+    await settled();
+
+    assert.equal(await (await answered(ask())).text(), 'later');
+  });
+
+  test(`${name} that answers within the wait is the server's, never the copy's`, async () => {
+    const { ask, answerPicture, calls } = await keptPicture({ noAnswerMs: 5000 });
+    const asked = ask();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    answerPicture('later');
+
+    assert.equal(await (await asked).text(), 'later');
+    assert.equal(calls.length, 1);
+  });
+
+  test(`once the server answers a page again, ${name} is the server's although it was just found unavailable`, async () => {
+    const { worker, event, ask, server, calls } = await keptPicture({ noAnswerMs: 300, checkMs: 300 });
+    await worker.handle('page', navigation('/'), event);
+    server.held.forEach(({ pathname, resolve }) => { if (pathname === '/') resolve(libraryPage()); });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    calls.length = 0;
+    server.holding = false;
+
+    await ask();
+    server.holding = true;
+    const started = performance.now();
+    await answered(ask());
+
+    assert.ok(performance.now() - started >= 290, 'a silent request waits the whole wait again');
+    assert.ok(!pathsOf(calls).includes('/app-copy/account'), 'no check of its own');
+  });
+
+  test(`${name} never kept is waited for behind a silent server, as before`, async () => {
+    const { ask, answerPicture, calls } = await keptPicture();
+    const unseen = path === COVER_URL ? OTHER_COVER_URL : '/static/images/unseen.svg';
+    const asked = ask(unseen);
+
+    assert.equal(await within(300, asked), null, 'neither failed nor answered');
+
+    answerPicture('first');
+    assert.equal(await (await asked).text(), 'first');
+    assert.equal(calls.length, 1);
+  });
+}
 
 test('a versioned asset that answers within the wait is still served and kept', async () => {
   const assetResponse = () => new Response('js', { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } });

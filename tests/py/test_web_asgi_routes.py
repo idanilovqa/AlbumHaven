@@ -1898,6 +1898,29 @@ def test_asgi_cover_serves_opaque_png_display_variant_as_jpeg(app, monkeypatch):
     assert not (cover_path.parent / ".album-haven").exists()
 
 
+@pytest.mark.parametrize("version", [None, "process-made-up-start"])
+def test_asgi_small_cover_without_a_known_revision_is_kept_by_the_browser_only_as_long_as_the_original(
+    app, monkeypatch, version,
+):
+    image_module = pytest.importorskip("PIL.Image")
+    cover_path = (Path(app.config["MUSIC_DIR"]) / "Artist" / "Album" / "cover.png").resolve()
+    cover_path.parent.mkdir(parents=True, exist_ok=True)
+    image_module.new("RGB", (1200, 1200), color=(32, 96, 160)).save(cover_path, format="PNG")
+    _configure_selected_postgres_library_roots(app.config, monkeypatch)
+    asgi_app = _make_asgi_app(app)
+    url = cover_reference_url(asgi_app, cover_path)
+
+    def cache_time(query):
+        status, headers, _ = _run_asgi_request(asgi_app, "GET", url, query=query)
+        assert status == 200
+        return headers["cache-control"]
+
+    small = {"size": "480", **({"v": version} if version else {})}
+    # Made on the first request, found ready on the second.
+    assert [cache_time({}), cache_time(small), cache_time(small)] == ["private, max-age=300"] * 3
+    assert cache_time({"size": "480", "v": "a" * 64}) == "private, max-age=31536000, immutable"
+
+
 def test_asgi_cover_snapshots_new_variant_before_relocation_can_remove_it(
     app,
     monkeypatch,

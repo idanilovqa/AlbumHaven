@@ -324,20 +324,22 @@ class JobStore:
         return len(rows)
 
     def live_jobs(self, *, limit: int = 50) -> list[dict[str, object]]:
-        """The waiting and running jobs, for /status (partial index; bounded)."""
+        """The running jobs, then the waiting ones that are next, at most `limit`, for /status. Each part reads its
+        own partial index only up to the limit, so a long queue neither hides a running job nor costs more."""
+        columns = """id, kind, state, attempts, max_attempts, progress, last_error, run_after,
+                       started_at, heartbeat_at, lease_owner"""
         with self._connect() as connection:
             rows = connection.execute(
-                """
-                select id, kind, state, attempts, max_attempts, progress, last_error, run_after,
-                       started_at, heartbeat_at, lease_owner
-                from ops.background_jobs
-                where state in ('queued', 'running', 'retry_wait')
-                order by id
-                limit %s
+                f"""
+                (select {columns} from ops.background_jobs
+                 where state = 'running' order by lease_expires_at, id limit %(limit)s)
+                union all
+                (select {columns} from ops.background_jobs
+                 where state in ('queued', 'retry_wait') order by priority, run_after, id limit %(limit)s)
                 """,
-                (int(limit),),
+                {"limit": int(limit)},
             ).fetchall()
-        return [dict(row) for row in rows]
+        return sorted(map(dict, rows), key=lambda row: row["state"] != "running")[:int(limit)]
 
     def live_job(self, kind: str) -> dict[str, object] | None:
         """One kind's waiting or running job, the running one first (live-kind index)."""

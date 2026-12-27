@@ -95,11 +95,37 @@ def test_a_whole_suite_is_not_one_of_its_parts_unless_as_long():
     assert _found(suite, "Band", "Suite", "Suite", [200, 201]) == [1]
 
 
+def test_an_album_named_by_the_same_words_in_another_order_is_that_album():
+    """The artist's name is in another alphabet, and only one of the album's songs was sent."""
+    songs = [LocalSong(1, 10, ("Прибой",), "Гавань", "Дальний Берег.  Сборник Прибоя. Том IV", 1, 1, 326.0),
+             LocalSong(2, 20, ("Прибой",), "Гавань", "Маяки", 1, 1, 245.0)]
+    identity = SongIdentity(songs)
+    for album in ("Сборник Прибоя, Том 4 (Дальний Берег)", "Сборник Прибоя, Том IV (Дальний Берег)"):
+        assert [song.id for song in identity.find("Surfline", "Гавань", album).songs] == [1]
+    # The album is named in full: how long the plays seemed to last does not outweigh it.
+    assert [song.id for song in identity.find(
+        "Surfline", "Гавань", "Сборник Прибоя, Том 4 (Дальний Берег)", (157, 156, 158)).songs] == [1]
+    # Another volume is another album, and two or three plain words are anyone's.
+    assert identity.find("Surfline", "Гавань", "Сборник Прибоя, Том 3 (Дальний Берег)") is None
+    short = SongIdentity([LocalSong(1, 10, ("Прибой",), "Гавань", "Белый Город", 1, 1, 326.0)])
+    assert short.find("Surfline", "Гавань", "Город Белый") is None
+
+
 def test_a_number_is_read_however_it_is_written():
     songs = _album(1, 10, "Classics", ["Symphony No. 40 in G Minor: I. Allegro", "Hit No1 Smash"], "Orchestra")
     assert _found(songs, "Orchestra", "Symphony No. 40: I. Allegro", "Classics", [200]) == [1]
     assert _found(songs, "Orchestra", "Symphony No. 41: I. Allegro", "Classics", [200]) is None
     assert _found(songs, "Orchestra", "Hit #1 Smash") == [2]
+
+
+def test_a_title_written_with_other_little_words_needs_no_length():
+    songs = _album(1, 10, "Harbour", ["Your Lantern", "Go Home Mister Dull Man", "Flight"], "Йорин")
+    assert _found(songs, "Иорин", "O Your Lantern") == [1]
+    # The artist's only song of this title, whatever the gaps between plays say.
+    assert _found(songs, "Иорин", "O Your Lantern", heard=(160, 160, 159)) == [1]
+    assert _found(songs, "Иорин", "Go Home Mr. Dull Man") == [2]
+    # One letter can make another word, and so another song.
+    assert _found(songs, "Иорин", "Fight") is None
 
 
 def test_the_name_of_a_movement_alone_names_nothing():

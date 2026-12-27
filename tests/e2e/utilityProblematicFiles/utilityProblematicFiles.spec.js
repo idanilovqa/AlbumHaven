@@ -1,5 +1,6 @@
 import { assertCompactProblematicSummary } from '../helpers/problematicPayloadEvidence.js';
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 import { setProblematicCompleteListHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
@@ -139,10 +140,11 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
     await stepLogger.step('Measure a newly selected populated detail independently', async () => {
       const detailLoads = await utilityProblematicFilesActions.startDetailLoadObservation();
-      const startedAt = performance.now();
+      const startedAt = startClock();
       const selected = await utilityProblematicFilesActions.selectListItemByIndex(1);
       const selectedDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       detailReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
+      await stopClock();
       // Owner: one click loads and shows its album's detail once, and it stays (no second load or render
       // when later list pages arrive).
       const { detailRequests, detailContentRenders } = await detailLoads.finish();
@@ -217,7 +219,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         timeout: 120000,
         intervals: [500, 1000, 2000],
       }).toContain('Album not found');
-      const startedAt = performance.now();
+      const startedAt = startClock();
       await utilityProblematicFilesActions.applySingleProblemFilter('Album not found');
       try {
         await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
@@ -230,6 +232,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const missingSelection = await utilityProblematicFilesActions.selectListItemByIndex(0);
       const missingDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       missingAlbumReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
+      await stopClock();
       expect(missingDetail.problemReasons).toContain('Album not found');
 
       const activeBefore = await utilityProblematicFilesActions.readActiveListItem();
@@ -397,7 +400,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
     try {
       await settingsModalAppBarActions.prepareToOpenSettings();
-      const firstPageStartedAt = performance.now();
+      const firstPageStartedAt = startClock();
       const boundedResponse = page.waitForResponse((response) => {
         const url = new URL(response.url());
         return url.pathname === SUMMARY_PATHNAME && url.searchParams.has('limit');
@@ -406,6 +409,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await boundedResponse;
       await utilityProblematicFilesActions.waitForFirstVisible({ timeout: 120000 });
       const firstPageReadiness = evaluateTimingBudget(performance.now() - firstPageStartedAt, READY_BUDGET);
+      await stopClock();
       await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
       expectTimingBudgetOutcome(expect, firstPageReadiness, 'Problematic Files first populated page readiness');
       expect(
@@ -587,10 +591,11 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await stepLogger.step('An off-page word shows all its albums at once, never a part and never "Nothing found"', async () => {
         const expected = rowsShowingWord(inventory, words.offPage).map((item) => item.key);
         const frames = await startProblematicFrameRecorder(tab);
-        const startedAt = performance.now();
+        const startedAt = startClock();
         await utilityProblematicFilesActions.search(words.offPage);
         await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
         timings.push(['cold off-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         offPageResults = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key);
         const recorded = (await frames.finish()).filter((frame) => frame.search === words.offPage);
         expect(offPageResults).toEqual(expect.arrayContaining(expected));
@@ -608,19 +613,21 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('The same search again shows the same albums, fast', async () => {
         await utilityProblematicFilesActions.clearSearch();
-        const startedAt = performance.now();
+        const startedAt = startClock();
         await utilityProblematicFilesActions.search(words.offPage);
         await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
         timings.push(['repeat off-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         expect((await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key)).toEqual(offPageResults);
       });
 
       await stepLogger.step('"attt" says "Nothing found." and stops asking', async () => {
         const frames = await startProblematicFrameRecorder(tab);
-        const startedAt = performance.now();
+        const startedAt = startClock();
         await utilityProblematicFilesActions.search(NOTHING_WORD);
         await utilityProblematicFilesActions.waitForNoSearchResults(NOTHING_WORD);
         timings.push(['no-match search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         const quiet = recordProblematicRequests(page, PROBLEMATIC_PATHS);
         await page.waitForTimeout(QUIET_MS);
         const { summary, detail } = quiet.stop();
@@ -735,10 +742,11 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('A word more than one page of albums show lists all of them as the list scrolls', async () => {
         const expected = rowsShowingWord(inventory, words.manyPages).map((item) => item.key);
-        const startedAt = performance.now();
+        const startedAt = startClock();
         await utilityProblematicFilesActions.search(words.manyPages);
         await utilityProblematicFilesActions.waitForSearchResults(words.manyPages);
         timings.push(['many-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         expect(await utilityProblematicFilesActions.scrollListToEnd({ timeout: 120000 })).toBeGreaterThan(PAGE_SIZE);
         const results = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 }))
           .map((item) => item.key);

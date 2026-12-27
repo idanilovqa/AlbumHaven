@@ -2,6 +2,8 @@
 is divided by what is known, and the score is a fixed curve."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from music_app.services.scrobble_matching import LocalSong, title_key
@@ -26,6 +28,12 @@ def test_a_title_of_several_recordings_is_divided_by_the_listeners_own_plays():
     songs = [_song(1, 10, "First", "Harbour"), _song(2, 20, "Live in Town", "Harbour", 410.0)]
     found = track_plays(songs, _items(Harbour=1000), {"first": 5}, {1: 30, 2: 10})
     assert found == {1: Plays(750, estimated=True), 2: Plays(250, estimated=True)}
+
+
+def test_an_albums_labelled_bonus_disc_takes_no_part_of_the_songs_plays():
+    songs = [_song(1, 10, "First", "Harbour"),
+             replace(_song(2, 10, "First", "Harbour", 410.0), folder="CD2 (instrumental)")]
+    assert track_plays(songs, _items(Harbour=1000), {}, {}) == {1: Plays(1000)}
 
 
 def test_without_own_plays_the_albums_plays_divide_it_and_equal_parts_are_the_last_resort():

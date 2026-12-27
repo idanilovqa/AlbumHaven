@@ -261,7 +261,7 @@ def rematch_artists(connection: Any, account_id: int, library_id: int, artist_ke
 
 
 def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong],
-                     song_artists: dict[int, int | None], plays: Sequence[tuple[int, Play]],
+                     song_artists: dict[int, int | None], plays: Sequence[tuple[int | None, Play]],
                      loves: Sequence[dict[str, Any]], links: list[tuple[str, int]], *, every_song: bool) -> None:
     """Matches these plays and loves against these songs and stores the answers, the songs' plays and the names
     each artist was found under."""
@@ -269,17 +269,20 @@ def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong
     store.want_fingerprints(connection, matcher.songs_to_compare())
     heard = [play for _name_id, play in plays]
     matcher.learn_names(heard)
-    matches = matcher.match_plays(heard)
+    # From here on only the plays asked for, not the nameless ones beside them (read_plays).
+    matched = [(name_id, play, match) for (name_id, play), match in zip(plays, matcher.match_plays(heard))
+               if name_id is not None]
     settled, by_id = store.plays_settled_by_foobar(connection, account_id), {song.id: song for song in songs}
     matches = [Match("foobar", song.id, song.album_id, match.candidates)
                if (song := by_id.get(settled.get((play.timestamp, name_id)))) else match
-               for (name_id, play), match in zip(plays, matches)]
+               for name_id, play, match in matched]
     store.write_matches(connection, account_id, [
-        (play.timestamp, name_id, match.song_id, match.evidence) for (name_id, play), match in zip(plays, matches)])
+        (play.timestamp, name_id, match.song_id, match.evidence)
+        for (name_id, play, _match), match in zip(matched, matches)])
     store.replace_track_plays(connection, account_id, matcher.count_plays(matches),
                               None if every_song else [song.id for song in songs])
     links = links + [(store.sent_artist_key(play.artist), song_artists[match.song_id])
-                     for play, match in zip(heard, matches)
+                     for (_name_id, play, _match), match in zip(matched, matches)
                      if match.song_id is not None and song_artists[match.song_id]]
     store.add_artist_links(connection, account_id, sorted(set(links)))
     # A love set in Album Haven marks the song it was set on, also when Last.fm lists it under another spelling.

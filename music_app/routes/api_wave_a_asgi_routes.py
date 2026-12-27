@@ -2362,7 +2362,7 @@ async def _run_edit_tags_payload(
     }
     structural_tag_edit_reservation = (
         await acquire_structural_tag_edit_reservation_async(
-            reservation_resource_keys
+            reservation_resource_keys, caller="tag_edit",
         )
         if reservation_resource_keys
         else None

@@ -188,6 +188,39 @@ def test_latest_keyed_job_reads_one_prefix_running_first_then_waiting_then_newes
         ).fetchall())
     assert "background_jobs_kind_key_idx" in plan, plan
 
+
+def test_a_running_job_is_listed_before_a_long_queue_and_the_list_reads_only_its_limit(
+    store, prefix, connect, monkeypatch,
+):
+    from contextlib import contextmanager
+
+    from music_app.worker.jobs import JobStore
+
+    with connect() as connection:
+        connection.execute(
+            "insert into ops.background_jobs (kind) select %s from generate_series(1, 5000)", (f"{prefix}.waiting",))
+    running = store.enqueue(f"{prefix}.running")
+    assert store.claim([f"{prefix}.running"], f"{prefix}-w").id == running
+    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("analyze ops.background_jobs")
+    rows_read = []
+
+    @contextmanager
+    def counted():
+        with connect() as connection:
+            yield connection
+            rows_read.append(connection.execute(
+                "select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as rows_read"
+                " from pg_stat_xact_user_tables where relid = 'ops.background_jobs'::regclass").fetchone()["rows_read"])
+
+    listed = JobStore(counted).live_jobs()
+
+    assert len(listed) == 50
+    assert running in [job["id"] for job in listed if job["state"] == "running"]
+    assert rows_read[0] <= 100, rows_read
+
+
 def test_a_released_job_spends_no_attempt(store, prefix):
     kind = f"{prefix}.release"
     store.enqueue(kind)

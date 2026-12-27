@@ -25,6 +25,8 @@ NEARLY_THE_NAME = 0.8
 CUT_TITLE_LENGTH = 28
 # Shorter names say too little to stand on their own.
 TELLING_LENGTH = 5
+# An album name of this many words is no other artist's album by chance.
+SURE_WORDS = 4
 # A song heard to its end leaves at most this much between its length and the time to the next play.
 HEARD_SECONDS = 8
 # With no album to vouch for it, only a length this close does.
@@ -39,6 +41,17 @@ _FOLDED = [(re.compile(pattern), plain) for pattern, plain in (
     ("shch|sch", "sh"), ("kh", "h"), ("ph", "f"), ("ck", "k"), ("tz|cz", "ts"), ("x", "ks"), ("w", "v"), ("[jy]", "i"),
     (r"(\w)\1+", r"\1"))]
 _MOVEMENT = re.compile(r"^[ivxlc]+ |^\d+ |\b(?:allegro|adagio|andante|largo|presto|allegretto|vivace|moderato|finale)\b")
+# Words a title gains or loses without becoming another title.
+_LITTLE_WORDS = frozenset("the a an o oh".split())
+# What a title says beside its name about the version: "(Radio Edit)", " - Live", "[feat. Somebody]".
+_VERSION_NOTE = re.compile(
+    r"\s*(?:[(\[][^)\]]*\b{0}\b[^)\]]*[)\]]|\s-\s[^-]*\b{0}\b[^-]*$)".format(
+        r"(?:live|version|edit|re-?mix(?:ed)?|mix|re-?master(?:ed)?|demo|acoustic|instrumental|unplugged|feat|ft|bonus"
+        r"|концерт\w*|акусти\w*)"), re.I)
+# Names many pieces share: two of them by one artist need not be one song.
+_COMMON_NAMES = frozenset(
+    "intro outro overture prologue epilogue prelude interlude finale opening ending reprise introduction credits end"
+    " main title titles theme suite untitled part".split())
 # What stands in for an artist on a collection.
 _NO_ONE = frozenset(("various artists", "various", "va", "v a"))
 # Written either way in one alphabet.
@@ -94,6 +107,22 @@ def same_artist(left: str, right: str) -> bool:
                for one in names[0] for other in names[1])
 
 
+@lru_cache(maxsize=262144)
+def title_words(title: str) -> str:
+    """A title without what varies in writing it: little words, "Mr." for "Mister", one letter for another of its
+    alphabet. Another word, even one letter away, is another title: "Fight" is not "Flight"."""
+    words = plain_words(title_key(title.translate(_ONE_LETTER)))
+    return " ".join(spelling(word) for word in words if word not in _LITTLE_WORDS)
+
+
+@lru_cache(maxsize=262144)
+def song_name(title: str) -> str:
+    """The words that name the song in any version of it; empty for a name that many pieces share."""
+    bare = _VERSION_NOTE.sub("", title).strip()
+    telling = [word for word in title_key(bare).split() if word not in _LITTLE_WORDS and not word.isdigit()]
+    return "" if _MOVEMENT.search(title_key(bare)) or _COMMON_NAMES.issuperset(telling) else title_words(bare)
+
+
 def _nearly_same_artist(left: str, right: str) -> bool:
     """Whether the names share a word in another case form or with a typo: enough only beside other proof."""
     return any(min(len(one), len(other)) >= TELLING_LENGTH and (
@@ -104,13 +133,19 @@ def _nearly_same_artist(left: str, right: str) -> bool:
 @lru_cache(maxsize=65536)
 def telling_words(album: str) -> tuple[str, ...]:
     """What names an album: its words without the ones that only describe a release."""
-    words = [word for word in album_key(album.translate(_ONE_LETTER)).split() if not re.fullmatch(r"(?:19|20)\d\d", word)]
+    words = [word for word in plain_words(album_key(album.translate(_ONE_LETTER))) if not re.fullmatch(r"(?:19|20)\d\d", word)]
     return tuple(dict.fromkeys(spelling(word) for word in words if word not in _PLAIN_ALBUM_WORDS))
 
 
 def _names_in(album: str) -> tuple[str, ...]:
     """The album name, the name it quotes, and what follows an artist or series before a dash or colon."""
     return album, *_QUOTED.findall(album), *(part for part in _AFTER_ARTIST.split(album, maxsplit=1)[1:] if part)
+
+
+def _same_words(left: str, right: str) -> bool:
+    """Whether two album names are the same words in any order, "Volume 4" and "Volume IV" alike, and enough of them."""
+    names = [sorted(plain_words(album_key(name.translate(_ONE_LETTER)))) for name in (left, right)]
+    return names[0] == names[1] and len(names[0]) >= SURE_WORDS and sum(map(len, names[0])) >= TELLING_LENGTH
 
 
 def _holds_the_other(left: str, right: str) -> bool:
@@ -164,11 +199,13 @@ class SongIdentity:
 
     def __init__(self, songs: Iterable[Song]):
         self._by_title: dict[str, list[Song]] = defaultdict(list)
+        self._by_words: dict[str, list[Song]] = defaultdict(list)
         self._by_artist: dict[str, list[Song]] = defaultdict(list)
         self._albums: dict[int, list[Song]] = defaultdict(list)
         for song in songs:
             for name in _title_names(song.title):
                 self._by_title[name].append(song)
+            self._by_words[title_words(song.title)].append(song)
             for name in {spelling(artist_key(artist.translate(_ONE_LETTER))) for artist in song.artists}:
                 self._by_artist[name].append(song)
             if song.album_id is not None:
@@ -219,7 +256,9 @@ class SongIdentity:
         return self._as_long[sent]
 
     def _titled(self, title: str) -> list[Song]:
-        return list({song.id: song for name in _title_names(title) for song in self._by_title.get(name, ())}.values())
+        found = {song.id: song for name in _title_names(title) for song in self._by_title.get(name, ())}
+        words = title_words(title)
+        return list(found.values()) or (self._by_words.get(words, []) if len(words) >= TELLING_LENGTH else [])
 
     @staticmethod
     def _is_by(song: Song, artist: str) -> bool:
@@ -271,11 +310,16 @@ class SongIdentity:
             or self._loosely_the_artists(artist, title, heard) \
             or [song for song in titled if _mostly_lasts(song, heard, 1 if len(title.split()) >= 3 else 2)
                 and any(_nearly_same_artist(artist, name) for name in song.artists)]
+        if not songs and not album and len(distinct(own)) == 1:
+            songs = own
         return Identified("artist_title", tuple(distinct(_best(songs, title, album, heard)))) if songs else None
 
     def _vouched(self, song: Song, artist: str, title: str, album: str, heard: Sequence[int]) -> bool:
         """Whether a song credited to someone else on an album of this name is the one: by its length, by the album
         being a collection or named in full, or by other songs sent from it."""
+        # Lengths heard are weaker than a name this full: a player may report a play halfway or at its end.
+        if _same_words(album, song.album):
+            return True
         lasted = _length_verdict(song, heard)
         # A single is named after its song: that album name adds nothing.
         if lasted is False or _named_alike(title, album) or _named_alike(song.title, song.album):

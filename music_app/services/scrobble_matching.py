@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 
 from music_app.services.audio_fingerprint import same_recording
 from music_app.services.name_repair import repaired_names
-from music_app.services.song_identity import SongIdentity
+from music_app.services.song_identity import SongIdentity, recording_marks, song_name, title_words
 from music_app.services.song_names import (
     NUMBERS, OTHER_RECORDING, TITLE_NUMBER, album_key, alike, artist_key, name_key, other_title_keys, plain_words, title_key)
 
@@ -82,8 +82,26 @@ class LocalSong:
     year: int | None = None
     # Whether several artists made the album together (a soundtrack, a compilation).
     collection: bool = False
+    # The name of the folder the file is in: often the only place that calls a disc instrumental or live.
+    folder: str = ""
     # What the file sounds like (audio_fingerprint), once that was worked out.
     fingerprint: bytes = field(default=b"", compare=False, repr=False)
+
+
+# "CD2 (Bonus)", "Extra Disc": a disc beside the album's own. "+ bonus tracks" names the whole album instead.
+_EXTRA_DISC = re.compile(r"\b(?:bonus(?!\s*tracks?\b)|extra\s+(?:dis[ck]|cd)|бонус(?!-?\s*тр[еэ]к))\b", re.I)
+
+
+def _names_bonus_disc(name: str) -> bool:
+    return bool(OTHER_RECORDING.search(name) or _EXTRA_DISC.search(name))
+
+
+def without_bonus_discs(songs: Iterable[LocalSong]) -> list[LocalSong]:
+    """Songs of one title without those on an album's bonus disc ("CD2 (instrumental)"), when the album also has the
+    title outside it. The disc's titles often leave out what its folder says."""
+    songs = list(songs)
+    plain = {song.album_id for song in songs if song.album_id is not None and not _names_bonus_disc(song.folder)}
+    return [song for song in songs if song.album_id not in plain or not _names_bonus_disc(song.folder)]
 
 
 @dataclass(frozen=True)
@@ -101,7 +119,8 @@ class Match:
     songs carry a label the play lacks), album_order (played in the album's order, each as long as its song) or
     repeated_song (a library song played from a compilation, single or reissue the library lacks), album_title or
     artist_title (song_identity: the song under another credit or spelling) or foobar (a foobar2000 play settled a play
-    the history left undecided). A match without a song
+    the history left undecided) or other_version (the library has the song, but not the version
+    played: its plays move once that version is there). A match without a song
     says why: other_album, ambiguous or not_in_library."""
     evidence: str
     song_id: int | None = None
@@ -237,6 +256,12 @@ class PlayMatcher:
         for artist, title in self._by_name:
             self._titles[artist].append(title)
             self._title_artists[title].append(artist)
+        self._by_song_name: dict[tuple[str, str], list[LocalSong]] = defaultdict(list)
+        for song in self._songs.values():
+            if name := song_name(song.title):
+                for artist in dict.fromkeys(artist_key(credited) for credited in song.artists if credited):
+                    self._by_song_name[artist, name].append(song)
+        self._versions: dict[tuple[str, str], list[LocalSong]] = {}
         self._similar_titles: dict[tuple[str, str], list[LocalSong]] = {}
         self._rewritten_titles: dict[tuple[str, str], list[LocalSong]] = {}
         self._copies: dict[int, list[LocalSong]] = defaultdict(list)
@@ -506,6 +531,7 @@ class PlayMatcher:
             if play.album and artist not in holders.get(song, ()):
                 unplaced[artist].add(song)
         self._other_names, self._similar_titles, self._rewritten_titles, self._by_names = {}, {}, {}, {}
+        self._versions = {}
         for artist, songs in unplaced.items():
             shared = Counter(holder for song in songs for holder in holders.get(song, ()))
             names = tuple(name for name, count in shared.most_common()
@@ -536,9 +562,10 @@ class PlayMatcher:
         return self._recordings[song_id]
 
     def _distinct(self, songs: Sequence[LocalSong]) -> list[LocalSong]:
-        """The songs that are really different: the first of several copies stands for them."""
+        """The songs that are really different: the first of several copies stands for them, one on an album before
+        a file without one."""
         kept: list[LocalSong] = []
-        for song in songs:
+        for song in sorted(songs, key=lambda item: item.album_id is None):
             if not any(self._same_song(song, other) for other in kept):
                 kept.append(song)
         return kept
@@ -549,6 +576,8 @@ class PlayMatcher:
         for songs in self._by_name.values():
             kept: list[LocalSong] = []
             for song in songs:
+                if song.album_id is None:
+                    continue
                 copy = next((other for other in kept if self._same_song(song, other)), None)
                 if copy is None:
                     kept.append(song)
@@ -559,7 +588,27 @@ class PlayMatcher:
         for song_id in sorted(self._songs):
             first = earliest.get(song_id, song_id)
             recordings[song_id] = recordings.get(first, first)
-        return recordings
+        # A file without an album joins the one recording it is a copy of. It never joins two of them together.
+        loose: dict[int, set[int]] = defaultdict(set)
+        for songs in self._by_name.values():
+            for song in songs:
+                if song.album_id is None:
+                    loose[song.id].update(other.id for other in songs
+                                          if (other.album_id is not None or other.id < song.id)
+                                          and self._same_song(song, other))
+        for song_id in sorted(loose):
+            on_albums = {recordings[other] for other in loose[song_id] if self._songs[other].album_id is not None}
+            copies = on_albums or {recordings[other] for other in loose[song_id]}
+            if len(copies) > 1:
+                # The album its own tags name decides between them.
+                copies = {recordings[other] for other in loose[song_id]
+                          if set(self._album_keys[song_id]) & set(self._album_keys[other])}
+            if len(copies) == 1:
+                recordings[song_id] = copies.pop()
+        named: dict[int, int] = {}
+        for song_id in sorted(recordings):
+            named.setdefault(recordings[song_id], song_id)
+        return {song_id: named[recording] for song_id, recording in recordings.items()}
 
     def _same_song(self, song: LocalSong, other: LocalSong) -> bool:
         if (song.album_id in self._year_editions) != (other.album_id in self._year_editions):
@@ -568,15 +617,17 @@ class PlayMatcher:
         elsewhere = self._album_keys[song.id][:1] != self._album_keys[other.id][:1]
         if song.mbid and other.mbid:
             if song.mbid.casefold() == other.mbid.casefold():
-                return bool(song.album)
+                return True
             if elsewhere:
                 # MusicBrainz keeps them as two recordings: a remix, a new take, the live one.
                 return False
         sounds_same = self._sounds_same(song, other)
         if sounds_same is not None:
             return sounds_same
-        if not song.album:
-            return False
+        if song.album_id is None or other.album_id is None:
+            # A file kept outside its album has no place on it to compare: title, artist and length decide.
+            return bool(song.duration and other.duration
+                        and abs(song.duration - other.duration) <= SAME_RECORDING_ELSEWHERE_SECONDS)
         if elsewhere:
             # On another album (a compilation, a single): the same recording when it is exactly as long. Another
             # take of the title, live or recorded anew, differs by more.
@@ -653,6 +704,8 @@ class PlayMatcher:
             # Within one album, a label the play lacks ("alternate mix") speaks for the song without one.
             in_full = [song for song in left if _song_title_key(song) == title_key(plays[index].title)] \
                 if len({self._album_keys[song.id][:1] for song in left}) == 1 else []
+            if not _names_bonus_disc(plays[index].album):
+                in_full = without_bonus_discs(in_full)
             if len(in_full) == 1:
                 matches[index] = self._placed(in_full[0], "full_title", left)
             elif in_full:
@@ -660,7 +713,27 @@ class PlayMatcher:
         for play, match in zip(plays, matches):
             if match.song_id is not None:
                 self._played[artist_key(play.artist), title_key(play.title)].add(match.song_id)
-        return matches
+        # Last, so that a version standing in for another is no evidence for other plays.
+        return [match if match.song_id is not None or match.evidence == "ambiguous"
+                else self._by_other_version(play) or match for play, match in zip(plays, matches)]
+
+    def _by_other_version(self, play: Play) -> Match | None:
+        """The version of the song the library has, when it lacks the one played ("Live", "Radio Edit", an album
+        that is not there): one with the same notes, else the plain one, from the earliest album."""
+        artist, name = artist_key(play.artist), song_name(play.title)
+        if not name:
+            return None
+        names = artist, name
+        if names not in self._versions:
+            artists = (artist, *self._other_names.get(artist, ()))
+            self._versions[names] = [song for held in artists for song in self._by_song_name.get((held, name), ())]
+        marks = recording_marks(play.title, play.album)
+
+        def distance(song: LocalSong) -> tuple[bool, int, bool, int, int]:
+            held = recording_marks(song.title, f"{song.album} {song.folder}")
+            return held != marks, len(held), song.album_id is None, song.year or 9999, song.id
+        songs = self._versions[names]
+        return self._placed(min(songs, key=distance), "other_version", self._distinct(songs)) if songs else None
 
     def count_plays(self, matches: Iterable[Match]) -> dict[int, SongPlays]:
         """Every song's plays, with undecided plays divided between the songs they could be. Copies of one
@@ -742,7 +815,8 @@ class PlayMatcher:
             in_order = self._by_order.get((artist_key(play.artist), album_key(play.album), title_key(play.title)))
             if in_order is not None:
                 return self._placed(in_order, "album_order", [in_order]), []
-        if match.evidence == "not_in_library":
+        exactly = match.evidence != "not_in_library"
+        if not exactly:
             match, left = self._match_named(play, self._with_similar_title(play.artist, play.title)
                                             or self._with_rewritten_title(play.artist, play.title))
             if match.evidence == "not_in_library" and play.album:
@@ -753,14 +827,19 @@ class PlayMatcher:
                     return self._placed(as_long[0], "title_length", as_long), []
                 if as_long:
                     return self._unplaced("ambiguous", as_long), []
-            if match.evidence in ("not_in_library", "other_album"):
+            if match.evidence == "not_in_library":
                 return self._by_identity(play) or (match, left)
-            return match, left
+        if match.evidence == "other_album" and not exactly:
+            # Another song of the album the play names can be nearer than this one.
+            found = self._by_identity(play)
+            if found and found[0].song_id is not None:
+                return found
         if match.evidence == "other_album" and len(match.candidates) == 1:
             # The artist's only song of this title is the one played, whatever the album is called there ("OST"
             # for the soundtrack, tracks cut to other lengths). A live, demo or remix release is another recording.
             song = self._songs[match.candidates[0]]
-            if not OTHER_RECORDING.search(play.album) or self._is_other_recording(song):
+            if (not OTHER_RECORDING.search(play.album) or self._is_other_recording(song)) and (
+                    exactly or title_words(play.title) == title_words(song.title)):
                 return self._placed(song, "only_song", [song]), []
         if match.evidence == "other_album":
             return self._by_identity(play) or (match, left)
@@ -796,6 +875,8 @@ class PlayMatcher:
             sent = artist_key(play.artist), album_key(play.album)
             wanted = self._album_names.get(sent, sent[1])
             on_album = [song for song in named if wanted in self._album_keys[song.id]]
+            # The album's own song comes before a file kept elsewhere whose tags name the album.
+            on_album = [song for song in on_album if song.album_id is not None] or on_album
             # Of several editions, the one the play names in full.
             in_full = [song for song in on_album if name_key(play.album) in (name_key(song.album), name_key(song.tag_album))]
             # A copy of the album that came out after the play was not the one played.

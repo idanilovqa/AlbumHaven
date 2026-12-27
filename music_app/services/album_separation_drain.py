@@ -52,10 +52,16 @@ _TAKE_SQL = r"""
       select distinct queued.album_id from library.album_separation_due queued
       where queued.library_id = %(library_id)s and not queued.waiting
       order by queued.album_id limit %(limit)s
+    ), marks as materialized (
+      -- One row with every mark by album: a read of the queue for each album may read it whole each time.
+      select jsonb_object_agg(held.album_id::text, held.marked_xids) as held
+      from (select queued.album_id, jsonb_agg(queued.marked_xid::text) as marked_xids
+            from library.album_separation_due queued
+            where queued.library_id = %(library_id)s and queued.album_id = any(array(select album_id from due))
+            group by queued.album_id) held
     )
     select due.album_id,
-      (select array_agg(marks.marked_xid::text) from library.album_separation_due marks
-       where marks.library_id = %(library_id)s and marks.album_id = due.album_id) as marked_xids,
+      (select marks.held from marks) -> due.album_id::text as marked_xids,
       (select count(distinct counted.album_id) from library.album_separation_due counted
        where counted.library_id = %(library_id)s and not counted.waiting) as remaining,
       case
@@ -199,13 +205,19 @@ class _LeftForThePass(Exception):
 
 # The albums this transaction queued and then deleted (album_separation_due has no foreign key: a statement's
 # triggers queue an album that a later statement of the same write retires), with every mark they have: an earlier
-# write's mark is a row of its own (0945).
+# write's mark is a row of its own (0945). Lists, not joins: a join may loop over the queue for each mark.
 _DROP_GONE_SQL = """
+    with own as materialized (
+      select array_agg(distinct marks.library_id) as library_ids, array_agg(marks.album_id) as album_ids
+      from library.album_separation_due marks where marks.marked_xid = pg_current_xact_id()
+    )
     delete from library.album_separation_due due
-    where (due.library_id, due.album_id) in (
-      select own.library_id, own.album_id from library.album_separation_due own
-      where own.marked_xid = pg_current_xact_id()
-        and not exists (select 1 from library.local_albums albums where albums.id = own.album_id))
+    where due.library_id = any(array(select unnest(own.library_ids) from own))
+      and due.album_id = any(array(
+        select unnest(own.album_ids) from own
+        except
+        select albums.id from library.local_albums albums
+        where albums.id = any(array(select unnest(own.album_ids) from own))))
 """
 # The waiting marks of albums a scan has removed since: no job's end wakes a family that is gone.
 _DROP_GONE_WAITING_SQL = """
@@ -286,13 +298,15 @@ def _own_families_sql() -> str:
     return f"""
 with taken as (
   -- This transaction's marks, taken by the read: a decision that moves no track leaves nothing to clear.
+  -- By their row ids, found by one read: joined to itself, the queue was read whole for each mark when its statistics
+  -- were older than its rows (1,000 marks read 501,501 rows).
   delete from library.album_separation_due due
-  where due.marked_xid = pg_current_xact_id() and (due.library_id, due.album_id) in (
-    select queued.library_id, queued.album_id from library.album_separation_due queued
+  where due.marked_xid = pg_current_xact_id() and due.ctid = any(array(
+    select queued.ctid from library.album_separation_due queued
     where queued.marked_xid = pg_current_xact_id() and not queued.waiting
       and queued.library_id = (select min(lowest.library_id) from library.album_separation_due lowest
                               where lowest.marked_xid = pg_current_xact_id() and not lowest.waiting)
-    order by queued.album_id limit %(limit)s)
+    order by queued.album_id limit %(limit)s))
   returning due.library_id, due.album_id
 ), own as materialized (
   select min(taken.library_id) as library_id, count(*) as marks, array_agg(taken.album_id) as ids from taken

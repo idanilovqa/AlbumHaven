@@ -194,37 +194,38 @@ def _json_pages(records):
 
 def _delete_undesired_rows(connection, table, key, library_id, desired):
     """Delete the library's stored rows whose key no record has; the stored keys are read by page, in key order.
-    Each is found by its key, as in `_write_changed_rows_sql`."""
-    names = ','.join(name for name, _type in key)
+    Returns the row id of each stored row that stays, by key: the caller holds the publication locks, so no other
+    writer moves a row before `_write_changed_rows_sql` reads it there."""
     wanted = {tuple(record[name] for name, _type in key) for record in foreground_requests.giving_way(desired)}
-    undesired = []
-    for page in pages_by_key(connection, table, {'library_id': library_id}, key, _PAGE_ROWS):
+    undesired, kept = [], {}
+    for page in pages_by_key(connection, table, {'library_id': library_id}, key, _PAGE_ROWS, ('ctid',)):
         foreground_requests.give_way()
-        stored = (tuple(row[name] for name, _type in key) for row in page)
-        undesired += [row_key for row_key in stored if row_key not in wanted]
+        for row in page:
+            row_key = tuple(row[name] for name, _type in key)
+            if row_key in wanted:
+                kept[row_key] = str(row['ctid'])
+            else:
+                undesired.append(str(row['ctid']))
     for start in range(0, len(undesired), _PAGE_ROWS):
-        columns = zip(*undesired[start:start + _PAGE_ROWS])
-        connection.execute(f"""delete from {table} where ctid = any(array(
-              select (select stored.ctid from {table} stored where stored.library_id=%(library_id)s
-                and {' and '.join(f'stored.{name}=undesired.{name}' for name, _type in key)})
-              from unnest({','.join(f'%({name})s::{kind}[]' for name, kind in key)}) as undesired({names})))""",
-            {'library_id': library_id, **{name: list(values) for (name, _type), values in zip(key, columns)}})
+        connection.execute(f'delete from {table} where library_id=%(library_id)s and ctid = any(%(row_ids)s::tid[])',
+                           {'library_id': library_id, 'row_ids': undesired[start:start + _PAGE_ROWS]})
+    return kept
 
 
 def _write_changed_rows_sql(table, columns, key):
     """Write the rows of one page that differ from the stored ones (U6.3b). Unchanged rows are filtered out before
-    ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them. The stored row is a
-    scalar subquery, so it is looked up by key: as a join, a table without statistics was read whole for every page."""
+    ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them. The stored row is read
+    at its row id (``stored_at``): by its key, a table whose statistics are older than its rows was read whole for
+    every record."""
     names = [name for name, _type in columns]
     key_names = [name for name, _type in key]
     compared = [name for name in names if name not in key_names]
     return f"""insert into {table} (library_id,{','.join(names)})
         select %(library_id)s,{','.join('desired.' + name for name in names)}
-        from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(f'{name} {kind}' for name, kind in columns)})
+        from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(f'{name} {kind}' for name, kind in columns)},stored_at tid)
         where (select ({','.join('stored.' + name for name in compared)})
               is not distinct from ({','.join('desired.' + name for name in compared)})
-            from {table} stored where stored.library_id=%(library_id)s
-              and {' and '.join(f'stored.{name}=desired.{name}' for name in key_names)}) is not true
+            from {table} stored where stored.ctid=desired.stored_at) is not true
         on conflict (library_id,{','.join(key_names)}) do update
           set {','.join(f'{name}=excluded.{name}' for name in compared)}"""
 
@@ -232,9 +233,11 @@ def _write_changed_rows_sql(table, columns, key):
 def _write_table_diff(connection, table, columns, key, library_id, records):
     """Make the library's rows of ``table`` equal ``records``: delete the rows no record names, then write only the
     records that differ from the stored rows, a page at a time in the caller's transaction."""
-    _delete_undesired_rows(connection, table, key, library_id, records)
+    kept = _delete_undesired_rows(connection, table, key, library_id, records)
     write = _write_changed_rows_sql(table, columns, key)
-    for rows in _json_pages(records):
+    keyed = ((kept.get(tuple(record[name] for name, _type in key)), record) for record in records)
+    for rows in _json_pages(record if stored_at is None else {**record, 'stored_at': stored_at}
+                            for stored_at, record in keyed):
         connection.execute(write, {'library_id': library_id, 'rows': rows})
 
 

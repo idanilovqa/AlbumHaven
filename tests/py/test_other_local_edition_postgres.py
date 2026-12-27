@@ -189,6 +189,33 @@ def test_an_album_that_stops_being_an_edition_leaves_the_other_unflagged(library
     assert library.flagged() == []
 
 
+def _discogs_pair(library):
+    for release, album_key in ((900001, "rel-harbor"), (900002, "rel-else")):
+        library.run("insert into integration.discogs_releases (id, master_id, title, refreshed_at)"
+                    " values (%s, 800001, 'Harbor Field', now())", release)
+        library.run("insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,"
+                    " searched_signature, observed_at) select library_id, album_key, 'found', %s, 'x', now()"
+                    " from library.local_albums where album_key = %s", release, album_key)
+
+
+@pytest.mark.parametrize(("pair", "left"), [
+    (_pair, "rel-harbor"), (_discogs_pair, "rel-harbor"),
+    (lambda library: _tag(library, "rel-else", title="Amber Cedar", edition="Deluxe Edition"), "rel-cedar"),
+], ids=["release group", "discogs master", "title"])
+def test_an_album_emptied_and_removed_by_one_save_leaves_the_other_unflagged(library, pair, left):
+    """As a tag save merges it: its songs move and the album they left is deleted in the same transaction."""
+    library.run("update library.local_albums set artist_id = (select artist_id from library.local_albums"
+                " where album_key = 'rel-cedar') where album_key = 'rel-else'")
+    pair(library)
+    assert library.flagged() == sorted([left, "rel-else"])
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction():
+        connection.execute(
+            "update library.local_tracks set album_id = (select id from library.local_albums where album_key = 'rel-none')"
+            " where album_id = (select id from library.local_albums where album_key = 'rel-else')")
+        connection.execute("delete from library.local_albums where album_key = 'rel-else'")
+    assert library.flagged() == []
+
+
 def test_a_missing_album_that_comes_back_is_an_edition_again(library):
     _pair(library)
     _set_stale(library, "rel-else", True)
@@ -505,6 +532,18 @@ def test_songs_moved_in_one_statement_look_at_each_album_once(library, songs):
             "select albums.album_key from pg_temp.called join library.local_albums albums on albums.id = called.album_id"
             " order by 1").fetchall()]
     assert looked == ["many-1", "many-3"]
+
+
+def test_new_titles_of_many_songs_read_no_table_for_the_editions(library):
+    """The songs' trigger runs after every update of them; one that moves no song reads no row for it."""
+    _scan(library, 300)
+    with isolatedPostgres._connect(library.url) as connection:
+        connection.execute("alter table library.local_tracks disable trigger user")
+    retitle = "update library.local_tracks set title = title || ' (live)' where track_key like 'scan-%%'"
+    without = _rows_read(library, lambda connection: connection.execute(retitle))
+    with isolatedPostgres._connect(library.url) as connection:
+        connection.execute("alter table library.local_tracks enable trigger local_tracks_other_edition_moved")
+    assert _rows_read(library, lambda connection: connection.execute(retitle)) == without
 
 
 def test_an_albums_new_key_asks_nothing_for_the_tables_that_hold_nothing_of_it(library):

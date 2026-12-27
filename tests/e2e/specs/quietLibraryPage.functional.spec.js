@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { emptyChangeLogAsAfterAQuietDay, logOneLibraryChange } from '../helpers/postgresProjectionFixture.js';
 import { isSourceTotalsUrl } from '../helpers/productionViewObserver.js';
 
@@ -29,6 +30,19 @@ async function openArtist(page, galleryActions) {
   await galleryActions.waitForAlbumVisibleUnderHeading(ARTIST, ALBUM);
   expect((await stream).status()).toBe(200);
   await twoStatusAnswers(page);
+}
+
+// The app's own word that its start-up and background work are done: what it still finished could log a change.
+async function statusOfAnIdleApp(page) {
+  const response = await authenticatedPageGet(page, '/status');
+  expect(response.status()).toBe(200);
+  const status = await response.json();
+  const running = [
+    'scan_in_progress', 'relations_in_progress', 'covers_in_progress', 'problematic_index_in_progress',
+    'folder_file_counts_backfill', 'cover_signature_backfill',
+  ].filter((name) => status[name]);
+  const jobs = (status.background?.jobs || []).filter((job) => job.state === 'running').map((job) => job.kind);
+  return { running: [...running, ...jobs], head: status.live_events_head };
 }
 
 async function twoStatusAnswers(page) {
@@ -68,10 +82,15 @@ test('FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks 
   let head = 0;
 
   await stepLogger.step('Open an artist while the log still holds the last change', async () => {
+    await openArtist(page, galleryActions);
+    await expect.poll(async () => (await statusOfAnIdleApp(page)).running, {
+      timeout: 60_000, message: 'Expected the start-up and background work to be done',
+    }).toEqual([]);
     head = await logOneLibraryChange();
-    await expect.poll(async () => (await (await page.request.get('/status')).json()).live_events_head, {
-      timeout: 30_000, message: 'Expected the server to know the logged change',
-    }).toBe(head);
+    await expect.poll(() => statusOfAnIdleApp(page), {
+      timeout: 30_000, message: 'Expected the server to know the logged change, and nothing after it',
+    }).toEqual({ running: [], head });
+    reads.splice(0);
     await openArtist(page, galleryActions);
     usual = reads.splice(0);
     expect(usual.length, 'The page asks for the artist\'s view.').toBeGreaterThan(0);

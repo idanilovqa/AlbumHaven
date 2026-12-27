@@ -28,7 +28,8 @@ class _Connection(NamedCursors):
         statement = " ".join(str(sql).split())
         self.sent.append((statement, dict(params or {})))
         rows = self.stored if statement.startswith("select") else []
-        return type("Cursor", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: {"changed": 0}})()
+        return type("Cursor", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: {"changed": 0},
+                                   "rowcount": len((params or {}).get("row_ids", []))})()
 
     def rows_sent(self):
         return [row for _statement, params in self.sent for row in json.loads(_text(params.get("rows")) or "[]")]

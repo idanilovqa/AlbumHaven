@@ -1571,6 +1571,8 @@ export class CoverLookupActions {
     });
   }
 
+  // findsCoverFile: false leaves out the picture's file (coverPath: null), whose first lookup starts Python: for a check
+  // inside a clock that uses only the picture.
   async readDisplayedImageEvidence(image, label, options = {}) {
     if (!this.readsCoverBytes) throw new Error(`This case reads no cover bytes (readsCoverBytes), so the ${label} has no evidence.`);
     const timeout = options.timeout || 30000;
@@ -1605,7 +1607,9 @@ export class CoverLookupActions {
       const src = normalizeResponseUrl(displayedSource, this.coverLookup.page.url());
       const coverUrl = new URL(src);
       // The page names the cover by reference; the fixture file comes from the server's mapping.
-      const coverPath = await this.coverReferences.coverPathForReference(coverReferenceFromUrl(src));
+      const coverPath = options.findsCoverFile === false
+        ? null
+        : await this.coverReferences.coverPathForReference(coverReferenceFromUrl(src));
       const coverRevision = coverUrl.pathname.startsWith('/cover/')
         ? String(coverUrl.searchParams.get('v') || '')
         : '';

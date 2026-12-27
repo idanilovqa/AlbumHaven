@@ -208,6 +208,16 @@ test('a timed case that checks single pictures reads those only, when it asks fo
   }
 });
 
+// The picture's file is looked up through a Python process and the database, about 245 ms in the same run, and
+// notification-history's check inside its clock uses only the picture.
+test('the picture check inside notification-history\'s clock does not look up the picture\'s file', () => {
+  const spec = read('tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js');
+  assert.equal([...spec.matchAll(/readDisplayedImageEvidence\(/gu)].length, 1);
+  assert.match(spec, /\{ timeout: MEASURED_WAIT_TIMEOUT_MS, findsCoverFile: false \},/u);
+  assert.doesNotMatch(spec, /notificationArtEvidence\.coverPath/u);
+  assert.match(read('tests/e2e/actions/coverLookupActions.js'), /const coverPath = options\.findsCoverFile === false\n\s+\? null\n\s+: await this\.coverReferences\.coverPathForReference\(coverReferenceFromUrl\(src\)\);/u);
+});
+
 // Seen on 2026-12-27: a timed album open waited 527 ms for its button while four of these reads ran.
 test('a case that checks no cover bytes reads none, and says so when asked for them', async () => {
   const { EventEmitter } = require('node:events');

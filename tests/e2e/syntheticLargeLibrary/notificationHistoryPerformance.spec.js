@@ -358,7 +358,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
             const notificationArtEvidence = await coverLookupActions.readDisplayedImageEvidence(
               coverLookupActions.coverLookup.activeLocalCoverImage,
               'notification Cover Lookup active local cover',
-              { timeout: MEASURED_WAIT_TIMEOUT_MS },
+              { timeout: MEASURED_WAIT_TIMEOUT_MS, findsCoverFile: false },
             );
             expect(notificationArtEvidence.src).not.toBe('');
             expect(notificationArtEvidence.sha256).not.toBe('');

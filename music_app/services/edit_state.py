@@ -205,8 +205,9 @@ def index_with_new_entries(
         return sorted((album.key, sorted(_album_track_paths([album]))) for album in albums)
 
     owners = index.albums_with_any_track(entries)
+    owned = _album_track_paths(owners)
     if any(path not in owned and _cache_entry_album_keys(entry, separate_release_keys)
-           for owned in (_album_track_paths(owners),) for path, entry in entries.items()):
+           for path, entry in entries.items()):
         return None
     if not owners:
         return index  # loose tracks alone: they are in no album

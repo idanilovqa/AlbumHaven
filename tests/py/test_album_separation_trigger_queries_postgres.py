@@ -149,7 +149,7 @@ def _queue(connection, library_id):
     """The queue: album, waiting, whether this transaction marked it."""
     return [tuple(row.values()) for row in connection.execute(
         """select album_id, waiting, marked_xid = pg_current_xact_id() as marked
-           from library.album_separation_due where library_id = %s order by album_id""", (library_id,)).fetchall()]
+           from library.album_separation_due where library_id = %s order by album_id, marked""", (library_id,)).fetchall()]
 
 
 def _refill(connection, library_id, filled):

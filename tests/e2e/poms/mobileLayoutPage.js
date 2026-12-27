@@ -1058,7 +1058,10 @@ export class MobileLayoutPage {
       if (node.matches('.album-track-table__section-title')) return `section: ${text(node)}`;
       if (node.matches('.album-track-table__row')) {
         const number = text(node.querySelector('.album-track-table__number')).match(/\d+/u)?.[0] || '';
-        return `song: ${number} ${text(node.querySelector('.album-track-table__title-text'))}`;
+        // A title with a badge has its text in an element of its own; any other title's text comes first in it.
+        const title = node.querySelector('.album-track-table__title');
+        const own = title?.querySelector('.album-track-table__title-text') || title;
+        return `song: ${number} ${text(own?.firstChild)}`;
       }
       return `length: ${text(node)}`;
     }));

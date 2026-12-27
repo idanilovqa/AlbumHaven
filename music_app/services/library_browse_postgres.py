@@ -12131,7 +12131,8 @@ def _series_album_memberships_sql(series_mbid_sql: str) -> str:
 
 
 # A series page's albums by key, each with the song count and length its stored gallery card carries: no track or
-# file is read. An album without such a card in the scope is left out.
+# file is read. An album without such a card in the scope is left out. The artist is read by each album's key
+# (offset 0): joined as a table, the planner read every artist of the library to hash them.
 _SERIES_CARD_ROWS_SQL = """
     select artists.id as artist_id, artists.name as artist_name, artists.sort_name as artist_sort_name,
            'owner' as featured_kind, albums.id as album_id, albums.album_key, albums.title as album_title,
@@ -12146,7 +12147,10 @@ _SERIES_CARD_ROWS_SQL = """
         and entries.payload ? 'track_count' and not (entries.payload ? 'missing_album_key')
       limit 1
     ) card
-    left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
+    left join lateral (
+      select keyed.id, keyed.name, keyed.sort_name from library.local_artists keyed
+      where keyed.library_id = albums.library_id and keyed.id = albums.artist_id offset 0
+    ) artists on true
     where albums.id = any(%(album_ids)s::bigint[])
 """
 
@@ -12184,8 +12188,10 @@ def _series_page_rows_sql() -> str:
                albums.metadata as album_metadata, track_rollups.track_count, track_rollups.total_duration_seconds
         from track_rollups
         join library.local_albums albums on albums.id = track_rollups.album_id
-        left join library.local_artists artists
-          on artists.library_id = albums.library_id and artists.id = albums.artist_id
+        left join lateral (
+          select keyed.id, keyed.name, keyed.sort_name from library.local_artists keyed
+          where keyed.library_id = albums.library_id and keyed.id = albums.artist_id offset 0
+        ) artists on true
     """
 
 

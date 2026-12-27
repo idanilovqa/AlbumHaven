@@ -26862,13 +26862,14 @@ function albumHasLoadedDetails(album) {
 }
 
 // MusicBrainz or Discogs data on album details (a provider type, series, a.k.a. titles, a correction, a
-// track's sub-section or Latin title) that the gallery copy never carries, so the page shows it only
-// when drawn again.
+// track's sub-section or Latin title) or a place apart in the track list (a joined bonus song, a song set on
+// another edition's disc) that the gallery copy never carries, so the page shows it only when drawn again.
 function albumDetailsCarryProviderData(album) {
   const present = (value) => Boolean(value) && !(Array.isArray(value) && !value.length);
   return Object.entries(album || {}).some(([field, value]) => /^(musicbrainz|discogs)_/.test(field) && present(value))
     || Boolean(album?.display_title || album?.display_artist || album?.display_edition)
-    || (Array.isArray(album?.track_rows) ? album.track_rows : []).some((row) => row?.section || row?.title_transliteration)
+    || (Array.isArray(album?.track_rows) ? album.track_rows : []).some((row) => (
+      row?.section || row?.title_transliteration || row?.edition_disc || row?.joined_bonus))
     || (Array.isArray(album?.tracks) ? album.tracks : []).some((track) => track?.display_title || track?.display_artist);
 }
 
@@ -70978,11 +70979,12 @@ class VirtualArtistGrid {
     this.containerEl.style.translate = normalizedPhase ? `0 ${normalizedPhase}px` : '';
   }
 
-  applyAnchoredScrollTop(requestedScrollTop, { clampToScrollRange = false } = {}) {
-    if (clampToScrollRange && Number.isFinite(this.scrollEl.scrollHeight)
-      && Number.isFinite(this.scrollEl.clientHeight)) {
-      // A pinch can make its focal point unreachable at a scroll boundary.
-      // Clamp that target before compensating for subpixel scroll quantization.
+  // The visual phase makes up only for the subpixels the browser rounds off a scroll position. A target outside the
+  // scroll range (a pinch's focal point, or an anchor near the end while the rows are shorter than their estimates)
+  // is brought inside it first: booked as a phase, the unreachable rest shifted the whole gallery away from its
+  // modeled place, and the rows on screen were not the rows drawn (a return to a series' end left its last row blank).
+  applyAnchoredScrollTop(requestedScrollTop) {
+    if (Number.isFinite(this.scrollEl.scrollHeight) && Number.isFinite(this.scrollEl.clientHeight)) {
       const maximumScrollTop = Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
       requestedScrollTop = Math.max(0, Math.min(maximumScrollTop, requestedScrollTop));
     }
@@ -71090,9 +71092,7 @@ class VirtualArtistGrid {
             : resolvedAnchorCardTrigger;
         const anchorRect = anchorElement.getBoundingClientRect();
         const delta = (anchorRect.top + Number(anchor.artworkFraction || 0) * Number(anchorRect.height || 0) - scrollRect.top) - Number(anchor.offsetTop || 0);
-        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta, {
-          clampToScrollRange: Number.isFinite(anchor.artworkFraction),
-        });
+        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta);
         return;
       }
       if (sectionOccurrenceKey && anchorAlbumName) {
@@ -71124,7 +71124,6 @@ class VirtualArtistGrid {
             this.applyAnchoredScrollTop(
               Math.max(0, modeledCardTop + Number(anchor.artworkInset || 0)
                 + Number(anchor.artworkFraction || 0) * (this.cardTrackWidth - Number(anchor.artworkTrim || 0)) - Number(anchor.offsetTop || 0)),
-              { clampToScrollRange: Number.isFinite(anchor.artworkFraction) },
             );
             return;
           }
@@ -73386,7 +73385,7 @@ class VirtualArtistGrid {
     if (Math.abs(moved) < 1 / 64) return;
     const phase = Number(this._scrollAnchorVisualPhase || 0);
     this.applyScrollAnchorVisualPhase(0);
-    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved, { clampToScrollRange: true });
+    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved);
   }
 
   getVisibleBlockRange(section, start, end) {

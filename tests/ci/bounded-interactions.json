@@ -19141,7 +19141,7 @@
     },
     {
       "id": "py:services/album_separation_drain.py#_drain_in_process",
-      "action": "The album separation pass in this process: the albums 0464's triggers queued, a keyed batch per transaction, stepping aside between batches",
+      "action": "The album separation pass in this process: the albums 0464's triggers queued, a keyed batch per transaction, stepping aside and resting between batches",
       "entrypoints": [
         "py:music_app/services/album_separation_drain.py#_drain_in_process:background:executor"
       ],

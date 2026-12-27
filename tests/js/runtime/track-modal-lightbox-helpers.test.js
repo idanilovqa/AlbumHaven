@@ -3873,6 +3873,36 @@ async function run() {
   }
 
   {
+    // FTC-MBID-046: a joined bonus song's place comes only with the details. An album without any MusicBrainz or
+    // Discogs data is drawn again for it: the gallery copy lists its bonus disc among the album's own songs.
+    const galleryCopy = { key: 'alpha', album_id: 41, name: 'Album Alpha', album_artist: 'Artist Alpha',
+      tracks: [{ path: 'C:/Music/Alpha/01.flac', title: 'One' }, { path: 'C:/Music/Bonus/01.flac', title: 'Idle' }] };
+    for (const [label, mark, draws] of [
+      ['a bonus disc', { joined_bonus: true, joined_position: 1, edition_disc: { number: 2, title: 'Bonus EP' } }, 2],
+      ['a loose bonus song without a heading', { joined_bonus: true, joined_position: 1, section: '', release_set: true }, 2],
+      ["another edition's disc", { edition_disc: { number: 2, title: '' } }, 2],
+      ['no place apart', {}, 1],
+    ]) {
+      const trackRows = [{ path: galleryCopy.tracks[0].path, title: 'One' }, { path: galleryCopy.tracks[1].path, title: 'Idle', ...mark }];
+      const { context } = loadHelper({
+        initialAlbums: [galleryCopy],
+        onFetchAlbumDetails: () => ({ ok: true, status: 200, json: () => Promise.resolve({ ok: true,
+          album: { ...galleryCopy, album_details_loaded: true, track_rows: trackRows } }) }),
+      });
+      context.applyAlbumTrackRows = () => {};
+      const button = new FakeHtmlElement('bonus-disc-open-button');
+      button.dataset.albumKey = 'alpha';
+      button.getAttribute = (name) => (name === 'data-album-key' ? 'alpha' : '');
+      context.state.view.selected_artist = 'Artist Alpha';
+      context.openTrackModalForButton(button);
+      await flushMicrotasks();
+      assert.equal(context.renderTrackModalReleaseCalls.length, draws, label);
+      assert.deepEqual(JSON.parse(JSON.stringify(context.state.modalReleases[context.state.modalReleaseIndex].track_rows)),
+        trackRows, label);
+    }
+  }
+
+  {
     const shownCover = { key: 'alpha', album_id: 41, name: 'Album Alpha', album_artist: 'Artist Alpha',
       cover_ref: 'cover-new', tracks: [{ path: 'C:\Music\Album Alpha\01 Track.flac', title: 'Track 1' }] };
     const { context } = loadHelper({

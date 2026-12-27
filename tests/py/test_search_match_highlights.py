@@ -36,6 +36,11 @@ def _marked(text: str, query: str) -> str:
         ("river - love", "River of Endless Love", "[River] of Endless [Love]"),
         ("dont", "Don't Stop", "[Don't] Stop"),
         ("ddt", "ДДТ", "ДДТ"),
+        # Latin accents fold as search folds them, in the query and in the text.
+        ("reconfort metaphysique", "Réconfort métaphysique (Solace)", "[Réconfort métaphysique] (Solace)"),
+        ("Réconfort métaphysique", "Reconfort Metaphysique (Solace)", "[Reconfort Metaphysique] (Solace)"),
+        ("réconfort", "Re\u0301confort", "[Re\u0301confort]"),
+        ("и", "Йод", "Йод"),
         ("", "Alas", "Alas"),
         ("alas", "", ""),
     ],
@@ -52,6 +57,8 @@ def test_ranges_agree_with_the_search_matcher():
         ("acdc", "AC/DC"),
         ("dragonland", "A-ha"),
         ("la", "Ala"),
+        ("reconfort", "Réconfort métaphysique"),
+        ("réconfort", "Reconfort Metaphysique"),
     ]
     for query, text in cases:
         matched = search_terms_match_fields(split_search_terms(query), [normalize_search_text(text)])

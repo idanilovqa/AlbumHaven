@@ -287,13 +287,13 @@ test('a queue of look ups longer than one page is read a page at a time: the fir
   const next = '9 2026-11-16T10:20:00+00:00';
   const more = `/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`;
   const { context, detail, requests } = queueContext({
-    'GET /api/musicbrainz/lookups': { status: 200, body: { ...LOOKUPS, queued: LOOKUPS.queued.slice(0, 1), queued_next: next } },
+    'GET /api/musicbrainz/lookups': { status: 200, body: { ...LOOKUPS, queued: LOOKUPS.queued.slice(0, 1), queued_next: next, queued_count: 2 } },
     [`GET ${more}`]: { status: 200, body: { queued: LOOKUPS.queued.slice(1) } } });
   const place = lookupsPlace(context, detail);
   await context.loadUtilityEditsQueue(true);
   const lookupReads = () => requests.map(([, url]) => url).filter((url) => url.startsWith('/api/musicbrainz/lookups'));
   assert.deepEqual(lookupReads(), ['/api/musicbrainz/lookups'], 'opening reads the first page only');
-  assert.match(text(detail.innerHTML), /MusicBrainz look ups 1\+ queued.*Live At Fixture Hall/, 'the count says there are more');
+  assert.match(text(detail.innerHTML), /MusicBrainz look ups 2 queued.*Live At Fixture Hall/, 'the count is the whole queue\'s, not the page\'s');
   assert.doesNotMatch(text(detail.innerHTML), /Fixture Quartet/);
 
   const watch = place.watched.at(-1);
@@ -307,8 +307,20 @@ test('a queue of look ups longer than one page is read a page at a time: the fir
   assert.equal(place.added.length, 1);
   assert.equal(place.added[0][0], 'beforeend');
   assert.match(text(place.added[0][1]), /Fixture Quartet/, 'its entries are added below the listed ones');
-  assert.equal(place.count.textContent, '2 queued', 'the last page: the count is whole');
   assert.equal(place.watched.at(-1).places.length, 0, 'nothing is left to watch');
+});
+
+test('a search lists the look ups the server found in the whole queue, also one no page has read', async () => {
+  const far = { ...LOOKUPS.queued[0], request_id: 7001, artist_name: 'Fixture Lanterns', album_title: 'Far Down The Queue' };
+  const { context, detail, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all&query=lanterns': { status: 200,
+    body: { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false, lookups: [far],
+      sections: { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const before = requests.length;
+  await context.searchEditsQueue('lanterns');
+  assert.equal(requests.length, before + 1, 'one read answers the changes and the look ups');
+  assert.match(text(detail.innerHTML), /MusicBrainz look ups 1 queued.*Far Down The Queue/);
+  assert.doesNotMatch(text(detail.innerHTML), /No matching changes|Live At Fixture Hall/);
 });
 
 test('a look ups page that fails is not asked for again, and a search reads no further page', async () => {
@@ -353,7 +365,6 @@ test('bounded interaction: the end of the look ups coming into view reads one pa
       counter.count('requests', requests.length - sent);
     });
     assert.equal(requests.at(-1)[1], more);
-    assert.equal(place.count.textContent, `${listed + 2}+ queued`);
     return measured;
   };
   await measureScalePair({
@@ -361,7 +372,7 @@ test('bounded interaction: the end of the look ups coming into view reads one pa
     small: 1,
     large: 500,
     run: intoView,
-    budgets: { requests: 1, renderCommits: 0, domMutations: 1, domQueries: 5, markupBytes: 6000, observers: 1 },
+    budgets: { requests: 1, renderCommits: 0, domMutations: 1, domQueries: 4, markupBytes: 6000, observers: 1 },
     growth: { metric: 'markupBytes', largeMinusSmallMax: 0 },
   });
 });
@@ -2338,6 +2349,15 @@ test('a search ends the background reads of the kinds below the first screen', a
   assert.equal(traffic.seen, 1, 'the read on its way ends; no further kind is asked for');
 });
 
+test('while the suggestions are still being updated, a search\'s answer says so above what it found, also above an empty answer', async () => {
+  const none = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false, refreshing: { checked: 3, total: 10 },
+    sections: { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} } } };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all&query=lighthouse': { status: 200, body: none } });
+  await context.loadUtilityEditsQueue(true);
+  await context.searchEditsQueue('lighthouse');
+  assert.match(text(detail.innerHTML), /Updating suggestions.*3 of 10 albums.*No matching changes\./);
+});
+
 test('a search that finds nothing says so and keeps the search box, and one the server cut short says it shows a part', async () => {
   const none = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false,
     sections: { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} } } };
@@ -2350,6 +2370,7 @@ test('a search that finds nothing says so and keeps the search box, and one the 
 
   await context.searchEditsQueue('lighthouse');
   assert.match(text(detail.innerHTML), /No matching changes\./);
+  assert.doesNotMatch(text(detail.innerHTML), /Showing only the first matches/, 'said only when the answer was cut at the limit');
   assert.match(detail.innerHTML, /data-edits-queue-search/);
   assert.doesNotMatch(text(detail.innerHTML), /Nothing is waiting for approval/);
   assert.doesNotMatch(text(detail.innerHTML), /MusicBrainz look ups/, 'look ups the search does not find are not listed');

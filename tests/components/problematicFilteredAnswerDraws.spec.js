@@ -30,6 +30,7 @@ function utilityModalMarkup() {
     .replace(/{{ button_type }}/g, 'button').replace(/{{ button_label }}/g, 'Search');
   markup = markup.replace(/{% call\(action_class\) search_input[^]*?{% endcall %}/, search)
     .replace('{{ search_filter_icon() }}', filterIcon)
+    .replace(/{#[^]*?#}\s*<template id="edits-queue-search-template">[^]*?<\/template>/, '')
     .replace('<div class="utility-modal" id="utility-modal" hidden>', '<div class="utility-modal" id="utility-modal">');
   if (/{[{%]/.test(markup)) throw new Error('The Settings markup still holds template syntax.');
   return markup;

@@ -76,7 +76,13 @@ from music_app.services.musicbrainz_enrichment import (
     retry_delay,
 )
 from music_app.services.musicbrainz_discogs_fallback import search_certain_release
-from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES, MAX_SEARCHES, album_leftovers, on_discogs_release
+from music_app.services.musicbrainz_leftovers import (
+    MAX_CANDIDATES,
+    MAX_SEARCHES,
+    album_leftovers,
+    on_discogs_release,
+    release_holds,
+)
 from music_app.services.musicbrainz_track_order import (
     exchanged_songs,
     file_runs,
@@ -261,6 +267,9 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
               for album in albums if not album.get("duplicate_of")]
     # Where no name says anything, the disc's track lengths may name its tracks (file-name evidence).
     albums = [identify_by_disc_toc(album, client) for album in albums]
+    from music_app.services.album_bonus_joins import add_bonus_joins, set_joined_aside
+
+    joined = set_joined_aside(albums)
     if not albums:
         return {"classification": "complete", "albums": copies, "release_groups": {}, "releases": {}}
     budget = min(_MAX_REQUESTS, _BASE_REQUESTS + _REQUESTS_PER_ALBUM * len(albums))
@@ -278,12 +287,11 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     except _ProviderFailure as failure:
         return failure.outcome
     mark_release_parts(outcome.get("albums") or [])
-    _add_leftovers(context, albums, outcome, client)
+    _put_joined_back(albums, outcome, joined)
+    _add_leftovers(context, albums, outcome, client, joined)
     tracks = {album.get("id"): album.get("tracks") or [] for album in albums}
     for result in outcome.get("albums") or []:
         tag_places(tracks.get(result.get("local_album_id")) or [], result)
-    from music_app.services.album_bonus_joins import add_bonus_joins
-
     add_bonus_joins(albums, outcome)
     outcome["albums"] = [*(outcome.get("albums") or []), *copies]
     return outcome
@@ -304,8 +312,26 @@ class _LeftoverMirror:
             return None
 
 
+def _put_joined_back(albums: list[dict[str, object]], outcome: dict[str, object], joined) -> None:
+    """A main album's joined bonus songs (set_joined_aside) are its songs again once its edition is chosen; one
+    the chosen edition lists takes its place there, so the album's pairing is made with it."""
+    by_id = {album.get("id"): album for album in albums}
+    releases = outcome.get("releases") or {}
+    for result in outcome.get("albums") or []:
+        album = by_id.get(result.get("local_album_id"))
+        songs, _records = joined.get(result.get("local_album_id"), ([], []))
+        if not album or not songs:
+            continue
+        album["tracks"] = [*(album.get("tracks") or []), *songs]
+        release = releases.get(result.get("release_mbid") or "")
+        if result.get("state") == "release" and release and not result.get("disc_position") and any(
+                release_holds(release, song) for song in songs):
+            tracks = [track for disc in local_discs(album["tracks"]) for track in disc]
+            result["edition"] = _edition_fields(pair_tracks(tracks, release), tracks, release)
+
+
 def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], outcome: dict[str, object],
-                   client) -> None:
+                   client, joined=None) -> None:
     """Each decided album's songs its release lacks (LOCAL EXTRAS), each song once (a copy of a
     song is never a leftover); an album with no release clears its sets."""
     if outcome.get("classification") != "complete":
@@ -320,10 +346,14 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
             continue
         artists = [context.get("artist_mbid")] if context.get("artist_mbid") else [
             part.get("artist_mbid") for part in release.get("artist_credit") or []]
-        result["leftovers"] = on_discogs_release(
-            album_leftovers(_without_aside(_one_list(album), aside), release, artists, _LeftoverMirror(client),
-                            found_releases=releases),
-            album, album.get("discogs_release"))
+        entries = album_leftovers(_without_aside(_one_list(album), aside), release, artists, _LeftoverMirror(client),
+                                  found_releases=releases)
+        songs, records = (joined or {}).get(album.get("id"), ([], []))
+        if songs:
+            from music_app.services.album_bonus_joins import joined_leftovers
+
+            entries = joined_leftovers(entries, songs, records, release)
+        result["leftovers"] = on_discogs_release(entries, album, album.get("discogs_release"))
 
 
 def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror: _Mirror) -> dict[str, object]:

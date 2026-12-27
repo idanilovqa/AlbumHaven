@@ -157,3 +157,54 @@ test('the phone page header shows the year the card shows: the original year, el
   assert.equal(context.mobilePageDescriptor('cover-lookup', reissue).subtitle.includes('1994'), true);
   assert.equal(context.mobilePageDescriptor('album', { ...reissue, display_year: '' }).subtitle, 'Brackenfold Choir · 2011');
 });
+
+const corrected = () => ({ ...credited(), name: 'frst embrs', display_title: 'First Embers' });
+
+test('Cover Look Up names a corrected album as the card does; its search keeps the tag', () => {
+  const tree = navigationTreeItems();
+  const context = load('cover-lookup-modal-and-drawer.js', [
+    'buildCoverLookupAlbumSubtitleHtml', 'buildCoverLookupSplitReleaseItemsHtml', 'buildCoverLookupSearchQuery',
+  ], { escapeHtml, window: tree.window, buildUtilityAlbumArtbox: () => '', getIndexedAlbum: () => corrected() });
+  const subtitle = context.buildCoverLookupAlbumSubtitleHtml(corrected());
+  assert.match(subtitle, />First Embers</);
+  assert.doesNotMatch(subtitle, /frst embrs/);
+  context.buildCoverLookupSplitReleaseItemsHtml([{ key: 'first', name: 'frst embrs' }]);
+  assert.equal(tree.items[0].label, 'First Embers');
+  assert.match(context.buildCoverLookupSearchQuery(corrected()), /frst embrs/);
+  const phone = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
+    getAlbumRequestKey: (album) => album.key, state: { utility: {} },
+  });
+  assert.match(phone.mobilePageDescriptor('cover-lookup', corrected()).subtitle, /^First Embers · /);
+});
+
+test('questions and save alerts name a corrected album as the card does', () => {
+  const move = load('modal-and-overlay-helpers.js', ['buildAlbumMoveConfirmMessage']);
+  const edit = load('tag-editor-and-optimistic-updates.js',
+    ['buildTagEditAlertCopy', 'nameTracksInAlert', 'buildUnsavedTracksAlertMessage', 'buildMissingAlbumRemovalConfirmation'], { UNSAVED_TRACKS_NAMED: 5 });
+  const texts = (album) => [
+    move.buildAlbumMoveConfirmMessage(album, { targetLabel: 'Hoard' }),
+    edit.buildTagEditAlertCopy(album, 2).savingMessage, edit.buildTagEditAlertCopy(album, 2).completionMessage,
+    edit.buildUnsavedTracksAlertMessage(album, 2, [{ title: 'One' }]),
+    edit.buildMissingAlbumRemovalConfirmation(album).message,
+  ];
+  for (const text of texts(corrected())) { assert.match(text, /First Embers/); assert.doesNotMatch(text, /frst embrs/); }
+  for (const text of texts(plain())) assert.match(text, /Winter Embers/);
+});
+
+test('the version question, the loading title and the cover labels name a corrected album as the card does', () => {
+  // Built inside long functions: each user text there reads the shown title first.
+  const named = {
+    'modal-and-overlay-helpers.js': ['Select the albums that are versions of', 'alt: `Album cover'],
+    'track-modal-lightbox-helpers.js': ['label: `Album cover for', 'els.title.textContent = [album.display_artist'],
+    'tag-editor-and-optimistic-updates.js': ['`Album cover for', 'has no cover art`', 'is unavailable`'],
+    'rating-choice-dialog.js': ['`Cover of ${album.'],
+  };
+  for (const [file, marks] of Object.entries(named)) {
+    const lines = fs.readFileSync(path.join(runtime, file), 'utf8').split(/\r?\n/);
+    for (const mark of marks) {
+      const found = lines.filter((line) => line.includes(mark) && /album\??\.name/.test(line));
+      assert.ok(found.length, `${file}: ${mark}`);
+      for (const line of found) assert.match(line, /album\??\.display_title \|\| album\??\.name/, `${file}: ${mark}`);
+    }
+  }
+});

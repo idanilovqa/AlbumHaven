@@ -444,6 +444,7 @@ def test_live_an_undone_sheet_takes_its_songs_from_the_album_and_can_be_written_
     with _connect(fixture) as connection:
         connection.execute("delete from library.local_album_musicbrainz_correction_decisions where album_key = %s", (key,))
     repository.refresh(album_ids=[int(album["id"])], observed_at=NOW)
+    writer._sheet_tried.clear()  # The writer does not repeat a try by itself.
     asyncio.run(writer._write_sheet(key))
     assert page(key) == SONGS
     again = [track for track in _tracks(fixture, int(album["id"])) if track["start_frame"] is not None]

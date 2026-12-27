@@ -126463,6 +126463,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/compactProgressAlert.spec.js",
+    "case": "a compact alert on a phone can hold its progress label at the right edge, the title at the left and the bar below both",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-compact-alert-on-a-phone-can-hold"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/compactProgressAlert.spec.js",
+    "case": "a compact alert on desktop can hold its progress label at the right edge, the title at the left and the bar below both",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-compact-alert-on-desktop-can-hold"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/logHistoryUndo.spec.js",
     "case": "Log History Undo on desktop › a write is undone from its entry: hollow small Undo, then Undone at the same height",
     "profile": null,

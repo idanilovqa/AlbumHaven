@@ -141,7 +141,7 @@ class _Loose:
 
     def decide(self, **call):
         self.calls.append(("decide", call))
-        return len(call["picked"]) if call["picked"] is not None else len(self.stored)
+        return len(call["picked"])
 
 
 def _service(loose, albums=None):
@@ -204,7 +204,7 @@ def test_a_decision_goes_to_each_side_with_its_own_rows():
 
     assert decided == 2
     assert albums.decided[0]["rows"] == [album_row]
-    assert loose.calls == [("decide", {"decision": "undone", "from_states": ("applied",), "section": None,
+    assert loose.calls == [("decide", {"decision": "undone", "from_states": ("applied",),
                                         "picked": [{"track_id": 7, "field": "title",
                                                     "current_value": "Harbuor Glass",
                                                     "proposed_value": "Harbour Glass"}],
@@ -219,15 +219,6 @@ def test_only_loose_rows_picked_leave_the_album_side_alone():
     assert _service(loose, albums).decide_rows(action="approve", section="review", rows=[loose_row],
                                                actor_account_id=3) == 1
     assert albums.decided == []
-
-
-def test_a_whole_section_is_decided_on_both_sides():
-    albums, loose = _Albums(), _Loose([_stored(state="pending")])
-
-    _service(loose, albums).decide_rows(action="approve", section="review", rows=None, actor_account_id=3)
-
-    assert albums.decided[0]["section"] == "review"
-    assert loose.calls[0][1]["section"] == "review" and loose.calls[0][1]["picked"] is None
 
 
 def test_clear_applied_clears_the_loose_tracks_too():

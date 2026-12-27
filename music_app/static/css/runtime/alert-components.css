@@ -376,7 +376,14 @@ button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visib
   height: 4px;
   margin: 0;
   contain: inline-size;
+  /* Drawn here: the browser's own bar this thin is its border alone, the same at every value. */
+  appearance: none;
+  border: 0;
+  background: color-mix(in srgb, var(--text, #f9fafb) 25%, transparent);
 }
+.on-page-alert--compact .on-page-alert__progress progress::-webkit-progress-bar { background: transparent; }
+.on-page-alert--compact .on-page-alert__progress progress::-webkit-progress-value { background: var(--text, #f9fafb); }
+.on-page-alert--compact .on-page-alert__progress progress::-moz-progress-bar { background: var(--text, #f9fafb); }
 .on-page-alert__actions .ui-button:not(.ui-button--small) {
   min-height: 44px;
   padding: 0 16px;

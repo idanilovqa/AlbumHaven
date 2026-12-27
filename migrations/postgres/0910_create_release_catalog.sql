@@ -1,4 +1,4 @@
--- 0760_create_release_catalog.sql
+-- 0910_create_release_catalog.sql
 --
 -- New Releases and Home (owner request 2026-12-26). Albums that are not files in any library: what came out in
 -- the last year and what is announced, kept current by the daily `releases.refresh` background job from

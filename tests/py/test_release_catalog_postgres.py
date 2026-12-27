@@ -1,4 +1,4 @@
-"""The release catalogue on real Postgres (migrations 0760 and 0761): one row per album, date-bounded reads, Add to Library.
+"""The release catalogue on real Postgres (migrations 0910 and 0911): one row per album, date-bounded reads, Add to Library.
 
 Each test owns its rows through a unique artist name, so tests never see each other's data.
 """
@@ -23,7 +23,7 @@ def runtime_url(monkeypatch) -> str:
     with isolatedPostgres._connect(url) as connection:
         present = connection.execute("select to_regclass('integration.release_catalog') is not null as ok").fetchone()["ok"]
     if not present:
-        pytest.fail("Migration 0760 is not applied to the isolated database.", pytrace=False)
+        pytest.fail("Migration 0910 is not applied to the isolated database.", pytrace=False)
     return url
 
 

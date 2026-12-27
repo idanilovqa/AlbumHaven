@@ -1,4 +1,4 @@
-"""Albums added with Add to Library in the stored gallery, on real Postgres (migration 0762)."""
+"""Albums added with Add to Library in the stored gallery, on real Postgres (migration 0912)."""
 from __future__ import annotations
 
 import uuid

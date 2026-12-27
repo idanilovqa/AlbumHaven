@@ -216,7 +216,7 @@ def added_keys_of_changed_albums(
 def publish_added_release(connection: Any, config: Mapping[str, object], library_id: int, release_id: int) -> None:
     """In the add's or removal's own transaction: this one album's entry in every published gallery scope, and one
     step of the gallery generation, which open pages follow. Two keyed calls whatever the library's size; the first
-    holds the gallery state row, so no other publication moves a header in between (migration 0762)."""
+    holds the gallery state row, so no other publication moves a header in between (migration 0912)."""
     from music_app.services import gallery_projection_postgres as gallery
 
     locked = connection.execute(

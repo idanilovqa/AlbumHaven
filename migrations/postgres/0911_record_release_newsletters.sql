@@ -1,4 +1,4 @@
--- 0761_record_release_newsletters.sql
+-- 0911_record_release_newsletters.sql
 --
 -- New Releases reads music newsletters from one mailbox. One row per mail already read, so each daily run opens
 -- only new ones and looks again at a recent mail twice (MusicBrainz often lists an album weeks after its mail).

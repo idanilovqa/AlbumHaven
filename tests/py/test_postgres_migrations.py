@@ -664,9 +664,9 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0486_analyze_tables_during_bulk_scan_saves.sql",
         "0490_index_album_titles_by_artist.sql",
         "0491_keep_relation_indexes_without_pending_lists.sql",
-        "0760_create_release_catalog.sql",
-        "0761_record_release_newsletters.sql",
-        "0762_publish_added_releases_to_gallery.sql",
+        "0910_create_release_catalog.sql",
+        "0911_record_release_newsletters.sql",
+        "0912_publish_added_releases_to_gallery.sql",
     ]
 
 

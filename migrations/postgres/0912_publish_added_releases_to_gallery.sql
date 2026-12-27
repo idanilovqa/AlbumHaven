@@ -1,6 +1,6 @@
--- 0762_publish_added_releases_to_gallery.sql
+-- 0912_publish_added_releases_to_gallery.sql
 --
--- Albums added with Add to Library (0760) are gallery albums (owner request 2026-12-27). Additive: no table or row
+-- Albums added with Add to Library (0910) are gallery albums (owner request 2026-12-27). Additive: no table or row
 -- of the library changes here.
 --
 -- * release_artist_key(name): an artist's name without accents, case, punctuation and a leading "The", with its

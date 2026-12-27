@@ -870,3 +870,38 @@ def test_a_list_of_albums_offered_as_choices_gets_its_display_fields():
     project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, choices,
                                connect=lambda _url: _Connection([{"album_key": "b", "corrected_title": "Bee"}]))
     assert "display_title" not in choices[0] and choices[1]["display_title"] == "Bee"
+
+
+def test_the_edits_queue_opens_with_the_pages_of_its_first_screen_only_and_every_kinds_counts():
+    class Queue(Repository):
+        counted = {"review": [{"kind": "accents", "albums": 2, "rows": 3}, {"kind": "case", "albums": 40, "rows": 90}],
+                   "applied": [{"kind": "accents", "albums": 5, "rows": 9}, {"kind": "case", "albums": 9000, "rows": 40000},
+                               {"kind": "spacing", "albums": 700, "rows": 2500},
+                               {"kind": "track_title", "albums": 60, "rows": 80}]}
+
+        def __init__(self):
+            super().__init__()
+            self.read = []
+
+        def kinds(self, *, section):
+            return self.counted[section], 12
+
+        def kind_pages(self, **kwargs):
+            self.read.append((kwargs["section"], kwargs["kinds"]))
+            return super().kind_pages(**kwargs)
+
+    repository = Queue()
+    queue = MusicBrainzCorrectionService(repository, now=lambda: NOW).edits_queue_sections()
+
+    # "accents" has 3 rows waiting: the screen also shows the kind after it. The applied section's own kinds start
+    # below that; each is read when it comes into view.
+    assert repository.read == [("review", ["accents", "case"]), ("applied", ["accents", "case"])]
+    assert {section: list(part["pages"]) for section, part in queue["sections"].items()} == {
+        "review": ["accents", "case"], "applied": ["accents", "case"]}
+    assert {section: part["kinds"] for section, part in queue["sections"].items()} == Queue.counted
+
+    repository.read.clear()
+    closed = MusicBrainzCorrectionService(repository, now=lambda: NOW).edits_queue_sections(
+        collapsed=frozenset({"accents", "case"}))
+    assert repository.read == [("applied", ["spacing"])], "a closed kind is not read; the first open one is"
+    assert list(closed["sections"]["review"]["pages"]) == []

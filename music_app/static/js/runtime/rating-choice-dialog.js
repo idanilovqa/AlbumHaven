@@ -10,7 +10,7 @@ function chooseRatingToKeep(payload, { album = null } = {}) {
   if (!copies.length || !ratingsRef || typeof window.NavigationTree?.renderItem !== 'function') return Promise.resolve(null);
   // Copies and folders of one album share its cover. An edition's albums each carry their own (cover_ref), and
   // one without a cover shows the missing-cover box.
-  const shared = album ? buildUtilityAlbumArtbox(album, { label: `Cover of ${album.name || ''}` }) : '';
+  const shared = album ? buildUtilityAlbumArtbox(album, { label: `Cover of ${album.display_title || album.name || ''}` }) : '';
   const artworkFor = copy => {
     if (!Object.prototype.hasOwnProperty.call(copy, 'cover_ref')) return shared;
     const label = `Cover of ${copy.album || ''}`;

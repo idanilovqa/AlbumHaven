@@ -15,7 +15,6 @@
 - Start: old album exclusions are looked up directly. Before, every album was read for them.
 - Android: an app update that Android saved under another name installs, and an unfinished download left behind is removed.
 - Playback: a song you start right after reloading the page goes on where it stopped, also when you press Play very early.
-- Galleries: when nothing in the library has changed for a day, an open page no longer loads its whole view again on opening and every 25 seconds after that.
 
 ## 0.12.229 - 2026-12-27
 

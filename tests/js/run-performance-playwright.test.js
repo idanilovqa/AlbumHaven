@@ -2463,10 +2463,11 @@ test('artist scroll completion requires all navigation, restoration, presentatio
     expectedCasePatterns: target.casePatterns || [target.casePattern],
     parsedTestResults,
   };
-  assert.equal(target.casePatterns.length, 27);
-  assert.equal(new Set(target.casePatterns).size, 27);
+  assert.equal(target.casePatterns.length, 28);
+  assert.equal(new Set(target.casePatterns).size, 28);
   assert.match('FTC-GALLERY-NAV-037', new RegExp(target.grep));
   assert.match('FTC-GALLERY-NAV-052', new RegExp(target.grep));
+  assert.match('FTC-MBID-039', new RegExp(target.grep));
   assert.equal(target.casePatterns.some((pattern) => pattern.includes('›')), true);
   assert.equal(_private.classifyPerformanceAttempt(record, 'local').outcome, 'passed');
   for (const incomplete of [
@@ -3054,7 +3055,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[12].args.includes('--grep=FTC-SEARCH-NAV-030P'), true);
   assert.equal(calls[13].args.includes('--grep=FTC-GALLERY-STARTUP-005R'), true);
   assert.equal(calls[14].args.includes('--grep=FTC-GALLERY-STARTUP-005S'), true);
-  assert.equal(calls[15].args.includes('--grep=(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|mobile continuous gallery pinch)'), true);
+  assert.equal(calls[15].args.includes('--grep=(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|FTC-MBID-039|mobile continuous gallery pinch)'), true);
   assert.equal(calls[16].args.includes('--grep=FTC-GALLERY-NAV-036'), true);
   assert.equal(calls[17].args.includes('--grep=FTC-GALLERY-STARTUP-005T'), true);
   assert.equal(calls[18].args.includes('--grep=FTC-UTIL-PROBLEMS-010'), true);
@@ -3494,13 +3495,19 @@ test('the runner keeps the cloner login out of every child environment', () => {
 // run's report.json, since the job log masks one word of four titles. The runner attributes a test to a target by its
 // registered cases (listTargetCasePatterns); a test no target claims, or a case with no result, fails the attempt.
 const ATTRIBUTION_FIXTURE = path.join(__dirname, '..', 'fixtures', 'performance-attribution', 'artist-tree-scroll-navigation-51261695357.txt');
-const FOREIGN_TEST_LINE = '  ok 28 [synthetic-large-library] › tests\\e2e\\syntheticLargeLibrary\\searchBrowse.spec.js:20:3 › '
+// The case registered after that run, as the same reporter prints a case of that file.
+const LATER_CASE_LINES = [
+  '  ok 28 [synthetic-large-library] › tests\\e2e\\syntheticLargeLibrary\\galleryNativeScrollStability.spec.js:221:3 › '
+    + 'FTC-MBID-039 synthetic-large gallery wheeled up through rows not drawn before › '
+    + 'desktop Cards follow the wheel alone while rows first drawn above the view take their real height (9.0s)',
+];
+const FOREIGN_TEST_LINE = '  ok 29 [synthetic-large-library] › tests\\e2e\\syntheticLargeLibrary\\searchBrowse.spec.js:20:3 › '
   + 'FTC-GALLERY-STARTUP-005R synthetic-large direct search browse › Search UI reports direct library_browse telemetry and timing (4.7s)';
 const NAV_052 = 'FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows › a deep tree scrolls, selects and reloads by window without reading the whole tree';
 
 function realAttributionTests(extra = [], without = []) {
   const { parsePlaywrightListResults } = require('../../scripts/playwright-terminal-summary.cjs')._private;
-  const lines = fs.readFileSync(ATTRIBUTION_FIXTURE, 'utf8').split(/\r?\n/)
+  const lines = [...fs.readFileSync(ATTRIBUTION_FIXTURE, 'utf8').split(/\r?\n/), ...LATER_CASE_LINES]
     .filter((line) => line && !without.some((title) => line.includes(title)));
   return parsePlaywrightListResults([...lines, ...extra].join('\n'));
 }
@@ -3508,9 +3515,9 @@ function realAttributionTests(extra = [], without = []) {
 test('a real report of artist-tree-scroll-navigation attributes each of its registered cases once, and nothing else', () => {
   const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
   const tests = realAttributionTests();
-  assert.equal(tests.length, 27);
+  assert.equal(tests.length, 28);
   const registered = listRegisteredCases().filter((entry) => entry.target === 'artist-tree-scroll-navigation');
-  assert.equal(registered.length, 27);
+  assert.equal(registered.length, 28);
   for (const entry of registered) {
     assert.equal(tests.filter((result) => _private.titleMatchesPatterns(result.fullName, [entry.case])).length, 1, entry.case);
   }
@@ -3521,7 +3528,7 @@ test('a real report of artist-tree-scroll-navigation attributes each of its regi
 
 test('a test that ran and no target claims fails the attempt by name and file, whether it passed or failed', () => {
   const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
-  const tests = realAttributionTests([FOREIGN_TEST_LINE, FOREIGN_TEST_LINE.replace('  ok 28', '  x 29')]);
+  const tests = realAttributionTests([FOREIGN_TEST_LINE, FOREIGN_TEST_LINE.replace('  ok 29', '  x 30')]);
   const finalized = { reporterFinalized: true, processStatus: 0, structuredStatus: 'passed' };
   const record = _private.createAttemptRecord(target, 1, 0, null, tests, finalized);
   // Without the foreign test the same run passes: attribution alone fails it.

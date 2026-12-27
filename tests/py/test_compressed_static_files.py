@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from starlette.responses import PlainTextResponse
+from starlette.staticfiles import StaticFiles
 
 from music_app.services.compressed_static_files import CompressedStaticFiles, StaticAssetFastPath
 from tests.py.asgi_testing import run_asgi_request
@@ -185,3 +186,17 @@ def test_a_rebuilds_interim_asset_version_is_never_cached_as_immutable():
     assert runtime_asset_cache_control("/static/app.js", 200, b"v=0123abcd", "0123abcd") == (
         "public, max-age=31536000, immutable"
     )
+
+
+@pytest.mark.parametrize("path", [
+    "/static/\\\\host.invalid\\share\\x", "/static/C:/Windows/win.ini", "/static/app.js:stream", "/static/a\0b",
+])
+def test_a_path_that_could_name_another_place_is_never_looked_up(static_root, monkeypatch, path):
+    looked_up = []
+    monkeypatch.setattr(StaticFiles, "lookup_path", lambda _self, value: looked_up.append(value) or ("", None))
+    static = CompressedStaticFiles(directory=str(static_root))
+    fast_path = StaticAssetFastPath(PlainTextResponse("app"), static_app=static, runtime_asset_version=lambda: "v")
+
+    status, _headers, _body = run_asgi_request(fast_path, "GET", path)
+
+    assert (status, looked_up) == (404, [])

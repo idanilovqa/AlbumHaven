@@ -353,6 +353,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.cover_references import CoverReferenceStore
     from music_app.services.track_references import TrackReferenceStore
     from music_app.services.private_route_boundary import install_private_route_boundary
+    from music_app.services.request_shape_guard import RequestShapeGuard
     from music_app.services.http_compression import JsonGzipMiddleware
     from music_app.services.compressed_static_files import (
         CompressedStaticFiles,
@@ -431,8 +432,8 @@ def _configure_asgi_app(app, runtime) -> None:
     @app.middleware("http")
     async def require_runtime_javascript_revalidation(request, call_next):
         if (
-            not request.url.path.startswith("/static/")
-            and request.url.path != "/status"
+            not request.scope["path"].startswith("/static/")
+            and request.scope["path"] != "/status"
         ):
             cover_preview_backfill = getattr(
                 app.state,
@@ -442,7 +443,7 @@ def _configure_asgi_app(app, runtime) -> None:
             if cover_preview_backfill is not None:
                 cover_preview_backfill.note_foreground_activity()
             local_cover_inventory = getattr(app.state, "local_cover_inventory", None)
-            if local_cover_inventory is not None and request.url.path not in {
+            if local_cover_inventory is not None and request.scope["path"] not in {
                 "/utilities/cover-lookup/tasks", "/utilities/cover-lookup/tasks/counts",
                 # An open lookup asks this every 3 seconds: counted as activity, it would hold back for good the
                 # re-read of the changed folder it waits for.
@@ -452,7 +453,7 @@ def _configure_asgi_app(app, runtime) -> None:
         response = await call_next(request)
         # Reads of /static/ are answered by StaticAssetFastPath before this middleware.
         cache_control = runtime_asset_cache_control(
-            request.url.path,
+            request.scope["path"],
             response.status_code,
             request.scope.get("query_string", b""),
             app.state.runtime_asset_version,
@@ -481,6 +482,7 @@ def _configure_asgi_app(app, runtime) -> None:
     )
     # Around everything: background warm-up steps aside from a request's arrival until its response starts.
     app.add_middleware(foreground_requests.ForegroundRequestMiddleware)
+    app.add_middleware(RequestShapeGuard)
     app.mount("/static", static_files, name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)

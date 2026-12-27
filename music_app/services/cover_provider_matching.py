@@ -51,13 +51,24 @@ _FEATURE_VARIANT_KEYWORDS = {"feat", "feature", "featured", "featuring", "ft"}
 _MIX_VARIANT_KEYWORDS = {"mix", "mixed", "mixes", "mixing"}
 _REMASTER_VARIANT_KEYWORDS = {"remaster", "remastered"}
 _REMIX_VARIANT_KEYWORDS = {"remix", "remixed", "remixes", "remixing"}
-# A trailing bracket is an edition or packaging note only when every word in it is listed here (or is a number)
-# and at least one word names the edition. An unlisted word (live, demo, EP, volume, a language) keeps the bracket.
-# The edition tag needs no such name: any listed word in it is about the edition.
-_EDITION_NOTE_NAMES = _REMASTER_VARIANT_KEYWORDS | {
+# A note with one of these words is an edition, whatever its other words are ("Cloth Bound Edition"), unless one of
+# them names another recording or part. ``edition_title_normalization`` is to own this rule once it holds the same
+# one; this module then keeps only the lists below, which are for searching alone.
+_EDITION_WORDS = {"edition", "editions", normalize("издание"), normalize("переиздание")}
+# Beside the single, EP, mix and guest words of ``incompatible_album_variant_markers`` and a numbered part.
+_OTHER_RECORDING = re.compile(
+    r"\b(?:live|concert|unplugged|demos?|acoustic|instrumentals?|karaoke|soundtracks?|singles|eps|sessions?|guests?|covers"
+    r"|" + "|".join(map(normalize, ("живое", "живая", "живой", "ремикс", "саундтрек", "сингл", "часть")))
+    + r"|(?:" + "|".join(map(normalize, ("концерт", "акустич", "инструментал", "сесси"))) + r")\w*"
+    r"|" + normalize("том") + r" (?:\d+|[ivx]+))\b"
+)
+# Without such a word, a trailing bracket is an edition or packaging note only when every word in it is listed here
+# (or is a number) and at least one word names the edition. An unlisted word (live, volume, a language) keeps the
+# bracket. The edition tag needs no such name: any listed word in it is about the edition.
+_EDITION_NOTE_NAMES = _EDITION_WORDS | _REMASTER_VARIANT_KEYWORDS | {
     "anniversary", "bonus", "boxset", "cd", "collector", "collectors", "deluxe", "digibook", "digipac", "digipack",
-    "digipak", "disc", "disk", "edition", "expanded", "jewelcase", "limited", "lp", "mediabook", "pressing",
-    "reissue", "reissued", "slipcase", "special", "vinyl", normalize("издание"), normalize("переиздание"),
+    "digipak", "disc", "disk", "expanded", "jewelcase", "limited", "lp", "mediabook", "pressing",
+    "reissue", "reissued", "slipcase", "special", "vinyl",
 }
 _EDITION_NOTE_DETAILS = {
     "2lp", "2cd", "3cd", "amazon", "and", "bandcamp", "bit", "blu", "box", "case", "colored", "coloured", "definitive",
@@ -72,6 +83,8 @@ _REGION_EDITION_NOTE = re.compile(r"\bjapanese (?=(?:\w+ )*(?:edition|pressing|i
 # "LP 2" numbers a band's album, not a pressing.
 _NUMBERED_LP = re.compile(r"\blp \d")
 _TRAILING_BRACKET = re.compile(r"\s*(?:\(([^()]*)\)|\[([^\[\]]*)\]|\{([^{}]*)\})\s*$")
+# The last words after " - " or ": ".
+_TRAILING_TAIL = re.compile(r"(?:\s+[-–—]|:)\s+((?:(?!\s[-–—]\s|:\s)[^()\[\]{}])+)$")
 # match_score counts a release more than this many years away as another one.
 _NEAR_RELEASE_YEARS = 3
 _VARIOUS_ARTIST_KEYS = {"va", "v a", "various", "various artist", "various artists"}
@@ -94,6 +107,7 @@ _LANGUAGE_VARIANT_ALIASES = {
     "svenska": "swedish",
     "swedish": "swedish",
 }
+_LANGUAGE_VERSION = re.compile(rf"\b(?:english|{'|'.join(_LANGUAGE_VARIANT_ALIASES)})(?: \w+)? version\b")
 _COLLABORATION_SEPARATOR_RE = re.compile(
     r"\s*,\s*|\s+(?:with|feat(?:uring)?\.?|ft\.?)\s+|\s+&\s+",
     re.IGNORECASE,
@@ -307,16 +321,31 @@ def _edition_note_words(text: str) -> set[str] | None:
         return None  # Letters ``normalize`` leaves out could say anything.
     note = _REGION_EDITION_NOTE.sub("", normalize(text))
     words = {word for word in note.split() if not re.fullmatch(r"\d+(?:st|nd|rd|th)?", word)}
+    if words & _EDITION_WORDS:
+        return None if _names_other_recording(text) else words
     return None if words - _EDITION_NOTE_NAMES - _EDITION_NOTE_DETAILS or _NUMBERED_LP.search(note) else words
 
 
+def _names_other_recording(note: str) -> bool:
+    """Whether an edition's note also names another recording or part ("Deluxe Live Edition")."""
+    normalized = normalize(note)
+    markers = {marker for marker in incompatible_album_variant_markers(note) if not marker.startswith("language:")}
+    return bool(
+        markers or extract_album_part_marker(note) is not None
+        or any(pattern.search(normalized) for pattern in (_OTHER_RECORDING, _LANGUAGE_VERSION, _NUMBERED_LP))
+    )
+
+
 def album_title_without_edition(album: str) -> str:
-    """The title without its trailing edition or packaging brackets; the title itself when it has none."""
+    """The title without its trailing edition or packaging notes; the title itself when it has none.
+
+    A note stands in brackets or, when it holds one of the ``_EDITION_WORDS``, after a dash or colon."""
     title = str(album or "").strip()
-    while match := _TRAILING_BRACKET.search(title):
+    while match := _TRAILING_BRACKET.search(title) or _TRAILING_TAIL.search(title):
         words = _edition_note_words(next(filter(None, match.groups()), ""))
         bare = title[:match.start()].strip()
-        if not bare or not words or not words & _EDITION_NOTE_NAMES:
+        names = _EDITION_WORDS if match.re is _TRAILING_TAIL else _EDITION_NOTE_NAMES
+        if not bare or not words or not words & names:
             break
         title = bare
     return title
@@ -325,7 +354,7 @@ def album_title_without_edition(album: str) -> str:
 def bare_album_title(album: str, edition: str | None) -> str | None:
     """The title to search once more when the title with its edition found nothing.
 
-    The edition stands in the title's trailing brackets or in its own tag. None without one, and for a tag
+    The edition stands at the end of the title or in its own tag. None without one, and for a tag
     that may name another recording (live, demo, remix)."""
     tag = str(edition or "").strip()
     if tag and _edition_note_words(tag) is None:

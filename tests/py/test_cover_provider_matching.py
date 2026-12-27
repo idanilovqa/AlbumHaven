@@ -1036,6 +1036,14 @@ def test_fake_adapter_rows_can_use_shared_scoring_dedupe_and_primary_ranking():
     ("Гавань (Юбилейное издание)", "Гавань"),
     ("Гавань (Ремастер 2011)", "Гавань"),
     ("Harbour Lights (Digitally Remastered 24 Bit)", "Harbour Lights"),
+    ("Harbour Lights [Cloth Bound Edition]", "Harbour Lights"),
+    ("Harbour Lights (German Edition)", "Harbour Lights"),
+    ("Harbour Lights (Both Editions)", "Harbour Lights"),
+    ("Гавань (Подарочное переиздание с открытками)", "Гавань"),
+    ("Harbour Lights - Deluxe Edition", "Harbour Lights"),
+    ("Harbour Lights – 10-Year Fan Edition [CD 1]", "Harbour Lights"),
+    ("Harbour Lights: Anniversary Edition", "Harbour Lights"),
+    ("Harbour - Lights - Gold Edition", "Harbour - Lights"),
 ])
 def test_a_trailing_edition_note_is_not_part_of_the_bare_title(title, bare):
     assert matching.album_title_without_edition(title) == bare
@@ -1046,7 +1054,12 @@ def test_a_trailing_edition_note_is_not_part_of_the_bare_title(title, bare):
     "Harbour Lights (Remixes)", "Harbour Lights (Remix Edition)", "Harbour Lights (Single)", "Harbour Lights [Limited EP]",
     "Harbour Lights (Part 2)", "Harbour Lights (Volume 2)", "Harbour Lights (Acoustic Edition)",
     "Harbour Lights (Instrumental Edition)", "Harbour Lights (Original Soundtrack)", "Harbour Lights (Covers)",
-    "Harbour Lights (feat. Someone)", "Harbour Lights (Japanese Version)", "Harbour Lights (German Edition)",
+    "Harbour Lights (feat. Someone)", "Harbour Lights (Japanese Version)", "Harbour Lights (Japanese Version Edition)",
+    "Harbour Lights (Fan E.P. Edition)", "Harbour Lights (Singles Edition)", "Harbour Lights (Studio Sessions Edition)",
+    "Harbour Lights (Special Guest Edition)", "Harbour Lights (Fan Edition Vol. II)", "Harbour Lights (Covers Edition)",
+    "Harbour Lights (Soundtrack Edition)", "Гавань (Акустическое издание)", "Гавань (Издание, часть вторая)", "Гавань (Издание, том 2)",
+    "Harbour Lights - Deluxe Live Edition", "Harbour Lights - Part Two", "Harbour Lights: Part Two, Deluxe Edition",
+    "Harbour Lights - Deluxe", "Harbour Lights: Vinyl", "Harbour Lights-Deluxe Edition",
     "Harbour Lights (LP 2)", "Harbour Lights (デモ Edition)", "Гавань (Концертное издание)", "Harbour Lights (2011)", "[Limited Edition]", "",
 ])
 def test_a_note_of_another_recording_stays_in_the_title(title):
@@ -1059,6 +1072,10 @@ def test_a_note_of_another_recording_stays_in_the_title(title):
     ("Harbour Lights", "Limited Digipack Edition", "Harbour Lights"),
     ("Harbour Lights", "[Deluxe Edition] (2011 Remaster)", "Harbour Lights"),
     ("Harbour Lights", "2011", "Harbour Lights"),
+    ("Harbour Lights", "Legacy Edition", "Harbour Lights"),
+    ("Harbour Lights - Deluxe Edition", None, "Harbour Lights"),
+    ("Harbour Lights", "Acoustic Edition", None),
+    ("Harbour Lights", "Legacy", None),
     ("Harbour Lights (Live)", "Limited Edition", "Harbour Lights (Live)"),
     ("Harbour Lights", None, None),
     ("Harbour Lights", " ", None),

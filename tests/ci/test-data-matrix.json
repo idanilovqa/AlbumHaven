@@ -81259,8 +81259,8 @@
     "test": "tests/e2e/syntheticLargeLibrary/galleryNativeScrollStability.spec.js",
     "case": "FTC-MBID-039 synthetic-large gallery wheeled up through rows not drawn before › desktop Cards follow the wheel alone while rows first drawn above the view take their real height",
     "profile": "synthetic-large-library",
-    "setupScope": "suite",
-    "stateMode": "read-only",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
     "databaseScenarios": [
       "large-library:artist-tree-scroll-navigation"
     ],
@@ -81271,6 +81271,9 @@
       "native-wheel-scroll-monotonicity",
       "gallery-holds-the-view-while-rows-above-take-their-real-height"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-039-desktop"
+    },
     "ownerApproval": "approved",
     "preparationAudit": {
       "auditId": "P9-CI-011",
@@ -81282,6 +81285,7 @@
       "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
       "writes": {
         "database": [
+          "library.local_albums (corrected_title, corrected_edition, other_local_edition) of every sixth album of 21 artists: setup-role psql, put back after the case (tests/e2e/helpers/tallerCardsFixture.js)",
           "app.user_client_layout_preferences (account_id=worker, client_profile=web_desktop) upsert via PUT /account/layout-preferences music_app/routes/client_layout_asgi.py:47 -> client_layout_preferences.py:177, triggered by MobileLayoutPage.selectView tests/e2e/poms/mobileLayoutPage.js:513",
           "same row, shellLayoutPreferences.artistTreeFolded, only when the desktop tree starts folded (navigationPanelActions.js:15 -> shell-navigation-drawer.js:184)",
           "library.cover_references lazy idempotent registration via outbound JSON boundary music_app/services/cover_reference_boundary.py:479 -> cover_references.py:116 (derived, shared)",
@@ -81303,7 +81307,7 @@
       "ownedResources": [],
       "cleanup": {
         "owner": "harness whole restore only",
-        "mechanism": "none in the case; artist-tree-scroll-navigation is not in $databaseMutatingTargets, so not even the shard restores the database after this target",
+        "mechanism": "the case puts its album columns back (removeTallerCards, afterEach); nothing else is restored in the case; artist-tree-scroll-navigation is not in $databaseMutatingTargets, so not even the shard restores the database after this target",
         "provesConsistency": false,
         "evidence": "The worker account view preference persists into the next case of the same app and into the next target (notification-history) on the same database; in-memory app state is shared across the whole target."
       },
@@ -81424,8 +81428,8 @@
     "test": "tests/e2e/syntheticLargeLibrary/galleryNativeScrollStability.spec.js",
     "case": "FTC-MBID-039 synthetic-large gallery dragged up through rows not drawn before › phone Cards follow the finger alone while rows first drawn above the view take their real height",
     "profile": "synthetic-large-library",
-    "setupScope": "suite",
-    "stateMode": "read-only",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
     "databaseScenarios": [
       "large-library:artist-tree-scroll-navigation"
     ],
@@ -81436,6 +81440,9 @@
       "native-touch-scroll-monotonicity",
       "gallery-holds-the-view-while-rows-above-take-their-real-height"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-039-phone"
+    },
     "ownerApproval": "approved",
     "preparationAudit": {
       "auditId": "P9-CI-011",
@@ -81447,6 +81454,7 @@
       "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
       "writes": {
         "database": [
+          "library.local_albums (corrected_title, corrected_edition, other_local_edition) of every sixth album of 21 artists: setup-role psql, put back after the case (tests/e2e/helpers/tallerCardsFixture.js)",
           "app.user_client_layout_preferences (account_id=worker, client_profile=web_desktop) upsert via PUT /account/layout-preferences music_app/routes/client_layout_asgi.py:47 -> client_layout_preferences.py:177, triggered by MobileLayoutPage.selectView tests/e2e/poms/mobileLayoutPage.js:513",
           "same row, shellLayoutPreferences.artistTreeFolded, only when the desktop tree starts folded (navigationPanelActions.js:15 -> shell-navigation-drawer.js:184)",
           "library.cover_references lazy idempotent registration via outbound JSON boundary music_app/services/cover_reference_boundary.py:479 -> cover_references.py:116 (derived, shared)",
@@ -81468,7 +81476,7 @@
       "ownedResources": [],
       "cleanup": {
         "owner": "harness whole restore only",
-        "mechanism": "none in the case; artist-tree-scroll-navigation is not in $databaseMutatingTargets, so not even the shard restores the database after this target",
+        "mechanism": "the case puts its album columns back (removeTallerCards, afterEach); nothing else is restored in the case; artist-tree-scroll-navigation is not in $databaseMutatingTargets, so not even the shard restores the database after this target",
         "provesConsistency": false,
         "evidence": "The worker account view preference persists into the next case of the same app and into the next target (notification-history) on the same database; in-memory app state is shared across the whole target."
       },

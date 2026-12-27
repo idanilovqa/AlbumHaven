@@ -354,6 +354,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.track_references import TrackReferenceStore
     from music_app.services.private_route_boundary import install_private_route_boundary
     from music_app.services.request_shape_guard import RequestShapeGuard
+    from music_app.services.route_templates import describe_endpoints
     from music_app.services.http_compression import JsonGzipMiddleware
     from music_app.services.compressed_static_files import (
         CompressedStaticFiles,
@@ -503,6 +504,7 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(playback_control_router)
     app.include_router(android_artifacts_router)
     app.include_router(download_links_router)
+    describe_endpoints(app)
 
 
 def create_asgi_app():

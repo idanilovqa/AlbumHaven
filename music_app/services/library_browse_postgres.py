@@ -5965,9 +5965,10 @@ def _has_album_title_identity(album_key: object) -> bool:
 def _paced(items: Iterable[_T], cooperative: bool) -> Iterable[_T]:
     """A background builder's whole-library loop steps aside for requests in flight every 250 rows. Start-up's
     gallery scope preparation ran beside the first saves after a restore and held them up to 800 ms
-    (FTC-TAGS-032P, 2026-12-07). Request code passes False and loops at full speed."""
+    (FTC-TAGS-032P, 2026-12-07). Other code passes False: it loops at full speed, except a scan's publication, which
+    gives way at each row (republishing one gallery slowed small requests to 0.6 s for 2 to 4 s)."""
     if not cooperative:
-        return items
+        return foreground_requests.giving_way(items)
     return _paced_items(items)
 
 
@@ -6019,7 +6020,7 @@ def _prepare_root_gallery_snapshot(
             missing_album=album))
     displays = {}
     sort_names = {}
-    for row in candidates:
+    for row in _paced(candidates, cooperative):
         identity, display = row["artist_id"], row["artist_name"]
         if identity not in displays or (display != displays[identity] and _prefer_artist_display(display, displays[identity])):
             displays[identity] = display
@@ -6036,18 +6037,24 @@ def _prepare_root_gallery_snapshot(
             and _album_artist_relationship([row]) == "owned"
         ):
             occurrences[occurrence_key] = row
-    ordered = sorted(occurrences.values(), key=lambda row: (
+    positions = {key: (
         artist_collation_key(row["artist_sort_name"]),
         artist_collation_key(row["artist_name"]), str(row["artist_id"]),
         _coerce_int(row.get("album_release_year")) if row.get("album_release_year") else 9999,
-        str(row.get("album_title") or "").casefold(), row["album_key"]))
+        str(row.get("album_title") or "").casefold(), row["album_key"])
+        for key, row in _paced(occurrences.items(), cooperative)}
+    ordered = [occurrences[key] for key in sorted(positions, key=positions.__getitem__)]
     # Membership and order are the revision authority. Cover/rating changes do not
     # invalidate a continuation; each bounded hydration reads their current value.
-    revision = hashlib.sha256(json.dumps([{key: view_state.get(key) for key in ("gallery_scope", "visible_library_categories")}, [
+    # The digest of one JSON list, [view state, [entries]], made entry by entry so that a background builder can pause.
+    text = partial(json.dumps, sort_keys=True, ensure_ascii=False, default=str)
+    view = text({key: view_state.get(key) for key in ("gallery_scope", "visible_library_categories")})
+    entries = [text(
         [row["artist_id"], row["artist_name"], row["artist_sort_name"], row["album_key"],
          str(row.get("album_release_year") or ""), str(row.get("album_title") or ""),
-         _album_artist_relationship([row])]
-        for row in ordered]], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+         _album_artist_relationship([row])])
+        for row in _paced(ordered, cooperative)]
+    revision = hashlib.sha256(f"[{view}, [{', '.join(entries)}]]".encode()).hexdigest()
     if revision_namespace:
         revision = hashlib.sha256(f"{revision_namespace}:{revision}".encode()).hexdigest()
     sidebar = {}

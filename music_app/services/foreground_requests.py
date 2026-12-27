@@ -16,16 +16,18 @@ import mmap
 import os
 import secrets
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Condition, get_ident, local
 from time import monotonic, perf_counter, process_time, sleep, thread_time
+from typing import TypeVar
 
 import anyio.to_thread
 from starlette.routing import Match
 
 _LOGGER = logging.getLogger(__name__)
+_T = TypeVar("_T")
 _changed = Condition()
 _in_flight = 0
 # The byte this server sets for its worker, by the name the worker opens it under; and the one a worker reads.
@@ -42,6 +44,8 @@ _pause_check: ContextVar[Callable[[], None] | None] = ContextVar("album_haven_pa
 _aside_seconds: dict[int, float] = {}
 # A pause point waits at most this long for the requests in flight, so a busy server only slows background work.
 STEP_ASIDE_MAX_SECONDS = 0.25
+# `give_way` waits this long: a small request during a scan ends in 15 to 40 ms.
+GIVE_WAY_MAX_SECONDS = 0.05
 # Inside `giving_the_interpreter_up` a pause point also does that for YIELD_SECONDS, when its thread last did so
 # this long ago. A request that has just arrived is not counted yet and waits for the interpreter: Python hands it over after 5 ms
 # without a change, and a release that is taken back at once (sleep(0)) starts those 5 ms again. With one after every
@@ -190,16 +194,34 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
 
 
 def give_way() -> None:
-    """The part of `pause` that waits for no request, for a scan's work in a transaction: a request could be waiting
-    for that transaction's locks. A request passes between threads many times, and each time it waited while such
-    work computed: 0.3 to 1.1 s in all while a full rescan saved the relations."""
+    """`pause` for a scan's work in a transaction, which holds locks a request in flight could be waiting for. It
+    waits GIVE_WAY_MAX_SECONDS at most, and after a wait no request ended in, nine times as long passes before the
+    next: whoever waits for the locks waits a tenth longer at most. A request passes between threads many times, and
+    each time it waited while such work computed: 0.3 to 1.1 s in all while a full rescan saved the relations."""
     if not _gives_up.get() or _handling_request.get():
         return
     now = perf_counter()
-    if now >= getattr(_yielded, "next_at", 0.0):
+    if busy() and now >= getattr(_yielded, "wait_at", 0.0):
+        idle = wait_until_idle(GIVE_WAY_MAX_SECONDS)
+        woke = perf_counter()
+        # After a wait that did end, the work runs as long as it waited: requests without a gap halve its speed at most.
+        _yielded.wait_at = woke + (woke - now) * (1 if idle else YIELD_WORK_RATIO)
+        _yielded.next_at = woke + YIELD_EVERY_SECONDS
+    elif now >= getattr(_yielded, "next_at", 0.0):
         sleep(YIELD_SECONDS)
         woke = perf_counter()
         _yielded.next_at = woke + max(YIELD_EVERY_SECONDS, (woke - now) * YIELD_WORK_RATIO)
+
+
+def giving_way(items: Iterable[_T]) -> Iterable[_T]:
+    """`items` of a long loop, with `give_way` at each one in a scan; anywhere else `items` themselves."""
+    return _giving_way(items) if _gives_up.get() and not _handling_request.get() else items
+
+
+def _giving_way(items: Iterable[_T]) -> Iterable[_T]:
+    for item in items:
+        give_way()
+        yield item
 
 
 def pause(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
@@ -225,8 +247,9 @@ def pause_every(count: int, interval: int = 250, max_wait_seconds: float = STEP_
 
 @contextmanager
 def giving_the_interpreter_up() -> Iterator[None]:
-    """For work nobody waits for, a library scan and its cover lookup: inside, each `pause` on this thread may also sleep. A person can
-    wait for the other long loops (a tag edit, a move, the start of the app), so those only step aside."""
+    """For work nobody waits for, a library scan and its cover lookup: inside, each `pause` on this thread may also
+    sleep. A person can wait for the other long loops (a tag edit, a move, the start of the app), so those only step
+    aside."""
     token = _gives_up.set(True)
     try:
         yield

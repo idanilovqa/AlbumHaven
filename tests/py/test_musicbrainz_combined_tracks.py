@@ -115,3 +115,25 @@ def test_negative_files_of_other_lengths_or_other_songs_are_not_a_split_track():
     # Lengths that add up by chance under songs of other names say nothing.
     others = [(f"Copper Road {number}", seconds) for number, (_title, seconds) in enumerate(WORK, 1)]
     assert joined_suites(_tracks(others, "duration_seconds"), remote) == ([], [])
+
+
+# Every title agrees and every length to the second but one track's, somewhat longer than the release's.
+LONGER = [(f"{word} Mantra", 360 + 30 * number) for number, word in enumerate(
+    ("Amber", "Birch", "Cedar", "Dune", "Ember", "Fern", "Garnet", "Harbour", "Iris", "Juniper"))]
+
+
+def _longer(extra):
+    songs = [(title, seconds + (extra if title.startswith("Iris") else 0)) for title, seconds in LONGER]
+    album = {"title": "Low Mantras", "tracks": _tracks(songs, "duration_seconds")}
+    return album_signals(album, {"track_count": 10, "tracks": _tracks(LONGER, "length")})
+
+
+def test_one_longer_track_among_agreeing_lengths_leaves_the_lengths_agreeing():
+    assert "durations" in _longer(40)
+
+
+def test_negative_a_track_of_quite_another_length_or_lengths_off_throughout_do_not_agree():
+    assert "durations" not in _longer(200)
+    names = [(title, seconds + (9 if number % 2 else -9)) for number, (title, seconds) in enumerate(LONGER)]
+    album = {"title": "Low Mantras", "tracks": _tracks(names, "duration_seconds")}
+    assert "durations" not in album_signals(album, {"track_count": 10, "tracks": _tracks(LONGER, "length")})

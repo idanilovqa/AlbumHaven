@@ -1379,6 +1379,8 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                         local_tracks, local_forms, remote_by_title, remote_tracks):
                     # The release's own songs, each with its length, in another order (matcher 18).
                     signals.add("durations")
+                elif len(shared) == len(local_tracks) and _one_track_off(gaps, remote_lengths):
+                    signals.add("durations")
                 elif len(shared) == len(local_tracks):
                     # Every title agrees. Every length off one way (each track longer, or each shorter) by up
                     # to 15 s is a rip's own offset, gaps kept or trimmed: the lengths agree (matcher 12; 16:
@@ -1737,6 +1739,13 @@ def _every_position_fits(local_tracks: list[dict[str, object]], remote_tracks: l
 # may be off by a track's own gap.
 _LENGTHS_IN_PLACE = 8
 _LENGTHS_IN_PLACE_SHARE = 0.8
+
+
+def _one_track_off(gaps: list[float], lengths: list[float]) -> bool:
+    """Eight tracks or more and nine in ten within 3 s of the release's in place, the others within a tenth of their
+    length (a longer fade, matcher 18): under agreeing titles the same recordings."""
+    return sum(gap <= 3 for gap in gaps) >= max(_LENGTHS_IN_PLACE, 0.9 * len(gaps)) \
+        and all(gap <= max(3, 0.1 * length) for gap, length in zip(gaps, lengths))
 
 
 def _most_positions_fit(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:

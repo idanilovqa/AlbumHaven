@@ -185,7 +185,9 @@
     "migrations/postgres/0398_create_series_tree_projection.sql",
     "music_app/static/js/runtime/shell-navigation-drawer.js",
     "tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js",
-    "tests/e2e/helpers/seriesTreeFixture.js"
+    "tests/e2e/helpers/seriesTreeFixture.js",
+    "tests/e2e/syntheticLargeLibrary/galleryNativeScrollStability.spec.js",
+    "tests/e2e/helpers/tallerCardsFixture.js"
   ],
   "rules": [
     {
@@ -846,7 +848,9 @@
     },
     {
       "paths": [
-        "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js"
+        "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js",
+        "tests/e2e/syntheticLargeLibrary/galleryNativeScrollStability.spec.js",
+        "tests/e2e/helpers/tallerCardsFixture.js"
       ],
       "targets": [
         "artist-tree-scroll-navigation"

@@ -103,6 +103,41 @@ def test_saving_a_release_decides_that_album_manually_with_who_and_when(album):
     assert info["identity"]["name"] == "Harbourline" and info["release"]["decision_source"] == "manual"
 
 
+MATCHER_REASONS = ("missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_incomplete")
+RELEASE_REASONS = ("musicbrainz_tracklist_malformed", "musicbrainz_track_length_missing")
+
+
+def _flag(album, *reasons, source="automatic"):
+    for reason in reasons:
+        album["rows"]("insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source,"
+                      " reason) select library_id, 'album', album_key, '" + source + "', '" + reason + "'"
+                      " from library.local_albums where album_key = 'info-album' returning id")
+
+
+def _flags(album):
+    return {(row["source"], row["reason"]) for row in album["rows"](
+        "select source, reason from library.musicbrainz_contribution_flags where album_key = 'info-album'")}
+
+
+def test_a_release_chosen_by_hand_takes_the_matchers_flags_from_the_album(album):
+    _flag(album, *MATCHER_REASONS, *RELEASE_REASONS, "credit_repeats_artist")
+    _flag(album, "missing_from_musicbrainz", source="manual")
+
+    assert album["save"](_verified()) == "saved"
+
+    assert _flags(album) == {("automatic", "credit_repeats_artist"), ("manual", "missing_from_musicbrainz")}
+
+
+def test_confirming_the_matchers_own_release_keeps_what_was_said_of_that_release(album):
+    assert album["save"](_verified()) == "saved"
+    _doubt(album)
+    _flag(album, *MATCHER_REASONS, *RELEASE_REASONS)
+
+    assert album["save"](_verified(), at=NOW + timedelta(hours=1)) == "saved"
+
+    assert _flags(album) == {("automatic", reason) for reason in RELEASE_REASONS}
+
+
 def test_a_repeat_writes_nothing_and_a_stale_revision_is_refused(album):
     stale = album["repository"].read(album_key="info-album", actor_account_id=album["account"])["revision"]
     assert album["save"](_verified()) == "saved"

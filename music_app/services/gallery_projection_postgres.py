@@ -336,7 +336,8 @@ def _artists_counted_wrong(connection, library_id, scope_key):
     """The artists whose stored row does not count the memberships the scope holds, or is missing. One statement.
     Only logged, because patch_gallery_membership never repairs them: a row left over for an artist without any
     membership (it touches only artists of the memberships it writes or removes), and a wrong total of the scope or
-    of its artist tree (it moves totals, it does not count them)."""
+    of its artist tree (it moves totals, it does not count them). For the same reason a missing row that comes back
+    adds one to those totals, as it did when every album was handed over."""
     row = _first(connection.execute("""
         with held as (
           select artist_id, count(*) as memberships from library.gallery_membership_entries

@@ -441,6 +441,61 @@ def test_a_rescan_repairs_an_artist_whose_stored_count_drifted(isolated_library)
     assert _gallery_rows(setup_url)[table] == right
 
 
+def test_a_rescan_repairs_wrong_counts_beside_a_changed_album_and_moves_the_generation_once(isolated_library, caplog):
+    """A repair hands its albums over twice, first to go and then to come back, in the publication of the changed one."""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(60):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+
+    def generation():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute("select generation from library.gallery_projection_state").fetchone()["generation"]
+
+    def rescan_with_a_changed_album(number):
+        artist = library.albums[number]["album_artist"]
+        library.albums[number].update(album_artist="An Artist Of Its Own", track_artists=["An Artist Of Its Own"] * 2)
+        library.edits += 1
+        before = generation()
+        library.full_rescan()
+        return artist, generation() - before
+
+    _artist, moved = rescan_with_a_changed_album(0)
+    # One of the wrong counts is the changed album's own artist, the other one's albums stay as they are.
+    wrong = {library.albums[1]["album_artist"]}
+    wrong.add(next(album["album_artist"] for album in library.albums.values()
+                   if album["album_artist"] not in {*wrong, "An Artist Of Its Own"}))
+    with isolatedPostgres._connect(setup_url) as connection:
+        planted = connection.execute("""update library.gallery_membership_artists
+            set occurrence_count = occurrence_count + 5 where artist_name = any(%s)""", (sorted(wrong),)).rowcount
+        connection.commit()
+    assert planted >= 2
+    caplog.clear()
+    assert rescan_with_a_changed_album(1)[1] == moved
+    assert "2 artists were counted wrong and are written again" in caplog.text
+    with isolatedPostgres._connect(setup_url) as connection:
+        totals = connection.execute("""select header.artist_count, header.occurrence_count,
+              header.source_generation = state.generation as current,
+              (select count(*) from library.gallery_membership_artists artist
+                where (artist.library_id, artist.scope_key) = (header.library_id, header.scope_key)) as artists,
+              (select count(*) from library.gallery_membership_entries entry
+                where (entry.library_id, entry.scope_key) = (header.library_id, header.scope_key)) as memberships,
+              (select sum(block.artist_count) from library.gallery_artist_tree_blocks block
+                where (block.library_id, block.scope_key) = (header.library_id, header.scope_key)) as in_blocks,
+              (select sum(upper.artist_count) from library.gallery_artist_tree_upper_blocks upper
+                where (upper.library_id, upper.scope_key) = (header.library_id, header.scope_key)) as in_upper_blocks
+            from library.gallery_membership_headers header
+            join library.gallery_projection_state state using (library_id)""").fetchall()
+    assert totals
+    for scope in totals:
+        assert scope["current"], scope
+        assert scope["artist_count"] == scope["artists"] == scope["in_blocks"] == scope["in_upper_blocks"], scope
+        assert scope["occurrence_count"] == scope["memberships"], scope
+    _assert_gallery_equals_a_rebuild(library, setup_url, "wrong counts beside a changed album")
+
+
 def test_a_rescan_logs_an_artist_left_over_without_any_membership(isolated_library, caplog):
     """The gallery function never removed such a row, whether it was handed one album or all of them."""
     setup_url, build = isolated_library

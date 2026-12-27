@@ -36638,6 +36638,21 @@ function buildMusicBrainzReleaseSearchUrl(album) {
   return `https://musicbrainz.org/search?query=${encodeURIComponent(query)}&type=release&method=indexed`;
 }
 
+// A detail's Discogs and MusicBrainz buttons, drawn once, in its header: each opens the page a finding of the
+// detail names (the album's release on MusicBrainz, the edition Discogs lists), else, with `search`, a search for the album.
+function buildDetailServiceLinksHtml(album, { search = false } = {}) {
+  const release = [album?.musicbrainz_edition_gaps, album?.musicbrainz_edition_mapping, album?.musicbrainz_copied_lengths,
+    album?.musicbrainz_tracks_to_combine, album?.musicbrainz_one_file].map((finding) => finding?.musicbrainz_url).find(Boolean);
+  const page = (service, href) => (href
+    ? ButtonComponent.renderExternalServiceLink({ service, variant: 'icon', subject: 'this edition', href }) : '');
+  return [
+    page('discogs', album?.musicbrainz_edition_missing?.discogs_url)
+      || (search ? ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', presentation: 'bare', className: 'ui-external-link--discogs', iconClass: 'ui-external-link__icon', attributes: { 'data-find-on-discogs': '1' } }) : ''),
+    page('musicbrainz', release)
+      || (search ? ButtonComponent.renderActionButton({ ariaLabel: 'Find on MusicBrainz', title: 'Find on MusicBrainz', presentation: 'bare', className: 'ui-external-link--musicbrainz', iconClass: 'ui-external-link__icon', attributes: { 'data-open-musicbrainz-url': buildMusicBrainzReleaseSearchUrl(album) } }) : ''),
+  ].join('');
+}
+
 function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
   const collapsed = Boolean(state.utility.collapsedSections?.[sectionKey]);
   const cardClass = String(sectionKey || '').startsWith('rule-problem-ignore:') ? ' utility-detail-section-card' : '';
@@ -37017,8 +37032,7 @@ function buildProblematicAlbumDetail(album) {
       </div>
       <div class="utility-detail-header-actions">
         <div class="utility-detail-service-actions">
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', presentation: 'bare', className: 'ui-external-link--discogs', iconClass: 'ui-external-link__icon', attributes: { 'data-find-on-discogs': '1' } })}
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on MusicBrainz', title: 'Find on MusicBrainz', presentation: 'bare', className: 'ui-external-link--musicbrainz', iconClass: 'ui-external-link__icon', attributes: { 'data-open-musicbrainz-url': buildMusicBrainzReleaseSearchUrl(album) } })}
+          ${buildDetailServiceLinksHtml(album, { search: true })}
         </div>
         <div class="utility-detail-context-actions">
           ${buildProblematicOpenFolderButtonHtml(!album.allowed_actions?.['library.files.open_location'])}
@@ -40782,7 +40796,7 @@ const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: Edition m
 const MUSICBRAINZ_SUGGESTION_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
-  'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
+  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -40849,8 +40863,6 @@ function buildMusicBrainzBonusDiscHtml(bonus) {
 // An album matched to an exact edition: the edition's tracks its files lack, disc by disc, and its discs no file
 // holds (the server lists audio discs only).
 function buildMusicBrainzEditionGapsHtml(gaps) {
-  const link = buildMusicBrainzExternalLinkHtml(gaps.musicbrainz_url, 'Open the edition on MusicBrainz',
-    { title: 'Open release page' });
   const tracks = Array.isArray(gaps.missing_tracks) ? gaps.missing_tracks : [];
   const discs = [...new Set(tracks.map((track) => track.disc))];
   const trackTables = discs.map((disc) => {
@@ -40871,7 +40883,7 @@ function buildMusicBrainzEditionGapsHtml(gaps) {
   const line = (text) => `<p class="utility-detail-meta">${escapeHtml(text)}</p>`;
   const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
     line(MUSICBRAINZ_EDITION_WORDING.discLine(discName(item), item.disc_count, item.track_count))));
-  return `${[...trackTables, ...missing].join('')}<div class="utility-detected-actions">${link}</div>`;
+  return [...trackTables, ...missing].join('');
 }
 
 // An album holding one disc of an edition other albums of yours hold the rest of, or part of a disc whose rest they
@@ -40897,19 +40909,13 @@ function buildMusicBrainzEditionPartsHtml(parts) {
 
 // An edition MusicBrainz lacks: Discogs lists it (with its release), or only the files hold it.
 function buildMusicBrainzEditionMissingHtml(missing) {
-  const link = missing.discogs_url && typeof ButtonComponent !== 'undefined'
-    ? ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this edition', href: missing.discogs_url })
-    : '';
   const where = missing.source === 'discogs_edition' ? 'Discogs has it' : 'your files hold it';
-  return `<p class="utility-detail-meta">${escapeHtml(`MusicBrainz lacks this edition; ${where}.`)}</p>${link ? `<div class="utility-detected-actions">${link}</div>` : ''}`;
+  return `<p class="utility-detail-meta">${escapeHtml(`MusicBrainz lacks this edition; ${where}.`)}</p>`;
 }
 
 // An album of one file holding a whole release by length: split it into the release's tracks.
 function buildMusicBrainzOneFileHtml(oneFile) {
-  const link = buildMusicBrainzExternalLinkHtml(oneFile.musicbrainz_url, 'Open the release on MusicBrainz',
-    { title: 'Open release page' });
-  return `<p class="utility-detail-meta">${escapeHtml(`This file is the whole release by length (${musicBrainzEditionLength(oneFile.total_seconds)}). Split it into its ${oneFile.track_count} tracks?`)}</p>
-    <div class="utility-detected-actions">${link}</div>`;
+  return `<p class="utility-detail-meta">${escapeHtml(`This file is the whole release by length (${musicBrainzEditionLength(oneFile.total_seconds)}). Split it into its ${oneFile.track_count} tracks?`)}</p>`;
 }
 
 // A length in seconds as m:ss, or h:mm:ss from an hour; a dash for none.
@@ -40929,11 +40935,8 @@ function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, colum
     mobile: 'stack', frame: 'outline',
     rows: tracks.map((track) => ({ key: `${track.disc}.${track.position}`, cells: cells(track) })),
   });
-  const link = buildMusicBrainzExternalLinkHtml(edition.musicbrainz_url, 'Open the edition on MusicBrainz',
-    { title: 'Open release page' });
   return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
-    <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}
-    <div class="utility-detected-actions">${link}</div>`;
+    <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}`;
 }
 
 // An album no edition matches: the closest edition's tracks that several of its tracks add up to.
@@ -41064,14 +41067,16 @@ function buildMusicBrainzAlbumLookupHtml(album) {
 function buildMusicBrainzAlbumProblemDetail(item) {
   const title = String(item.name || 'Unknown Album');
   const undecided = item.musicbrainz_artist_undecided;
+  const links = buildDetailServiceLinksHtml(item);
   return `<div class="utility-detail-header">
-      <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}` })}</div>
+      <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}`, interactive: true })}</div>
       <div class="utility-detail-summary">
         <h3 class="utility-detail-title">${escapeHtml(title)}</h3>
         <div class="utility-detail-meta">${escapeHtml(item.album_artist || 'Unknown Artist')}</div>
         <div class="utility-detail-meta">Year: ${escapeHtml(item.year ?? 'Unknown')}</div>
         ${undecided?.track_count ? `<div class="utility-detail-meta">Tracks: ${escapeHtml(undecided.track_count)}</div>` : ''}
       </div>
+      ${links ? `<div class="utility-detail-header-actions"><div class="utility-detail-service-actions">${links}</div></div>` : ''}
     </div>
     <div class="utility-album-problem-labels">${buildMusicBrainzLabelRowHtml(item)}</div>
     <h4 class="utility-detail-section-title">Detected problems</h4>

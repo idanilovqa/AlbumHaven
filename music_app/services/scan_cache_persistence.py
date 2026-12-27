@@ -29,7 +29,7 @@ from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import missing_reasons
 from music_app.services.moved_track_files import adopt_moved_files
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted
-from music_app.services.musicbrainz_album_filing import FILED, not_filed_sql
+from music_app.services.musicbrainz_album_filing import FILED, filed_sql
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
 from music_app.services.cover_mutation import (
@@ -1764,7 +1764,7 @@ class PostgresScanCacheAdapter:
                 _execute_pipeline_batches(
                     connection,
                     _upsert_local_album_featured_artist_sql(),
-                    featured_artist_rows,
+                    _unfiled_credits(connection, featured_artist_rows),
                 )
                 _upsert_local_tracks_and_retire_vacated_albums(connection, track_rows)
                 _execute_set_based_batches(
@@ -2723,7 +2723,7 @@ class PostgresScanCacheAdapter:
             _execute_semantic_local_album_key_adoptions(connection, album_rows)
             for row in album_rows:
                 connection.execute(_upsert_local_album_sql(), row)
-            for row in featured_artist_rows:
+            for row in _unfiled_credits(connection, featured_artist_rows):
                 connection.execute(_upsert_local_album_featured_artist_sql(), row)
             result = _row_mapping(_first_row(connection.execute(
                 _finalize_detached_album_restore_sql(),
@@ -3340,7 +3340,7 @@ class PostgresScanCacheAdapter:
             if result.get("inserted_destination_album"):
                 for row in destination_artists:
                     connection.execute(_upsert_local_artist_sql(preserve_existing_identity=True), row)
-                for row in destination_credits:
+                for row in _unfiled_credits(connection, destination_credits):
                     connection.execute(_upsert_local_album_featured_artist_sql(), row)
             rebind = None
             if (
@@ -3961,7 +3961,7 @@ class PostgresScanCacheAdapter:
                 if track_row.get("album_key"):
                     track_paths_by_album.setdefault(str(track_row["album_key"]), []).append(str(track_row["track_key"]))
             _withhold_absent_user_covers(connection, track_paths_by_album)
-            for part in statistics.parts(featured_artist_rows, first=FIRST_REFRESH_ROWS):
+            for part in statistics.parts(_unfiled_credits(connection, featured_artist_rows), first=FIRST_REFRESH_ROWS):
                 _execute_pipeline_batches(connection, _upsert_local_album_featured_artist_sql(), part)
             featured_sync_params = {
                 "current_featured_rows": _jsonb(
@@ -6343,7 +6343,7 @@ def _store_edited_track_credits(connection, album_key, paths, albums, artists, f
                if len(albums) == 1 or row["featured_kind"] == "featured_track_artist"]
     for row in artists:
         connection.execute(_upsert_local_artist_sql(preserve_existing_identity=True), row)
-    for row in current:
+    for row in _unfiled_credits(connection, current):
         connection.execute(_upsert_local_album_featured_artist_sql(), row)
     if len(albums) == 1:
         connection.execute(_synchronize_targeted_local_album_featured_artists_sql(), {
@@ -11666,7 +11666,8 @@ def _publish_album_credits(connection, build_albums, separate_release_keys, albu
     )
     if with_cover_and_year:
         _withhold_absent_user_covers(connection, {key: list(files_by_album[key]) for key in user_choice_keys})
-    _execute_pipeline_batches(connection, _upsert_local_album_featured_artist_sql(), featured_artist_rows)
+    _execute_pipeline_batches(
+        connection, _upsert_local_album_featured_artist_sql(), _unfiled_credits(connection, featured_artist_rows))
     connection.execute(
         _synchronize_targeted_local_album_featured_artists_sql(),
         {
@@ -11825,6 +11826,32 @@ def _load_targeted_subtree_track_paths_sql() -> str:
     """
 
 
+# The albums, of those given by key, that a saved release files under its band. One read by the album keys.
+_FILED_ALBUM_KEYS_SQL = f"""
+    select albums.album_key
+    from app.bootstrap_owners owners
+    join library.libraries libraries
+      on libraries.owner_account_id = owners.account_id and libraries.name = 'Local Library'
+     and libraries.library_kind = 'local'
+    join library.local_albums albums on albums.library_id = libraries.id
+    where owners.owner_key = 'local-bootstrap-owner' and albums.album_key = any(%(album_keys)s::text[])
+      and {filed_sql("albums.id")}
+"""
+
+
+def _unfiled_credits(connection: Any, rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The credits to store: an album a saved release files under its band keeps that owner, so the tags' owner
+    credits of such an album are left out. One read for all the rows' albums, and none without an owner credit."""
+    keys = sorted({str(row["album_key"]) for row in rows if row.get("featured_kind") == "owner"})
+    if not keys:
+        return rows
+    filed = {str(_row_mapping(row)["album_key"])
+             for row in connection.execute(_FILED_ALBUM_KEYS_SQL, {"album_keys": keys}).fetchall()}
+    if not filed:
+        return rows
+    return [row for row in rows if row.get("featured_kind") != "owner" or str(row["album_key"]) not in filed]
+
+
 def _upsert_local_album_featured_artist_sql() -> str:
     return f"""
         with bootstrap_context as (
@@ -11863,8 +11890,6 @@ def _upsert_local_album_featured_artist_sql() -> str:
         from bootstrap_context
         where exists (select 1 from album_match)
           and exists (select 1 from artist_match)
-          -- An album a saved release files under its band keeps that owner.
-          and (%(featured_kind)s <> 'owner' or {not_filed_sql("(select id from album_match)")})
         on conflict (library_id, album_id, artist_id, featured_kind) do update
           set last_seen_at = now(),
               metadata = library.local_album_featured_artists.metadata

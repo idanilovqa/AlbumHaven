@@ -50,9 +50,19 @@ def credited_artist(match: Mapping[str, object] | None,
              if part.get("artist_mbid")}
     if len(mbids) != 1 or VARIOUS_ARTISTS_MBID in mbids or not any(map(_more_than_one_song, credited)):
         return None
-    return {"artist_mbid": mbids.pop(), "album_evidence": [
+    # ``whole``: every one of those albums is that release with certainty, song for song and length for length.
+    return {"artist_mbid": mbids.pop(), "whole": all(album.get("whole") for album in credited), "album_evidence": [
         {key: album.get(key) for key in ("local_album_id", "local_title", "release_group_mbid", "release_mbid")}
         for album in credited]}
+
+
+def evidence_albums(evidence: Mapping[str, object]) -> list[Mapping[str, object]]:
+    """The albums that say who an artist is: those matched to a release whose credit names the artist; without
+    any, those certainly matched to a release credited under another name (``elsewhere``, artist matcher 6)."""
+    albums = list(evidence.get("albums") or [])
+    if any(part.get("artist_mbid") for album in albums for part in album.get("credits") or []):
+        return albums
+    return list(evidence.get("elsewhere") or [])
 
 
 def collaboration_credit(local_name: object, match: Mapping[str, object] | None,

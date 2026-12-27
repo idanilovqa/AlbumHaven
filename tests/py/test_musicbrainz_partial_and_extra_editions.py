@@ -220,8 +220,14 @@ def test_a_decision_short_of_certain_evidence_carries_its_tier_and_evidence_clas
     assert certainty_marker("release", certain) == (None, None)
     assert certainty_marker("release", {"track_list", "durations", "incomplete", "partial_copy"}) == (
         "cautious", ["incomplete", "partial_copy"])
-    assert certainty_marker("release", {"track_list", "superset", "bonus_extras"}) == ("cautious", ["bonus_extras"])
-    assert certainty_marker("release", certain | {"artist_differs"}) == ("owner_check", ["artist_differs"])
+    # Matcher 16: bonus files beside an edition's own tracks, and another credit on a whole agreeing track list,
+    # fall short no more (test_musicbrainz_certain_matches_v16.py holds both sides of each).
+    assert certainty_marker("release", {"track_list", "superset", "bonus_extras"}) == (None, None)
+    assert certainty_marker("release", {"track_list", "superset", "bonus_extras", "renamed_track"}) == (
+        "cautious", ["bonus_extras", "renamed_track"])
+    assert certainty_marker("release", certain | {"artist_differs"}) == (None, None)
+    assert certainty_marker("release", {"track_list", "track_count", "artist_differs"}) == (
+        "owner_check", ["artist_differs"])
     assert certainty_marker("unresolved", {"partial_copy", "incomplete"}) == (None, None), "nothing decided, no marker"
 
 

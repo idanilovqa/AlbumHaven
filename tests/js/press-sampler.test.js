@@ -26,7 +26,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test('samplePresses sends a bounded number of signed-in reads and reports their times', async () => {
   const { samplePresses } = await sampler();
-  const page = fakePage(async (index) => { await delay(index === 7 ? 40 : 1); return 200; });
+  // The fast answers wait for no timer: on a full computer a 1 ms one comes a whole held-up round of the event loop later.
+  const page = fakePage(async (index) => { if (index === 7) await delay(40); return 200; });
 
   const presses = await samplePresses(page, { count: 20, intervalMs: 5 });
 

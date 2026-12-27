@@ -16,7 +16,6 @@ from music_app.services.musicbrainz_corrections_postgres import (
     MusicBrainzCorrectionsPostgresRepository,
     album_display_rows,
 )
-from music_app.services.musicbrainz_lookup_queue_postgres import MusicBrainzLookupQueuePostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decide_all
 from tests.py.test_musicbrainz_release_identity_postgres import AMBER, GROUP, NOW, RELEASE, _seed
@@ -970,20 +969,6 @@ def test_opening_the_problematic_files_list_never_runs_the_comparison(monkeypatc
     assert (payload["count"], payload["musicbrainz_correction_album_count"]) == (2, 2)
     assert len(statements) == 2, "the listed albums' stored counts and the total; no comparison"
     assert not any("media" in sql for sql in statements)
-
-
-def test_only_a_waiting_lookup_can_be_removed(monkeypatch):
-    setup_url, _repository, ids = _corrections(monkeypatch)
-    lookups = MusicBrainzLookupQueuePostgresRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
-    waiting = lookups.request(target_kind="album", mode="queue", album_key="rel-cedar", actor_account_id=None,
-                              observed_at=NOW)
-    running = lookups.request(target_kind="artist", mode="search", local_artist_id=ids["other"],
-                              actor_account_id=None, observed_at=NOW)
-
-    assert lookups.remove_queued(request_id=running["request_id"]) is False
-    assert lookups.remove_queued(request_id=waiting["request_id"]) is True
-    assert lookups.list_lookups()["queued"] == []
 
 
 def _search(setup_url, query):

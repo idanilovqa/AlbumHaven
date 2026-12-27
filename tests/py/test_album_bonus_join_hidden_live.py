@@ -106,7 +106,13 @@ def test_live_a_joined_bonus_album_shows_nowhere_and_an_old_link_opens_the_main_
     assert resolved["status"] == "resolved" and resolved["album"]["album_id"] == main["id"], resolved
 
     _undo_join(fixture, library_id)
-    resolved = lineage.resolve(album_id=bonus["id"], album_key=bonus["album_key"])
+    # The card's own songs prove the album; without them a lineage that loops stays invalid.
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        paths = {row["private_path"] for row in connection.execute(
+            "select private_path from library.local_track_files where track_id = any(%s)",
+            (bonus["track_ids"],)).fetchall()}
+    assert lineage.resolve(album_id=bonus["id"], album_key=bonus["album_key"])["status"] == "invalid"
+    resolved = lineage.resolve(album_id=bonus["id"], album_key=bonus["album_key"], track_paths=paths)
     assert resolved["status"] == "current" and resolved["album"]["album_id"] == bonus["id"], resolved
 
 
@@ -169,7 +175,7 @@ def test_live_the_row_of_a_main_album_deleted_while_joined_queues_its_bonus_albu
         connection.execute("delete from library.local_tracks where album_id = %s", (main["id"],))
         connection.execute("delete from library.local_albums where id = %s", (main["id"],))
         assert connection.execute(
-            "select count(*) as count from library.album_separation_due where library_id = %s and album_id = %s",
+            "select count(distinct album_id) as count from library.album_separation_due where library_id = %s and album_id = %s",
             (library_id, bonus["id"])).fetchone()["count"] == 1, "queued by the deletion"
         connection.commit()
     drain(fixture.config, connect=isolatedPostgres._connect)

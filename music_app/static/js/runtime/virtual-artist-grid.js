@@ -1536,11 +1536,12 @@ class VirtualArtistGrid {
     this.containerEl.style.translate = normalizedPhase ? `0 ${normalizedPhase}px` : '';
   }
 
-  applyAnchoredScrollTop(requestedScrollTop, { clampToScrollRange = false } = {}) {
-    if (clampToScrollRange && Number.isFinite(this.scrollEl.scrollHeight)
-      && Number.isFinite(this.scrollEl.clientHeight)) {
-      // A pinch can make its focal point unreachable at a scroll boundary.
-      // Clamp that target before compensating for subpixel scroll quantization.
+  // The visual phase makes up only for the subpixels the browser rounds off a scroll position. A target outside the
+  // scroll range (a pinch's focal point, or an anchor near the end while the rows are shorter than their estimates)
+  // is brought inside it first: booked as a phase, the unreachable rest shifted the whole gallery away from its
+  // modeled place, and the rows on screen were not the rows drawn (a return to a series' end left its last row blank).
+  applyAnchoredScrollTop(requestedScrollTop) {
+    if (Number.isFinite(this.scrollEl.scrollHeight) && Number.isFinite(this.scrollEl.clientHeight)) {
       const maximumScrollTop = Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
       requestedScrollTop = Math.max(0, Math.min(maximumScrollTop, requestedScrollTop));
     }
@@ -1648,9 +1649,7 @@ class VirtualArtistGrid {
             : resolvedAnchorCardTrigger;
         const anchorRect = anchorElement.getBoundingClientRect();
         const delta = (anchorRect.top + Number(anchor.artworkFraction || 0) * Number(anchorRect.height || 0) - scrollRect.top) - Number(anchor.offsetTop || 0);
-        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta, {
-          clampToScrollRange: Number.isFinite(anchor.artworkFraction),
-        });
+        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta);
         return;
       }
       if (sectionOccurrenceKey && anchorAlbumName) {
@@ -1682,7 +1681,6 @@ class VirtualArtistGrid {
             this.applyAnchoredScrollTop(
               Math.max(0, modeledCardTop + Number(anchor.artworkInset || 0)
                 + Number(anchor.artworkFraction || 0) * (this.cardTrackWidth - Number(anchor.artworkTrim || 0)) - Number(anchor.offsetTop || 0)),
-              { clampToScrollRange: Number.isFinite(anchor.artworkFraction) },
             );
             return;
           }
@@ -2559,6 +2557,10 @@ class VirtualArtistGrid {
           : height;
       });
     }
+    this.reflowSectionBlocks(section);
+  }
+
+  reflowSectionBlocks(section) {
     const previousHeight = section.height;
     this.layoutSectionBlocks(section);
     const delta = section.height - previousHeight;
@@ -3115,7 +3117,8 @@ class VirtualArtistGrid {
         return range ? `${section.sectionKey}:${range.firstIndex}:${range.lastIndex}` : `${section.sectionKey}:label`;
       })
       .join('|');
-    const rangeKey = `${firstIndex}:${lastIndex}:${this.columns}:${this.totalHeight}:${visibleRanges}`;
+    const keyOfRange = () => `${firstIndex}:${lastIndex}:${this.columns}:${this.totalHeight}:${visibleRanges}`;
+    const rangeKey = keyOfRange();
     if (!force && rangeKey === this.lastKey) {
       const skippedRender = {
         bottomSpacerHeight: Number.parseFloat(this.bottomSpacerEl?.style?.height || '0') || 0,
@@ -3167,7 +3170,11 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
-    if (heldCard) this.holdCardInView(heldCard);
+    if (heldCard) {
+      this.keepDrawnRowHeights();
+      this.lastKey = keyOfRange();
+      this.holdCardInView(heldCard);
+    }
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -3758,15 +3765,8 @@ class VirtualArtistGrid {
     });
   }
 
-  measureRenderedRows(reflowAnchor = undefined) {
-    if (this._pinchPreview) return;
-    if (!this.hasMeasurableScrollSurface()) return;
-    const absoluteScrollActive = (
-      this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
-    );
-    const preservedAnchor = absoluteScrollActive
-      ? null
-      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
+  // Takes the real height of every drawn row not measured yet into its section's row heights.
+  readDrawnRowHeights() {
     const changedSections = new Set();
     const rowMeasurements = [];
     const rows = this.containerEl.querySelectorAll('.album-row[data-section-key][data-block-index]');
@@ -3805,6 +3805,28 @@ class VirtualArtistGrid {
         changedSections.add(section);
       }
     });
+    return { rows, changedSections, rowMeasurements };
+  }
+
+  // A row drawn by a scroll takes its real height at once. Left at its estimate until the scroll rests, a taller one
+  // that leaves the window first would leave a space of the estimated height, and the view would jump by the rest.
+  // The rows not drawn keep their estimates, so the space above the drawn ones stays what it is.
+  keepDrawnRowHeights() {
+    const { changedSections, rowMeasurements } = this.readDrawnRowHeights();
+    changedSections.forEach((section) => this.reflowSectionBlocks(section));
+    this.recordDiagnosticEvent('drawn-rows-measured', { rowMeasurements: rowMeasurements.slice(0, 32) });
+  }
+
+  measureRenderedRows(reflowAnchor = undefined) {
+    if (this._pinchPreview) return;
+    if (!this.hasMeasurableScrollSurface()) return;
+    const absoluteScrollActive = (
+      this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
+    );
+    const preservedAnchor = absoluteScrollActive
+      ? null
+      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
+    const { rows, changedSections, rowMeasurements } = this.readDrawnRowHeights();
     const changed = changedSections.size > 0;
     const measurement = {
       changed,
@@ -3920,7 +3942,7 @@ class VirtualArtistGrid {
     if (Math.abs(moved) < 1 / 64) return;
     const phase = Number(this._scrollAnchorVisualPhase || 0);
     this.applyScrollAnchorVisualPhase(0);
-    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved, { clampToScrollRange: true });
+    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved);
   }
 
   getVisibleBlockRange(section, start, end) {

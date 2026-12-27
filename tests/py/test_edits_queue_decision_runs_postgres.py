@@ -35,7 +35,7 @@ def test_undo_all_goes_album_by_album_keeps_its_place_and_ends_with_every_change
     more = True
     while more:
         # A worker of its own for each batch, as after a restart: the run's place is all it needs.
-        more, _decided = decision_runs(service._repository).decide_next(observed_at=NOW)
+        more, _decided, _undone_by = decision_runs(service._repository).decide_next(observed_at=NOW)
         seen.append(service.edits_queue_sections()["deciding"])
 
     assert seen[0] == {"action": "undo", "checked": 0, "total": len(before), "running": True, "failed": False}
@@ -43,7 +43,7 @@ def test_undo_all_goes_album_by_album_keeps_its_place_and_ends_with_every_change
     assert checked == sorted(checked) and 0 < checked[1] < len(before), "a stop between batches loses nothing"
     assert seen[-1] is None and runs.latest()["checked_changes"] == len(before)
     assert set(_states(service).values()) <= {"undone"}
-    assert runs.decide_next(observed_at=NOW) == (False, 0), "an ended run is not gone on with"
+    assert runs.decide_next(observed_at=NOW) == (False, 0, None), "an ended run is not gone on with"
 
 
 def test_approve_all_and_its_unapprove_leave_automatic_changes_as_they_are(monkeypatch):

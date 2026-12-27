@@ -143,3 +143,36 @@ for (const order of [['album', 'year'], ['year', 'album']]) {
     }
   });
 }
+
+// The editor opens over Album Details, which hides the notification drawer: the message is what tells the user.
+// A save still at work leaves the message to its watch (utility-list-builders.test.js).
+for (const [choice, saveStatus, announced, leftToWatch] of [
+  ['unlink', 'completed', ['album'], []], ['unlink', 'running', [], [true]], ['continue', 'completed', [], []],
+  ['continue', 'running', [], [false]],
+]) {
+  test(`a ${saveStatus} save answered "${choice}" announces ${announced.length ? 'the look up it starts' : 'no look up yet'}`, async () => {
+    const { context } = loadRuntime();
+    const album = { key: 'k1', name: 'Harbour Lights', album_artist: 'Harbourline', year: 2000, tracks: tracksOf(2000) };
+    const paths = album.tracks.map((track) => track.path);
+    const announcements = [];
+    context.announceMusicBrainzLookup = (subject) => announcements.push(subject);
+    const watches = [];
+    context.scheduleTagEditSaveTaskWatch = (_taskId, options) => watches.push(options.musicBrainzUnlinked);
+    context.fetch = async (url, options = {}) => {
+      if (String(url) !== '/utilities/edit-tags') return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      const { updates } = JSON.parse(options.body);
+      return { ok: true, status: 200, json: async () => ({ ok: true, save_task_id: 'task-1', save_task_status: saveStatus,
+        committed_values: updates, updated_albums: [album] }) };
+    };
+    context.openTagEditor(album, { tracksMode: 'all' });
+    context.setTagEditorSelectedPaths(paths, paths[0]);
+    context.renderTagEditor();
+    const input = context.document.getElementById('tag-editor-form').querySelector('[data-tag-field="year"]');
+    input.value = '2005';
+    context.handleUtilityBootstrapInput({ target: input });
+    await context.handleUtilityBootstrapChange({ target: input });
+    await context.confirmManualTagEdit(choice);
+    assert.deepEqual(announcements, announced);
+    assert.deepEqual(watches, leftToWatch);
+  });
+}

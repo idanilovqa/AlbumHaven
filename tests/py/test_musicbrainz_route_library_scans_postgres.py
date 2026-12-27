@@ -2,7 +2,7 @@
 
 Each group of routes that share a read opens through the real middleware stack on a real migrated database, in a
 small and a production-size library, and counts the table rows Postgres read to answer (`scanned_rows`). With the
-library grow its release decisions, the corrections waiting for approval, the queued and finished lookups, the tag
+library grow its release decisions, the corrections waiting for approval, the finished lookups, the tag
 write records and the listens; the selected albums and one page of every list stay the same. MusicBrainz, Last.fm
 and the media decoder are doubles; Postgres, the routes and the files are real.
 """
@@ -186,7 +186,7 @@ class _MusicBrainzLibrary(_Library):
         _decide(connection, self.one_file_key, release=ONE_FILE, signals=("durations", "whole_release_in_one_file"))
 
     def _add_lookups(self, connection) -> None:
-        """Every album waits for a lookup and has a finished one, each finished one in a batch of its own: those of
+        """Every album has a finished lookup, each in a batch of its own: those of
         the queue artist's albums still show as cards, the rest were deleted. Jobs of every artist are done."""
         params = {"library_id": self.library_id, "base": NOW - timedelta(days=30)}
         connection.execute("delete from ops.musicbrainz_lookup_requests where library_id = %(library_id)s", params)
@@ -205,9 +205,6 @@ class _MusicBrainzLibrary(_Library):
             from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id
             where albums.library_id = %(library_id)s and (artists.name = 'Queue Artist' or artists.name like 'Artist %%')
             """, params)
-        connection.execute(
-            "insert into ops.musicbrainz_lookup_requests (library_id, target_kind, local_artist_id, album_key, mode,"
-            " state, requested_at) select library_id, 'album', artist_id, album_key, 'queue', 'queued', at from scan_albums")
         connection.execute(
             "insert into ops.musicbrainz_lookup_batches (library_id, started_at, finished_at, dismissed_at)"
             " select library_id, at, at, case when shown then null else at end from scan_albums")
@@ -396,10 +393,8 @@ def _correction_pages(library) -> None:
 
 # Lookups -------------------------------------------------------------------------------------------------------------
 
-def _lookup_pages(library) -> None:
-    first = library.json("GET", "/api/musicbrainz/lookups")
-    second = library.json("GET", "/api/musicbrainz/lookups", query={"after": first["queued_next"]})
-    assert (len(first["queued"]), len(second["queued"]), len(first["batches"])) == (100, 100, 20)
+def _lookup_cards(library) -> None:
+    assert len(library.json("GET", "/api/musicbrainz/lookups")["batches"]) == 20
 
 
 def _no_lookup_yet(library) -> None:
@@ -410,7 +405,7 @@ def _no_lookup_yet(library) -> None:
 
 def _search(library) -> None:
     started = library.json("POST", "/api/musicbrainz/lookups", expect=(202,), json_body={
-        "target_kind": "album", "mode": "search", "album_key": library.album_key})
+        "target_kind": "album", "album_key": library.album_key})
     assert started["state"] == "running"
 
 
@@ -567,7 +562,7 @@ GROUPS = {
         "py:routes/musicbrainz_corrections_asgi.py#clear_applied": (_applied_again, _clear),
     },
     "lookups": {
-        "py:routes/musicbrainz_enrichment_asgi.py#list_lookups": (_nothing, _lookup_pages),
+        "py:routes/musicbrainz_enrichment_asgi.py#list_lookups": (_nothing, _lookup_cards),
         "py:routes/musicbrainz_enrichment_asgi.py#get_lookup_batch": (
             _nothing, lambda library: library.request("GET", f"/api/musicbrainz/lookups/batches/{library.batch_id}")),
         "py:routes/musicbrainz_enrichment_asgi.py#lookup_target": (

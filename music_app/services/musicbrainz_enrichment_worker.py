@@ -166,6 +166,13 @@ class MusicBrainzEnrichmentWorker:
                 pass
 
 
+def _loose_tracks_processor(config: Mapping[str, object], client):
+    from music_app.services.musicbrainz_loose_tracks import LooseTrackProcessor
+    from music_app.services.musicbrainz_loose_tracks_postgres import LooseTrackJobs
+
+    return LooseTrackProcessor(jobs=LooseTrackJobs(config), client=client, now=lambda: datetime.now(timezone.utc))
+
+
 def lane_ids(worker_id: str, concurrency: int) -> list[str]:
     """The lease owner of each lane of a worker; a lone lane is the worker itself."""
     return [worker_id] if concurrency == 1 else [f"{worker_id}-lane{lane}" for lane in range(concurrency)]
@@ -173,11 +180,11 @@ def lane_ids(worker_id: str, concurrency: int) -> list[str]:
 
 class MusicBrainzEnrichmentChain:
     """Artists first (Delivery 1), then their albums (Delivery 2), then the one-time original-year
-    repair while it runs, then the Discogs fallback
+    repair while it runs, then the loose tracks, each matched by itself (0761), then the Discogs fallback
     for artists MusicBrainz lacks, then the Discogs lookups of single albums (each queued once its
     artist's albums are decided), then the Wikipedia introductions of the library's series,
     in one enrichment queue. The library owner's manual lookups (S5)
-    go first: each step starts the due lookup queue and settles finished lookups, manual
+    go first: each step gives waiting lookups their job and settles finished lookups, manual
     album jobs run before the artist backlog, and manual artist jobs lead it by priority.
 
     The Discogs lookups of single albums do not wait for MusicBrainz to go idle: the lane ``discogs_lane`` takes one
@@ -187,7 +194,8 @@ class MusicBrainzEnrichmentChain:
     def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
                  now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
                  album_discogs_processor=None, discogs_identity_processor=None, discogs_lane: str | None = None,
-                 lone_lane: bool = False) -> None:
+                 lone_lane: bool = False, loose_tracks_processor=None) -> None:
+        self._loose_tracks = loose_tracks_processor
         self._discogs_lane, self._lone_lane, self._discogs_was_last = discogs_lane, lone_lane, False
         self._artists = artist_processor
         self._albums = album_processor
@@ -217,12 +225,13 @@ class MusicBrainzEnrichmentChain:
             if result.get("state") == "succeeded" and result.get("local_artist_id"):
                 self._albums.queue_artist(int(result["local_artist_id"]))
                 self._queue_identity(result["local_artist_id"])
+                self._queue_loose_tracks(result["local_artist_id"])
             return result
         result = self._albums.process_next(worker_id=worker_id)
         if result.get("processed"):
             return self._after_albums(result)
         for idle_step in (self._decision_passes, self._fallback, self._album_discogs, self._discogs_identity,
-                          self._series):
+                          self._loose_tracks, self._series):
             if idle_step is not None:
                 result = idle_step.process_next(worker_id=worker_id)
                 if result.get("processed"):
@@ -250,6 +259,10 @@ class MusicBrainzEnrichmentChain:
         if self._discogs_identity is not None and local_artist_id:
             self._discogs_identity.queue_artist(int(local_artist_id))
 
+    def _queue_loose_tracks(self, local_artist_id) -> None:
+        if self._loose_tracks is not None:
+            self._loose_tracks.queue_artist(int(local_artist_id))
+
     def _after_albums(self, result: dict[str, object]) -> dict[str, object]:
         """Albums that all credit one MusicBrainz artist match their artist, whose albums are
         then compared again under that match, as after any artist check."""
@@ -262,6 +275,7 @@ class MusicBrainzEnrichmentChain:
         if result.get("state") == "succeeded" and local_artist_id:
             if self._artists.match_from_album_credits(local_artist_id=int(local_artist_id)):
                 self._albums.queue_artist(int(local_artist_id))
+                self._queue_loose_tracks(local_artist_id)
         return result
 
 
@@ -289,6 +303,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         MusicBrainzLookupQueuePostgresRepository(config),
         album_discogs_processor=_album_discogs_processor(config, discogs),
         discogs_identity_processor=_discogs_identity_processor(config, discogs),
+        loose_tracks_processor=_loose_tracks_processor(config, client),
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
                                                   musicbrainz=client),
         decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config), client=client),

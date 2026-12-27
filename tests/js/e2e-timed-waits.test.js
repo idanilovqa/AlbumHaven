@@ -13,6 +13,7 @@ const OWNERS = new Set(['tests/e2e/helpers/clockExpect.js', 'tests/e2e/helpers/c
 // A sleeping loop outside a clock, by file: how many, and what they wait for.
 const PLAIN_SLEEPS = {
   'tests/e2e/helpers/gaplessPlaybackHelpers.js': [1, 'the audio renderer reports its own times'],
+  'tests/e2e/helpers/libraryFilesystemWatcherFixture.js': [1, 'the app has taken in earlier changes before a case'],
   'tests/e2e/helpers/looseTracksPreparation.js': [1, 'samples the status'],
   'tests/e2e/helpers/managedAppLifecycle.js': [1, 'starts and stops the app'],
   'tests/e2e/helpers/ownedChromeLaunch.cjs': [1, 'ends the browser'],

@@ -4,6 +4,7 @@ import {
 } from '../helpers/index.js';
 import { rewindGalleryProjectionToAnOlderDatabase } from '../helpers/postgresProjectionFixture.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
@@ -17,7 +18,7 @@ const FIXTURE_ARTIST = 'E2E Rarity Artist';
 const FIXTURE_ALBUM = 'Two Track Rarity Fixture';
 const FIXTURE_YEAR = '2026';
 const ROOT_GALLERY_URL = '/?surface=albums';
-// The status poll schedules the check at most every 10 s; the catch-up then publishes an album every 400 ms.
+// The status poll schedules the check at most every 10 s; the catch-up then publishes an album every 100 ms.
 const CATCH_UP_BOUND_MS = 120_000;
 const SEARCH_BUDGET = performanceTimingBudget('search-browse.searchBrowseReadyMs');
 const ALBUM_OPEN_BUDGET = performanceTimingBudget('selected-artist.albumDetailsOpenMs');
@@ -139,6 +140,6 @@ test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches 
         .relations_source, { timeout: CATCH_UP_BOUND_MS, message: 'the catch-up never finished' }).not.toBe('gallery');
     });
   } finally {
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });

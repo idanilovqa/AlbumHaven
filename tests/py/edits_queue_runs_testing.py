@@ -19,6 +19,6 @@ def decide_all(service, *, action: str, section: str) -> int:
         return 0
     more, total = True, 0
     while more:
-        more, decided = runs.decide_next(observed_at=now)
+        more, decided, _undone_by = runs.decide_next(observed_at=now)
         total += decided
     return total

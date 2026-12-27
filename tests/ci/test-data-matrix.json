@@ -78235,14 +78235,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last",
+    "case": "R4: one page lists every kind, waiting first, each row with its own state",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last"
+      "R4: one page lists every kind, waiting first, each row with its own state"
     ],
     "ownerApproval": "approved"
   },
@@ -78265,21 +78265,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "E2: the last section lists queued look ups with when they start, in the same list",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "E2: the last section lists queued look ups with when they start, in the same list"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours",
     "profile": null,
     "setupScope": "suite",
@@ -78288,21 +78273,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "P2: on a phone the Edits Queue look ups keep open/remove within the screen",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "P2: on a phone the Edits Queue look ups keep open/remove within the screen"
     ],
     "ownerApproval": "approved"
   },
@@ -78948,7 +78918,7 @@
       "writes": {
         "database": [
           "integration.musicbrainz_release_groups, integration.musicbrainz_series, integration.musicbrainz_release_group_series and library.local_album_musicbrainz_releases: setup-role psql seeds 3,000 release groups and decisions, 400 series and 10 lists named 'Series Tree Performance *' (tests/e2e/helpers/seriesTreeFixture.js)",
-          "derived only: library.series_tree_albums, series_tree_counts, series_tree_dirty_albums and series_tree_backfill, filled by the Series tree pass a /series-tree read queues (music_app/services/series_tree_projection.py)"
+          "derived only: library.series_tree_albums, series_tree_counts, series_tree_revisions, series_tree_dirty_albums and series_tree_backfill, filled by the Series tree pass a /series-tree read queues (music_app/services/series_tree_projection.py)"
         ],
         "filesystem": [
           "none"
@@ -79063,6 +79033,18 @@
             "table": "library.series_tree_counts",
             "key": null,
             "keyNote": "derived Series tree projection rows (migration 0398); removed by the restore after the target",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.series_tree_revisions",
+            "key": null,
+            "keyNote": "derived Series tree projection rows (migration 0943); removed by the restore after the target",
             "ops": [
               "insert",
               "update",
@@ -87475,7 +87457,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-    "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up",
+    "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and starts its MusicBrainz look up",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -87486,7 +87468,7 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "mbtw-continue-and-unlink",
-      "mbtw-unlinked-album-queued-for-look-up",
+      "mbtw-unlinked-album-looked-up-at-once",
       "mbtw-unlinked-album-in-data-correction"
     ],
     "mutationOwnership": {
@@ -87536,6 +87518,29 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:musicbrainz-tag-warnings-005"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
+    "case": "FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:lookups-049"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-menu-lookup-starts-at-once",
+      "lookup-card-runs-then-shows-result",
+      "manual-match-kept-by-a-new-lookup"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-lookups-049"
     },
     "ownerApproval": "approved"
   },
@@ -88267,6 +88272,276 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "phone-gallery-bar-slots-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name and while going back at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name, without Artist Info, and while going back at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-without-info-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line and while going back at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line, without Artist Info, and while going back at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-without-info-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name and while going back at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name, without Artist Info, and while going back at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-without-info-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line and while going back at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line, without Artist Info, and while going back at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-without-info-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name and while going back at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a short name, without Artist Info, and while going back at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-short-artist-without-info-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line and while going back at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text stays while an album opens from an artist with a name too long for its line, without Artist Info, and while going back at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-stays-opening-album-from-long-artist-without-info-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "every screen with a phone header has a case here",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-every-screen-covered"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the title and the line under it stand where Album Details has them on every screen at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-one-place-every-screen-360"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the title and the line under it stand where Album Details has them on every screen at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-one-place-every-screen-390"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the title and the line under it stand where Album Details has them on every screen at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-one-place-every-screen-412"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the title and the line under it stand where Album Details has them on every screen at 768px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-one-place-every-screen-768"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the text never moves in any frame while the screens change, forth and back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-text-still-in-every-frame"
     ],
     "ownerApproval": "approved"
   },
@@ -123005,6 +123280,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/virtualGalleryScrollUpHold.spec.js",
+    "case": "scrolling up slowly to a row with a two-line title first drawn above the view moves the held card by the scroll alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-scroll-up-hold-slow-two-line-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryScrollUpHold.spec.js",
+    "case": "scrolling up slowly to a row whose card has its edition on a third line first drawn above the view moves the held card by the scroll alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-scroll-up-hold-slow-edition-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/virtualGalleryResizeAnchor.spec.js",
     "case": "a one-pixel resize after a deep wheel scroll keeps the top card in place",
     "profile": null,
@@ -123881,6 +124186,135 @@
             "table": "library.local_album_musicbrainz_releases",
             "key": {
               "album_key": "<first 10 undecided albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+    "case": "FTC-MBID-050 a series larger than one page shows its full count at once, scrolls through to its last album with no card missing or twice, and a return from an album keeps the place",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "series-pages",
+    "databaseScenarios": [
+      "series:owned-one-series-of-five-one-list-of-230-reordered"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "series-first-page-full-count",
+      "series-pages-in-order-once",
+      "series-return-keeps-place"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:series-pages"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-27",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-pages): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 235 decided albums, 235 release groups, one series of five and one list of 230 (tests/e2e/helpers/seriesTreeFixture.js seedSeriesTreeSeries), then renumbers and re-dates the 230 of the list (orderSeriesAlbums), removed in finally (removeSeriesTreeSeries)",
+          "derived: the Series tree projection (migration 0398) evaluates the marked albums on GET /series-tree"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree"
+        ]
+      },
+      "ownedResources": [
+        "Series Tree Performance release groups, series, links and decisions"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeSeriesTreeSeries deletes every seeded row and checks none is left",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/seriesTreeFixture.js removeSeriesTreeSeries"
+      },
+      "integrity": "the list opens with 200 of its 230 albums and its full count, scrolls through all 230 in the seeded order, and returns to the album left (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz decisions and series that the Series tree projection derives from"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the projection rows the Series tree pass writes are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Series Tree Performance <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "name": "Series Tree Performance Series 001 / List 01"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "album_key": "<first 235 undecided albums>"
             },
             "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
             "ops": [

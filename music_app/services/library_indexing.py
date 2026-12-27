@@ -1170,6 +1170,10 @@ def scan_library_file_cache(
             for key in _REMOTE_COVER_KEYS:
                 if key not in entry or entry.get(key) in (None, ""):
                     entry[key] = cover_authority.get(key)
+        for held in (existing, persisted_entry):
+            if metadata_was_read and isinstance(held, dict) and held.get("kept_loose_album"):
+                # No tag of the file says so: the app wrote its album and it stays a loose track.
+                entry["kept_loose_album"] = held["kept_loose_album"]
         if (
             isinstance(persisted_entry, dict)
             and type(persisted_entry.get("is_compilation")) is bool

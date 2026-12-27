@@ -41,7 +41,6 @@ ROUTES = [
     ("/api/musicbrainz/corrections/write", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/write/{run_id}/dismiss", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/corrections/notice/dismiss", "POST", "library.metadata_matches.review"),
-    ("/api/musicbrainz/lookups/{request_id}", "DELETE", "catalogue.enrichment.request"),
 ]
 CORRECTION = {"field": "album_artist", "label": "Album artist", "disc_number": 0, "track_number": 0,
               "current_value": "Fixture Singer", "proposed_value": "Fixture Band", "kind": "album_artist_renamed",
@@ -158,18 +157,12 @@ class Corrections:
         return {"auto_submit_bulks": auto_submit_bulks, "next_run_at": NOW.isoformat() if auto_submit_bulks else None}
 
 
-class Lookups(LookupService):
-    def remove_queued_lookup(self, *, request_id):
-        self.calls.append(("remove_queued_lookup", {"request_id": request_id}))
-        return {"removed": request_id == 9}
-
-
 def owner():
     return actor_with("catalogue.enrichment.request", "library.problems.read", "library.metadata_matches.review")
 
 
 def app(actor=None, corrections=None, lookups=None):
-    built = app_for(actor or owner(), lookups or Lookups())
+    built = app_for(actor or owner(), lookups or LookupService())
     built.state.musicbrainz_correction_service = corrections or Corrections()
     built.state.woken = []
     built.state.edits_queue_decision_runner = SimpleNamespace(wake=lambda: built.state.woken.append(1))
@@ -191,7 +184,6 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("POST", "/api/musicbrainz/corrections/rows/undo", {"section": "applied", "all": True}),
     ("POST", "/api/musicbrainz/corrections/clear-applied", None),
     ("PUT", "/api/musicbrainz/corrections/settings", {"auto_submit_bulks": True}),
-    ("DELETE", "/api/musicbrainz/lookups/9", None),
     ("POST", "/api/musicbrainz/corrections/write", {"all": True}),
     ("GET", "/api/musicbrainz/corrections/write", None),
     ("POST", "/api/musicbrainz/corrections/write/r1/dismiss", None),
@@ -205,7 +197,7 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
                                                          "parent_path": "", "folder_name": "", "folder_name_custom": False}),
 ])
 def test_a_member_who_is_not_the_library_owner_is_refused_and_nothing_runs(method, path, body):
-    corrections, lookups = Corrections(), Lookups()
+    corrections, lookups = Corrections(), LookupService()
     member = actor_with("catalogue.enrichment.request", "library.problems.read", "library.metadata_matches.review",
                         owner=False)
 
@@ -474,14 +466,6 @@ def test_an_unreadable_notification_leaves_the_drawers_other_cards():
     status, payload = request(app(corrections=Corrections(fail=True)), "GET", "/api/musicbrainz/lookups")
 
     assert status == 200 and payload["matcher_notice"] is None and "batches" in payload
-
-
-def test_only_a_waiting_lookup_is_removed():
-    lookups = Lookups()
-
-    assert request(app(lookups=lookups), "DELETE", "/api/musicbrainz/lookups/9")[0] == 200
-    assert request(app(lookups=lookups), "DELETE", "/api/musicbrainz/lookups/8")[0] == 404
-    assert lookups.calls == [("remove_queued_lookup", {"request_id": 9}), ("remove_queued_lookup", {"request_id": 8})]
 
 
 def _pf_request(corrections, *, owner=True):

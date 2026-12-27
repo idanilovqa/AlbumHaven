@@ -10,6 +10,7 @@ from typing import Any
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.album_one_copy import one_copy
 from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
+from music_app.services.filename_evidence import UNKNOWN_ARTISTS
 from music_app.services.postgres_connections import pooled_connection
 
 
@@ -29,7 +30,7 @@ _OWNER_SYNC_REASON = "library_menu_sync"
 MATCHER_VERSION = 6
 # Local "artists" that name no artist: never matched, never a problem.
 PLACEHOLDER_ARTIST_NAMES = ("various artists", "various artist", "various", "va", "v.a.", "v/a",
-                             "unknown", "unknown artist", "[unknown]", "artist unknown")
+                             "unknown", "[unknown]", "artist unknown", *UNKNOWN_ARTISTS)
 _NOT_PLACEHOLDER_ARTIST_SQL = "lower(btrim(artists.name)) <> all(%(placeholder_names)s::text[])"
 # Delivery 1 enriches album artists only: an artist that owns a local album with
 # tracks. Track-only artists (Various Artists or guest credits) get their

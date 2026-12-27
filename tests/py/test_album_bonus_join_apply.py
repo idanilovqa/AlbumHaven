@@ -48,6 +48,38 @@ def test_an_applied_join_stands_while_its_main_album_holds_a_song_of_its_own():
     assert bonus_join_steps([_applied(main_signature="other")]) == []
 
 
+def test_bonus_songs_a_scan_put_back_on_their_own_album_go_onto_the_main_album_again():
+    """A scan that read its files before the join was applied groups them by their tags. The join stands: the songs
+    go back onto the main album, with no second Log History line."""
+    from music_app.services.album_bonus_join_apply import _history_entry
+
+    regrouped = _applied(on=BONUS, row=8)
+    (step,) = bonus_join_steps([regrouped])
+    assert step == Step("again", BONUS, (11, 12))
+    assert _history_entry(step, regrouped) is None
+    # Only one of them was put back: that one goes.
+    partly = _applied()
+    partly["bonus_songs"][1].update(current_key=BONUS, current_album_id=8)
+    assert bonus_join_steps([partly]) == [Step("again", BONUS, (12,))]
+    # Taken apart by the user, they stay where they are.
+    assert bonus_join_steps([_applied(on=BONUS, row=8, state="apart", reason="user_apart")]) == [
+        Step("back", BONUS, ())]
+
+
+def test_a_join_whose_songs_the_scan_already_put_back_ends_with_a_log_line_that_says_why():
+    """The scan that finds the main album renamed, or its files gone, puts the bonus songs on their own album
+    itself: the join ends, and Log History says they are back and why."""
+    renamed = _applied(on=BONUS, row=8, main_exists=False, main_songs=[], main_own_live=False, **_NAMES)
+    step, entry = _line(renamed)
+    assert step == Step("end", BONUS, (), "album_changed")
+    assert entry["count"] == 2 and entry["message"] == (
+        "The bonus songs of Solenium Extras are on their own album again: Solenium was renamed or removed."
+        " No file was moved.")
+    step, entry = _line(_applied(on=BONUS, row=8, main_own_live=False, **_NAMES))
+    assert step == Step("end", BONUS, (), "album_changed")
+    assert "on their own album again: the files of Solenium are gone." in entry["message"]
+
+
 def test_differing_user_choices_leave_the_join_decided_and_not_applied():
     assert bonus_join_steps([_record(choices_differ=True)]) == []
 
@@ -172,6 +204,15 @@ def _line(record):
 
 
 _NAMES = {"id": 7, "bonus_title": "Solenium Extras", "main_title": "Solenium", "main_shown": None}
+
+
+def test_the_files_of_a_join_are_named_in_the_order_of_their_songs():
+    """Their track ids follow the order a scan stored the files in, which need not be that of the songs."""
+    songs = [_song(11, 5, BONUS, path="/music/extras/05.mp3"), _song(12, 4, BONUS, path="/music/extras/04.mp3"),
+             _song(13, 1, BONUS, disc_number=2, path="/music/extras/01.mp3")]
+    _step, entry = _line(_record(bonus_songs=songs, bonus_track_ids=[11, 12, 13],
+                                 bonus_signature=songs_signature(songs), **_NAMES))
+    assert entry["file_names"] == ["04.mp3", "05.mp3", "01.mp3"]
 
 
 def test_songs_left_on_the_joined_album_without_their_own_album_are_not_said_to_have_left_it():

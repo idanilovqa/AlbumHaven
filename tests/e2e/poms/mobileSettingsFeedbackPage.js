@@ -6,7 +6,6 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
     super(page);
     this.selectedSubsection = this.subsectionMenu.locator('.is-selected, .is-active, [aria-pressed="true"], [aria-selected="true"]').first();
     this.settingsDrawerBack = this.settingsDrawer.getByRole('button', { name: 'Back to settings', exact: true });
-    this.loopCount = this.pageSummary.locator('.mobile-loop-count');
     this.detail = this.root.locator('#utility-problematic-detail');
     // Page-level actions live in the Settings footer that stays on screen.
     this.footer = this.root.locator('#utility-modal-footer');

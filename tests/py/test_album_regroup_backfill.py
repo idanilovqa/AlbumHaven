@@ -167,6 +167,8 @@ def test_matching_is_queued_for_the_changed_albums_artists_and_their_artistless_
 
     class Recording:
         def execute(self, sql, params=None):
+            assert "priority" not in sql, "automatic work never runs at the priority of a started look up"
+            assert "musicbrainz_lookup_requests" not in sql, "nor shows a look up card"
             statements.append(params)
 
     backfill.queue_matching(Recording(), 1, [{"id": 5, "artist_id": 3}, {"id": 900, "artist_id": 3},

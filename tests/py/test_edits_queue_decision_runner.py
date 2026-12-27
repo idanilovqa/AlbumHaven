@@ -13,15 +13,15 @@ NOW = datetime(2026, 11, 16, 10, 20, tzinfo=timezone.utc)
 class Runs:
     """``batches``: what each call answers, True for more, an error to raise."""
 
-    def __init__(self, *batches):
-        self.batches, self.failed, self.threads = list(batches), [], set()
+    def __init__(self, *batches, undone_by=None):
+        self.batches, self.failed, self.threads, self.undone_by = list(batches), [], set(), undone_by
 
     def decide_next(self, *, observed_at):
         self.threads.add(threading.get_ident())
         answer = self.batches.pop(0) if self.batches else False
         if isinstance(answer, Exception):
             raise answer
-        return answer, 1
+        return answer, 1, self.undone_by
 
     def fail(self, *, observed_at):
         self.failed.append(observed_at)
@@ -49,6 +49,16 @@ def test_a_batch_that_fails_twice_is_tried_again_and_a_third_failure_in_a_row_en
     ended = Runs(True, error, error, error, True)
     asyncio.run(_runner(ended).decide_open_run())
     assert ended.batches == [True] and ended.failed == [NOW]
+
+
+def test_the_writer_is_told_of_each_batch_that_undid_loose_tracks_also_when_the_run_then_fails():
+    error = RuntimeError("deadlock")
+    for runs, told in ((Runs(True, False, undone_by=3), [3, 3]), (Runs(True, error, error, error, undone_by=3), [3]),
+                       (Runs(True, False), [])):
+        accounts = []
+        asyncio.run(EditsQueueDecisionRunner(runs, now=lambda: NOW, retry_seconds=0,
+                                             after_undo=accounts.append).decide_open_run())
+        assert accounts == told
 
 
 def test_a_start_goes_on_with_a_run_a_stop_left_open_and_a_request_wakes_the_worker():

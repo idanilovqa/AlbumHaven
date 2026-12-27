@@ -59,6 +59,8 @@ export class CoverLookup extends BasePage {
     this.deleteConfirmButton = this.deleteConfirm.getByRole('button', { name: 'Delete', exact: true });
     this.deleteFailureAlerts = page.locator('.toast, [role="alert"]').filter({ hasText: /delete|failed/i });
     this.errorToasts = page.locator('#toast-layer .toast.is-error');
+    this.musicBrainzAlbumLookupToast = page.locator('#toast-layer .toast')
+      .filter({ hasText: 'Searching MusicBrainz for the album. The result appears in notifications.' });
     this.activeLocalCoverCard = this.modalBody
       .locator('[data-select-local-cover][data-cover-lookup-local-active]')
       .first();
@@ -253,6 +255,14 @@ export class CoverLookup extends BasePage {
 
   stagedCoverCardByName(name) {
     return this.stagedCoverCards.filter({ has: this.page.getByText(name, { exact: true }) });
+  }
+
+  // A MusicBrainz look up's card in the same drawer, by the one album or artist it looks up.
+  musicBrainzLookupCard(title) {
+    const root = this.drawer.locator(this.taskCardWithinDrawerSelector)
+      .filter({ has: this.page.locator('[data-open-musicbrainz-lookup-batch]') })
+      .filter({ has: this.page.locator(this.taskBylineWithinCardSelector, { hasText: title }) });
+    return { root, status: root.locator(this.taskStatusWithinCardSelector) };
   }
 
   get taskElapsedWithinCardSelector() {

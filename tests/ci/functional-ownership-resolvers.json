@@ -1288,6 +1288,9 @@
     "library.series_tree_dirty_albums": {
       "kind": "ephemeral"
     },
+    "library.series_tree_revisions": {
+      "kind": "aggregate"
+    },
     "library.tag_edit_intents": {
       "kind": "ephemeral"
     },

@@ -17,6 +17,8 @@ create table if not exists library.musicbrainz_correction_decision_runs (
   total_changes bigint not null check (total_changes >= 0),
   checked_changes bigint not null default 0 check (checked_changes >= 0),
   cursor_album_key text not null default '',
+  -- The loose track reached; null until the last album is decided.
+  loose_track_id bigint,
   started_at timestamptz not null,
   completed_at timestamptz,
   -- Ended before its last album because a batch could not be stored.

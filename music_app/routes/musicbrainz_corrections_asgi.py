@@ -32,6 +32,7 @@ from music_app.services.musicbrainz_corrections import (
 )
 from music_app.services.musicbrainz_corrections_search import search_patterns
 from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
+from music_app.services.musicbrainz_loose_track_edits import KEY_PREFIX as LOOSE_KEY_PREFIX
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
 from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
@@ -278,8 +279,14 @@ async def decide_rows(action: str, request: Request):
     if action == "approve" and any(row["field"] in (CUE_FIELD, CUE_REPLACE_FIELD) for row in rows) \
             and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
         raise HTTPException(403, "Writing files is not allowed here.")
-    return {"decided": await _call(request, "decide_rows", action=action, section=section, rows=rows,
-                                   actor_account_id=actor.account_id, split_format=chosen)}
+    decided = await _call(request, "decide_rows", action=action, section=section, rows=rows,
+                          actor_account_id=actor.account_id, split_format=chosen)
+    # An undone loose track whose title was written is owed its old title: the writer's own task puts it back.
+    writer = corrections_writer(request.app)
+    if action == "undo" and decided and writer is not None and any(
+            str(row["album_key"]).startswith(LOOSE_KEY_PREFIX) for row in rows):
+        writer.request_loose_put_backs(actor_account_id=actor.account_id)
+    return {"decided": decided}
 
 
 async def _start_decision_run(request: Request, action: str, section: str | None, account_id: int):

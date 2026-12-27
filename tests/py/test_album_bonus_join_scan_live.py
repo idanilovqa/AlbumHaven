@@ -89,6 +89,30 @@ def test_live_a_join_is_published_at_once_and_a_full_scan_keeps_it(watcher_repai
         assert _albums(connection, "Solenium")["Solenium"]["id"] == main["id"]
 
 
+def test_live_a_scan_that_read_its_files_before_the_join_keeps_it(watcher_repair_inventory):
+    """The app's scan saves again from the file entries it holds in memory, read before the pass applied the join:
+    the songs are the main album's when that save is done, and Log History holds the join's one line."""
+    fixture = watcher_repair_inventory
+    before = _entries(fixture, "Solenium", 3) + _entries(fixture, "Solenium Extras", 2)
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    assert all("album_join_bonus_key" not in entry for entry in before), "the scan knows nothing of the join"
+
+    fixture.adapter.save_snapshot({entry["path"]: entry for entry in before}, "watcher-repair", 3.0,
+                                  observed_library_root_ids={root["id"] for root in fixture.roots})
+
+    for step in ("the save itself", "the pass after it"):
+        with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            assert _on(connection, bonus["track_ids"]) == {main["album_key"]}, step
+            stored = _stored(connection, library_id, bonus)
+            assert stored["state"] == "joined" and stored["applied_at"] is not None, step
+            assert len(_logged(connection, library_id, "album_bonus_join")) == 1, step
+            assert _logged(connection, library_id, "album_bonus_join_ended") == [], step
+        drain(fixture.config, connect=isolatedPostgres._connect)
+        _finish_live_reconciliation(fixture.config)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {main["album_key"]}
+
+
 def test_live_a_join_taken_apart_stays_apart_through_the_pass_and_a_full_scan(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
@@ -240,6 +264,8 @@ def test_live_undo_of_a_join_whose_songs_already_left_says_that_nothing_moved(wa
     _main_entries, _bonus_entries, library_id, _main, bonus = _join(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         (joined,) = _logged(connection, library_id, "album_bonus_join")
+    # The app's own role never deletes a track itself: the removals run in functions of the migration role.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("delete from library.local_tracks where id = any(%s)", (bonus["track_ids"],))
         connection.commit()
     undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)

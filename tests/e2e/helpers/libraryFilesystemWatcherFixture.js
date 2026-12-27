@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 
 import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
 import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.js';
+import { executeFixtureSql, FIXTURE_LIBRARY_SQL } from './seriesTreeFixture.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -302,6 +303,20 @@ async function retag(trackPath, {
     albumRating === null ? '' : String(albumRating),
     apeArtistValues ? JSON.stringify(apeArtistValues) : '',
   ], { encoding: 'utf8', windowsHide: true });
+}
+
+// A replacement app replays the removal of a watched album some seconds after it is ready, and every gallery opened
+// before then starts over. A case that needs one unchanged gallery waits for the replay first.
+export async function waitForReplayedLibraryChanges({ timeoutMs = 60_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let waiting = 0;
+  do {
+    waiting = Number(await executeFixtureSql(
+      `select count(*) from library.local_relation_dirty_albums where library_id = (${FIXTURE_LIBRARY_SQL})`));
+    if (!waiting) return;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  } while (Date.now() < deadline);
+  throw new Error(`${waiting} changed albums were still waiting for their replay after ${timeoutMs} ms.`);
 }
 
 export async function awaitChangeJournalPosition(mediaRoot, { timeoutSeconds = 120 } = {}) {

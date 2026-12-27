@@ -34,7 +34,12 @@ def test_a_bonus_disc_names_the_lowest_of_two_main_albums_and_none_once_they_are
                            " values (%s, 'Scale', %s)", (GROUP, NOW))
     _add_albums(setup_url, 1, 3)
     with isolatedPostgres._connect(setup_url) as connection:
-        # Albums 1 and 2 are both whole editions of the group; album 3 is decided as its second disc.
+        # Albums 1 and 2 are both whole editions of one group; album 3 is decided as its second disc.
+        connection.execute("update integration.musicbrainz_releases set release_group_mbid = %s where mbid in"
+                           " (select release_mbid from library.local_album_musicbrainz_releases"
+                           "  where album_key in ('scale::1', 'scale::2', 'scale::3'))", (GROUP,))
+        connection.execute("update library.local_album_musicbrainz_releases set release_group_mbid = %s"
+                           " where album_key in ('scale::1', 'scale::2', 'scale::3')", (GROUP,))
         connection.execute("update library.local_album_musicbrainz_releases set disc_position = 2,"
                            " diagnostic = 'bonus_disc_of_local_album' where album_key = 'scale::3'")
         assert _answers(connection) == ("scale::1", {"scale::1": ["scale::3"], "scale::2": [], "scale::3": []})

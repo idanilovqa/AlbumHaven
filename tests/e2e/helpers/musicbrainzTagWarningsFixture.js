@@ -153,4 +153,6 @@ export const TAG_WARNING_CASES = {
       albums: [{ album: TAG_WARNINGS.unmatchedAlbum, title: TAG_WARNINGS.knownTitle }] });
   },
   'FTC-MBTW-005': matched,
+  // Look ups from the album menu (musicbrainzLookup.functional.spec.js): one album matched, its others not.
+  'FTC-MBID-049': matched,
 };

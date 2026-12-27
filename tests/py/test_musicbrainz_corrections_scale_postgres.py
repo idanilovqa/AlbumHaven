@@ -142,7 +142,8 @@ def _approve_all(_connection, repository):
     runs = decision_runs(repository)
     touched = _touched_albums(runs)
     assert runs.start(action="approve", sections=["review"], actor_account_id=None, observed_at=NOW)["total_changes"] == 3
-    assert runs.decide_next(observed_at=NOW) == (False, 3)
+    assert runs.decide_next(observed_at=NOW) == (True, 3, None)
+    assert runs.decide_next(observed_at=NOW) == (False, 0, None), "then the loose tracks, of which there are none"
     assert touched == [("scale::1", "scale::2", "scale::3")]
 
 

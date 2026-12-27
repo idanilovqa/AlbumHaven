@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from starlette.concurrency import run_in_threadpool
@@ -20,8 +21,10 @@ _RETRY_SECONDS = 5.0
 
 
 class EditsQueueDecisionRunner:
-    def __init__(self, runs, *, now=lambda: datetime.now(timezone.utc), retry_seconds: float = _RETRY_SECONDS) -> None:
+    def __init__(self, runs, *, now=lambda: datetime.now(timezone.utc), retry_seconds: float = _RETRY_SECONDS,
+                 after_undo: Callable[[int], None] = lambda _account_id: None) -> None:
         self._runs = runs
+        self._after_undo = after_undo
         self._now = now
         self._retry_seconds = retry_seconds
         self._wake = asyncio.Event()
@@ -46,11 +49,15 @@ class EditsQueueDecisionRunner:
             await self.decide_open_run()
 
     async def decide_open_run(self) -> None:
-        """Decide the open run to its end; after _TRIES failures in a row it ends where it stands."""
+        """Decide the open run to its end; after _TRIES failures in a row it ends where it stands. The written loose
+        tracks a batch undid are owed their old tags: ``after_undo`` is told, batch by batch, so a stop loses none."""
         failures = 0
         while True:
             try:
-                if not await run_in_threadpool(self._decide_batch):
+                more, _decided, undone_by = await run_in_threadpool(self._decide_batch)
+                if undone_by is not None:
+                    self._after_undo(undone_by)
+                if not more:
                     return
                 failures = 0
             except asyncio.CancelledError:
@@ -64,9 +71,9 @@ class EditsQueueDecisionRunner:
                     return
                 await asyncio.sleep(self._retry_seconds)
 
-    def _decide_batch(self) -> bool:
+    def _decide_batch(self) -> tuple[bool, int, int | None]:
         foreground_requests.step_aside()
-        return self._runs.decide_next(observed_at=self._now())[0]
+        return self._runs.decide_next(observed_at=self._now())
 
     async def _end(self) -> None:
         try:

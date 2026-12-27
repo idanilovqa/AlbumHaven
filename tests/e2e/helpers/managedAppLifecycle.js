@@ -241,7 +241,7 @@ export function createManagedAppLifecycle(options = {}) {
         ...(changeCatchUp === undefined ? {} : { changeCatchUp }),
       });
     },
-    // The gallery's catch-up after a restore at the test-only pacing (one album per batch, 400 ms apart), so its
+    // The gallery's catch-up after a restore at the test-only pacing (one album per batch, 100 ms apart), so its
     // progress can be watched; the next plain restart runs it at the production pacing again.
     restartWithObservableGalleryCatchUp() {
       return scheduleRestart('restart', { galleryCatchUpPacing: 'observable' });

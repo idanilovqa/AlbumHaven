@@ -59,6 +59,7 @@ class _Library:
 
     def __init__(self, albums: int, counts: OperationCounts, *, changed: int = CHANGED):
         self.albums, self.counts, self.pending, self.in_kind = albums, counts, changed, changed
+        self.loose_track_id = None  # where a run stands in the loose tracks; None while it decides albums
 
     def connect(self, _url):
         self.counts.pool_leases += 1
@@ -75,6 +76,8 @@ class _Library:
         return self
 
     def _reached(self, sql: str, params: dict) -> int:
+        if "changes.track_id > %(after)s" in sql:
+            return params["limit"] * 4  # a run's next loose tracks with their changes, by the table's primary key
         if not _LIBRARY_SIZED.search(sql):
             return 0
         for value in params.values():
@@ -89,8 +92,6 @@ class _Library:
             return 1 if isinstance(value, str) else len(value)
         if "leaves_at <= %(now)s" in sql and "limit %(limit)s" in sql:
             return min(params["limit"], self.in_kind)  # the groups that left the queue, by their index (0768)
-        if "from ops.musicbrainz_lookup_requests" in sql and "limit %(limit)s" in sql:
-            return params["limit"]  # a search's found look ups by the text's index (0935), each with its album by key
         if "search_text like %(word0)s" in sql and "limit %(limit)s" in sql:
             # A search's found changes, of the queue and of the finished file changes, by the text's index (0774).
             return 2 * params["limit"]
@@ -127,7 +128,11 @@ class _Library:
                              "completed_at": None, "failed": False}])
         if "for update of run" in sql:
             return _Result([{"id": 1, "library_id": 1, "action": "approve", "sections": ["review"], "account_id": None,
-                             "last_row_id": 9, "cursor_album_key": ""}])
+                             "last_row_id": 9, "cursor_album_key": "", "loose_track_id": self.loose_track_id,
+                             "started_at": None}])
+        if "changes.track_id > %(after)s" in sql:
+            limit = params["limit"]
+            return _Result([{"tracks": limit, "changes": limit * 4, "decided": limit * 4, "last_track_id": limit}])
         if "groups.album_key > %(cursor)s" in sql:
             return _Result([{"album_key": f"album-{n}", "changes": 1} for n in range(min(params["limit"], self.albums))])
         if "musicbrainz_correction_group_counts" in sql and "page_key" not in sql:
@@ -177,14 +182,11 @@ def _route(method: str, path: str, body=None, *, changed: int = CHANGED):
 def test_correction_refresh_contract_reads_only_changed_albums_at_production_album_count(monkeypatch):
     started: list[tuple] = []
 
-    class _CapturedThread:
-        def __init__(self, *, target, args, **_kwargs):
-            self.call = (target, args)
+    class _CapturedExecutor:
+        def submit(self, target, *args):
+            started.append((target, args))
 
-        def start(self):
-            started.append(self.call)
-
-    monkeypatch.setattr(corrections.threading, "Thread", _CapturedThread)
+    monkeypatch.setattr(corrections, "_REFRESH_EXECUTOR", _CapturedExecutor())
     monkeypatch.setattr(corrections, "_REFRESH_ENABLED", {URL})
     monkeypatch.setattr(corrections, "_REFRESH_RUNNING", {})
     monkeypatch.setattr(corrections, "_ON_CHANGE", {URL: lambda _keys: None})
@@ -248,13 +250,14 @@ def test_decide_rows_contract_touches_only_the_picked_rows_or_records_a_run_at_p
 def test_edits_queue_decisions_contract_reaches_one_batch_of_albums_at_production_album_count():
     class OneBatch(MusicBrainzCorrectionDecisionRuns):
         def decide_next(self, *, observed_at):
-            more, decided = super().decide_next(observed_at=observed_at)
+            more, decided, undone_by = super().decide_next(observed_at=observed_at)
             assert more, "a full batch has more after it"
-            return False, decided
+            return False, decided, undone_by
 
-    def run(album_count: int) -> OperationCounts:
+    def run(album_count: int, loose_track_id: int | None = None) -> OperationCounts:
         counts = OperationCounts()
         library = _Library(album_count, counts)
+        library.loose_track_id = loose_track_id
         runs = OneBatch({"ALBUM_HAVEN_APP_DATABASE_URL": URL}, connect=library.connect, on_change=lambda _keys: None)
         asyncio.run(EditsQueueDecisionRunner(runs).decide_open_run())
         return counts
@@ -262,6 +265,7 @@ def test_edits_queue_decisions_contract_reaches_one_batch_of_albums_at_productio
     contract = _registered("py:routes/musicbrainz_correction_decisions_asgi.py#EditsQueueDecisionRunner._run")
     assert contract["small"] == RUN_ALBUMS
     measure_scale_pair(run=run, **contract)
+    measure_scale_pair(run=lambda count: run(count, loose_track_id=0), **contract)
 
 
 def test_clear_applied_contract_reaches_only_the_applied_sections_albums_at_production_album_count():

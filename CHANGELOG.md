@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.228 - 2026-12-27
+
+- Full rescan: the scan lets pages and presses go first while it loads the stored files, groups them into albums and saves what it found. Before, a small request could wait about a second for it. A few single waits of up to about six tenths of a second remain in each rescan.
+- Covers: a cover you choose while the app is saving an automatic one for the same album stays. Before, the automatic one could replace it.
+- Full rescan in the separate background worker: the scan steps aside for pages again and reads the stored files once.
+- Full rescan in the separate background worker: the app knows that a scan has ended also when the worker's message about it does not arrive, and galleries and searches no longer take over part of the scan's work while it runs.
+- Tests: the time a small request takes during a full rescan now has limits of its own, one set for each step of the scan.
+
 ## 0.12.227 - 2026-12-26
 
 - Edit Tags: a save now waits about three seconds for a file that another program holds, such as a virus scanner. Before, it failed at once.

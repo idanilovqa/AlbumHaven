@@ -26,7 +26,11 @@ keeps its id when its key changes in place).
   choices that differ (CHOICES_DIFFER_SQL) or the songs changed, it stays decided and not applied; the pass looks
   again when either album changes or the matcher decides it again (0484).
 - An applied join stands while its main album holds a song of its own with a file and at least one bonus song is
-  on the joined row. The matcher does not decide it again: the emptied bonus album is in none of its jobs.
+  on the joined row or on the bonus album. The matcher does not decide it again: the emptied bonus album is in
+  none of its jobs.
+- ``again``: bonus songs of a standing join found on the bonus album go back onto the main album, in the same
+  transaction as the write that put them there. A scan writes from the file entries it read at its start: a join
+  applied while it runs is not in them, and its next save groups the songs by their tags. No Log History line.
 - ``end`` (``album_changed``): an applied join that no longer stands (the main album renamed, re-keyed or
   removed, without a song of its own, or without a bonus song). The songs the rule allows go back.
 - ``apart`` (``album_changed``): a join never applied whose main album is gone.
@@ -52,8 +56,8 @@ from music_app.services.album_bonus_joins import songs_signature
 
 @dataclass(frozen=True)
 class Step:
-    """What the pass does with one record: ``kind`` (join, end, apart or back), the record's bonus album, the
-    songs that move (to the main album for a join, else back to the bonus album) and the reason a join ends."""
+    """What the pass does with one record: ``kind`` (join, again, end, apart or back), the record's bonus album, the
+    songs that move (to the main album for a join or again, else back to the bonus album) and the reason a join ends."""
 
     kind: str
     bonus_key: str
@@ -74,8 +78,13 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
                 back = _ids(on_row)
                 steps.append(Step("back", bonus_key, back if record.get("bonus_exists") else ()))
         elif record.get("applied"):
-            if record.get("main_exists") and record.get("main_own_live") and on_row:
-                continue
+            if record.get("main_exists") and record.get("main_own_live"):
+                home = _ids(song for song in songs if song.get("current_key") == bonus_key)
+                if home and row == record.get("main_album_id"):
+                    steps.append(Step("again", bonus_key, home))
+                    continue
+                if on_row:
+                    continue
             back = _ids(song for song in on_row if not song.get("tag_names_album"))
             steps.append(Step("end", bonus_key, back if record.get("bonus_exists") else (), "album_changed"))
         elif not record.get("main_exists"):
@@ -249,11 +258,12 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         steps = bonus_join_steps(records.values())
         if not steps:
             return ()
-        not_applied = [step for step in steps if step.kind != "join"]
+        not_applied = [step for step in steps if step.kind not in ("join", "again")]
         if not_applied:
             cursor.execute(_NOT_APPLIED_SQL, {**parameters, "keys": [step.bonus_key for step in not_applied],
                                               "reasons": [step.reason for step in not_applied]})
-        moves = [(track_id, str(records[step.bonus_key]["main_album_key"]) if step.kind == "join" else step.bonus_key)
+        moves = [(track_id, str(records[step.bonus_key]["main_album_key"])
+                  if step.kind in ("join", "again") else step.bonus_key)
                  for step in steps for track_id in step.track_ids]
         changed = {str(row["key"]) for row in cursor.execute(_MOVE_SQL, {
             **parameters, "track_ids": [move[0] for move in moves], "keys": [move[1] for move in moves]}).fetchall()
@@ -294,11 +304,13 @@ def songs_text(count: int) -> str:
 
 def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object] | None:
     """The step's Log History line: a join, or an applied join the pass ended; None for a join never applied, one
-    whose songs are gone with their files, and the user's Undo, which writes its own."""
+    whose songs are gone with their files, songs put on their main album again, and the user's Undo, which writes
+    its own. The files are named in the order of their songs."""
     from music_app.services import musicbrainz_history as history
     from music_app.services.musicbrainz_history_undo import ref
 
-    songs = list(record.get("bonus_songs") or [])
+    songs = sorted(record.get("bonus_songs") or [], key=lambda song: (
+        song.get("disc_number") or 0, song.get("track_number") or 0, str(song.get("path") or "")))
     if step.kind not in ("join", "end") or not songs:
         return None
     main_title = history.shown_album_title(record.get("main_title"), record.get("main_shown"))
@@ -311,13 +323,14 @@ def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object
             files=files, count=len(songs), undo_ref=ref("bonus_join", [record["id"]]),
             message=f"{songs_text(len(songs))} of {bonus_title} joined {main_title}{edition}. No file was moved.")
     album = {"album_title": bonus_title, "artist_name": record.get("artist_name")}
-    back = [song for song in songs if int(song["track_id"]) in step.track_ids]
     stayed = [song for song in songs if song.get("current_key") != record["bonus_album_key"]
               and int(song["track_id"]) not in step.track_ids]
+    # On their own album again: moved there by the step, or by the scan that found the main album changed.
+    back = [song for song in songs if song not in stayed]
     names = ", ".join(sorted({str(song.get("current_title") or "") for song in stayed}))
     on_joined = [song for song in stayed if song.get("current_album_id") == record.get("joined_row_id")]
     if back:
-        why = (f"the files of {main_title} are gone" if record.get("main_exists") and record.get("main_songs")
+        why = (f"the files of {main_title} are gone" if record.get("main_exists") and record.get("main_songs") and not record.get("main_own_live")
                else f"{main_title or 'its main album'} was renamed or removed")
         if not stayed:
             message = f"The bonus songs of {bonus_title} are on their own album again: {why}."
@@ -325,8 +338,6 @@ def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object
             verb = "is on its" if len(back) == 1 else "are on their"
             message = (f"{songs_text(len(back))} of {bonus_title} {verb} own album again: {why}. The other songs "
                        f"are songs of {names} now.")
-    elif not stayed:
-        return None
     elif not record.get("bonus_exists") and len(on_joined) == len(stayed):
         message = f"The bonus songs of {bonus_title} stay songs of {names}: {bonus_title} is no longer in the library."
     elif all(song.get("tag_names_album") for song in stayed):

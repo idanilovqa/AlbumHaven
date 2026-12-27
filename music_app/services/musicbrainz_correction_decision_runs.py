@@ -2,8 +2,9 @@
 
 A request records one run (0930) and answers. A worker then decides a batch of albums per transaction and keeps the
 album key it reached in that same transaction, so a stop or a restart goes on where the last batch ended. The albums
-come from the queue's stored groups by key; progress counts those groups' changes, as the queue's headings do. Only
-changes stored when the run was asked for are decided: one compared later was not on the page.
+come from the queue's stored groups by key; progress counts those groups' changes, as the queue's headings do. After
+the last album the sections' loose tracks follow, by track. Only changes stored when the run was asked for are decided:
+one compared later was not on the page.
 """
 from __future__ import annotations
 
@@ -16,20 +17,23 @@ from music_app.services.musicbrainz_corrections_postgres import (
     _KEEP_BONUS_DISCS_APART_SQL, _LOCK_SQL, _QUEUE_STATE_SQL, _RECORD_DECISION_SQL, MusicBrainzCorrectionsPostgresRepository,
     _active_library_cte, _aware_utc, _leaves_at_sql, _row_mapping, _transaction)
 from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
+from music_app.services.musicbrainz_loose_track_edits_postgres import DECIDE_NEXT_TRACKS_SQL, LISTED_CHANGES_SQL
 from music_app.services.musicbrainz_one_file import CUE_KIND, SPLIT_KIND
 
 # One batch: at most this many albums, ending once they hold this many changes, so a decision or a comparison that
 # waits for the corrections lock waits for one short transaction.
 RUN_ALBUMS = 50
 RUN_CHANGES = 500
+# A loose track has at most four changes (0939).
+RUN_LOOSE_TRACKS = RUN_CHANGES // 4
 # An album in one file is approved alone, from its own dialog: Approve all passes it by.
 _ALONE = [CUE_KIND, SPLIT_KIND, CONVERT_KIND]
 
 _START_RUN_SQL = _active_library_cte() + """
     , newest as (
-      select id from library.local_album_musicbrainz_correction_rows order by id desc limit 1
+      select coalesce((select id from library.local_album_musicbrainz_correction_rows order by id desc limit 1), 0) as id
     ), counted as (
-      select coalesce(sum(counts.row_count), 0) as changes
+      select coalesce(sum(counts.row_count), 0) + (""" + LISTED_CHANGES_SQL + """) as changes
       from library.musicbrainz_correction_group_counts counts
       where counts.library_id = (select library_id from active_library) and counts.section = any(%(sections)s::text[])
         and not counts.grouping = any(%(passed_by)s::text[]) and counts.leaves_at > %(now)s
@@ -74,7 +78,7 @@ _CHOSEN_ALBUMS_SQL = _active_library_cte() + f"""
 """
 _KEEP_PLACE_SQL = """
     update library.musicbrainz_correction_decision_runs
-    set cursor_album_key = %(cursor)s,
+    set cursor_album_key = %(cursor)s, loose_track_id = %(loose_track_id)s,
         checked_changes = case when %(done)s then total_changes
                                else least(total_changes, checked_changes + %(changes)s) end,
         completed_at = case when %(done)s then %(now)s end
@@ -103,18 +107,20 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                     "account_id": actor_account_id, "now": _aware_utc(observed_at)}).fetchone()
         return _row_mapping(row) if row is not None else None
 
-    def decide_next(self, *, observed_at: datetime) -> tuple[bool, int]:
-        """Decide the open run's next batch and keep its place, in one transaction; whether a batch is left, and how
-        many changes this one decided."""
+    def decide_next(self, *, observed_at: datetime) -> tuple[bool, int, int | None]:
+        """Decide the open run's next batch and keep its place, in one transaction; whether a batch is left, how many
+        changes this one decided, and the account that undid loose tracks with it, if it did."""
         now = _aware_utc(observed_at)
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 connection.execute(_LOCK_SQL)
                 row = connection.execute(_OPEN_RUN_SQL + " for update of run;").fetchone()
                 if row is None:
-                    return False, 0
+                    return False, 0, None
                 run = _row_mapping(row)
                 decision, states = ROW_ACTIONS[run["action"]]
+                if run["loose_track_id"] is not None:
+                    return self._decide_loose_tracks(connection, run, now, decision=decision, states=states)
                 passed_by = _passed_by(run["action"])
                 albums = [_row_mapping(album) for album in connection.execute(_NEXT_ALBUMS_SQL, {
                     "library_id": run["library_id"], "cursor": run["cursor_album_key"], "sections": run["sections"],
@@ -123,12 +129,26 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                 decided, changed = self._decide_albums(connection, batch, now, run=run, decision=decision, passed_by=passed_by,
                                                        from_states=[state for section in run["sections"]
                                                                     for state in states[section]]) if batch else (0, ())
-                done = len(batch) == len(albums) < RUN_ALBUMS
                 connection.execute(_KEEP_PLACE_SQL, {
                     "id": run["id"], "cursor": batch[-1] if batch else run["cursor_album_key"], "changes": changes,
-                    "done": done, "now": now})
+                    # The last album decided, the loose tracks follow from the first.
+                    "loose_track_id": 0 if len(batch) == len(albums) < RUN_ALBUMS else None,
+                    "done": False, "now": now})
         self._changed(changed)
-        return not done, decided
+        return True, decided, None
+
+    def _decide_loose_tracks(self, connection, run: Mapping[str, object], now: datetime, *, decision: str | None,
+                             states: Mapping[str, tuple[str, ...]]) -> tuple[bool, int, int | None]:
+        batch = _row_mapping(connection.execute(DECIDE_NEXT_TRACKS_SQL, {
+            "library_id": run["library_id"], "after": run["loose_track_id"], "limit": RUN_LOOSE_TRACKS,
+            "sections": run["sections"], "from_states": [state for section in run["sections"] for state in states[section]],
+            "decision": decision, "account_id": run["account_id"], "started_at": run["started_at"], "now": now}).fetchone())
+        done = int(batch["tracks"]) < RUN_LOOSE_TRACKS
+        connection.execute(_KEEP_PLACE_SQL, {
+            "id": run["id"], "cursor": run["cursor_album_key"], "changes": int(batch["changes"]),
+            "loose_track_id": batch["last_track_id"] or run["loose_track_id"], "done": done, "now": now})
+        decided = int(batch["decided"])
+        return not done, decided, run["account_id"] if decision == "undone" and decided else None
 
     def _decide_albums(self, connection, album_keys: list[str], now: datetime, *, run: Mapping[str, object],
                        decision: str | None, passed_by: list[str], from_states: list[str]) -> tuple[int, tuple[str, ...]]:

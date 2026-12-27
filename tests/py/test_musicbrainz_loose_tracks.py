@@ -462,3 +462,12 @@ def test_a_matched_artists_waiting_loose_tracks_are_queued_by_the_chain():
 
     MusicBrainzEnrichmentChain(Artists(), Albums(), loose_tracks_processor=Loose()).process_next(worker_id="w")
     assert queued == [7]
+
+
+@pytest.mark.parametrize("words", ["(Live)", "(Demo)", "(Acoustic Version)", "(Instrumental)"])
+def test_a_tag_with_version_words_that_stays_is_no_change(words):
+    from music_app.services.musicbrainz_loose_tracks import tag_changes
+
+    track = _stored_track(title=f"Harbour Glass {words}", album=f"Salt Roads {words}")
+    decision = {"state": "certain", "title": None, "album": None, "year": None, "group": None, "credited": False}
+    assert tag_changes(track, decision) == []

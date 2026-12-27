@@ -109,3 +109,106 @@ test('shop editions sort pre-orders first then newest, filter by format and avai
   // Under a shop, an edition names that shop alone.
   assert.deepEqual(Array.from(groups[1].albums[1].editions[0].shops, shop => shop.shop), ['insideout']);
 });
+
+// Bounded-interaction contracts (tests/ci/bounded-interactions.json).
+test('request capture: Home asks once for each section, release and library change, whatever the releases listed', async () => {
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  await measureInteractionContract('js:runtime/home-releases.js#fetchHomeJson', {
+    setup(listed) {
+      const releases = Array.from({ length: listed }, (_unused, index) => ({ id: index + 1, artist: 'Artist', title: `Album ${index + 1}`, date: '2027-03-09', date_precision: 'day' }));
+      const capture = createRequestCapture((url, options) => jsonResponse(
+        url.endsWith('/library') ? { ok: true, added: options.method === 'POST', can_remove: true }
+          : url.startsWith('/home/releases?') ? { ok: true, genres: ['Prog'], releases }
+            : url.startsWith('/home/releases/') ? { ok: true, release: { id: 7, tracks: [] } }
+              : { ok: true, albums: releases },
+      ));
+      const context = load({
+        window: { AlbumHavenCapabilities: { allows: () => true }, addEventListener() {} },
+        document: { getElementById: () => null },
+        fetch: (url, options) => capture.fetch(url, options),
+        setTimeout: () => 1, clearTimeout() {}, openTrackModal() {}, showToast() {}, formatAlbumDuration: String,
+      }, 'home-releases.js');
+      // A host with no panels: the sections load and keep their answers, and nothing is drawn.
+      return { context, capture, host: { querySelector: () => null, querySelectorAll: () => [], contains: () => false } };
+    },
+    async act({ context, capture, host }, pass) {
+      const before = capture.requests.length;
+      context.syncHomeReleases(host, true);
+      for (const section of ['new', 'upcoming', 'shops', 'recent']) context.showHomeSection(section);
+      await settle();
+      await context.openHomeReleaseDetails(7);
+      await context.setHomeReleaseInLibrary(7, true);
+      context.syncHomeReleases(host, false);
+      const requests = capture.requests.slice(before).map(({ url, options }) => ({ url, method: options.method }));
+      assert.deepEqual(requests.map(({ url }) => url), pass === 1 ? [
+        '/home/recent-albums?period=week', '/home/releases?tab=new', '/home/releases?tab=upcoming', '/home/shop-editions',
+        '/home/releases/7', '/home/releases/7/library',
+      ] : ['/home/releases/7/library']);
+      return { requests };
+    },
+  });
+});
+
+test('bounded interaction: a minute tick redraws the countdowns on the page on one timer, and an unchanged one draws nothing', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const { createCountedDom } = require('../helpers/counted-dom');
+  const start = 1_800_000_000_000;
+  const run = async (countdownCount) => {
+    const counter = createInteractionCounter();
+    const { CountedElement } = createCountedDom(counter);
+    // A digit cell keeps one current face; a new face replaces it and the old one is removed later.
+    class Cell extends CountedElement {
+      querySelector(selector) { counter.count('domQueries'); return selector === '.rc-face:not(.is-old)' ? this.face || null : null; }
+      insertAdjacentHTML() { counter.count('domMutations'); counter.count('nodesCreated'); this.face = new CountedElement('SPAN'); }
+    }
+    class Digits extends CountedElement {
+      insertAdjacentHTML() { counter.count('domMutations'); counter.count('nodesCreated'); this.children.unshift(new Cell('DIV')); }
+    }
+    const readers = [];
+    const countdowns = Array.from({ length: countdownCount }, () => {
+      const reader = new CountedElement('SPAN');
+      readers.push(reader);
+      const units = ['days', 'hours', 'min'].map((name) => {
+        const unit = new CountedElement('SPAN', { selectors: { '.rc-digits': new Digits('SPAN') } });
+        unit.dataset.rcUnit = name;
+        return unit;
+      });
+      const countdown = new CountedElement('SPAN', { selectors: { '.rc-sr': reader, 'all:.rc-unit': units } });
+      countdown.dataset.releaseCountdown = 'r3';
+      countdown.dataset.releaseCountdownTarget = String(start + 10 * DAY);
+      return countdown;
+    });
+    const root = new CountedElement('DIV', { selectors: { 'all:.release-countdown[data-release-countdown]': countdowns } });
+    let now = start;
+    const timers = [];
+    const context = load({
+      Date: class extends Date { static now() { return now; } },
+      setTimeout: (callback, delay) => { counter.count('timers'); timers.push({ callback, delay }); return timers.length; },
+      clearTimeout() {},
+      fetch: () => { counter.count('requests'); },
+    });
+    context.startReleaseCountdownTimer(root);
+    const minuteTick = () => timers.findLast(({ delay }) => delay > MINUTE - 1).callback;
+    assert.equal(readers.at(-1).textContent, '10 days, 0 hours, 0 minutes');
+    // The minute in which every digit of every countdown changes: 10 days to 9 days, 23 hours, 59 minutes.
+    now += MINUTE;
+    const work = await counter.measure(() => minuteTick()());
+    assert.equal(readers.at(-1).textContent, '9 days, 23 hours, 59 minutes');
+    // A tick that finds the same minute writes no digit and only re-arms itself.
+    const unchanged = await counter.measure(() => minuteTick()());
+    assert.deepEqual([unchanged.nodesCreated, unchanged.timers], [0, 1]);
+    return work;
+  };
+  const results = await measureScalePair({
+    id: 'js:runtime/release-countdown.js#tick',
+    small: 3,
+    large: 600,
+    run,
+    budgets: { timers: 3601, domQueries: 6601, domMutations: 12600, nodesCreated: 3600, requests: 0 },
+    growth: { metric: 'domQueries', largeMinusSmallMax: 6567 },
+  });
+  // One re-armed timer and one page query, then eleven queries and six changed digits for each countdown.
+  assert.deepEqual([results.small.timers, results.small.domQueries, results.small.domMutations, results.small.nodesCreated], [19, 34, 63, 18]);
+  assert.deepEqual([results.large.timers, results.large.domQueries, results.large.domMutations, results.large.nodesCreated], [3601, 6601, 12600, 3600]);
+});

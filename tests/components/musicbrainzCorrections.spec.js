@@ -373,7 +373,7 @@ test('D2-08: a row\'s text highlights with the mouse and copies without selectin
   await page.mouse.move(to.x, to.y, { steps: 8 });
   await page.mouse.up();
   await expect(selected).toHaveCount(3);
-  await expect(top).toHaveText(/3 selected/);
+  await expect(top.getByRole('button', { name: 'Approve selected' })).toHaveText('Approve selected (3)');
   expect(await highlighted()).toBe(before);
 });
 
@@ -1839,7 +1839,7 @@ async function readSearchableQueue(page, { albums = 40 } = {}) {
         return own.length ? { kinds: [{ kind: 'case', albums: own.length, rows: own.length }], pages: { case: { albums: own, next_after: null } } }
           : { kinds: [], pages: {} };
       };
-      return { ok: true, status: 200, json: async () => ({ write_count: 655, settings: { auto_submit_bulks: false, next_run_at: null },
+      return { ok: true, status: 200, json: async () => ({ write_count: 655, writes_enabled: true, settings: { auto_submit_bulks: false, next_run_at: null },
         sections: { review: section('pending'), applied: section('applied') }, ...(query ? { partial: false } : {}) }) };
     };
     await loadUtilityEditsQueue(true);

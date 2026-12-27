@@ -342,9 +342,9 @@ def test_live_an_albums_sheet_applies_by_itself_its_split_waits_and_survives_the
     assert {kind: row["state"] for kind, row in rows.items()} == {"one_file_cue": "written", "one_file_split": "pending"}
     assert identity(rows["one_file_split"]) == split_key, "the album of several songs keeps its split row"
 
-    # Approved now, it stays approved through the next refresh.
+    # Approved now, it stays approved through the next refresh (an album's rows call an approved change applied).
     _match_and_approve_split(fixture, repository, key, rows["one_file_split"])
-    assert one_file_rows()["one_file_split"]["state"] == "approved"
+    assert one_file_rows()["one_file_split"]["state"] == "applied"
 
     # The sheet undone: one song again, the split row still approved with its own key, and no sheet written again
     # by itself.
@@ -352,7 +352,7 @@ def test_live_an_albums_sheet_applies_by_itself_its_split_waits_and_survives_the
     assert sheet_songs() == []
     rows = one_file_rows()
     assert "one_file_cue" not in rows or rows["one_file_cue"]["state"] == "undone"
-    assert (identity(rows["one_file_split"]), rows["one_file_split"]["state"]) == (split_key, "approved")
+    assert (identity(rows["one_file_split"]), rows["one_file_split"]["state"]) == (split_key, "applied")
     assert writer._sheet_rows(key) == []
 
     # Its Write to files still writes a sheet first, then cuts at its songs: one sheet entry, one split entry.

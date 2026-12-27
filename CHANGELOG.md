@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.226 - 2026-12-26
+
+- Saved library: a page opened from the saved copy now always has the script that says "Offline" and refuses edits, also when the browser cannot load it. An artist never opened before says by name that it cannot load; before, the saved library could show in its place.
+- Saved library: a page from the saved copy accepts no edits until that script runs. If it never runs, the page stays read-only and shows the Offline line.
+- Pages saved before this update get the script in the background, so opening the library takes no longer than before.
+- On a server that takes longer than ten seconds to answer, the older picture of a cover still shows first.
+
 ## 0.12.225 - 2026-12-26
 
 - Covers: after a cover is saved, a page loads only that album again and puts the new cover on its card and in Album Details, also in another tab or on another device. Before, it loaded the whole gallery view. Whatever the page cannot place for certain still loads the view.

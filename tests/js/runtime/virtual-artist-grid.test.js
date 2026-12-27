@@ -5508,8 +5508,9 @@ test('row measurement waits to restore its anchor until the pointer-deferred ren
   const enqueueCountBeforeActivation = context.galleryCoverSchedulerEnqueues.length;
   const retainedRoot = {
     querySelectorAll(selector) {
-      // The rendered window also fits its new genre lists; this root has none.
+      // The rendered window also fits its new genre lists and its cards' editions; this root has neither.
       if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-shown])') return [];
+      if (selector === '.album-card[data-gallery-display="cards"] .gallery-card-info--edition .album-title-button') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return inFlightImage.getAttribute('data-gallery-cover-src') ? [inFlightImage] : [];
     },
@@ -6726,6 +6727,7 @@ test('gallery cover activation schedules visible images before overscan images',
   virtualGrid.activateGalleryCoverImages({
     querySelectorAll(selector) {
       if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-shown])') return [];
+      if (selector === '.album-card[data-gallery-display="cards"] .gallery-card-info--edition .album-title-button') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return images;
     },

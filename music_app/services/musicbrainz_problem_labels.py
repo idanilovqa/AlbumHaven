@@ -512,9 +512,18 @@ _ALBUM_LABELS_ROW_SQL = f"""
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole,
            remote_lengths.rows as remote_length_rows, remote_lengths.total as remote_length_total
     from library.local_albums albums
-    left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
-    left join library.local_album_musicbrainz_corrections stored
-      on stored.library_id = albums.library_id and stored.album_key = albums.album_key
+    -- Looked up per album (offset 0): a plain join lets the planner read and sort the whole table for one album.
+    left join lateral (
+      select own.id, own.name from library.local_artists own
+      where own.library_id = albums.library_id and own.id = albums.artist_id
+      offset 0
+    ) artists on true
+    left join lateral (
+      select own.correction_count, own.auto_count, own.review_count, own.review_whole
+      from library.local_album_musicbrainz_corrections own
+      where own.library_id = albums.library_id and own.album_key = albums.album_key
+      offset 0
+    ) stored on true
     left join lateral ({_REMOTE_LENGTH_ROWS_SQL}) remote_lengths on true
     left join lateral ({_ARTIST_UNDECIDED_EVIDENCE_SQL}) undecided on true
     left join lateral ({_UNLINKED_SUGGESTIONS_SQL}) unlinked on true

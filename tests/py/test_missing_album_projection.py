@@ -263,13 +263,16 @@ def test_missing_album_sql_requires_every_known_file_to_be_stale():
     assert "bool_and" in sql
 
 
-def test_search_loader_keeps_sql_wildcard_escape_semantics_and_alias_scope():
+def test_search_loader_keeps_sql_wildcard_escape_semantics_and_alias_scope(monkeypatch):
+    from music_app.services import library_browse_postgres as browse
     from music_app.services.library_browse_postgres import (
         PostgresLibraryBrowseRepository,
         _root_sidebar_view_state,
     )
+    from tests.py.search_doubles import search_statement_on_a_double
 
     calls = []
+    monkeypatch.setattr(browse, "execute_on_one_plan", search_statement_on_a_double)
 
     class Cursor:
         def fetchall(self):

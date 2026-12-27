@@ -105,7 +105,7 @@ def test_the_waiting_albums_are_filled_a_batch_at_a_time_with_one_read_per_relea
     assert _decision(setup_url) == [{"disc_number": 1, "track_number": 1, "recording_mbid": COVER},
                                     {"disc_number": 1, "track_number": 2, "recording_mbid": OWN}]
     assert repository.cover_credit_backfill() == {"done": 3, "total": 3, "completed": False}
-    assert repository.track_recordings_batch() == {"albums": [], "waiting": 0}
+    assert repository.track_recordings_batch() == {"albums": [], "waiting": 0, "total": 0}
     assert repository.cover_credit_backfill()["completed"] is True, "the first batch that finds no album ends the pass"
     with isolatedPostgres._connect(setup_url) as connection:
         works = connection.execute("select recording_mbid::text, cover_of_work_mbid::text"

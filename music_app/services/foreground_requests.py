@@ -19,7 +19,7 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from threading import Condition, get_ident
+from threading import Condition, get_ident, local
 from time import monotonic, perf_counter, process_time, sleep, thread_time
 
 import anyio.to_thread
@@ -42,6 +42,13 @@ _pause_check: ContextVar[Callable[[], None] | None] = ContextVar("album_haven_pa
 _aside_seconds: dict[int, float] = {}
 # A pause point waits at most this long for the requests in flight, so a busy server only slows background work.
 STEP_ASIDE_MAX_SECONDS = 0.25
+# A pause point gives the interpreter up for YIELD_SECONDS, and only when its thread last did so this long ago. A
+# request that has just arrived is not counted yet and waits for the interpreter: Python hands it over after 5 ms
+# without a change, and a release that is taken back at once (sleep(0)) starts those 5 ms again. With one after every
+# short step of a rescan, small requests waited up to 2 s.
+YIELD_EVERY_SECONDS = 0.02
+YIELD_SECONDS = 0.001
+_yielded = local()
 # A request whose response starts later than this after its arrival is logged with the time of each step
 # (FTC-GALLERY-NAV-032: a gallery page waited 3.07 s before its handler ran, and nothing said where).
 SLOW_REQUEST_LOG_SECONDS = 1.0
@@ -179,10 +186,15 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
 
 
 def pause(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
-    """A long loop's pause point: step aside for requests in flight, then hand the interpreter to other threads.
+    """A long loop's pause point: step aside for requests in flight, then let other threads have the interpreter;
+    a request's own code does neither.
     Returns the seconds it waited for requests."""
     waited = step_aside(max_wait_seconds)
-    sleep(0)
+    if waited:
+        _yielded.at = perf_counter()
+    elif not _handling_request.get() and perf_counter() - getattr(_yielded, "at", 0.0) >= YIELD_EVERY_SECONDS:
+        sleep(YIELD_SECONDS)
+        _yielded.at = perf_counter()
     if (check := _pause_check.get()) is not None:
         check()
     return waited

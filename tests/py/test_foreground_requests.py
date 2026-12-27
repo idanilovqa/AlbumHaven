@@ -312,3 +312,32 @@ def test_a_pause_point_runs_the_check_of_its_own_block_only():
         assert len(checked) == 2, "one check a pause, none for another thread's loop"
     foreground_requests.pause_every(250)
     assert len(checked) == 2
+
+
+@pytest.mark.parametrize("step_ms", [1, 3])
+def test_short_steps_never_give_the_interpreter_up_for_nothing(monkeypatch, step_ms):
+    """A thread that waits for the interpreter is sure of it after 5 ms without a change. A release that is taken
+    back at once starts those 5 ms again: with one after every short step a request waited up to 2 s."""
+    now, slept_at = [100.0], []
+
+    def sleep(seconds):
+        assert seconds > 0, "a release of no length lets nobody in"
+        slept_at.append(now[0])
+        now[0] += seconds
+
+    monkeypatch.setattr(foreground_requests, "_yielded", threading.local())
+    monkeypatch.setattr(foreground_requests, "perf_counter", lambda: now[0])
+    monkeypatch.setattr(foreground_requests, "sleep", sleep)
+    for _step in range(1000):
+        now[0] += step_ms / 1000
+        foreground_requests.pause()
+
+    gaps = [later - earlier for earlier, later in zip(slept_at, slept_at[1:])]
+    assert gaps and min(gaps) >= 0.02, "in between, the interpreter's own hand-over works"
+    assert max(gaps) < 0.02 + 2 * step_ms / 1000 + 0.002
+
+    del slept_at[:]
+    now[0] += 1
+    with foreground_requests.foreground_request():
+        foreground_requests.pause()
+    assert slept_at == [], "a request's own work goes on"

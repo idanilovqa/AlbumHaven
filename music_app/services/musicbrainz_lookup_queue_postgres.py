@@ -71,8 +71,12 @@ class MusicBrainzLookupQueuePostgresRepository:
         params = {"now": _aware_utc(observed_at), "priority": MANUAL_LOOKUP_PRIORITY}
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
-                for sql in (_START_LEFT_WAITING_SQL, _GIVE_JOBS_SQL, _ASK_SONGS_SQL, _SETTLE_SQL, _FINISH_BATCHES_SQL):
+                for sql in (_START_LEFT_WAITING_SQL, _GIVE_JOBS_SQL):
                     connection.execute(sql, params)
+                if _row_mapping(connection.execute(_ANY_ENDED_SQL).fetchone()).get("ended"):
+                    connection.execute(_ASK_SONGS_SQL, params)
+                    connection.execute(_SETTLE_SQL, params)
+                connection.execute(_FINISH_BATCHES_SQL, params)
 
     def list_lookups(self) -> dict[str, object]:
         """The recent batches still shown as notification cards."""
@@ -241,6 +245,13 @@ _LOOK_AGAIN_SQL = """
     where id = %(request_id)s and state = 'running';
 """
 
+# Whether a running lookup's job ended: only then is there anything to ask or settle. The running lookups have an index
+# of their own (0194), empty while none runs.
+_ANY_ENDED_SQL = """
+    select exists (select 1 from ops.musicbrainz_lookup_requests requests
+                   join ops.metadata_enrichment_jobs jobs on jobs.id = requests.job_id
+                   where requests.state = 'running' and jobs.state in ('succeeded', 'needs_review', 'exhausted')) as ended;
+"""
 # An album (``albums``) of loose tracks alone: it has live files, and no track the matcher compares.
 _LIVE_SONGS = """library.local_tracks tracks
                        cross join lateral (

@@ -38,6 +38,17 @@ async function rowStrayed(page, { id, top }, act) {
   return page.evaluate(() => window.rowStrayed);
 }
 
+// The shared search field as the page's template holds it for the Edits Queue: the macro's own markup with the
+// template's arguments, so the field under test is the shared one.
+function editsQueueSearchTemplate() {
+  const call = read('music_app/templates/partials/primary-modals.html')
+    .match(/<template id="edits-queue-search-template">\{\{ search_input\('([^']+)', placeholder='([^']+)', label='([^']+)', button_type='([^']+)'\) \}\}<\/template>/);
+  const macro = read('music_app/templates/partials/search-input.html').match(/\{% macro search_input\([^)]*\) -%\}([\s\S]*?)\{%- endmacro %\}/)[1];
+  const values = { input_id: call[1], placeholder: call[2], label: call[3], button_type: call[4], name: 'q', value: '', button_label: 'Search' };
+  return `<template id="edits-queue-search-template">${macro.replace(/\{% if [^%]*%\}[\s\S]*?\{% endif %\}/g, '')
+    .replace(/\{\{ (\w+) \}\}/g, (_match, name) => values[name])}</template>`;
+}
+
 async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
   await page.setViewportSize({ width, height });
   await page.setContent(`<!doctype html><html><body class="has-dark-theme">
@@ -48,7 +59,7 @@ async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
           <section class="utility-detail" id="utility-problematic-detail"></section>
         </div>
       </div>
-    </div></body></html>`);
+    </div>${editsQueueSearchTemplate()}</body></html>`);
   for (const file of stylesheets) await page.addStyleTag({ path: file });
   await page.evaluate((template) => {
     const node = document.createElement('script');
@@ -68,6 +79,7 @@ async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
   for (const file of [
     'music_app/static/js/button-component.js',
     'music_app/static/js/navigation-tree.js',
+    'music_app/static/js/runtime/search-input.js',
     'music_app/static/js/runtime/markup-format-helpers.js',
     'music_app/static/js/runtime/alert-components.js',
     'music_app/static/js/runtime/album-artbox.js',
@@ -258,8 +270,9 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
   await expect(copper).toHaveClass(/album-track-table__row--selected/);
   await quay.locator('[data-cdt-column="field"]').click();
   await expect(quay).toHaveAttribute('aria-selected', 'true');
-  await expect(top).toHaveText(/2 selected/);
-  await expect(top.getByRole('button')).toHaveText(['Approve selected', 'Undo selected', 'Clear applied', '']);
+  // The selection's count stands in its buttons; nothing else says it.
+  await expect(top.getByRole('button')).toHaveText(['Approve selected (2)', 'Undo selected (2)', 'Clear applied', '']);
+  await expect(top).toHaveText('Approve selected (2)Undo selected (2)Clear applied');
   await expect(top.getByRole('button', { name: 'Clear selection' })).toBeVisible();
   await expect(top.getByRole('button', { name: 'Approve selected' })).toHaveClass(/ui-button--tonal/);
 
@@ -1025,15 +1038,17 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   // Write to files at the left edge, the Auto submit switch at the right, on one line below the top pair.
   const [controls, write, auto, top, view] = await Promise.all([detail.locator('.edits-queue-controls'),
     detail.getByRole('button', { name: /^Write to files/ }), detail.locator('#edits-queue-auto-submit'),
-    detail.locator('[data-edits-queue-top]'), detail.locator('.edits-queue-controls .ui-text-switch')].map(box));
+    detail.getByRole('button', { name: 'Approve all' }), detail.locator('.edits-queue-controls .ui-text-switch')].map(box));
+  const search = await box(detail.getByRole('searchbox', { name: 'Search changes' }));
   expect(Math.abs(write.left - controls.left), 'Write to files flush left').toBeLessThanOrEqual(1);
   expect(Math.abs(controls.right - auto.right), 'Auto submit flush right').toBeLessThanOrEqual(1);
   expect(Math.abs((write.top + write.bottom) / 2 - (auto.top + auto.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(write.top).toBeGreaterThanOrEqual(top.bottom);
-  // No dead space above the controls: no margin over the queue on a phone, and the first line (the View switch, with
-  // the top pair beside it or on the line under it) sits within the controls' own padding.
+  // No dead space above the controls: no margin over the queue on a phone, and the first line (the search box, with
+  // the top pair and the View switch on the line under it) sits within the controls' own padding.
   await expect(detail.locator('.edits-queue-body')).toHaveCSS('margin-top', '0px');
-  expect(Math.min(top.top, view.top) - controls.top, 'little space above the first buttons').toBeLessThanOrEqual(16);
+  expect(search.top - controls.top, 'little space above the search box').toBeLessThanOrEqual(16);
+  expect(Math.min(top.top, view.top), 'the top pair and the view under the search box').toBeGreaterThanOrEqual(search.bottom);
 
   // A change label wrapped to a second line stays under its row's first line, which ends with the source badge, and
   // clear of the buttons beside it.
@@ -1762,3 +1777,230 @@ for (const mode of ['dark', 'light']) {
     }
   });
 }
+
+// A queue long enough to scroll, read through a stand-in server that searches as the real one does: every typed word
+// must be found in the change's artist, album, song or values. `window.queueReads` records each read's query.
+async function readSearchableQueue(page, { albums = 40 } = {}) {
+  await page.evaluate(async (count) => {
+    const places = ['Harbor', 'Meadow', 'Lantern', 'Orchard'];
+    const listed = Array.from({ length: count }, (_unused, index) => {
+      const place = places[index % places.length];
+      const title = `${place} Song ${index + 1}`;
+      return { album_key: `album-${String(index).padStart(2, '0')}`, album_title: `${place} Sessions ${index + 1}`,
+        artist_name: index % 2 ? 'Glass Orchard' : 'Paper Lamps', track_count: 9, source: 'musicbrainz',
+        release_mbid: '00000000-0000-4000-8000-0000000000c2',
+        rows: [{ kind: 'case', field: 'title', disc_number: 1, track_number: 1, track_title: title.toLowerCase(),
+          current_value: title.toLowerCase(), proposed_value: title, state: index < count / 2 ? 'pending' : 'applied' }] };
+    });
+    const key = (text) => String(text || '').toLowerCase().replace(/[\W_]+/g, '');
+    window.queueReads = [];
+    window.fetch = async (url, options = {}) => {
+      const target = new URL(String(url), 'http://queue.test');
+      if (target.pathname === '/api/musicbrainz/lookups') return { ok: true, status: 200, json: async () => ({ queued: [], queued_next: null }) };
+      if (options.method === 'POST') return { ok: true, status: 200, json: async () => ({ decided: 1 }) };
+      const query = target.searchParams.get('query') || '';
+      window.queueReads.push(query);
+      const words = query.split(/\s+/).map(key).filter(Boolean);
+      const found = listed.filter((album) => {
+        const names = [album.artist_name, album.album_title, album.rows[0].track_title, album.rows[0].proposed_value].map(key);
+        return words.every((word) => names.some((name) => name.includes(word)));
+      });
+      const section = (state) => {
+        const own = found.filter((album) => album.rows[0].state === state);
+        return own.length ? { kinds: [{ kind: 'case', albums: own.length, rows: own.length }], pages: { case: { albums: own, next_after: null } } }
+          : { kinds: [], pages: {} };
+      };
+      return { ok: true, status: 200, json: async () => ({ write_count: 655, settings: { auto_submit_bulks: false, next_run_at: null },
+        sections: { review: section('pending'), applied: section('applied') }, ...(query ? { partial: false } : {}) }) };
+    };
+    await loadUtilityEditsQueue(true);
+  }, albums);
+}
+
+// What the pinned controls look like: how many lines their visible controls stand on, whether any control leaves the
+// controls' box, and the names of the buttons shown.
+function pinnedControls(page) {
+  return page.evaluate(() => {
+    const bar = document.querySelector('.edits-queue-controls');
+    const box = bar.getBoundingClientRect();
+    const shown = [...bar.querySelectorAll('input, button, .gallery-switch-text, [role="switch"]')]
+      .filter((node) => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden');
+    // Controls whose vertical centres are less than half a small button apart stand on one line.
+    const centres = shown.map((node) => node.getBoundingClientRect()).map((rect) => (rect.top + rect.bottom) / 2).sort((a, b) => a - b);
+    const lines = centres.reduce((all, centre) => (all.length && centre - all[all.length - 1] < 13 ? all : [...all, centre]), []);
+    return { lines: lines.length, height: Math.round(box.height),
+      outside: shown.filter((node) => { const rect = node.getBoundingClientRect(); return rect.left < box.left - 0.5 || rect.right > box.right + 0.5; })
+        .map((node) => node.textContent.trim() || node.id),
+      sideways: document.documentElement.scrollWidth - window.innerWidth,
+      buttons: shown.filter((node) => node.matches('button') && node.textContent.trim()).map((node) => node.textContent.trim()) };
+  });
+}
+
+const searchBox = (page) => page.getByRole('searchbox', { name: 'Search changes' });
+const undoPair = (page) => page.locator('[data-edits-queue-top-action="undo"]');
+// Selects the first `count` listed rows, `have` of them selected already: a hold selects the first, a click adds
+// each further one.
+async function selectRows(page, count, have = 0) {
+  const rows = page.locator('#utility-problematic-detail [data-edits-queue-row]');
+  if (!have) await holdRow(page, rows.nth(0));
+  for (let index = Math.max(1, have); index < count; index += 1) {
+    await rows.nth(index).locator('[data-cdt-column="field"], [data-cdt-column="summary"]').filter({ visible: true }).first().click({ position: { x: 4, y: 8 } });
+  }
+  await expect(undoPair(page)).toHaveText(`Undo selected (${count})`);
+}
+
+for (const [name, viewport] of VIEWPORTS) {
+  const lines = viewport.phone ? 3 : 1;
+  test(`D2-SEARCH: on ${name} the pinned Edits Queue controls are exactly ${lines} line${lines > 1 ? 's' : ''} with nothing, one or several changes selected, and while searching`, async ({ page }) => {
+    await mount(page, viewport);
+    await readSearchableQueue(page);
+    const states = {};
+    const record = async (state) => { states[state] = await pinnedControls(page); };
+
+    await record('nothing selected');
+    await selectRows(page, 1);
+    await record('one selected');
+    await selectRows(page, 3, 1);
+    await record('several selected');
+    await page.locator('[data-edits-queue-clear-selection]').click();
+    await expect(undoPair(page)).toHaveText('Undo all');
+    await searchBox(page).fill('harbor');
+    await expect(page.locator('#utility-problematic-detail [data-edits-queue-row]')).toHaveCount(10);
+    await record('searching');
+    await selectRows(page, 1);
+    await record('searching, one selected');
+    await searchBox(page).fill('nothing has this name');
+    await expect(page.locator('#utility-problematic-detail')).toContainText('No matching changes.');
+    await record('searching, nothing found');
+
+    for (const [state, seen] of Object.entries(states)) {
+      expect(seen.lines, `${state}: lines of the pinned controls`).toBe(lines);
+      expect(seen.outside, `${state}: every control inside the controls' box`).toEqual([]);
+      expect(seen.sideways, `${state}: no sideways scroll`).toBeLessThanOrEqual(0);
+      // The same height in every state: selecting or searching never moves the list.
+      expect(seen.height, `${state}: the controls' height`).toBe(states['nothing selected'].height);
+    }
+    // The selection's count stands in its pair's buttons, which replace the whole queue's; its reset has a name.
+    expect(states['one selected'].buttons).toEqual(expect.arrayContaining(['Approve selected (1)', 'Undo selected (1)']));
+    expect(states['several selected'].buttons).toEqual(expect.arrayContaining(['Approve selected (3)', 'Undo selected (3)']));
+    expect(states['several selected'].buttons).not.toEqual(expect.arrayContaining(['Approve all']));
+    if (viewport.phone) {
+      expect(states['several selected'].buttons, 'Clear applied is the whole queue\'s: not shown with a selection').not.toContain('Clear applied');
+      expect(states['nothing selected'].buttons).toContain('Clear applied');
+    }
+  });
+
+  test(`D2-SEARCH: on ${name} the scrolled queue never shows through or around the pinned controls`, async ({ page }) => {
+    await mount(page, viewport);
+    await readSearchableQueue(page);
+    const detail = page.locator('#utility-problematic-detail');
+    const firstTop = await detail.locator('.edits-queue-controls').evaluate((node) => {
+      let area = node.parentElement;
+      while (area !== document.documentElement && !/(auto|scroll)/.test(getComputedStyle(area).overflowY)) area = area.parentElement;
+      const top = node.getBoundingClientRect().top - (area === document.documentElement ? 0 : area.getBoundingClientRect().top);
+      area.scrollTop = 900;
+      return top;
+    });
+    // Close to the panel's top: nothing but the panel's own inset above the controls.
+    if (!viewport.phone) expect(firstTop, 'the controls start right under the panel\'s top inset').toBeLessThanOrEqual(14);
+
+    await expect.poll(() => detail.locator('.edits-queue-controls').evaluate((node) => {
+      let area = node.parentElement;
+      while (area !== document.documentElement && !/(auto|scroll)/.test(getComputedStyle(area).overflowY)) area = area.parentElement;
+      return area.scrollTop;
+    })).toBeGreaterThan(600);
+    const seen = await detail.locator('.edits-queue-controls').evaluate((bar) => {
+      let area = bar.parentElement;
+      while (area !== document.documentElement && !/(auto|scroll)/.test(getComputedStyle(area).overflowY)) area = area.parentElement;
+      const page = area === document.documentElement;
+      const frame = page ? { left: 0, top: 0, width: window.innerWidth } : { left: area.getBoundingClientRect().left + area.clientLeft,
+        top: area.getBoundingClientRect().top + area.clientTop, width: area.clientWidth };
+      const box = bar.getBoundingClientRect();
+      // The covered box: the controls and the strip above them, out to the scroll area's side edges (on a phone the
+      // page's side padding holds no list, so the controls' own width).
+      const covered = { left: page ? box.left : frame.left, right: page ? box.right : frame.left + frame.width, top: frame.top, bottom: box.bottom };
+      const through = [];
+      for (let x = covered.left + 0.5; x < covered.right; x += 3) {
+        for (let y = covered.top + 0.5; y < covered.bottom; y += 2) {
+          const top = document.elementFromPoint(x, y);
+          if (top && !bar.contains(top)) through.push(`${top.tagName.toLowerCase()}.${top.className} at ${Math.round(x)},${Math.round(y)}`);
+        }
+      }
+      // Queue text that lies inside the covered box: what would show without the cover.
+      const under = [...document.querySelectorAll('[data-edits-queue-row], .album-track-section summary')].filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.bottom > covered.top && rect.top < covered.bottom;
+      }).length;
+      const cover = getComputedStyle(bar, '::before');
+      const [, alpha = '1'] = cover.backgroundColor.match(/rgba\([^)]*,\s*([\d.]+)\)/) || [];
+      return { pinnedAt: Math.round(box.top - frame.top), through: [...new Set(through)].slice(0, 5), under, alpha: Number(alpha),
+        cover: cover.backgroundColor, image: cover.backgroundImage };
+    });
+    expect(seen.under, 'queue rows lie under the pinned controls').toBeGreaterThan(0);
+    expect(seen.through, 'nothing of the queue is on top anywhere in the covered box').toEqual([]);
+    expect(seen.alpha, `the cover (${seen.cover}) is solid`).toBe(1);
+    expect(seen.cover).not.toBe('rgba(0, 0, 0, 0)');
+    expect(seen.pinnedAt, 'the controls are pinned at the scroll area\'s top, with only their inset above').toBeLessThanOrEqual(viewport.phone ? 0 : 14);
+  });
+
+  test(`D2-SEARCH: on ${name} typing lists only the matching changes with their counts, and clearing brings the queue back`, async ({ page }) => {
+    await mount(page, viewport);
+    await readSearchableQueue(page);
+    const detail = page.locator('#utility-problematic-detail');
+    const rows = detail.locator('[data-edits-queue-row]');
+    const kind = detail.locator('[data-edits-queue-kind-group] > summary');
+    await expect(rows).toHaveCount(40);
+    await expect(kind).toContainText('40 albums, 40 changes');
+    await expect(searchBox(page)).toHaveAttribute('placeholder', 'Filter artist, album, or track');
+
+    // Case, spacing and word order do not matter; every word must be found.
+    await searchBox(page).fill('  SESSIONS   harbor ');
+    await expect(rows).toHaveCount(10);
+    await expect(kind).toContainText('10 albums, 10 changes');
+    for (const text of await rows.allInnerTexts()) expect(text).toMatch(/Harbor Sessions/);
+    await expect(searchBox(page), 'typing keeps the box and its text').toBeFocused();
+    await expect(searchBox(page)).toHaveValue('  SESSIONS   harbor ');
+    await expect(page.getByRole('button', { name: 'Clear search' })).toBeVisible();
+    // One read after the pause in typing, not one per letter.
+    expect(await page.evaluate(() => window.queueReads.filter(Boolean))).toEqual(['SESSIONS harbor']);
+    // The whole queue's buttons act on the whole queue: unavailable while only a part is listed.
+    for (const label of ['Approve all', 'Undo all', 'Clear applied']) await expect(detail.getByRole('button', { name: label })).toBeDisabled();
+    await expect(detail.getByRole('button', { name: /^Write to files/ })).toBeDisabled();
+
+    // Two letters search nothing yet: the whole queue stays, with no message.
+    await searchBox(page).fill('ha');
+    await expect(rows).toHaveCount(40);
+    await expect(detail.locator('[data-edits-queue-partial]')).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: 'Approve all' })).toBeEnabled();
+    expect(await page.evaluate(() => window.queueReads.filter(Boolean)), 'no read for two letters').toEqual(['SESSIONS harbor']);
+
+    await searchBox(page).fill('harbor glass');
+    await expect(detail.locator('[data-edits-queue-partial]')).toHaveCount(0);
+    await expect(rows).toHaveCount(0);
+    await expect(detail).toContainText('No matching changes.');
+    await expect(searchBox(page)).toBeVisible();
+
+    await page.getByRole('button', { name: 'Clear search' }).click();
+    await expect(rows).toHaveCount(40);
+    await expect(kind).toContainText('40 albums, 40 changes');
+    await expect(searchBox(page)).toHaveValue('');
+    await expect(detail.getByRole('button', { name: 'Approve all' })).toBeEnabled();
+    await expect(detail.getByRole('button', { name: /^Write to files \(655\)$/ })).toBeEnabled();
+    if (viewport.phone) await insideScreen(page, detail);
+  });
+}
+
+test('D2-SEARCH: at a 1180 px window the controls stay one line with several changes selected, and the search box gives way first', async ({ page }) => {
+  await mount(page, { width: 1180, height: 800 });
+  await readSearchableQueue(page);
+  const wide = await searchBox(page).evaluate((node) => node.closest('.edits-queue-search').getBoundingClientRect().width);
+  await selectRows(page, 3);
+  const seen = await pinnedControls(page);
+  expect(seen.lines).toBe(1);
+  expect(seen.outside).toEqual([]);
+  const narrow = await searchBox(page).evaluate((node) => node.closest('.edits-queue-search').getBoundingClientRect().width);
+  expect(narrow).toBeLessThanOrEqual(wide);
+  expect(narrow, 'the search box keeps a usable width').toBeGreaterThanOrEqual(120);
+  await expect(undoPair(page)).toHaveText('Undo selected (3)');
+  await expect(page.getByRole('button', { name: 'Clear selection' })).toBeVisible();
+});

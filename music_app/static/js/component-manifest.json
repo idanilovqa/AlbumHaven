@@ -1669,6 +1669,7 @@
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/pending-tag-edits.js",
         "js/runtime/problematic-files-virtual-list.js",
+        "js/runtime/search-input.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/utility-list-builders.js",

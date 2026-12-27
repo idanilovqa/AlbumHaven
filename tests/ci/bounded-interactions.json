@@ -7009,6 +7009,44 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#editsQueueSearchBox",
+      "action": "Search the Edits Queue as typed: a keystroke re-arms one timer and reads nothing; the pause, Enter or the search button reads the found changes once and draws them",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#editsQueueSearchBox:event:click",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#editsQueueSearchBox:event:input",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#editsQueueSearchBox:event:keydown",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#editsQueueSearchBox:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 500
+      },
+      "budgets": {
+        "requests": 1,
+        "timers": 0,
+        "domMutations": 1,
+        "domQueries": 3,
+        "markupBytes": 6500
+      },
+      "growth": {
+        "metric": "markupBytes",
+        "largeMinusSmallMax": 8
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: typing in the Edits Queue search box keeps one timer and reads nothing; its pause reads once and draws what was found, however long the queue is",
+      "performanceTargets": [],
+      "rollback": "Remove the search field from the Edits Queue controls (editsQueueSearchBox, mountEditsQueueSearch and the template in primary-modals.html); the queue then lists every change again and this entry is removed with it."
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#loadEditsQueueKindPage",
       "action": "readEditsQueueJson requests installed by loadEditsQueueKindPage",
       "entrypoints": [

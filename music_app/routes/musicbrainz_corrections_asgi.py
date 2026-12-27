@@ -29,6 +29,7 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
+from music_app.services.musicbrainz_corrections_search import search_patterns
 from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
 from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD
@@ -88,26 +89,40 @@ async def list_correction_albums(request: Request, offset: int = 0, limit: int =
 
 
 @router.get("/edits")
-async def get_edits_queue(request: Request, section: str = "applied", collapsed: str = ""):
+async def get_edits_queue(request: Request, section: str = "applied", collapsed: str = "", query: str = ""):
     """The Edits Queue's Data Correction tab in one read: each kind with its album and row counts, and the
-    first page of each kind not ``collapsed`` (comma-separated kinds; those load when opened)."""
+    first page of each kind not ``collapsed`` (comma-separated kinds; those load when opened). With a ``query``
+    (the search box), only the changes it finds, every one of them in this read whatever is ``collapsed``, and
+    ``partial`` when it found more than it reads."""
     await _require_current_library_owner(request)
     hidden = frozenset(kind for kind in collapsed.split(",") if kind) if len(collapsed) <= 1024 else None
-    if (section not in SECTIONS and section != "all") or hidden is None:
+    if (section not in SECTIONS and section != "all") or hidden is None or not _is_query(query):
         raise HTTPException(400, "Invalid Edits Queue section.")
+    searched = {"query": query} if query.strip() else {}
     if section == "all":  # The one-page Edits Queue: both sections, waiting for approval first.
-        result = await _call(request, "edits_queue_sections", collapsed=hidden)
+        result = await _call(request, "edits_queue_sections", collapsed=hidden, **searched)
         body = {"sections": {name: _queue_section(part) for name, part in (result.get("sections") or {}).items()}}
     else:
-        result = await _call(request, "edits_queue", section=section, collapsed=hidden)
+        result = await _call(request, "edits_queue", section=section, collapsed=hidden, **searched)
         body = _queue_section(result)
     settings = result.get("settings") or {}
-    return {"section": section, **body,
+    return {"section": section, **body, **({"partial": result.get("partial") is True} if searched else {}),
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
             "refreshing": _queue_progress(result.get("refreshing")),
             **_write_state(request)}
+
+
+def _is_query(query: str) -> bool:
+    """Whether the search box could have sent it: within its length and word count, and no NUL."""
+    if "\x00" in query:
+        return False
+    try:
+        search_patterns(query)
+    except ValueError:
+        return False
+    return True
 
 
 def _queue_progress(value: object) -> dict[str, int] | None:

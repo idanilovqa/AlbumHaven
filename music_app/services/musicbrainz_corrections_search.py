@@ -90,11 +90,10 @@ _NUMBERED_SONG_SQL = """(select tracks.title from library.local_tracks tracks
        order by tracks.id limit 1)"""
 _SONG_SQL = ("coalesce((select tracks.title from library.local_tracks tracks where tracks.id = correction.local_track_id), "
              + _NUMBERED_SONG_SQL.format(row="correction") + ", '')")
-# Once per library, when its fill starts: how many of its albums have a change without a text. This one count reads
-# the library's changes; every batch after it reads by key.
-_OPEN_FILL_SQL = f"""
-    insert into library.musicbrainz_correction_refresh_runs (library_id, reason, total_albums)
-    select libraries.id, '{FILL_REASON}', waiting.albums
+# Once per library, before its fill starts: how many of its albums have a change without a text. This one count reads
+# the library's changes, so it runs before the corrections lock is taken; every batch after it reads by key.
+_COUNT_FILLS_SQL = f"""
+    select libraries.id as library_id, waiting.albums
     from library.libraries
     cross join lateral (
       select count(*) as albums from (
@@ -102,6 +101,12 @@ _OPEN_FILL_SQL = f"""
         where correction.library_id = libraries.id and correction.search_text is null) album) waiting
     where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
                       where earlier.library_id = libraries.id and earlier.reason = '{FILL_REASON}');
+"""
+_OPEN_FILL_SQL = f"""
+    insert into library.musicbrainz_correction_refresh_runs (library_id, reason, total_albums)
+    select %(library_id)s, '{FILL_REASON}', %(albums)s
+    where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
+                      where earlier.library_id = %(library_id)s and earlier.reason = '{FILL_REASON}');
 """
 _OPEN_RUN_SQL = f"""
     select run.id, run.library_id, run.total_albums, coalesce(run.cursor_album_key, '') as cursor
@@ -208,16 +213,24 @@ def _filled(rows: list[dict]) -> str:
     return json.dumps([{"id": row["id"], "search_text": _stored_text(row)} for row in rows])
 
 
-def fill_search_texts(connection: object) -> bool:
-    """One batch of the one-time fill, in the caller's transaction; whether another batch is left.
+def unopened_fills(connection: object) -> list[dict]:
+    """The libraries whose fill has not started, each with its albums to fill. Needs no lock."""
+    return [{"library_id": row["library_id"], "albums": row["albums"]}
+            for row in map(dict, connection.execute(_COUNT_FILLS_SQL).fetchall())]
+
+
+def fill_search_texts(connection: object, *, unopened: list[dict] | None = None) -> bool:
+    """One batch of the one-time fill, in the caller's transaction; whether another batch is left. ``unopened``: the
+    :func:`unopened_fills` read before the caller took its lock.
 
     A library's finished file changes and waiting look ups go first and its run completes last, so a completed run
     means every table is filled. With every run completed a call is two reads by key."""
-    connection.execute(_OPEN_FILL_SQL)
-    run = connection.execute(_OPEN_RUN_SQL).fetchone()
-    if run is None:
+    for library in unopened_fills(connection) if unopened is None else unopened:
+        connection.execute(_OPEN_FILL_SQL, library)
+    runs = connection.execute(_OPEN_RUN_SQL).fetchall()
+    if not runs:
         return False
-    run = dict(run)
+    run = dict(runs[0])
     changes = [dict(row) for row in connection.execute(
         _UNFILLED_FILE_CHANGES_SQL, {"library_id": run["library_id"], "limit": FILL_FILE_CHANGES}).fetchall()]
     if changes:

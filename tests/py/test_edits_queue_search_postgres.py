@@ -192,7 +192,7 @@ def test_the_fill_steps_aside_for_a_request_before_every_batch_and_a_new_library
     monkeypatch.setattr(foreground_requests, "step_aside", lambda: steps.append("aside"))
     batches = search.fill_search_texts
     monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres.fill_search_texts",
-                        lambda connection: steps.append("batch") or batches(connection))
+                        lambda connection, **options: steps.append("batch") or batches(connection, **options))
 
     with isolatedPostgres._connect(setup_url) as connection:
         service._repository._fill_search_texts(connection)

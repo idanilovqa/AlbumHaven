@@ -716,7 +716,7 @@ test('I1: album details show the a.k.a. title dimmed, at the title size, after t
 });
 
 // Phones too, on the phone settings page.
-test('R4: on a phone each row is one cell, its field on a line of its own, beside Approve and Undo at the small button size, within the screen', async ({ page }) => {
+test('R4: on a phone each row is one two-line cell beside Approve and Undo at the small button size, within the screen', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');

@@ -29,7 +29,7 @@ from music_app.services.discogs_album_matches_postgres import discogs_release_id
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.musicbrainz_album_filing import filed_sql
-from music_app.services.musicbrainz_corrections_search import fill_search_texts, row_search_text
+from music_app.services.musicbrainz_corrections_search import fill_search_texts, row_search_text, unopened_fills
 from music_app.services.musicbrainz_lookup_queue_postgres import search_lookups_sql
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
@@ -1990,8 +1990,10 @@ class MusicBrainzCorrectionsPostgresRepository:
         while True:
             foreground_requests.step_aside()
             with _transaction(connection):
+                # Counted before the lock: a user's change never waits for it.
+                unopened = unopened_fills(connection)
                 connection.execute(_LOCK_SQL)
-                if not fill_search_texts(connection):
+                if not fill_search_texts(connection, unopened=unopened):
                     return
 
     def _changed(self, album_keys: tuple[str, ...]) -> None:

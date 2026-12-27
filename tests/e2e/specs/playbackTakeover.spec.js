@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
+import { execFileSync } from 'node:child_process';
 import { startCpuLoad } from '../helpers/cpuLoad.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
 
@@ -713,7 +714,18 @@ test('FTC-PLAYBACK-TAKEOVER-005 while another browser really plays, a press on a
 
 // Owner-approved wording. Play here is the hand-over between browsers: whatever the other browser was doing a
 // moment before, the song and place go on here, with no overlap and no glitch, on a loaded machine too.
-test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch', {
+// Trial branch only, never merged: the same case with the app server one priority step higher, to see whether its slow
+// seconds are missing processor time.
+function setServerPriority(page, level) {
+  const port = Number(new URL(page.url()).port);
+  const script = `$p = Get-Process -Id (Get-NetTCPConnection -LocalPort ${port} -State Listen)[0].OwningProcess; `
+    + `$p.PriorityClass = '${level}'; $p.Refresh(); "$($p.ProcessName) $($p.PriorityClass)"`;
+  const answer = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
+  process.stderr.write(`[trial] ${new Date().toISOString()} server ${answer.trim()}\n`);
+  expect(answer).toContain(level);
+}
+for (const [id, serverPriority] of [['006', 'Normal'], ['906', 'AboveNormal']]) {
+test(`FTC-PLAYBACK-TAKEOVER-${id} Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch`, {
   tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ playbackOwnershipSessions, stepLogger }) => {
   test.setTimeout(10 * 60 * 1000);
@@ -744,6 +756,7 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
       await first.trackModalActions.close();
       await second.trackModalActions.close();
       await second.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: SONG });
+      setServerPriority(first.page, serverPriority);
       load = await startCpuLoad([first.page, second.page]);
     });
 
@@ -835,6 +848,7 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
   }
   await second.globalPlayerActions.pauseToReleasePlaybackClaim();
 });
+}
 
 // A pause gives the claim back once its listen writes finish; there is no pause hold. A press elsewhere right
 // after it plays at once, and the paused browser's own next Play asks the server before it sounds.

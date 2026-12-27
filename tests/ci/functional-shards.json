@@ -2774,6 +2774,15 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/playbackTakeover.spec.js",
+      "case": "FTC-PLAYBACK-TAKEOVER-906 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch",
+      "area": "playback",
+      "suite": "playback-utilities",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/playbackTakeover.spec.js",
       "case": "FTC-PLAYBACK-TAKEOVER-007 right after a browser pauses, one press on a song in another browser plays it at once while the paused one stays silent, and Play after Pause asks the server before it sounds",
       "area": "playback",
       "suite": "playback-utilities",

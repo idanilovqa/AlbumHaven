@@ -107521,6 +107521,202 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-906 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "playback:loaded-takeover-after-seek-next-previous-switch-pause"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:playback-length-signals"
+    ],
+    "expectedContracts": [
+      "takeover-continues-song-at-position",
+      "never-both-sounding",
+      "single-glitch-free-start",
+      "cpu-load-tolerated"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-takeover-continuity"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-05",
+      "job": "playback-utilities-1",
+      "currentBoundary": "own invocation (owned-mutation): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "app.playback_claims (one row per account_id+library_id, the shared worker account) upsert/renew/delete via PUT/DELETE /playback/state music_app/routes/playback_control_asgi.py:182,445 -> music_app/services/playback_claims_postgres.py:298,519; five takeovers (PUT with takeover/confirm, playback_control_asgi.py:189-197) and handoffs (POST /playback/state/handoff, playback_control_asgi.py:366)",
+          "app.playback_last_played (account_id+library_id) deleted on every start (playback_claims_postgres.py:111,337) and upserted when a gone claim is read (playback_claims_postgres.py:214)",
+          "integration.listen_history measured-listen rows via POST /playback/session/complete (music_app/routes/api_wave_b_asgi_routes.py:817 -> music_app/services/measured_listen_history.py:197), only for a session heard > 10 s (music_app/services/listen_history.py:17,84); not cleaned by the case (several songs heard well past 10 s)",
+          "library.local_track_waveform_peaks (track_file_id, sample_count) upsert when the bottom player builds an uncached waveform via GET /playback/waveform music_app/routes/playback_stream_asgi.py:145 -> music_app/services/waveform_peak_cache_postgres.py:164",
+          "library.mp3_stream_maps (media_path) upsert from the background prepare after POST /playback/refs music_app/routes/playback_control_asgi.py:111,134 -> music_app/services/mp3_stream_map.py:211",
+          "library.track_references (library_id, private_path) insert-on-conflict-do-nothing when refs are minted music_app/services/track_references.py:38"
+        ],
+        "filesystem": [
+          "none traced: playback only reads the shared fixture media; the declared audio-copy media is not written"
+        ],
+        "settings": [
+          "none traced: layoutPreferenceIsolation/appearancePreferenceIsolation are not auto (tests/e2e/support/baseFixtures.js:364,370) and not requested; the case changes no device preference (client-device-preferences.js write() skips unchanged values, music_app/static/js/client-device-preferences.js:86-89)"
+        ],
+        "sessions": [
+          "workerAuthentication logs in once per invocation (app.account_sessions insert music_app/services/auth_sessions_postgres.py:249) via tests/e2e/support/baseFixtures.js:381; the case reuses its cookie, no logout",
+          "two playbackOwnershipSessions contexts handing the claim back and forth; the second releases at the end (playbackTakeover.spec.js:809)",
+          "auto playbackClaimRelease pauses the default page to DELETE its claim after the test (tests/e2e/support/baseFixtures.js:550, tests/e2e/actions/globalPlayerActions.js:398) (default page holds no claim)"
+        ],
+        "providers": [
+          "Last.fm: no saved session in the baseline (fixture only seeds the timezone, tests/e2e/support/isolatedLibraryApp.py:5790), so now-playing returns not_connected (music_app/services/lastfm.py:382) and no scrobble reaches the in-process Last.fm fixture; lastfmProviderFixture not requested"
+        ],
+        "background": [
+          "background MP3 stream-map preparation task (playback_control_asgi.py:134) writing library.mp3_stream_maps",
+          "waveform build for the playing song (and prefetch) writing library.local_track_waveform_peaks",
+          "in-process PlaybackHandoverHub: sockets per client (unregistered on close) and a released-holder entry kept 15 s (music_app/services/playback_handover.py:20,274)",
+          "machine-wide CPU load across both pages (tests/e2e/helpers/cpuLoad.js:9)"
+        ]
+      },
+      "ownedResources": [
+        "none truly owned: shared fixture album Playback Start Signals / Length And Repetition (not owned: the same tracks serve every playback case); the shared worker account playback claim row (Long Cold Signal, Eager Neighbour 01, Medium Cold Signal 02)"
+      ],
+      "cleanup": {
+        "owner": "harness whole restore only (claim release in-test plus tests/e2e/support/baseFixtures.js:550)",
+        "mechanism": "in-test pause/pauseToReleasePlaybackClaim and the auto fixture DELETE the claim; restore-functional-media + functional-fixture-checkpoint --mode=restore reset everything else",
+        "provesConsistency": false,
+        "evidence": "The claim is released in-test and by the auto fixture, so app.playback_claims ends empty on a pass, and a start forgets app.playback_last_played; but listen_history rows and the waveform/stream-map/track-reference cache rows stay, so the next case sees warm caches and extra listens. On failure a session context can close holding a live claim (baseFixtures.js:547-549 comment) that refuses the next Play. Only the harness whole-database restore resets these. The final release runs after the try/finally, so a failed step skips it (playbackTakeover.spec.js:806-809)."
+      },
+      "integrity": "test assertions per handover: song and place, no overlap on the output clock, no underrun (playbackTakeover.spec.js:256-288)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "writes listen_history and shared cache rows (waveform peaks, MP3 stream maps, track references) on the shared fixture tracks with no scoped cleanup; claim cleanup is not proven on failure; the next playback case would see warm caches; machine-wide CPU load must not overlap another case"
+      },
+      "evidence": [
+        "tests/e2e/specs/playbackTakeover.spec.js:688-810",
+        "music_app/routes/playback_control_asgi.py:366",
+        "tests/e2e/helpers/cpuLoad.js:9",
+        "tests/e2e/support/baseFixtures.js:550",
+        "tests/e2e/actions/globalPlayerActions.js:398",
+        "music_app/routes/playback_control_asgi.py:182",
+        "music_app/routes/playback_control_asgi.py:445",
+        "music_app/services/playback_claims_postgres.py:298",
+        "music_app/services/playback_claims_postgres.py:337",
+        "music_app/routes/api_wave_b_asgi_routes.py:817",
+        "music_app/services/listen_history.py:17",
+        "music_app/services/waveform_peak_cache_postgres.py:164",
+        "music_app/services/mp3_stream_map.py:211",
+        "scripts/ci/validate-functional-shards.cjs:481-494"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "app.playback_claims",
+            "key": {
+              "account_id": "<worker account rendref>",
+              "library_id": "<active library>"
+            },
+            "keyNote": "five takeovers and pagehide handoffs between two browsers",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "app.playback_last_played",
+            "key": {
+              "account_id": "<worker account rendref>",
+              "library_id": "<active library>"
+            },
+            "keyNote": "deleted on every start; upserted when a gone claim is read",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "integration.listen_history",
+            "key": {
+              "account_id": "<worker account rendref>",
+              "library_id": "<active library>"
+            },
+            "keyNote": "one row per (device_id, session_id) of the case browser contexts, only for a measured listen over 10 s",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.local_track_waveform_peaks",
+            "key": {
+              "track_file_id": "<resolved by path media/**/Playback Start Signals/Length And Repetition/**>",
+              "sample_count": "<requested bins>"
+            },
+            "keyNote": "peak cache row written only on a miss for the played files",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.mp3_stream_maps",
+            "key": {
+              "media_path": "<played files under media/**/Playback Start Signals/Length And Repetition/**>"
+            },
+            "keyNote": "background task started by POST /playback/refs (playback_control_asgi.py:125-139)",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.track_references",
+            "key": {
+              "library_id": "<active library>",
+              "private_path": "<played files under media/**/Playback Start Signals/Length And Repetition/**>"
+            },
+            "keyNote": "minted on conflict do nothing by the response reference boundary (cover_reference_boundary.py:485-486 -> track_references.py:38) for track paths a response names",
+            "ops": [
+              "insert"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": []
+        },
+        "files": [],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    },
+    "workerAccountReset": [
+      "integration.listen_history"
+    ]
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
     "case": "FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes holds nothing: one press in another browser right after plays within 2 s",
     "profile": "functional-core",
     "setupScope": "isolated",

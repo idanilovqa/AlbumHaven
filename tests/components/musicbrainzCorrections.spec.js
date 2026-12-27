@@ -51,15 +51,19 @@ function editsQueueSearchTemplate() {
 
 async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
   await page.setViewportSize({ width, height });
+  // As the app hosts it: on a phone a page inside the scrolling page outlet; else a dialog under its row of tabs.
+  const [before, after] = phone
+    ? ['<main class="shell-main-surface has-mobile-page" style="display:flex;flex-direction:column;height:100vh"><div class="mobile-page-outlet" id="mobile-page-outlet">', '</div></main>'] : ['', ''];
   await page.setContent(`<!doctype html><html><body class="has-dark-theme">
-    <div class="utility-modal${phone ? ' is-mobile-page' : ''}" id="utility-modal" data-active-tab="edits-queue">
+    ${before}<div class="utility-modal${phone ? ' is-mobile-page' : ''}" id="utility-modal" data-active-tab="edits-queue">
       <div class="utility-modal-dialog" role="dialog" aria-label="Settings">
+        <div class="utility-modal-header"></div>
         <div class="utility-modal-body">
           <aside class="utility-sidebar"><div class="utility-list" id="utility-problematic-list"></div></aside>
           <section class="utility-detail" id="utility-problematic-detail"></section>
         </div>
       </div>
-    </div>${editsQueueSearchTemplate()}</body></html>`);
+    </div>${after}${editsQueueSearchTemplate()}</body></html>`);
   for (const file of stylesheets) await page.addStyleTag({ path: file });
   await page.evaluate((template) => {
     const node = document.createElement('script');
@@ -1119,18 +1123,7 @@ test('P2: on a phone the Edits Queue look ups keep open/remove within the screen
 for (const phone of [false, true]) {
   test(`R5: the Edits Queue controls stay at the top of a long list${phone ? ' on a phone' : ''}`, async ({ page }) => {
     await mount(page, phone ? { width: 390, height: 844, phone: true } : { width: 1440, height: 900 });
-    await page.evaluate((onPhone) => {
-      // As in the app: a phone's page scrolls in the page outlet; a desktop dialog in its detail pane.
-      const modal = document.getElementById('utility-modal');
-      if (onPhone) {
-        const outlet = Object.assign(document.createElement('div'), { className: 'mobile-page-outlet' });
-        outlet.style.height = '780px';
-        modal.before(outlet);
-        outlet.append(modal);
-      } else {
-        document.querySelector('.utility-modal-dialog').style.height = '800px';
-        document.querySelector('.utility-modal-body').style.height = '100%';
-      }
+    await page.evaluate(() => {
       const rows = Array.from({ length: 80 }, (_, index) => {
         const row = { album_key: `album ${index}`, album_title: `Album ${index}`, artist_name: 'Glass Orchard', field: 'title',
           disc_number: 1, track_number: 1, track_title: `song ${index}`, current_value: `song ${index}`,
@@ -1142,7 +1135,7 @@ for (const phone of [false, true]) {
         sections: { review: [], applied: [{ kind: 'case', albums: 80, rows: 80 }] },
         kinds: [{ kind: 'case', albums: 80, rows: 80, sections: ['applied'] }], pages: { 'applied:case': { rows, nextAfter: null } } });
       renderUtilityEditsQueue();
-    }, phone);
+    });
     const detail = page.locator('#utility-problematic-detail');
     const controls = detail.locator('.edits-queue-controls');
     const scrollToEnd = () => controls.evaluate((node) => {
@@ -1938,7 +1931,7 @@ for (const [name, viewport] of VIEWPORTS) {
       while (area !== document.documentElement && !/(auto|scroll)/.test(getComputedStyle(area).overflowY)) area = area.parentElement;
       return area.scrollTop;
     })).toBeGreaterThan(600);
-    const seen = await detail.locator('.edits-queue-controls').evaluate((bar) => {
+    const seen = await detail.locator('.edits-queue-controls').evaluate((bar, phone) => {
       let area = bar.parentElement;
       while (area !== document.documentElement && !/(auto|scroll)/.test(getComputedStyle(area).overflowY)) area = area.parentElement;
       const page = area === document.documentElement;
@@ -1947,7 +1940,7 @@ for (const [name, viewport] of VIEWPORTS) {
       const box = bar.getBoundingClientRect();
       // The covered box: the controls and the strip above them, out to the scroll area's side edges (on a phone the
       // page's side padding holds no list, so the controls' own width).
-      const covered = { left: page ? box.left : frame.left, right: page ? box.right : frame.left + frame.width, top: frame.top, bottom: box.bottom };
+      const covered = { left: phone ? box.left : frame.left, right: phone ? box.right : frame.left + frame.width, top: frame.top, bottom: box.bottom };
       const through = [];
       for (let x = covered.left + 0.5; x < covered.right; x += 3) {
         for (let y = covered.top + 0.5; y < covered.bottom; y += 2) {
@@ -1964,7 +1957,7 @@ for (const [name, viewport] of VIEWPORTS) {
       const [, alpha = '1'] = cover.backgroundColor.match(/rgba\([^)]*,\s*([\d.]+)\)/) || [];
       return { pinnedAt: Math.round(box.top - frame.top), through: [...new Set(through)].slice(0, 5), under, alpha: Number(alpha),
         cover: cover.backgroundColor, image: cover.backgroundImage };
-    });
+    }, Boolean(viewport.phone));
     expect(seen.under, 'queue rows lie under the pinned controls').toBeGreaterThan(0);
     expect(seen.through, 'nothing of the queue is on top anywhere in the covered box').toEqual([]);
     expect(seen.alpha, `the cover (${seen.cover}) is solid`).toBe(1);

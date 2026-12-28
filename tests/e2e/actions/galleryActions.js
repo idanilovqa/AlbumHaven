@@ -410,6 +410,38 @@ export class GalleryActions {
     await expect(this.galleryPage.artistInfoPanel).toBeVisible();
   }
 
+  async openFirstArtistHeadingInfoPanel() {
+    await this.galleryPage.firstArtistHeadingInfoTrigger.click();
+    await expect(this.galleryPage.artistInfoPanel).toBeVisible();
+    return String(await this.galleryPage.artistInfoHeading.textContent() || '').trim();
+  }
+
+  // Turns the wheel over the open artist panel's text, as a reader does.
+  async wheelArtistInfoText(deltaY) {
+    await this.galleryPage.artistInfoBody.hover();
+    await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
+  // Runs `movement` with the artist panel open and waits until the panel stands still. Returns the frames painted
+  // meanwhile and where the panel is then; the panel is still open and names the same artist.
+  async watchArtistInfoWhile(movement, heading) {
+    const recording = await this.galleryPage.startArtistInfoFrames();
+    await movement();
+    let last = null;
+    await expect.poll(async () => {
+      const { panel } = await this.galleryPage.readArtistInfoPlace();
+      const still = Boolean(last) && ['left', 'right', 'top', 'bottom'].every((side) => panel[side] === last[side]);
+      last = panel;
+      return still;
+    }, { message: 'the artist panel stands still', timeout: 5000, intervals: [250] }).toBe(true);
+    // parity-check: allow-read-only-measurement-evaluate -- stop the read-only frame recorder and return its samples
+    const frames = await recording.evaluate(current => current.stop());
+    await recording.dispose();
+    await expect(this.galleryPage.artistInfoPanel).toBeVisible();
+    await expect(this.galleryPage.artistInfoHeading).toHaveText(heading);
+    return { frames, place: await this.galleryPage.readArtistInfoPlace() };
+  }
+
   async readArtistInfoSnapshot() {
     const links = await this.galleryPage.artistInfoLinks.all();
     const identities = await this.galleryPage.artistInfoIdentities.count()

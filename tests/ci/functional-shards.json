@@ -3319,6 +3319,14 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
+      "case": "FTC-MBID-069 the open artist panel stays open at its \"i\", unscrolled and uncovered, while the side bar folds, the window shrinks and the layout becomes the phone layout and back",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
       "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
       "area": "gallery-search",
       "suite": "gallery-search-visual"

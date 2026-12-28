@@ -1,4 +1,5 @@
 import { VISIBLE_ALBUM_YEAR_PATTERN } from '../helpers/visibleAlbumMetadata.js';
+import { startPaintedFrames } from '../helpers/paintedFrames.js';
 import { AlbumCard } from './albumCard.js';
 import { BasePage } from './basePage.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
@@ -387,6 +388,8 @@ export class GalleryPage extends BasePage {
     this.artistInfoTrigger = this.galleryContext.locator('[data-artist-info-trigger]');
     this.artistInfoPanel = page.locator('[data-artist-info-overlay]');
     this.artistInfoHeading = this.artistInfoPanel.locator('h2');
+    this.artistInfoBody = this.artistInfoPanel.locator('.artist-info-overlay__body');
+    this.firstArtistHeadingInfoTrigger = page.locator('.family-artist-header [data-artist-info-trigger]').first();
     this.artistInfoTaggedAsLines = this.artistInfoPanel.getByText(/Tagged as/);
     this.artistInfoCountryPills = this.artistInfoPanel.locator('.ui-metadata-pill--country');
     this.artistInfoGenrePills = this.artistInfoPanel.locator('.ui-metadata-pill--genre');
@@ -599,6 +602,40 @@ export class GalleryPage extends BasePage {
   familyArtistSectionByName(artistName) {
     return this.familyArtistSections.filter({
       has: this.page.locator('.artist-name').filter({ hasText: exactNormalizedText(artistName) }),
+    });
+  }
+
+  // Records the open artist panel, the "i" it is open at and the gallery's bar as they were painted in each frame.
+  async startArtistInfoFrames() {
+    return startPaintedFrames(this.page, { trigger: '[data-artist-info-trigger][aria-expanded="true"]',
+      panel: '[data-artist-info-overlay]', bar: '[data-gallery-bar]' });
+  }
+
+  // Where the open artist panel is, how far it and the gallery are scrolled, and at how many of five points of it
+  // (four near its corners, one in its middle) something else is painted.
+  async readArtistInfoPlace() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the open panel's boxes, scroll positions and what is painted over it
+    return this.page.evaluate(() => {
+      const box = (element) => {
+        if (!element) return null;
+        const { left, right, bottom, top } = element.getBoundingClientRect();
+        return { left, right, bottom, top };
+      };
+      const panel = document.querySelector('[data-artist-info-overlay]');
+      const body = panel.querySelector('.artist-info-overlay__body');
+      const at = box(panel);
+      const points = [[at.left + 20, at.top + 20], [at.right - 20, at.top + 20], [at.left + 20, at.bottom - 20],
+        [at.right - 20, at.bottom - 20], [(at.left + at.right) / 2, (at.top + at.bottom) / 2]];
+      return {
+        panel: at,
+        trigger: box(document.querySelector('[data-artist-info-trigger][aria-expanded="true"]')),
+        bar: box(document.querySelector('[data-gallery-bar]')),
+        window: { width: window.innerWidth, height: window.innerHeight },
+        read: body.scrollTop,
+        readable: body.scrollHeight - body.clientHeight,
+        gallery: document.getElementById('albums-scroll').scrollTop,
+        covered: points.filter(([x, y]) => !panel.contains(document.elementFromPoint(x, y))).length,
+      };
     });
   }
 

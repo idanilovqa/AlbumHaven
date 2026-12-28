@@ -1108,6 +1108,90 @@ test('FTC-MBID-060 the open search suggestions stay at the search box while the 
   });
 });
 
+test('FTC-MBID-069 the open artist panel stays open at its "i", unscrolled and uncovered, while the side bar folds, the window shrinks and the layout becomes the phone layout and back', { tag: '@area:gallery-search' }, async ({
+  galleryActions,
+  navigationPanelActions,
+  page,
+  stepLogger,
+}) => {
+  const { navigationPanel: sideBar } = navigationPanelActions;
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  // The panel hangs from its "i": its top at the bottom of the "i", its left edge at the gallery's.
+  const hangs = ({ panel, trigger, bar }) => Boolean(panel && trigger && bar)
+    && Math.abs(panel.top - (trigger.bottom - 1)) <= 1.5 && Math.abs(panel.left - Math.max(12, Math.round(bar.left))) <= 1.5;
+  let heading = '';
+  let opened = null;
+  // Open, whole and where it was read: nothing is painted over it, it is inside the window, and neither it nor the
+  // gallery was scrolled. A panel with less left to scroll than before shows its end.
+  const expectUntouched = (place, where) => {
+    expect(place.covered, `${where}: points of the panel painted over by something else`).toBe(0);
+    expect({ left: place.panel.left >= 0, right: place.panel.right <= place.window.width, top: place.panel.top >= 0,
+      bottom: place.panel.bottom <= place.window.height }, `${where}: the panel is inside the window`)
+      .toEqual({ left: true, right: true, top: true, bottom: true });
+    expect(place.read, `${where}: the panel shows what it showed`).toBe(Math.min(opened.read, place.readable));
+    expect(place.gallery, `${where}: the gallery was not scrolled`).toBe(opened.gallery);
+  };
+
+  await stepLogger.step('Open the first artist\'s information beside the open side bar and read into it', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await navigationPanelActions.setArtistTreeFolded(false);
+    // The pointer in the side bar starts its 30 s again.
+    await sideBar.sidebarList.hover();
+    heading = await galleryActions.openFirstArtistHeadingInfoPanel();
+    expect(heading).not.toBe('');
+    await galleryActions.wheelArtistInfoText(60);
+    ({ place: opened } = await galleryActions.watchArtistInfoWhile(async () => {}, heading));
+    expect(hangs(opened), 'the panel opens at its "i"').toBe(true);
+    expectUntouched(opened, 'opened');
+  });
+
+  // The side bar moves the page under the open panel when its view buttons hide after 30 s without use and when the
+  // pointer at the screen's edge brings them back; a click on its fold button would close the panel like any click
+  // beside it. The wait is real: the page clock would replace the animation frames this case is about.
+  for (const [name, movement] of [
+    ['Unused, the side bar narrows', () => expect(sideBar.libraryViewsBar).toBeHidden({ timeout: 45_000 })],
+    ['Pointed at its edge, the side bar widens', async () => {
+      await page.mouse.move(1, 300);
+      await expect(sideBar.libraryViewsBar).toBeVisible();
+    }],
+  ]) {
+    await stepLogger.step(`${name}: the panel moves with its "i" in every frame`, async () => {
+      const { frames, place } = await galleryActions.watchArtistInfoWhile(movement, heading);
+      const from = frames[0].bar.left;
+      expect(Math.abs(place.bar.left - from), 'the gallery moved').toBeGreaterThan(50);
+      expect(frames.filter(({ bar }) => Math.abs(bar.left - from) > 1 && Math.abs(bar.left - place.bar.left) > 1).length,
+        'the move was watched frame by frame').toBeGreaterThan(2);
+      expect(frames.filter(frame => !hangs(frame)).length, `frames of ${frames.length} in which the panel was away from its "i"`).toBe(0);
+      expect(hangs(place), 'the panel is at its "i"').toBe(true);
+      expectUntouched(place, name);
+    });
+  }
+
+  await stepLogger.step('A smaller window: the panel is at its "i", and nothing was scrolled for it', async () => {
+    const { place } = await galleryActions.watchArtistInfoWhile(() => page.setViewportSize({ width: 1100, height: 600 }), heading);
+    expect(hangs(place), 'the panel is at its "i"').toBe(true);
+    expectUntouched(place, 'smaller window');
+  });
+
+  await stepLogger.step('A window as narrow as a phone: the panel stays open as the sheet at the bottom', async () => {
+    const { place } = await galleryActions.watchArtistInfoWhile(() => page.setViewportSize({ width: 800, height: 600 }), heading);
+    expect({ left: Math.round(place.panel.left), right: Math.round(place.panel.right), bottom: Math.round(place.panel.bottom) },
+      'the sheet spans the window at its bottom').toEqual({ left: 0, right: 800, bottom: 600 });
+    expectUntouched(place, 'phone layout');
+  });
+
+  await stepLogger.step('Wide again: the panel hangs from its "i" again and still closes', async () => {
+    const { place } = await galleryActions.watchArtistInfoWhile(() => page.setViewportSize({ width: 1400, height: 760 }), heading);
+    expect(hangs(place), 'the panel is at its "i"').toBe(true);
+    expectUntouched(place, 'wide again');
+    await galleryActions.closeArtistInfoPanel();
+    expect(errors).toEqual([]);
+  });
+});
+
 test('FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover', { tag: '@area:gallery-search' }, async ({
   galleryActions,
   searchToolbarActions,

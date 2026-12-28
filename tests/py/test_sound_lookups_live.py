@@ -175,7 +175,8 @@ def test_live_albums_are_read_batch_by_batch_and_again_only_after_a_pause(watche
                     (lookup["id"],))
     assert tuple(stored.values()) == ("suggested", 4, 3, 2)
 
-    # Open pages are told of the album once its row left the queue, and of nothing while it stands.
+    # Open pages are told of the album when its approved release is taken to be saved, when it is not saved after
+    # all, and once its row left the queue; of nothing while the row stands.
     def told():
         return [row["refs"] for row in _run(fixture, "select refs from library.change_events"
                                                      " where 'sound_releases' = any(kinds) order by revision")]
@@ -189,14 +190,18 @@ def test_live_albums_are_read_batch_by_batch_and_again_only_after_a_pause(watche
             "now": LATER, "library_ids": [album["library_id"]], "album_keys": [lookup["album_key"]],
             "sound_albums": [lookup["album_key"]]}
     _run(fixture, _STORE_ROWS_SQL, kept)
-    assert told() == []
+    saving = {"sound_release_saving_album_keys": [lookup["album_key"]]}
+    assert told() == [saving]
+    store.hold(approved, LATER)
+    held = {"sound_release_held_album_keys": [lookup["album_key"]]}
+    assert told() == [saving, held]
     named = {"sound_release_album_keys": [lookup["album_key"]]}
     _run(fixture, _STORE_ROWS_SQL, {**kept, "rows": "[]", "sound_albums": []})
-    assert told() == [named]
+    assert told() == [saving, held, named]
     _run(fixture, _STORE_ROWS_SQL, kept)
     store.drop(lookup)
     corrections.refresh(album_ids=[album["id"]])
-    assert told() == [named, named]
+    assert told() == [saving, held, named, named]
 
 
 def _approved_read(fixture):

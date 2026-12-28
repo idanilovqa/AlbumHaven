@@ -87,6 +87,26 @@
   border-top: 1px solid color-mix(in srgb, var(--cdt-divider, rgba(148, 163, 184, 0.18)) 65%, transparent);
 }
 
+/* A row at work (rows: { busyLabel }) says so in one word over itself, dimmed behind it. The word is drawn, not laid
+   out: no cell changes its size or place. Until it is done the row takes no click, on a button or to select it; the
+   wheel and a finger still scroll what is under it. */
+.compact-data-table-row[data-cdt-busy-label] {
+  position: relative;
+  pointer-events: none;
+}
+
+.compact-data-table-row[data-cdt-busy-label]::after {
+  content: attr(data-cdt-busy-label);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--appearance-table-surface, var(--panel, #101a29)) 78%, transparent);
+  color: var(--text, #f3f6fa);
+  font-weight: 600;
+}
+
 /* A full-span row attached to the row above (rows: { attached: true }) reads as that row's sub-line: no divider
    between them, its content indented, and a thin elbow from the row above down to the content. It follows the
    divider and cell rules it overrides. */

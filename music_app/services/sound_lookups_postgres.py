@@ -233,6 +233,12 @@ def approval_stands(connection: Any, approval: Mapping[str, object]) -> bool:
     return connection.execute(_APPROVAL_STANDS_SQL, approval).fetchone() is not None
 
 
+def _tell(connection, lookup: Mapping[str, object], became: str) -> None:
+    """Tell open pages, with the transaction (0189), that the album's approved release is being saved or is not after all."""
+    connection.execute("select library.note_change(%s, null, 'sound_releases', %s, %s)", (
+        lookup["library_id"], f"sound_release_{became}_album_keys", [lookup["album_key"]]))
+
+
 class SoundLookups:
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None) -> None:
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
@@ -251,7 +257,12 @@ class SoundLookups:
 
     def claim_approved(self, *, now: datetime, lease: timedelta) -> dict[str, object] | None:
         """The look-up whose release group was approved first and is not saved yet, held for ``lease``."""
-        return next(iter(self._rows(_CLAIM_APPROVED_SQL, {"now": now, "leased_until": now + lease})), None)
+        with self._connect(self._database_url) as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                approved = cursor.execute(_CLAIM_APPROVED_SQL, {"now": now, "leased_until": now + lease}).fetchone()
+            if approved:
+                _tell(connection, approved, "saving")  # An open Edits Queue says so on its row.
+        return dict(approved) if approved else None
 
     def load(self, lookup: Mapping[str, object]) -> dict[str, object] | None:
         """The look-up's ``songs`` and what names them; None where it is no longer open."""
@@ -280,9 +291,10 @@ class SoundLookups:
                                (due_at, lookup["id"]))
 
     def hold(self, lookup: Mapping[str, object], until: datetime) -> None:
-        """Leave the look-up as it is until then."""
+        """Leave the look-up as it is until then: an approved release is not saved for now."""
         with self._connect(self._database_url) as connection:
             connection.execute("update library.sound_lookups set leased_until = %s where id = %s", (until, lookup["id"]))
+            _tell(connection, lookup, "held")
 
     def finish(self, lookup: Mapping[str, object], found: Mapping[str, object], *, due_at: datetime, now: datetime,
                track: Mapping[str, object] | None = None, changes: list[Mapping[str, object]] = ()) -> None:

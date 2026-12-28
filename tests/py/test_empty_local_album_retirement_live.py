@@ -399,6 +399,35 @@ def test_live_split_move_without_user_state_retires_emptied_album(watcher_repair
     assert source["id"] not in {album["id"] for album in _albums(fixture)}
 
 
+def test_live_an_emptied_albums_look_up_by_sound_goes_with_it_and_its_songs_keep_their_sound(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+    _apply_state(fixture, source, """
+        with looked_up as (
+          insert into library.sound_lookups (library_id, album_key, result, release_group_mbid, release_group_title,
+                                             songs, asked, agreeing, approved_at, due_at, finished_at)
+          values (%(library_id)s, %(album_key)s, 'suggested', '33333333-3333-4333-8333-333333333333', 'Silent Running',
+                  2, 2, 2, now(), now(), now()))
+        insert into library.track_sounds (library_id, track_id, file_size_bytes, modified_at_ns, seconds, fingerprint,
+                                          answer, asked_at)
+        select %(library_id)s, track.id, 1, 1, 200, 'AQAAA', 'unknown', now()
+        from library.local_tracks as track where track.album_id = %(album_id)s""")
+
+    fixture.seed(*_edition_entries(fixture, ""))
+
+    _assert_moved_to_new_row(fixture, source, source_kept=False)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        left = connection.execute("""
+            select (select count(*) from library.sound_lookups) as lookups,
+                   (select count(*) from library.track_sounds as sound
+                    join library.local_tracks as track on track.id = sound.track_id
+                    join library.local_albums as album on album.id = track.album_id
+                    where album.id <> %s) as sounds""", (source["id"],)).fetchone()
+    # The suggestion and its approval were the retired album's; the album the songs went to is looked up anew, from
+    # the songs' stored sounds, without asking the service again.
+    assert (left["lookups"], left["sounds"]) == (0, 2)
+
+
 def test_live_every_album_child_table_is_classified(watcher_repair_inventory):
     with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
         # Whether retiring the album leaves the table's rows: its foreign key clears their album key ('n').

@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_album_bonus_join_apply_live import _album, _logged, _on, _songs, _stored
+from tests.py.test_album_bonus_join_apply_live import _logged, _on, _songs, _stored
 from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
     _finish_live_reconciliation,
     _finish_live_startup,
@@ -72,6 +72,12 @@ def _decide(connection, main, bonus, bonus_disc=None):
          songs_signature(_songs(connection, bonus["track_ids"])),
          songs_signature(_songs(connection, main["track_ids"])), bonus_disc))
     connection.commit()
+
+
+def _part_albums(connection, main):
+    return [row["album_key"] for row in connection.execute(
+        "select album_key from library.local_albums where library_id = %s and starts_with(album_key, %s)",
+        (main["library_id"], f"{main['album_key']}::part::")).fetchall()]
 
 
 def _save_changed(fixture, entry):
@@ -322,7 +328,7 @@ def test_live_joined_songs_found_on_a_part_album_of_their_main_album_go_back_ont
     is gone and the join was never ended."""
     fixture = watcher_repair_inventory
     main_entries, _bonus_entries, library_id, main, bonus = _join(fixture, bonus_seconds=300)
-    part_key = _split_off(fixture, library_id, main, bonus)
+    _split_off(fixture, library_id, main, bonus)
 
     if by == "a full rescan":
         _rescan(fixture)
@@ -332,7 +338,7 @@ def test_live_joined_songs_found_on_a_part_album_of_their_main_album_go_back_ont
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _on(connection, [*main["track_ids"], *bonus["track_ids"]]) == {main["album_key"]}
-        assert _album(connection, library_id, part_key) is None, "the part album left empty is no album"
+        assert _part_albums(connection, main) == [], "the part album left empty is no album"
         stored = _stored(connection, library_id, bonus)
         assert (stored["state"], stored["applied_at"] is not None) == ("joined", True)
         assert len(_logged(connection, library_id, "album_bonus_join")) == 1
@@ -367,14 +373,14 @@ def test_live_the_one_time_pass_puts_split_off_songs_of_an_applied_join_on_their
     """No save and no rescan: the one-time pass queues the applied join whose songs are on a part album."""
     fixture = watcher_repair_inventory
     _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture, bonus_seconds=300)
-    part_key = _split_off(fixture, library_id, main, bonus)
+    _split_off(fixture, library_id, main, bonus)
 
     result = _one_time_pass(fixture, monkeypatch)
 
     assert (result["ready"], result["queued"]) == (True, 1)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _on(connection, [*main["track_ids"], *bonus["track_ids"]]) == {main["album_key"]}
-        assert _album(connection, library_id, part_key) is None
+        assert _part_albums(connection, main) == [], "the part album left empty is no album"
         stored = _stored(connection, library_id, bonus)
         assert (stored["state"], stored["applied_at"] is not None) == ("joined", True)
         assert _logged(connection, library_id, "album_bonus_join_ended") == []
@@ -387,14 +393,14 @@ def test_live_the_one_time_pass_restores_a_join_the_split_ended(watcher_repair_i
     the applied join it was, and its songs are on the main album again, the part album gone."""
     fixture = watcher_repair_inventory
     _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture, bonus_seconds=300)
-    part_key = _split_off(fixture, library_id, main, bonus)
+    _split_off(fixture, library_id, main, bonus)
     _end(fixture, library_id, bonus, "album_changed")
 
     assert _one_time_pass(fixture, monkeypatch)["queued"] == 1
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _on(connection, [*main["track_ids"], *bonus["track_ids"]]) == {main["album_key"]}
-        assert _album(connection, library_id, part_key) is None
+        assert _part_albums(connection, main) == [], "the part album left empty is no album"
         stored = _stored(connection, library_id, bonus)
         assert (stored["state"], stored["reason"], stored["applied_at"] is not None) == ("joined", None, True)
         assert stored["main_album_id"] == main["id"]
@@ -409,7 +415,7 @@ def test_live_the_one_time_pass_leaves_every_other_join_that_is_apart_as_it_is(
     longer exists keep their record, and their songs stay where they are."""
     fixture = watcher_repair_inventory
     _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture, bonus_seconds=300)
-    part_key = _split_off(fixture, library_id, main, bonus)
+    _split_off(fixture, library_id, main, bonus)
     reason = {"the user took it apart": "user_apart", "apart for another reason": "songs_overlap"}.get(
         case, "album_changed")
     _end(fixture, library_id, bonus, reason)
@@ -424,13 +430,20 @@ def test_live_the_one_time_pass_leaves_every_other_join_that_is_apart_as_it_is(
             connection.execute("update library.album_bonus_joins set main_album_key = main_album_key || ' gone'"
                                " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
         connection.commit()
-        before = _on(connection, bonus["track_ids"])
-        assert part_key in before
+
+    def places(connection):
+        # The folder rule names the part album after its folders, so only "a part album of the main album" is told.
+        return sorted("a part album" if key.startswith(f"{main['album_key']}::part::") else key
+                      for key in _on(connection, bonus["track_ids"]))
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        before = places(connection)
+        assert "a part album" in before and main["album_key"] not in before
 
     assert _one_time_pass(fixture, monkeypatch)["queued"] == 0
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert _on(connection, bonus["track_ids"]) == before
+        assert places(connection) == before
         stored = _stored(connection, library_id, bonus)
         assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", reason, None)
 

@@ -236,15 +236,20 @@ def _rename(folder, target=None):
     return target
 
 
+def _report_the_move(library, folder, moved):
+    from music_app.services.library_event_coordinator import TargetedMove, TargetedReconciliationRequest
+
+    source, destination = (next(root for root in library.roots if path.is_relative_to(root["path"]))
+                           for path in (folder, moved))
+    _reconcile(library, TargetedReconciliationRequest(root_id=destination["id"], moves=(TargetedMove(
+        source=folder, destination=moved, source_root_id=source["id"], destination_root_id=destination["id"],
+        is_directory=True),)))
+
+
 def _move_seen_by_the_watcher(root_index):
     def move(library, folder, _monkeypatch):
-        from music_app.services.library_event_coordinator import TargetedMove, TargetedReconciliationRequest
-
-        source, destination = library.roots[0], library.roots[root_index]
-        moved = _rename(folder, Path(destination["path"]) / "Owner" / "Renamed Folder")
-        _reconcile(library, TargetedReconciliationRequest(root_id=destination["id"], moves=(TargetedMove(
-            source=folder, destination=moved, source_root_id=source["id"], destination_root_id=destination["id"],
-            is_directory=True),)))
+        moved = _rename(folder, Path(library.roots[root_index]["path"]) / "Owner" / "Renamed Folder")
+        _report_the_move(library, folder, moved)
         return moved
     return move
 
@@ -345,6 +350,9 @@ def test_live_the_users_data_follows_a_moved_song(library, monkeypatch, way, kin
     assert read(library, old_path) == expected, "the test did not store what it checks"
 
     new_folder = move(library, folder, monkeypatch)
+    if way.startswith("app_move") and kind == "song_exception":
+        # The app moves an album; a song kept out of it goes along with the folder, and the watcher reports that.
+        _report_the_move(library, folder, new_folder)
     _finish_live_reconciliation(library.config)
 
     new_path = str(new_folder / SONG)

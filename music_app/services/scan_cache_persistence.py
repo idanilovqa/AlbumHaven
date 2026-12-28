@@ -1528,7 +1528,7 @@ class PostgresScanCacheAdapter:
                 context_seed_paths.discard("")
             # A deleted file another path already holds under a record of its own: that path is published with it,
             # so the file's first record takes it over.
-            heirs = files_now_elsewhere(connection, stale_context_paths) if retirement is None else {}
+            heirs = files_now_elsewhere(connection, stale_context_paths - file_cache.keys()) if retirement is None else {}
             if heirs.keys() - file_cache.keys():
                 for row in connection.execute(
                     _load_file_entries_sql(targeted_paths=True), {"source": _SOURCE, "paths": sorted(heirs.keys() - file_cache.keys())},
@@ -4670,10 +4670,12 @@ def _ordered_cover_membership_ctes_sql() -> str:
               and album.album_key is distinct from membership_targets.album_key
           ) as blocked_album_keys,
           exists (
-            select 1 from library.local_albums album
-            join bootstrap_context on album.library_id = bootstrap_context.library_id
-            where album.album_key = any(%(album_keys)s::text[])
-              and {_has_ordered_cover_selection_sql("album.metadata")}
+            select 1 from unnest(%(album_keys)s::text[]) as asked(album_key)
+            cross join bootstrap_context
+            cross join lateral (select album.metadata from library.local_albums album
+              where album.library_id = bootstrap_context.library_id
+                and album.album_key = asked.album_key offset 0) as album
+            where {_has_ordered_cover_selection_sql("album.metadata")}
           ) as ordered_selection_present
         )"""
 
@@ -4698,16 +4700,17 @@ _SEMANTIC_IDENTITY_CONFLICTS_SQL = """
     select incoming.album_key, existing.album_key as existing_album_key
     from incoming
     join bootstrap_context on true
-    -- Keyed per incoming album (offset 0): without statistics the planner read every album of the library.
+    -- Keyed per incoming album (offset 0): without statistics the planner read every album of the library. The
+    -- albums are found by artist and title (0490) and their library is checked on the rows found: named in the
+    -- lookup, it let that planner walk an index that starts with the library.
     cross join lateral (
       select artists.id from library.local_artists as artists
       where artists.library_id = bootstrap_context.library_id
         and artists.artist_key = incoming.artist_key offset 0
     ) as artists
     cross join lateral (
-      select albums.album_key from library.local_albums as albums
-      where albums.library_id = bootstrap_context.library_id
-        and albums.artist_id = artists.id
+      select albums.album_key, albums.library_id from library.local_albums as albums
+      where albums.artist_id = artists.id
         and nullif(btrim(albums.title), '') is not null
         and lower(btrim(albums.title)) = lower(btrim(incoming.title))
         and albums.release_year is not distinct from incoming.release_year
@@ -4717,6 +4720,7 @@ _SEMANTIC_IDENTITY_CONFLICTS_SQL = """
         and albums.album_key <> incoming.album_key offset 0
     ) as existing
     where nullif(btrim(incoming.title), '') is not null
+      and existing.library_id = bootstrap_context.library_id
 """
 
 

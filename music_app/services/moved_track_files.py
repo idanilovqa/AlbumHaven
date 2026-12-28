@@ -186,13 +186,22 @@ _UNIQUE_BY = {
 
 # These statements name their paths as an array beside the join, and look a second row up through a limit: either
 # keeps the planner on the path's index, however large the table is and however fresh its statistics.
-_AT_OLD_PATH = "kept.track_key = any(%(old_paths)s::text[]) and kept.track_key = moved.old_path"
 
 
-def _same_library(table: str, row: str) -> str:
-    if table == "library.exception_overrides":  # never null there, and its index starts with it
-        return f"{row}.library_id = moved.library_id"
+def _same_library(row: str) -> str:
     return f"coalesce({row}.library_id, moved.library_id) = moved.library_id"
+
+
+def _at_path(table: str, row: str, path: str) -> str:
+    """The rows stored under each moved song's old_path or new_path. The exceptions' index starts with the library,
+    so theirs are looked up one by one: joined, a table without statistics was read whole."""
+    if table != "library.exception_overrides":
+        return f"{row}.track_key = any(%({path}s)s::text[]) and {row}.track_key = moved.{path}"
+    return f"""{row}.id = any(array(
+            select held.id from moved there cross join lateral (
+              select found.id from {table} found
+              where found.library_id = there.library_id and found.track_key = there.{path} offset 0) held))
+          and {row}.track_key = moved.{path}"""
 
 
 def _payload_with_new_path(payload: str) -> str:
@@ -211,14 +220,13 @@ def _carry_unique(table: str, owner: str) -> tuple[str, str]:
         f"""with {_MOVED}
         update {table} aside set track_key = 'superseded:' || aside.id || ':' || aside.track_key
         from moved
-        where aside.track_key = any(%(new_paths)s::text[]) and aside.track_key = moved.new_path
-          and {_same_library(table, "aside")}
+        where {_at_path(table, "aside", "new_path")} and {_same_library("aside")}
           and (select true from {table} own where own.track_key = moved.old_path and own.{owner} = aside.{owner}
-               and {_same_library(table, "own")} limit 1)""",
+               and {_same_library("own")} limit 1)""",
         f"""with {_MOVED}
         update {table} kept set track_key = moved.new_path, track_id = coalesce(kept.track_id, moved.track_id)
         from moved
-        where {_AT_OLD_PATH} and {_same_library(table, "kept")}
+        where {_at_path(table, "kept", "old_path")} and {_same_library("kept")}
           and (select true from {table} other where other.track_key = moved.new_path
                and other.{owner} = kept.{owner} limit 1) is null""",
     )
@@ -231,12 +239,12 @@ _CARRY_SQL = (
       set track_key = moved.new_path, track_id = coalesce(kept.track_id, moved.track_id),
           metadata = case when kept.metadata ? 'source_payload' then jsonb_set(kept.metadata, '{{source_payload}}',
             {_payload_with_new_path("kept.metadata -> 'source_payload'")}) else kept.metadata end
-      from moved where {_AT_OLD_PATH} and {_same_library("integration", "kept")}""",
+      from moved where {_at_path("integration", "kept", "old_path")} and {_same_library("kept")}""",
     f"""with {_MOVED}
       update integration.pending_scrobbles kept
       set track_key = moved.new_path, track_id = coalesce(kept.track_id, moved.track_id),
           payload = {_payload_with_new_path("kept.payload")}
-      from moved where {_AT_OLD_PATH} and {_same_library("integration", "kept")}""",
+      from moved where {_at_path("integration", "kept", "old_path")} and {_same_library("kept")}""",
     f"""with {_MOVED}
       update library.local_mbid_assertions kept set target_key = moved.new_path from moved
       where kept.track_id = any(%(track_ids)s::bigint[]) and kept.track_id = moved.track_id

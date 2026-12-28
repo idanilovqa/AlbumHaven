@@ -156,9 +156,12 @@ def _rate(fixture, path, rating):
 
 
 def _ratings(fixture):
+    """Each rated path with the song the rating belongs to: the one it names, else the one at its path."""
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         return {row["track_key"]: (row["track_id"], row["rating"]) for row in connection.execute(
-            "select track_key, track_id, rating from app.track_preferences").fetchall()}
+            """select rated.track_key, coalesce(rated.track_id, tracks.id) as track_id, rated.rating
+               from app.track_preferences rated
+               left join library.local_tracks tracks on tracks.track_key = rated.track_key""").fetchall()}
 
 
 def _published_twice(fixture, *, old_rating, new_rating):
@@ -247,7 +250,7 @@ def test_live_a_folder_of_2000_songs_moves_by_key_and_a_save_waits_only_for_it(
         while not done.is_set():
             started = time.perf_counter()
             fixture.adapter.persist_targeted_inventory_mutation(
-                root_id=fixture.roots[0]["id"], active_file_entries={other["path"]: other}, caller="edit")
+                root_id=fixture.roots[0]["id"], active_file_entries={other["path"]: other}, caller="tag_edit")
             waits.append(time.perf_counter() - started)
             done.wait(0.05)
 

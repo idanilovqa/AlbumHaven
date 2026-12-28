@@ -18,6 +18,7 @@ EXPLAINED = {
     "library.local_track_files.relative_path": "the publication writes it",
     "library.local_track_files.scan_path_key_present": "derived from the row",
     "library.local_track_file_moves.*": "the log of moves",
+    "library.ignored_repair_intents.repair_keys": "applied before a song's rows move",
     # Pictures: the user's choice moves with its folder; the rest is found again in the folder.
     "library.local_albums.cover_path": "moved with the choice", "library.ordered_cover_sources.*": "kept by a trigger",
     "library.ordered_cover_source_waits.*": "kept by a trigger", "library.local_cover_provenance.path": "found again",

@@ -3690,6 +3690,7 @@ class PostgresScanCacheAdapter:
             collect_persistence_stages() as stages,
             self._connect_to_database() as connection,
             cancellation.bound(connection),
+            ExitStack() as publication_stack,
         ):
             cancellation.check()
             prepared_cover_mutation_revision = expected_cover_mutation_revision
@@ -3764,6 +3765,7 @@ class PostgresScanCacheAdapter:
                 connection.execute(_inventory_publication_advisory_lock_sql(caller="snapshot_save"))
                 locked_at = perf_counter()
                 connection.execute(relation_projection_advisory_lock_sql())
+                publication_stack.enter_context(foreground_requests.holding_a_lock())
             cancellation.check()
             _ensure_bootstrap_context(connection)
             if _load_cover_mutation_revision(connection) != prepared_cover_mutation_revision:

@@ -1,0 +1,361 @@
+"""Which files a pass of the reconciler reserves, for how long, and what it does about a change while it read.
+
+A catch-up of a whole root reserved every file before it read any: a tag save there waited until it had ended.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from music_app.services import foreground_requests
+from music_app.services.file_lock_keys import path_lock_key
+from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+
+class Library:
+    """Files with the tags a reader finds in them, their stored entries, and a pass over the root."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.titles: dict[str, str] = {}
+        self.stored: dict[str, dict[str, object]] = {}
+        self.published: list[dict[str, object]] = []
+        self.reserved: list[set[str]] = []
+        self.held = False
+        self.while_reading = self.before_reserving = self.under_the_lock = lambda: None
+        self.revision = 0
+        self.reconciler = TargetedLibraryReconciler(
+            {"SUPPORTED_EXTENSIONS": {".flac"}, "IMAGE_EXTENSIONS": set()}, repository=self,
+            root_definitions=[{"id": "main", "path": root}], metadata_reader=self.read,
+            reservation_acquirer=self.reserve, wait=lambda _seconds: None)
+
+    def add(self, relative: str) -> str:
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"media")
+        self.titles[str(path)] = path.stem
+        return str(path)
+
+    def tags(self, path) -> dict[str, object]:
+        found = Path(path).stat()
+        folder = Path(path).parent
+        return {"path": str(path), "album": folder.name, "album_artist": "Owner", "artist": "Owner",
+                "title": self.titles[str(path)], "mtime": found.st_mtime, "size": found.st_size,
+                "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": None}
+
+    def change(self, path: str, title: str) -> None:
+        self.titles[path] = title
+        Path(path).write_bytes(Path(path).read_bytes() + b"+")
+
+    def save(self, path: str, title: str) -> None:
+        """A finished tag save: the file and its stored entry."""
+        assert not self.held, "a save cannot change a file this pass holds"
+        self.change(path, title)
+        self.stored[path] = {**self.stored[path], **self.tags(path)}
+
+    def read(self, path):
+        entry = self.tags(path)
+        self.while_reading()
+        return entry
+
+    def reserve(self, keys):
+        self.before_reserving()
+        self.reserved.append(keys)
+        self.held = True
+
+        def release():
+            self.held = False
+
+        return SimpleNamespace(release=release)
+
+    # The repository.
+    def load_file_entries(self, paths):
+        return {path: dict(self.stored[path]) for path in paths if path in self.stored}
+
+    def load_cover_mutation_revision(self):
+        return self.revision
+
+    def load_subtree_files_to_mark_missing(self, _subtrees, present):
+        return tuple(sorted(self.stored.keys() - present))
+
+    def load_targeted_subtree_track_paths(self, _subtrees):
+        return tuple(sorted(self.stored))
+
+    def persist_targeted_inventory_mutation(self, *, active_file_entries, deleted_paths=(), rebase_under_lock=None, **options):
+        assert self.held
+        self.under_the_lock()
+        entries = active_file_entries
+        if rebase_under_lock is not None:
+            entries = rebase_under_lock(self.load_file_entries(active_file_entries))
+        gone = [path for path in deleted_paths if options.get("still_deleted", lambda _path: True)(path)]
+        self.stored.update(entries)
+        for path in gone:
+            self.stored.pop(path, None)
+        self.published.append({"entries": set(entries), "gone": set(gone), **options})
+        return {"inventory_mutation_revision": 1}
+
+    def catch_up(self, **options):
+        return self.reconciler.reconcile(
+            SimpleNamespace(root_id="main", paths=(self.root,), deleted_paths=(), deleted_subtrees=(self.root,), moves=()),
+            reuse_unchanged_entries=True, publish_only_changes=True, **options)
+
+    def watch(self, *paths, **options):
+        return self.reconciler.reconcile(
+            SimpleNamespace(root_id="main", paths=tuple(map(Path, paths)), deleted_paths=(), deleted_subtrees=(), moves=()),
+            **options)
+
+
+@pytest.fixture
+def library(tmp_path):
+    library = Library(tmp_path / "Music")
+    for album in ("One", "Two", "Three"):
+        for track in ("01", "02"):
+            library.add(f"Owner/{album}/{track}.flac")
+    library.catch_up()
+    library.published.clear()
+    library.reserved.clear()
+    return library
+
+
+def _keys(*paths):
+    return {path_lock_key(path) for path in paths}
+
+
+def _album(library, name):
+    return sorted(path for path in library.titles if Path(path).parent.name == name)
+
+
+def test_a_catch_up_with_nothing_to_publish_reserves_nothing(library):
+    assert library.catch_up().health == "healthy"
+    assert (library.reserved, library.published) == ([], [])
+
+
+@pytest.mark.parametrize("albums", [3, 60])
+def test_a_catch_up_reserves_only_the_album_folder_that_changed(library, albums):
+    for number in range(albums):
+        library.add(f"Owner/More {number:02d}/01.flac")
+    library.catch_up()
+    library.reserved.clear()
+    first, second = _album(library, "One")
+    library.change(first, "Changed Outside")
+
+    library.catch_up()
+
+    assert library.reserved == [_keys(first, second)]
+    assert library.published[-1]["entries"] == {first}
+
+
+def test_a_catch_up_reads_the_disc_folders_of_a_changed_album_as_one(library):
+    discs = [library.add(f"Owner/Discs/Disc {number}/01.flac") for number in (1, 2)]
+    library.catch_up()
+    library.reserved.clear()
+    library.change(discs[0], "Changed Outside")
+
+    library.catch_up()
+
+    assert library.reserved == [_keys(*discs)]
+
+
+def test_a_deleted_file_reserves_the_rest_of_its_album(library):
+    first, second = _album(library, "One")
+    Path(first).unlink()
+
+    library.catch_up()
+
+    assert library.reserved == [_keys(first, second)]
+    assert library.published[-1]["gone"] == {first}
+
+
+@pytest.mark.parametrize("when", ["while_reading", "before_reserving"])
+def test_a_save_beside_the_reading_is_never_overwritten(library, when):
+    changed, other = _album(library, "One")
+    library.change(changed, "Changed Outside")
+    library.change(other, "Changed Outside Too")
+    setattr(library, when, lambda: (setattr(library, when, lambda: None), library.save(changed, "Saved By The User")))
+
+    library.catch_up()
+
+    assert library.stored[changed]["title"] == "Saved By The User"
+    assert library.stored[other]["title"] == "Changed Outside Too"
+    assert library.published[-1]["entries"] == {other}
+
+
+def test_a_save_of_an_album_nobody_else_changed_stands_and_waits_for_nothing(library):
+    changed, untouched = _album(library, "One")[0], _album(library, "Two")[0]
+    library.change(changed, "Changed Outside")
+    library.before_reserving = lambda: library.save(untouched, "Saved By The User")
+
+    library.catch_up()
+
+    assert not library.reserved[0] & _keys(untouched)
+    assert library.stored[untouched]["title"] == "Saved By The User"
+    assert library.published[-1]["entries"] == {changed}
+
+
+def test_a_file_changed_between_the_reading_and_the_reservation_is_published_as_it_is_now(library):
+    path = _album(library, "One")[0]
+    library.change(path, "First")
+    library.before_reserving = lambda: library.change(path, "Second")
+
+    library.catch_up()
+
+    assert library.stored[path]["title"] == "Second"
+
+
+def test_a_file_deleted_between_the_reading_and_the_reservation_is_gone(library):
+    path, other = _album(library, "One")
+    library.change(path, "Changed Outside")
+    library.before_reserving = lambda: Path(path).unlink()
+
+    assert library.catch_up().health == "healthy"
+
+    assert path not in library.stored and other in library.stored
+
+
+def test_a_watched_file_that_vanishes_before_the_reservation_is_no_complete_change_by_paths(library):
+    """The gallery patches itself by the paths of a complete one, and such a patch would keep the removed track."""
+    path, other = _album(library, "One")
+    library.change(path, "Changed Outside")
+    library.before_reserving = lambda: Path(path).unlink()
+
+    result = library.watch(path)
+
+    assert library.published[-1]["gone"] == {path}
+    assert (result.active_track_paths, result.paths_complete) == ((other,), False)
+
+
+def test_a_file_that_cannot_be_read_at_first_is_read_when_it_is_reserved(library):
+    path, changed = _album(library, "One")[0], _album(library, "Two")[0]
+    library.change(path, "Written Just Now")
+    library.change(changed, "Changed Outside")
+    read = library.reconciler._metadata_reader
+
+    def busy(read_path):
+        if str(read_path) == path and not library.held:
+            raise PermissionError("in use")
+        return read(read_path)
+
+    library.reconciler._metadata_reader = busy
+
+    library.catch_up()
+
+    assert library.stored[path]["title"] == "Written Just Now"
+    assert library.published[-1]["entries"] == {path, changed}
+
+
+def test_a_file_that_stays_unreadable_ends_the_pass_and_releases(library):
+    library.change(_album(library, "One")[0], "Changed Outside")
+    library.reconciler._metadata_reader = lambda _path: (_ for _ in ()).throw(PermissionError("in use"))
+
+    with pytest.raises(PermissionError):
+        library.catch_up()
+
+    assert library.reserved and not library.held
+    assert library.published == []
+
+
+def test_a_newer_reading_a_full_scan_stored_meanwhile_stays(library):
+    path = _album(library, "One")[0]
+    library.change(path, "Changed Outside")
+
+    def scan():
+        library.stored[path] = {**library.stored[path], "title": "Read Later", "mtime": Path(path).stat().st_mtime + 60}
+
+    library.under_the_lock = scan
+    library.catch_up()
+
+    assert library.stored[path]["title"] == "Read Later"
+
+
+def test_a_file_put_back_from_an_older_copy_is_published(library):
+    path = _album(library, "One")[0]
+    library.change(path, "From The Copy")
+    os.utime(path, (1_000_000_000, 1_000_000_000))
+
+    library.catch_up()
+
+    assert library.stored[path]["title"] == "From The Copy"
+
+
+def test_a_file_moved_away_before_the_publication_is_not_published_at_its_old_place(library):
+    path = _album(library, "One")[0]
+    library.change(path, "Changed Outside")
+
+    def move():
+        library.stored.pop(path)
+        Path(path).rename(Path(path).with_name("moved.flac"))
+
+    library.under_the_lock = move
+    library.catch_up()
+
+    assert path not in library.stored
+
+
+def test_the_publication_is_told_the_cover_revision_from_before_the_reading(library):
+    library.revision = 7
+    library.change(_album(library, "One")[0], "Changed Outside")
+    library.while_reading = lambda: setattr(library, "revision", 8)
+
+    library.catch_up()
+
+    assert library.published[-1]["expected_cover_mutation_revision"] == 7
+
+
+def test_the_watcher_event_of_a_save_publishes_nothing_more(library):
+    path = _album(library, "One")[0]
+    entry = library.stored[path]
+    library.change(path, "Saved By The User")
+    # The save has written the file and publishes it before it releases: this pass waits for that.
+    library.before_reserving = lambda: library.stored.update({path: {**entry, **library.tags(path)}})
+
+    result = library.watch(path, reuse_unchanged_entries=True, publish_unchanged=False)
+
+    assert result.health == "unchanged"
+    assert library.reserved and library.published == [] and not library.held
+
+
+@pytest.mark.parametrize("ends", ["stopped", "scan"])
+def test_a_pass_that_ends_while_it_waits_for_its_files_gives_them_back(library, ends):
+    library.change(_album(library, "One")[0], "Changed Outside")
+    scanning = threading.Event()
+    library.before_reserving = library.reconciler.stop if ends == "stopped" else scanning.set
+
+    result = library.catch_up(interrupted=scanning.is_set)
+
+    assert result.health == ("cancelled" if ends == "stopped" else "deferred")
+    assert library.reserved and not library.held and library.published == []
+
+
+def test_nothing_steps_aside_for_the_request_that_waits_for_the_reserved_files(library):
+    """It paused for each request in flight, so also for the save that waited for it, and both took minutes."""
+    library.change(_album(library, "One")[0], "Changed Outside")
+    waited = []
+    library.under_the_lock = lambda: waited.append(foreground_requests.step_aside(0.2))
+    pass_ended = threading.Thread(target=library.catch_up)
+    with foreground_requests.foreground_request():
+        pass_ended.start()
+        pass_ended.join(10)
+    assert waited == [0.0]
+
+
+def test_a_read_only_file_is_cleared_under_a_reservation_of_its_album(library):
+    first, second = _album(library, "Two")
+    prepared = []
+    library.reconciler._prepare_stable_file = lambda path, _signature, _cancelled: (
+        prepared.append((str(path), library.held)), Path(path).chmod(0o666))
+    Path(first).chmod(0o444)
+
+    library.catch_up()
+
+    assert prepared == [(first, True)]
+    assert library.reserved == [_keys(first, second)]
+    assert library.published == []
+    library.reserved.clear()
+    library.catch_up()
+    assert library.reserved == []

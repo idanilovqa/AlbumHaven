@@ -148,6 +148,12 @@ class TargetedReconciliationScheduler:
             self.request_catch_up(roots)
         return roots
 
+    def remember_failed_catch_ups(self, root_ids: frozenset[str]) -> None:
+        """Root catch-ups that failed outside this lane (the supervisor's own at its start), for the next retry."""
+        with self._lock:
+            if not self._stopped:
+                self._failed_catch_up_roots.update(root_ids - self._catch_up_roots)
+
     def wait_for_idle(self, *, timeout: float | None = None) -> bool:
         return self._idle.wait(timeout)
 

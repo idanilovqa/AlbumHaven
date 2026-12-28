@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 
-from collections.abc import Callable, Iterable, Set as AbstractSet
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set as AbstractSet
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 import os
 from pathlib import Path
 import stat
@@ -13,6 +15,7 @@ from time import perf_counter
 from threading import Event, Lock
 from typing import Any
 
+from music_app.services import foreground_requests
 from music_app.services.library_event_coordinator import _stat_signature
 from music_app.services.library_indexing import discover_cue_sources, enrich_library_file_entry
 from music_app.services.folder_file_counts import FolderReading, utc_now
@@ -38,6 +41,8 @@ class TargetedReconciliationResult:
     paths_complete: bool = False
     # Milliseconds per step of this pass (read, persist and its stages, after-commit), for timing logs.
     timings: tuple[tuple[str, float], ...] = field(default=(), compare=False)
+    # Counts for the line a whole root's catch-up logs.
+    files: tuple[tuple[str, int], ...] = field(default=(), compare=False)
 
 
 class TargetedLibraryReconciler:
@@ -113,7 +118,12 @@ class TargetedLibraryReconciler:
         ``publish_unchanged=False`` (with ``reuse_unchanged_entries``; the worker's watcher, background-worker
         slice 5): when every file's stored size and mtime already match the disk and nothing was deleted or
         moved, nothing is published (health "unchanged"). The app's own saves publish before they release their
-        media-write reservation, which this pass waits for, so their watcher events end here.
+        media-write reservation. A pass that read such a file before that waits for the reservation and then finds
+        the stored entry equal, so their watcher events end here.
+
+        Files are listed and read without a reservation; no save waits for that. Then only what the pass will publish
+        is reserved, with ``publish_only_changes`` the album folders that hold a difference, and looked at again:
+        a file saved or changed since is read anew, so an older reading is never published.
 
         ``publish_only_changes=True`` (with ``reuse_unchanged_entries``, without moves; the catch-up of a whole
         root) hands over only the files whose entry differs from the stored one, its folder's cover included, and the
@@ -122,6 +132,8 @@ class TargetedLibraryReconciler:
 
         ``require_stable_writes=False`` (a root added in Settings, owner 2026-12-01): no watcher event says
         its files are being written, so the stable-size sampling a watcher event needs is skipped."""
+        from music_app.services.library import _track_album_container
+
         pass_started = perf_counter()
         if self._stop_event.is_set():
             return TargetedReconciliationResult(0, (), "cancelled")
@@ -339,6 +351,7 @@ class TargetedLibraryReconciler:
             return TargetedReconciliationResult(0, ())
 
         expanded_targets: list[tuple[Path, dict[str, object]]] = list(active_targets)
+        album_folder_by_target: dict[str, Path] = {}
         affected_directories: dict[
             tuple[str, Path], tuple[Path, dict[str, object]]
         ] = {}
@@ -347,6 +360,7 @@ class TargetedLibraryReconciler:
                 return TargetedReconciliationResult(0, (), "deferred")
             # Already resolved: the album folder of a resolved path, or the resolved root.
             album_directory = _album_directory(candidate, root_path(matched_root))
+            album_folder_by_target[str(candidate)] = album_directory
             affected_directories.setdefault(
                 (str(matched_root.get("id") or ""), album_directory),
                 (album_directory, matched_root),
@@ -357,13 +371,12 @@ class TargetedLibraryReconciler:
             if yields():
                 return TargetedReconciliationResult(0, (), "deferred")
             listed_cue_sheets: dict[str, tuple[Path, ...]] = {}
-            expanded_targets.extend(
-                (media_path, matched_root)
-                for media_path in self._supported_album_media(
-                    album_directory, cue_extensions=cue_extensions, cue_sheets=listed_cue_sheets,
-                )
-                if belongs(media_path, matched_root)
-            )
+            for media_path in self._supported_album_media(
+                album_directory, cue_extensions=cue_extensions, cue_sheets=listed_cue_sheets,
+            ):
+                if belongs(media_path, matched_root):
+                    expanded_targets.append((media_path, matched_root))
+                    album_folder_by_target.setdefault(str(media_path), album_directory)
             folder_cue_sheets.update(listed_cue_sheets)
             for cue_path in listed_cue_sheets.get(str(album_directory), ()):
                 if belongs(cue_path, matched_root):
@@ -372,34 +385,29 @@ class TargetedLibraryReconciler:
                     )
         active_targets = expanded_targets
 
-        folder_cover_cache: dict[str, object] = {}
-        cover_metadata_cache: dict[
-            str,
-            tuple[int | None, int | None, str | None, int | None, int | None],
-        ] = {}
-        active_by_path = {
-            str(resolved): (resolved, root)
-            for resolved, root in (
-                (_library_path(candidate, root_path(root)), root) for candidate, root in active_targets
-            )
-        }
+        active_by_path: dict[str, tuple[Path, dict[str, object]]] = {}
+        files_by_album_folder: dict[Path, set[str]] = {}
+        for candidate, matched_root in active_targets:
+            resolved = _library_path(candidate, root_path(matched_root))
+            active_by_path[str(resolved)] = (resolved, matched_root)
+            files_by_album_folder.setdefault(album_folder_by_target[str(candidate)], set()).add(str(resolved))
         if yields():
             return TargetedReconciliationResult(0, (), "deferred")
-        reservation_paths = set(active_by_path)
-        reservation_paths.update(str(path) for path in deleted_paths)
-        for move in normalized_moves:
-            reservation_paths.add(str(move["source_path"]))
-            reservation_paths.add(str(move["destination_path"]))
-        if self._reservation_acquirer is not None and deleted_subtrees:
-            reservation_paths.update(
-                self._repository.load_targeted_subtree_track_paths(source_subtrees)
-            )
-        reservation = None
-        if self._reservation_acquirer is not None and reservation_paths:
-            reservation = self._reservation_acquirer(
-                structural_tag_edit_resource_keys(None, reservation_paths)
-            )
         prepared_ms = (perf_counter() - pass_started) * 1000
+
+        def stopped() -> TargetedReconciliationResult | None:
+            if self._stop_event.is_set():
+                return TargetedReconciliationResult(0, (), "cancelled")
+            return TargetedReconciliationResult(0, (), "deferred") if yields() else None
+
+        def album_files(paths: Iterable[str]) -> set[str]:
+            """``paths`` and every file of their album folders: a folder's cover and albums come from all its files."""
+            files = set(paths)
+            for folder in {Path(_track_album_container(path)) for path in files}:
+                files |= files_by_album_folder.get(folder, set())
+            return files
+
+        reserving = ExitStack()
         try:
             if require_stable_writes:
                 disposition, stable_signatures = self._stable_targets_disposition(
@@ -409,23 +417,27 @@ class TargetedLibraryReconciler:
                 disposition, stable_signatures = ("cancelled" if self._stop_event.is_set() else "ready"), {}
             if disposition != "ready":
                 return TargetedReconciliationResult(0, (), disposition)
-            if prepare_stable_file is not None:
-                for key, path in sorted(
-                    normalization_paths.items(), key=lambda item: item[0].casefold(),
-                ):
-                    if self._stop_event.is_set():
-                        return TargetedReconciliationResult(0, (), "cancelled")
+
+            def prepare(paths: Iterable[str]) -> None:
+                for key in sorted(paths, key=str.casefold):
                     signature = stable_signatures.get(Path(key))
-                    if signature is None:
+                    if signature is None or self._stop_event.is_set():
                         continue
                     try:
-                        prepare_stable_file(path, signature, self._stop_event.is_set)
+                        prepare_stable_file(normalization_paths[key], signature, self._stop_event.is_set)
                     except Exception:
                         logging.getLogger(__name__).warning(
                             "Unable to prepare a stable library file.", exc_info=True,
                         )
-                    if self._stop_event.is_set():
-                        return TargetedReconciliationResult(0, (), "cancelled")
+
+            read_only: set[str] = set()
+            if self._reservation_acquirer is not None:
+                # An audio file changes only under a reservation, so a read-only one is cleared under this pass's.
+                read_only = {path for path in normalization_paths if path in active_by_path and _is_read_only(Path(path))}
+            prepare(normalization_paths if self._reservation_acquirer is None
+                    else normalization_paths.keys() - active_by_path.keys())
+            if self._stop_event.is_set():
+                return TargetedReconciliationResult(0, (), "cancelled")
             if not has_inventory_work:
                 return TargetedReconciliationResult(0, ())
             exception_overrides = (
@@ -433,52 +445,123 @@ class TargetedLibraryReconciler:
                 if self._exception_overrides_provider is not None
                 else self._exception_overrides
             )
-            active_entries: dict[str, dict[str, object]] = {}
-            files_read = 0
+            # Before the folders' covers are looked at: a cover saved later than this wins over them.
+            load_cover_revision = getattr(self._repository, "load_cover_mutation_revision", None)
+            cover_revision = (
+                load_cover_revision() if self._reservation_acquirer is not None and callable(load_cover_revision) else None
+            )
             # A whole-root catch-up re-reads only files whose size, mtime or
             # reader schema changed, exactly as a full scan does; on a slow
             # disk re-reading every tag kept catch-ups running for hours.
-            persisted_entries = (
-                self._repository.load_file_entries(list(active_by_path))
-                if reuse_unchanged_entries else {}
+            stored_entries: dict[str, dict[str, object]] = (
+                self._repository.load_file_entries(set(active_by_path))
+                if reuse_unchanged_entries or self._reservation_acquirer is not None else {}
             )
-            for path, matched_root in sorted(
-                active_by_path.values(),
-                key=lambda item: str(item[0]).casefold(),
-            ):
-                if self._stop_event.is_set():
-                    return TargetedReconciliationResult(0, (), "cancelled")
-                if interrupted is not None and interrupted():
-                    return TargetedReconciliationResult(0, (), "deferred")
-                entry = _unchanged_persisted_entry(persisted_entries.get(str(path)), path)
-                if entry is not None and folder_cue_sheets.get(str(path.parent)) and entry_awaits_cue_album_tags(entry):
-                    # An untagged image indexed before its CUE sheet takes the sheet's album and artist (CUE-ARTIST-01).
-                    entry = None
-                if entry is None:
-                    files_read += 1
-                    with known_cue_sheets(folder_cue_sheets):
-                        entry = self._metadata_reader(path)
-                enriched = enrich_library_file_entry(
-                    entry,
-                    path=path,
-                    root_definition=matched_root,
-                    image_extensions=set(self._config.get("IMAGE_EXTENSIONS") or set()),
-                    exception_overrides=exception_overrides,
-                    folder_cover_cache=folder_cover_cache,
-                    cover_metadata_cache=cover_metadata_cache,
-                )
-                active_entries[str(path)] = enriched
+            active_entries: dict[str, dict[str, object]] = {}
+            looked_at: dict[str, tuple[int, int] | None] = {}
+            read_paths: set[str] = set()
+            unread: set[str] = set()
 
-            if (
-                not publish_unchanged and reuse_unchanged_entries and not files_read
-                and not deleted_paths and not deleted_subtrees and not normalized_moves
-            ):
+            def read(paths: Iterable[str], *, reserved: bool) -> TargetedReconciliationResult | None:
+                folder_cover_cache: dict[str, object] = {}
+                cover_metadata_cache: dict[
+                    str,
+                    tuple[int | None, int | None, str | None, int | None, int | None],
+                ] = {}
+                for key in sorted(paths, key=str.casefold):
+                    if (ended := stopped()) is not None:
+                        return ended
+                    path, matched_root = active_by_path[key]
+                    signature = None if reserved else stable_signatures.get(path)
+                    entry = None
+                    if reuse_unchanged_entries or signature is None:
+                        found = _stat_or_none(path)
+                        signature = None if found is None else _stat_signature(found)
+                        if reuse_unchanged_entries:
+                            entry = _unchanged_persisted_entry(stored_entries.get(key), found)
+                    looked_at[key] = signature
+                    if entry is not None and folder_cue_sheets.get(str(path.parent)) and entry_awaits_cue_album_tags(entry):
+                        # An untagged image indexed before its CUE sheet takes the sheet's album and artist (CUE-ARTIST-01).
+                        entry = None
+                    if entry is None:
+                        read_paths.add(key)
+                        try:
+                            with known_cue_sheets(folder_cue_sheets):
+                                entry = self._metadata_reader(path)
+                        except Exception:
+                            if reserved or self._reservation_acquirer is None:
+                                raise
+                            # A save may be writing it: read once more when it is reserved.
+                            unread.add(key)
+                            continue
+                    else:
+                        read_paths.discard(key)
+                    active_entries[key] = enrich_library_file_entry(
+                        entry,
+                        path=path,
+                        root_definition=matched_root,
+                        image_extensions=set(self._config.get("IMAGE_EXTENSIONS") or set()),
+                        exception_overrides=exception_overrides,
+                        folder_cover_cache=folder_cover_cache,
+                        cover_metadata_cache=cover_metadata_cache,
+                    )
+                clear_ambiguous_folder_covers(active_entries)
+                return stopped()
+
+            def only_unchanged_files() -> bool:
+                return (
+                    not publish_unchanged and reuse_unchanged_entries and not read_paths
+                    and not deleted_paths and not deleted_subtrees and not normalized_moves
+                )
+
+            if (ended := read(active_by_path, reserved=False)) is not None:
+                return ended
+            if only_unchanged_files() and not read_only:
                 return TargetedReconciliationResult(0, (), "unchanged")
-            clear_ambiguous_folder_covers(active_entries)
-            if self._stop_event.is_set():
-                return TargetedReconciliationResult(0, (), "cancelled")
-            if interrupted is not None and interrupted():
-                return TargetedReconciliationResult(0, (), "deferred")
+            gone = {str(path) for path in deleted_paths}
+            if publish_only_changes:
+                gone.update(self._repository.load_subtree_files_to_mark_missing(source_subtrees, set(active_by_path)))
+                reserved_paths = album_files({
+                    *gone, *read_only, *unread,
+                    *(path for path, entry in active_entries.items() if entry != stored_entries.get(path)),
+                })
+            else:
+                reserved_paths = {*active_by_path, *gone}
+                for move in normalized_moves:
+                    reserved_paths.update((str(move["source_path"]), str(move["destination_path"])))
+                if self._reservation_acquirer is not None and deleted_subtrees:
+                    reserved_paths.update(self._repository.load_targeted_subtree_track_paths(source_subtrees))
+            read_ms = (perf_counter() - pass_started) * 1000
+            reserved_at = perf_counter()
+            if self._reservation_acquirer is not None and reserved_paths:
+                reserving.enter_context(self._reserved(reserved_paths))
+                reserved_at = perf_counter()
+                if (ended := stopped()) is not None:
+                    return ended
+                prepare(read_only)
+                kept = reserved_paths & active_by_path.keys()
+                latest = self._repository.load_file_entries(kept)
+                changed_on_disk = {
+                    path for path in kept
+                    if path in unread or self._signature(Path(path)) != looked_at[path]
+                }
+                again = changed_on_disk | {path for path in kept if latest.get(path) != stored_entries.get(path)}
+                stored_entries.update({path: latest.get(path) for path in kept})
+                if again:
+                    removed = {path for path in changed_on_disk if not os.path.lexists(path)}
+                    gone |= removed
+                    again = album_files(again) & active_by_path.keys() - removed
+                    for path in removed:
+                        del active_by_path[path]
+                        active_entries.pop(path, None)
+                    if require_stable_writes:
+                        disposition, _signatures = self._stable_targets_disposition(changed_on_disk - removed)
+                        if disposition != "ready":
+                            return TargetedReconciliationResult(0, (), disposition)
+                    if (ended := read(again, reserved=True)) is not None:
+                        return ended
+                if only_unchanged_files():
+                    return TargetedReconciliationResult(0, (), "unchanged")
             effective_publication_guard = (
                 self._publication_guard
                 if publication_guard is _DEFAULT_PUBLICATION_GUARD
@@ -488,23 +571,26 @@ class TargetedLibraryReconciler:
 
             changes: dict[str, object] = {
                 "active_file_entries": active_entries,
-                "deleted_paths": tuple(dict.fromkeys(str(path) for path in deleted_paths)),
+                "deleted_paths": tuple(sorted(gone)),
                 "deleted_subtrees": tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
             }
             if publish_only_changes:
-                gone = self._repository.load_subtree_files_to_mark_missing(source_subtrees, set(active_entries))
                 spellings = {path.casefold() for path in active_entries}
                 changes = {
                     "active_file_entries": {
-                        path: entry for path, entry in active_entries.items() if entry != persisted_entries.get(path)
+                        path: active_entries[path] for path in reserved_paths & active_entries.keys()
+                        if active_entries[path] != stored_entries.get(path)
                     },
-                    "deleted_paths": tuple(dict.fromkeys((*changes["deleted_paths"], *gone))),
+                    "deleted_paths": tuple(sorted(gone)),
                     # A file the pass saw under another spelling was renamed; any other that exists now came back.
                     "still_deleted": lambda path: path.casefold() in spellings or not os.path.lexists(path),
                 }
-            nothing_changed = publish_only_changes and not any(
-                changes[name] for name in ("active_file_entries", "deleted_paths"))
-            read_ms = (perf_counter() - pass_started) * 1000
+            if cover_revision is not None:
+                # Covers, moves and a full scan take no reservation; what they stored since the reading wins.
+                changes["expected_cover_mutation_revision"] = cover_revision
+                changes["rebase_under_lock"] = partial(
+                    _without_later_publications, changes["active_file_entries"], stored_entries)
+            nothing_changed = publish_only_changes and not (changes["active_file_entries"] or gone)
             persist_started = perf_counter()
             with collect_persistence_stages() as persistence_stages:
               persisted = {} if nothing_changed else self._repository.persist_targeted_inventory_mutation(
@@ -539,6 +625,14 @@ class TargetedLibraryReconciler:
                 cue_changed_paths_by_root.setdefault(str(matched_root.get("id") or ""), set()).add(str(cue_path))
             for path in active_entries:
                 discovery_paths_by_root.setdefault(id(active_by_path[path][1]), []).append(Path(path))
+            cue_metadata = active_entries
+            if self._reservation_acquirer is not None:
+                # A CUE program takes the sheet and the track lengths of files this pass may not hold: as stored now.
+                beside_sheets = album_files({
+                    *cue_paths, *(path for path, entry in active_entries.items() if entry.get("embedded_cue")),
+                }) & active_entries.keys() - reserved_paths
+                if beside_sheets:
+                    cue_metadata = {**active_entries, **self._repository.load_file_entries(beside_sheets)}
             for candidate_root in root_definitions:
                 discovery_paths = discovery_paths_by_root.get(id(candidate_root))
                 if not discovery_paths:
@@ -547,7 +641,7 @@ class TargetedLibraryReconciler:
                 candidates = discover_cue_sources(
                     root_path(candidate_root),
                     discovery_paths,
-                    metadata_by_path=active_entries,
+                    metadata_by_path=cue_metadata,
                     supported_extensions=supported_extensions,
                     max_bytes=int(self._config.get("CUE_MAX_BYTES", 1024 * 1024)),
                     root_id=candidate_root_id,
@@ -576,7 +670,7 @@ class TargetedLibraryReconciler:
                     )
                 ),
                 active_track_paths=tuple(sorted(active_entries, key=str.casefold)),
-                paths_complete=not (deleted_paths or deleted_subtrees or normalized_moves),
+                paths_complete=not (gone or deleted_subtrees or normalized_moves),
                 new_track_paths=tuple(
                     sorted(
                         {
@@ -591,8 +685,12 @@ class TargetedLibraryReconciler:
             after_commit_started = perf_counter()
             if self._after_commit is not None and result.revision:
                 self._after_commit(result)
-            return replace(result, timings=(
-                ("expand_and_reserve_ms", round(prepared_ms, 1)), ("read_ms", round(read_ms - prepared_ms, 1)),
+            return replace(result, files=(
+                ("listed", len(active_by_path)), ("read", len(read_paths)), ("reserved", len(reserved_paths)),
+            ), timings=(
+                ("list_ms", round(prepared_ms, 1)), ("read_ms", round(read_ms - prepared_ms, 1)),
+                ("reserve_wait_ms", round((reserved_at - pass_started) * 1000 - read_ms, 1)),
+                ("reserved_ms", round((perf_counter() - reserved_at) * 1000, 1)),
                 ("persist_ms", round(persist_ms, 1)),
                 *((f"persist.{name}", round(value, 1)) for name, value in sorted(persistence_stages.items())),
                 ("after_commit_ms", round((perf_counter() - after_commit_started) * 1000, 1)),
@@ -604,9 +702,25 @@ class TargetedLibraryReconciler:
                 return TargetedReconciliationResult(0, (), "root_unhealthy")
             raise
         finally:
+            reserving.close()
+
+    @contextmanager
+    def _reserved(self, paths: set[str]) -> Iterator[None]:
+        """The files' media-write reservation. A save can wait for it, so nothing inside steps aside for requests."""
+        reservation = self._reservation_acquirer(structural_tag_edit_resource_keys(None, paths))
+        try:
+            with foreground_requests.holding_a_lock():
+                yield
+        finally:
             release = getattr(reservation, "release", None)
             if callable(release):
                 release()
+
+    def _signature(self, path: Path) -> tuple[int, int] | None:
+        try:
+            return _stat_signature(self._stat_path(path))
+        except OSError:
+            return None
 
     def _stable_targets_disposition(
         self, paths: Iterable[str], *, optional_paths: Iterable[str] = (),
@@ -826,18 +940,44 @@ def _album_directory(path: Path, resolved_root: Path) -> Path:
     return album_directory
 
 
-def _unchanged_persisted_entry(persisted: object, path: Path) -> dict[str, object] | None:
-    from music_app.services.metadata import schema_upgrade_requires_file_read, upgrade_stored_file_entry
-
-    if not isinstance(persisted, dict):
-        return None
+def _stat_or_none(path: Path) -> os.stat_result | None:
     try:
-        stat = path.stat()
+        return path.stat()
     except OSError:
         return None
+
+
+def _is_read_only(path: Path) -> bool:
+    found = _stat_or_none(path)
+    return found is not None and not found.st_mode & stat.S_IWRITE
+
+
+def _without_later_publications(
+    entries: Mapping[str, dict[str, object]],
+    stored: Mapping[str, dict[str, object] | None],
+    latest: Mapping[str, dict[str, object]],
+) -> dict[str, dict[str, object]]:
+    """Under the inventory lock: the entries but those a full scan stored a newer reading of, and those of files
+    moved away, since ``stored`` was loaded. A file put back from a copy is older than its unchanged stored entry."""
+    from music_app.services.scan_state import _published_entry_is_newer
+
+    return {
+        path: entry for path, entry in entries.items()
+        if (latest.get(path) == stored.get(path) or not _published_entry_is_newer(latest.get(path), entry))
+        and (path in latest or stored.get(path) is None or os.path.lexists(path))
+    }
+
+
+def _unchanged_persisted_entry(
+    persisted: object, found: os.stat_result | None,
+) -> dict[str, object] | None:
+    from music_app.services.metadata import schema_upgrade_requires_file_read, upgrade_stored_file_entry
+
+    if not isinstance(persisted, dict) or found is None:
+        return None
     if (
-        persisted.get("mtime") == stat.st_mtime
-        and persisted.get("size") == stat.st_size
+        persisted.get("mtime") == found.st_mtime
+        and persisted.get("size") == found.st_size
         and not schema_upgrade_requires_file_read(persisted)
     ):
         return upgrade_stored_file_entry(persisted)

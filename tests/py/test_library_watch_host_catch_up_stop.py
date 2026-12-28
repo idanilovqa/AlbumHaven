@@ -183,3 +183,18 @@ def test_a_root_whose_file_loop_the_reconcilers_own_stop_cancels_is_still_record
         host.catch_up_library_roots(frozenset({"first"}))
 
     assert failed.value.failed == frozenset({"first"})
+
+
+def test_each_root_caught_up_leaves_one_line_with_its_counts_and_times_and_no_path(monkeypatch, tmp_path, caplog):
+    reconciler = Reconciler()
+    reconciler.reconcile = lambda _request, **_kwargs: SimpleNamespace(
+        health="healthy", files=(("listed", 40), ("read", 2), ("reserved", 10)), timings=(("reserved_ms", 5.0),))
+    host = _host(monkeypatch, tmp_path, reconciler)
+
+    with caplog.at_level(logging.INFO, logger="test-catch-up-stop"):
+        host.catch_up_library_roots(frozenset({"first"}), reason="no change journal")
+
+    [line] = [record.getMessage() for record in caplog.records if "Library root catch-up finished" in record.getMessage()]
+    for part in ("reason=no change journal", "elapsed_ms=", "cpu_ms=", "'listed': 40", "'reserved': 10", "'reserved_ms': 5.0"):
+        assert part in line
+    assert str(tmp_path) not in line

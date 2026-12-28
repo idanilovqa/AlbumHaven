@@ -41,6 +41,9 @@ class RecordingRepository:
     def reconcile_cue_sources(self, **kwargs):
         self.cue_calls.append(kwargs)
 
+    def load_file_entries(self, _paths):
+        return {}
+
 
 def _request(
     *,
@@ -562,7 +565,7 @@ def test_targeted_reconciler_expands_distinct_casefold_colliding_directories(tmp
     assert set(repository.calls[0]["active_file_entries"]) == {str(path) for path in expected}
 
 
-def test_targeted_reconciler_holds_track_reservations_while_reading_and_persisting(
+def test_targeted_reconciler_reserves_what_it_read_until_it_has_published(
     tmp_path,
 ):
     from music_app.services.targeted_library_reconciliation import (
@@ -585,7 +588,7 @@ def test_targeted_reconciler_holds_track_reservations_while_reading_and_persisti
 
     class Repository(RecordingRepository):
         def persist_targeted_inventory_mutation(self, **kwargs):
-            assert events == ["acquired", "read", "read"]
+            assert events == ["read", "read", "acquired"]
             events.append("persisted")
             return super().persist_targeted_inventory_mutation(**kwargs)
 
@@ -616,7 +619,7 @@ def test_targeted_reconciler_holds_track_reservations_while_reading_and_persisti
 
     reconciler.reconcile(_request(paths=(requested,)))
 
-    assert events == ["acquired", "read", "read", "persisted", "released"]
+    assert events == ["read", "read", "acquired", "persisted", "released"]
     expected_suffixes = {
         str(requested.resolve(strict=False)).casefold(),
         str(sibling.resolve(strict=False)).casefold(),
@@ -1282,7 +1285,7 @@ def test_targeted_reconciler_rejects_unstable_directory_move_without_partial_del
     assert result.revision == 0
 
 
-def test_targeted_reconciler_samples_expanded_targets_in_shared_rounds_under_reservation(tmp_path):
+def test_targeted_reconciler_samples_expanded_targets_in_shared_rounds_before_it_reserves(tmp_path):
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 
     root = tmp_path / "Music"
@@ -1306,13 +1309,13 @@ def test_targeted_reconciler_samples_expanded_targets_in_shared_rounds_under_res
         return Reservation()
 
     def stat_path(path):
-        assert reservation_held
-        assert parsed == []
-        samples.append(path)
+        if not reservation_held:
+            assert parsed == []
+            samples.append(path)
         return (5, 10)
 
     def read(path):
-        assert reservation_held
+        assert not reservation_held
         assert len(samples) == 2 * len(tracks)
         parsed.append(path)
         return {"path": str(path)}
@@ -1388,7 +1391,7 @@ def test_targeted_reconciler_stop_cancels_sampling_without_publication(tmp_path)
     assert samples == [track]
     assert parsed == []
     assert repository.calls == []
-    assert releases == [True]
+    assert releases == [], "nothing was reserved yet"
     assert reconciler.reconcile(_request(paths=(track,))).health == "cancelled"
     assert samples == [track]
 

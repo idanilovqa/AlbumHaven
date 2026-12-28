@@ -143,6 +143,24 @@ def test_a_dead_watcher_is_restarted_before_any_root_is_probed():
     assert watcher.probes == 0 and recoveries == [] and retries == []
 
 
+def test_a_root_catch_up_that_failed_outside_the_lane_is_retried_in_it():
+    """One that failed at the app's start was recorded as a problem, and nothing repeated it until the next start."""
+    calls: list[frozenset[str]] = []
+    scheduler = TargetedReconciliationScheduler(
+        reconcile=lambda _request: None, catch_up=calls.append,
+        record_problem=lambda _problem: None, clear_recovered=lambda _roots: None,
+    )
+    try:
+        scheduler.remember_failed_catch_ups(frozenset({"main"}))
+        assert calls == [], "the retry decides when, and whether the root can be read"
+        assert scheduler.retry_failed_catch_ups(exclude=frozenset()) == frozenset({"main"})
+        assert scheduler.wait_for_idle(timeout=2)
+        assert calls == [frozenset({"main"})]
+        assert scheduler.retry_failed_catch_ups(exclude=frozenset()) == frozenset()
+    finally:
+        scheduler.shutdown(wait=True, timeout=2)
+
+
 def test_failed_root_catch_ups_are_retried_without_waiting_for_an_event():
     """Before, a root whose catch-up failed was retried only when a later event named it, and a root the watcher
     could not schedule sends none."""

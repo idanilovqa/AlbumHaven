@@ -290,6 +290,26 @@ def test_files_that_swapped_names_swap_back(tmp_path):
     assert (tmp_path / "01.flac").read_bytes() == b"was one" and (tmp_path / "02.flac").read_bytes() == b"was two"
 
 
+def test_another_song_that_took_a_renamed_files_place_is_not_moved_back(tmp_path):
+    from music_app.services.musicbrainz_file_steps import _identity
+
+    renamed, other = tmp_path / "02 - Lantern Song.flac", tmp_path / "03 - Harbour Song.flac"
+    renamed.write_bytes(b"lantern")
+    other.write_bytes(b"harbour")
+    volume, number = _identity(str(renamed))
+    database = _Database("steps", [_step("rename", [{"source": str(tmp_path / "01 - Lantern Song.flac"),
+                                                     "target": str(renamed), "volume_id": volume,
+                                                     "object_id": number}])])
+    renamed.rename(tmp_path / "parked")
+    other.rename(renamed)
+    undo, _saved = _undo(database, file_steps=_Steps())
+
+    answer = _run(undo, "steps:4")
+
+    assert "02 - Lantern Song.flac can no longer be found" in str(answer)
+    assert renamed.read_bytes() == b"harbour" and not (tmp_path / "01 - Lantern Song.flac").exists()
+
+
 def test_a_file_moved_again_since_asks_first_and_goes_back_from_where_it_is_now(tmp_path):
     later = tmp_path / "Elsewhere"
     later.mkdir()

@@ -239,7 +239,9 @@ _RELEASE_FACTS = ("row(releases.state, releases.release_group_mbid, releases.rel
 
 _READ_SQL = _active_library_cte(owner=True) + """
     select albums.library_id, albums.album_key, albums.title, artists.name as local_artist_name,
-           identities.artist_mbid, identities.decision_source as identity_source,
+           -- The artist the album belongs to: its own identity, else its artist's match, else its release's.
+           coalesce(identities.artist_mbid, matched.artist_mbid, releases.artist_mbid) as artist_mbid,
+           identities.decision_source as identity_source,
            remote.canonical_name as artist_name, remote.disambiguation as artist_disambiguation,
            releases.state as release_state, releases.release_group_mbid, releases.release_mbid,
            releases.decision_source as release_source, groups.title as group_title,
@@ -257,10 +259,14 @@ _READ_SQL = _active_library_cte(owner=True) + """
     left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
     left join library.local_album_artist_identities identities
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
-    left join integration.musicbrainz_artists remote on remote.mbid = identities.artist_mbid
+    left join library.local_artist_musicbrainz_matches matched
+      on matched.library_id = albums.library_id and matched.local_artist_id = albums.artist_id
+     and matched.state = 'matched'
     left join library.local_album_musicbrainz_releases releases
       on releases.library_id = albums.library_id and releases.album_key = albums.album_key
      and not """ + out_of_scope_decision_sql("releases", "albums") + """
+    left join integration.musicbrainz_artists remote
+      on remote.mbid = coalesce(identities.artist_mbid, matched.artist_mbid, releases.artist_mbid)
     left join integration.musicbrainz_release_groups groups on groups.mbid = releases.release_group_mbid
     left join integration.musicbrainz_releases editions on editions.mbid = releases.release_mbid
     -- The release whichever Discogs job found it, as Album Details shows it.

@@ -213,8 +213,8 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       }
       // What the list asked for and was answered from here on, for a failure to explain itself.
       const listing = utilityProblematicFilesActions.startListingObservation(`PF Missing Album ${token}`);
-      // Main Library albums: only New Arrivals removes an untouched deleted album by itself
-      // (owner rule 2026-11-08, corrected 2026-11-18), so these stay listed as "Files missing".
+      // Main Library albums: only New Arrivals removes an untouched deleted album by itself,
+      // so these stay listed as "Files missing".
       missingAlbumFixture.deleteArtistFolder();
       await expect.poll(async () => ownedAlbumReasons(), {
         message: 'The server must report the removed owned album as Files missing.',

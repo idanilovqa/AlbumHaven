@@ -4057,7 +4057,18 @@ class PostgresLibraryBrowseRepository:
     ) -> dict[str, object]:
         """``album_ids``: only these albums (and loose groups) become items. ``rows`` also holds the other albums
         of their folders, evidence for the asked albums' copies and folders; those albums' own copies and labels
-        were not read, so an item built for one would be incomplete."""
+        were not read, so an item built for one would be incomplete.
+
+        An album whose files are all missing is listed from ``missing_rows`` or not at all, never by the tags of
+        an album without a cover or tracks."""
+        resolved_missing_rows = (
+            self._load_missing_album_rows(connection=connection)
+            if missing_rows is None
+            else missing_rows
+        )
+        missing_album_ids = {_row_mapping(row).get("album_id") for row in resolved_missing_rows}
+        if missing_album_ids:
+            rows = [row for row in rows if _row_mapping(row).get("album_id") not in missing_album_ids]
         albums = _problematic_album_projection_payloads(rows)
         if album_ids is not None:
             albums = _albums_asked_for(albums, rows, album_ids)
@@ -4073,11 +4084,6 @@ class PostgresLibraryBrowseRepository:
             for album in albums
             if (item := _problematic_album_summary_payload(album)) is not None
         ]
-        resolved_missing_rows = (
-            self._load_missing_album_rows(connection=connection)
-            if missing_rows is None
-            else missing_rows
-        )
         missing_albums = _missing_album_projection_payloads(resolved_missing_rows)
         for album in missing_albums:
             item = _problematic_album_summary_payload(album)

@@ -861,8 +861,9 @@ def owner_view(item: dict[str, object], owner: bool) -> dict[str, object]:
 
 
 def owner_reasons(reasons: Iterable[str], owner: bool) -> list[str]:
-    """The filter reasons the actor may see or ask for."""
-    return [reason for reason in reasons if owner or reason not in LABELS]
+    """The filter reasons the actor may see or ask for, a retired name read as its present one."""
+    present = dict.fromkeys(RETIRED_REASONS.get(reason, reason) for reason in reasons)
+    return [reason for reason in present if owner or reason not in LABELS]
 
 
 def carry_labels(item: Mapping[str, object], detail: dict[str, object]) -> dict[str, object]:

@@ -1301,11 +1301,12 @@ _REMOVE_LEFT_GROUPS_SQL = f"""
     select 'kept', library_id, section, grouping, leaves_at::text from kept;
 """
 # The totals' deltas of the groups a change touched fold into one row per section, group and leaving hour, read by
-# their key (0768's index): other groups' rows are left as they are.
+# their key (0768's index): other groups' rows are left as they are. The hours are cast outside of unnest: within it the
+# planner cannot count the groups, and reads every total instead of these.
 _COMPACT_COUNTS_SQL = """
     with touched as (
-      select distinct * from unnest(%(libraries)s::bigint[], %(sections)s::text[], %(groupings)s::text[],
-                                    %(leaves)s::text[]::timestamptz[])
+      select distinct library_id, section, grouping, leaves_at::timestamptz as leaves_at
+      from unnest(%(libraries)s::bigint[], %(sections)s::text[], %(groupings)s::text[], %(leaves)s::text[])
         as touched(library_id, section, grouping, leaves_at)
     ), removed as (
       delete from library.musicbrainz_correction_group_counts counts

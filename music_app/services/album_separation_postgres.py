@@ -94,7 +94,8 @@ def matching_parameters(config: Mapping[str, object] | None) -> dict[str, object
 def separation_tracks_sql(album_ids: str) -> str:
     """The family of every album of the SQL array `album_ids` (its base key's album and that album's part
     albums, read through local_albums_part_family_idx), each family album once with its active tracks (none for
-    an album without one). `album_key` is the family's base key, as 0422 stores it, `current_key` the album the
+    an album without one, and none for a song an applied bonus-only join put on it). `album_key` is the family's
+    base key, as 0422 stores it, `current_key` the album the
     track is on, `stored` whether the family has stored parts and `kept` whether a user kept its folders
     together (album_keep_together). A family whose albums hold stored release decisions has one more row, with
     no folder: `releases`, each decision's source ('musicbrainz' or 'discogs'), album key, release, match
@@ -148,16 +149,24 @@ with families as materialized (
 ), family_tracks as materialized (
   -- Each family album once with its tracks, read here once, by album: the waiting test and the listed tracks both
   -- answer from it. The arrays are null for an album without tracks and hold only what is listed (whole track
-  -- rows of 250 families would spill to disk), so no reader joins back to the tracks.
+  -- rows of 250 families would spill to disk), so no reader joins back to the tracks. The songs an applied bonus-only
+  -- join put on the album (album_bonus_joins, by its main album's key) are not listed: the join decided where they
+  -- are, and the folder rule would make their folder, numbered like the album's, a part of its own.
   select families.base_key, family.id, family.library_id, family.album_key, family.artist_id, family.first_seen_at,
     held.track_ids, held.titles, held.disc_numbers, held.track_numbers, held.lengths, held.newest_track_at
   from families
   cross join lateral unnest(families.albums) family
   cross join lateral (
+    select array(select song.track_id
+                 from library.album_bonus_joins joins cross join lateral unnest(joins.bonus_track_ids) song(track_id)
+                 where joins.library_id = family.library_id and joins.main_album_key = family.album_key
+                   and joins.state = 'joined' and joins.applied_at is not null) as track_ids) joined_songs
+  cross join lateral (
     select array_agg(tracks.id) as track_ids, array_agg(tracks.title) as titles,
       array_agg(tracks.disc_number) as disc_numbers, array_agg(tracks.track_number) as track_numbers,
       array_agg(tracks.duration_seconds) as lengths, max(tracks.first_seen_at) as newest_track_at
     from {album_tracks_sql("family")} where tracks.library_id = family.library_id
+      and tracks.id <> all(joined_songs.track_ids)
   ) held
 ), family_waiting as (
   select family.base_key, bool_or({_WAITING_SQL}) as waiting

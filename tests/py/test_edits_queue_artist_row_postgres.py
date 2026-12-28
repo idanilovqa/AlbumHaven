@@ -2,8 +2,11 @@
 the page shows one row for the rows the answer marks (artists_joined)."""
 from __future__ import annotations
 
+import ast
+
 import pytest
 
+from music_app.services import foreground_requests
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
@@ -57,6 +60,21 @@ def _decided(built, action, section, rows):
         {"album_key": "rel-cedar", **{key: row[key] for key in KEYS}} for row in rows]})
     assert status == 200, body
     return body["decided"]
+
+
+def test_a_slow_opening_of_the_queue_is_logged_with_the_time_of_each_of_its_reads(monkeypatch, caplog):
+    built, _songs = _renamed_album(monkeypatch, certain=False)
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", -1)
+
+    with caplog.at_level("WARNING", logger=foreground_requests.__name__):
+        _artists(built, "/edits?section=all")
+
+    [line] = [record.getMessage() for record in caplog.records if record.name == foreground_requests.__name__]
+    steps = list(ast.literal_eval(line.split(" steps_ms=")[1].split(" leases=")[0]))
+    assert [step for step in steps if step.startswith("edits_queue_")] == [
+        "edits_queue_started", "edits_queue_settings_read", "edits_queue_searched", "edits_queue_loose_tracks_counted",
+        "edits_queue_review_counted", "edits_queue_applied_counted", "edits_queue_review_page_read",
+        "edits_queue_applied_page_read"]
 
 
 @pytest.mark.parametrize("certain", [True, False])

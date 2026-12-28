@@ -355,8 +355,10 @@ def _repair_text_candidates(text: str) -> list[str]:
     if certain := misread_text_reading(text):
         return [certain]
     candidates: list[str] = []
+    # A text that is valid UTF-8 only by an accented letter before a quote or dots ("AMANHÃ…") is right as it is.
+    targets = ("utf-8", "cp1251") if misread_utf8_reading(text) else ("cp1251",)
     for source_encoding in ("latin-1", "cp1252"):
-        for target_encoding in ("utf-8", "cp1251"):
+        for target_encoding in targets:
             try:
                 repaired = text.encode(source_encoding).decode(target_encoding)
             except Exception:
@@ -408,6 +410,8 @@ def collect_text_repairs(text: str | None) -> list[str]:
     normalized = str(text)
     if certain := misread_text_reading(normalized):
         return [certain]
+    if not looks_like_mojibake(normalized):
+        return []
     candidates = []
     for candidate in _repair_text_candidates(normalized):
         if _is_plausible_utf16_swap_repair(normalized, candidate):

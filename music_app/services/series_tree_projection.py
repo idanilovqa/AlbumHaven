@@ -11,8 +11,9 @@ total from the counts; ``series_tree_revisions`` tells a later page that the ser
 series' name and kind are read live by key, so hiding or reclassifying one needs no mark.
 
 A series names an album, not its editions: of a release group's local editions only the one nearest to the original
-release has a row (``series_editions``, migration 0957), and the others are kept in ``series_hidden_editions``. A marked
-album is therefore evaluated together with its group's other editions.
+release is shown (``series_editions``, migration 0957), and the others are kept in ``series_hidden_editions``. One of
+another source than every nearer edition has a row too, with those editions' sources in ``behind``: it is shown where
+none of them is. A marked album is therefore evaluated together with its group's other editions.
 
 Before a builder version's one-time backfill completes, the tree answers with its progress. The
 backfill runs in keyed batches over the library's album decisions in the background pass
@@ -105,11 +106,22 @@ _FORGET_HIDDEN_SQL = """
     where library_id = %(library_id)s and album_id = any(%(album_ids)s::bigint[])
 """
 _STORE_HIDDEN_SQL = """
-    insert into library.series_hidden_editions (library_id, album_id, series_mbid, release_group_mbid, shown_album_id)
-    select %(library_id)s, hidden.album_id, hidden.series_mbid, hidden.release_group_mbid, hidden.shown_album_id
+    insert into library.series_hidden_editions (library_id, album_id, series_mbid, release_group_mbid, shown_album_id,
+                                                behind)
+    select %(library_id)s, hidden.album_id, hidden.series_mbid, hidden.release_group_mbid, hidden.shown_album_id,
+           hidden.behind
     from jsonb_to_recordset(%(hidden)s::jsonb)
-      as hidden(album_id bigint, series_mbid uuid, release_group_mbid uuid, shown_album_id bigint)
+      as hidden(album_id bigint, series_mbid uuid, release_group_mbid uuid, shown_album_id bigint, behind text[])
 """
+# An album's root categories, sorted. An empty primary category is none, as in the gallery's rule; listed categories
+# count as given.
+_CATEGORIES_SQL = """array(select distinct category from (
+                   select albums.metadata #>> '{root_provenance,primary_category}'
+                   where coalesce(albums.metadata #>> '{root_provenance,primary_category}', '') <> ''
+                   union all
+                   select jsonb_array_elements_text(coalesce(albums.metadata #> '{root_provenance,categories}',
+                                                             '[]'::jsonb))
+                 ) named(category) order by category)"""
 
 
 @cache
@@ -161,7 +173,7 @@ def _rivals_sql() -> str:
         select rivals.album_id, rivals.release_group_mbid::text as release_group_mbid, rivals.memberships,
                coalesce(albums.corrected_title, albums.title) as title,
                nullif(btrim(coalesce(albums.corrected_edition, albums.metadata ->> 'edition')), '') as edition,
-               held.songs, originals.tracks as original
+               {_CATEGORIES_SQL} as categories, held.songs, originals.tracks as original
         from rivals
         join library.local_albums albums on albums.id = rivals.album_id
         cross join lateral (
@@ -182,8 +194,8 @@ def _rivals_sql() -> str:
 @cache
 def _evaluate_sql() -> str:
     """The series of the named albums, as the Series view counts them: decided (a release
-    group, or a certain release), not a stray copy, with an eligible track, and not hidden behind
-    another edition; with the album's category set (sorted; empty: uncategorized)."""
+    group, or a certain release), not a stray copy, with an eligible track, and not always hidden behind
+    nearer editions; with the album's category set (sorted; empty: uncategorized) and theirs (``behind``)."""
     from music_app.services.library_browse_postgres import _eligible_album_tracks_cte_sql
 
     places = ", ".join(_PLACE_COLUMNS)
@@ -218,22 +230,19 @@ def _evaluate_sql() -> str:
         ),
         fresh as (
           select %(library_id)s::bigint as library_id, memberships.album_id, memberships.series_mbid,
-                 -- An empty primary category is none, as in the gallery's rule; listed categories count as given.
-                 array(select distinct category from (
-                   select albums.metadata #>> '{{root_provenance,primary_category}}'
-                   where coalesce(albums.metadata #>> '{{root_provenance,primary_category}}', '') <> ''
-                   union all
-                   select jsonb_array_elements_text(coalesce(albums.metadata #> '{{root_provenance,categories}}',
-                                                             '[]'::jsonb))
-                 ) named(category) order by category) as categories,
+                 described.categories, coalesce(hidden.behind, '{{}}') as behind,
                  placed.place_year, placed.place_number, placed.place_date, placed.place_title, placed.place_key
           from memberships
           join library.local_albums albums on albums.id = memberships.album_id
+          cross join lateral (select {_CATEGORIES_SQL} as categories) described
           cross join lateral library.series_tree_album_place(memberships.album_id, memberships.series_mbid) placed
+          left join library.series_hidden_editions hidden
+            on hidden.library_id = %(library_id)s and hidden.album_id = memberships.album_id
+           and hidden.series_mbid = memberships.series_mbid
           where exists (select 1 from eligible_album_tracks where eligible_album_tracks.album_id = memberships.album_id)
-            and not exists (select 1 from library.series_hidden_editions hidden
-                            where hidden.library_id = %(library_id)s and hidden.album_id = memberships.album_id
-                              and hidden.series_mbid = memberships.series_mbid)
+            -- An album without a category is the main library's.
+            and (hidden.album_id is null
+                 or not coalesce(nullif(described.categories, '{{}}'), '{{main_library}}') <@ hidden.behind)
         ),
         removed as (
           delete from library.series_tree_albums stored
@@ -241,12 +250,12 @@ def _evaluate_sql() -> str:
             and not exists (select 1 from fresh where fresh.album_id = stored.album_id
                                                   and fresh.series_mbid = stored.series_mbid)
         )
-        insert into library.series_tree_albums (library_id, album_id, series_mbid, categories, {places})
-        select library_id, album_id, series_mbid, categories, {places} from fresh
+        insert into library.series_tree_albums (library_id, album_id, series_mbid, categories, behind, {places})
+        select library_id, album_id, series_mbid, categories, behind, {places} from fresh
         on conflict (library_id, album_id, series_mbid) do update set categories = excluded.categories,
-            ({places}) = row({excluded})
-          where (library.series_tree_albums.categories, {stored})
-                is distinct from (excluded.categories, {excluded})
+            behind = excluded.behind, ({places}) = row({excluded})
+          where (library.series_tree_albums.categories, library.series_tree_albums.behind, {stored})
+                is distinct from (excluded.categories, excluded.behind, {excluded})
     """
 
 
@@ -276,8 +285,10 @@ _STATE_SQL = f"""
 
 
 def _shown_categories_sql(stored: str) -> str:
-    """Whether a row's category set is shown: the gallery's rule, on the stored set."""
-    return f"""(%(category_count)s = 0 or {stored}.categories && %(visible_categories)s::text[]
+    """Whether a row is shown: its category set by the gallery's rule, and no nearer edition of its album is."""
+    return f"""({stored}.behind = '{{}}' or %(category_count)s > 0
+                and not {stored}.behind && %(visible_categories)s::text[])
+      and (%(category_count)s = 0 or {stored}.categories && %(visible_categories)s::text[]
            or ({stored}.categories = '{{}}' and 'main_library' = any(%(visible_categories)s::text[])))"""
 
 

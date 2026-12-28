@@ -19,9 +19,10 @@ def _original(titles, seconds=200):
     return [[1, number, title, seconds * 1000] for number, title in enumerate(titles, start=1)]
 
 
-def _album(album_id, titles, *, original=None, label=None, series=((SERIES, None),), seconds=200):
+def _album(album_id, titles, *, original=None, label=None, series=((SERIES, None),), seconds=200,
+           categories=()):
     return {"album_id": album_id, "release_group_mbid": GROUP, "label": label, "songs": _songs(titles, seconds),
-            "original": original, "memberships": [{"series_mbid": mbid, "release_mbid": release}
+            "original": original, "categories": list(categories), "memberships": [{"series_mbid": mbid, "release_mbid": release}
                                                   for mbid, release in series]}
 
 
@@ -78,6 +79,21 @@ def test_a_series_that_names_a_release_shows_that_releases_album_and_a_list_besi
     # A series that names both releases means both.
     both = _album(4, SONGS, original=original, series=((SERIES, "north-release"),))
     assert _shown(south, both) == [2, 4]
+
+
+def test_a_hidden_edition_has_the_sources_of_every_nearer_one():
+    def behind(*albums, series=SERIES):
+        return {row["album_id"]: row["behind"] for row in hidden_editions(albums) if row["series_mbid"] == series}
+
+    original = _original(SONGS)
+    hoard = _album(1, SONGS, original=original, categories=["hoard"])
+    main = _album(2, SONGS[:5], original=original)
+    new = _album(3, SONGS[:4], original=original, categories=["new_arrivals"])
+    assert behind(new, main, hoard) == {2: ["hoard"], 3: ["hoard", "main_library"]}
+    # Where the series names releases, each named one's albums are by themselves, and every other edition is after all.
+    named = [_album(album_id, SONGS[:4], original=original, series=((SERIES, release),), categories=[source])
+             for album_id, release, source in ((4, "south", "hoard"), (5, "south", "new_arrivals"), (6, "east", "hoard"))]
+    assert behind(main, *named) == {5: ["hoard"], 2: ["hoard", "new_arrivals"]}
 
 
 def _release(mbid, date, titles, status="Official"):

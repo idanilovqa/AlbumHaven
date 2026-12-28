@@ -2690,7 +2690,7 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
     assert (row["move_parent"], decided) == (None, 0)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     # Nor with its album, whose other changes are approved, or with Approve all.
-    decide_album(service, "approve", "rel-cedar", "review")
+    assert decide_album(service, "approve", "rel-cedar", "review") == 2, "both songs' artists"
     assert [row[5] for row in folder_rows()] == ["pending"]
     decide_all(service, action="approve", section="review")
     assert [row[5] for row in folder_rows()] == ["pending"]

@@ -722,7 +722,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         album decisions (never one the library owner kept an edit against) recomputed under the current
         year rule from the stored release groups and releases, with their original-year proposals, whose change marks the album for the
         corrections refresh; the artists of decisions the matcher would now make differently
-        (``_decided_differently_now``) are queued once for the paced matcher. The batch and its
+        (``_decided_differently_now``), or the album itself where it has no local artist, are queued once for the
+        paced matcher. The batch and its
         cursor commit together. Its progress, or None
         once the completion marker is set."""
         observed = _aware_utc(observed_at)
@@ -752,9 +753,12 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                                         "edition_year": years[1], "edition_kind": years[2]})
                 requeued = [row for row in rows if not row.get("kept") and _decided_differently_now(row)]
                 if requeued:
-                    connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
-                        reason="musicbrainz_original_year_repair", observed_at=observed, force=True,
-                        local_artist_ids=sorted({row["local_artist_id"] for row in requeued})))
+                    # Here, not above: that module reads this one's queue statement.
+                    from music_app.services.album_regroup_backfill import queue_matching
+
+                    queue_matching(connection, state["library_id"], [
+                        {"id": row["album_id"], "artist_id": row["local_artist_id"]} for row in requeued],
+                        observed, reason="musicbrainz_original_year_repair")
                 if changed:
                     connection.execute(_STORE_REPAIRED_YEARS, {"rows": json.dumps(changed)})
                     connection.execute(_REPLACE_YEAR_PROPOSALS, {

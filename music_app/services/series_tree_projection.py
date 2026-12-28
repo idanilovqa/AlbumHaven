@@ -10,6 +10,10 @@ series' gallery (migration 0943), which reads one page of rows at a time (``read
 total from the counts; ``series_tree_revisions`` tells a later page that the series changed. A
 series' name and kind are read live by key, so hiding or reclassifying one needs no mark.
 
+A series names an album, not its editions: of a release group's local editions only the one nearest to the original
+release has a row (``series_editions``, migration 0957), and the others are kept in ``series_hidden_editions``. A marked
+album is therefore evaluated together with its group's other editions.
+
 Before a builder version's one-time backfill completes, the tree answers with its progress. The
 backfill runs in keyed batches over the library's album decisions in the background pass
 (``queue_maintenance``: the worker's projections lane, or this process's own thread), which then
@@ -22,13 +26,16 @@ import base64
 import json
 import logging
 import os
+from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from functools import cache
 from threading import Lock
 from typing import Any
 
+from music_app.services.edition_title_normalization import split_edition
 from music_app.services.runtime_shutdown import create_daemon_executor
+from music_app.services.series_editions import hidden_editions
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,11 +78,112 @@ _PLACE_COLUMNS = ("place_year", "place_number", "place_date", "place_title", "pl
 _PLACE = ", ".join((*_PLACE_COLUMNS, "album_id"))
 
 
+# The named albums' release groups, with those they stood for so far, and every local edition of each.
+_EDITIONS_SQL = """
+    with release_groups as materialized (
+      select decisions.release_group_mbid
+      from library.local_albums albums
+      join library.local_album_musicbrainz_releases decisions
+        on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+      where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
+        and decisions.state <> 'unresolved' and decisions.release_group_mbid is not null
+      union
+      select hidden.release_group_mbid
+      from library.series_hidden_editions hidden
+      where hidden.library_id = %(library_id)s and hidden.shown_album_id = any(%(album_ids)s::bigint[])
+    )
+    select albums.id as album_id, decisions.release_group_mbid::text as release_group_mbid
+    from release_groups
+    join library.local_album_musicbrainz_releases decisions
+      on decisions.library_id = %(library_id)s and decisions.release_group_mbid = release_groups.release_group_mbid
+     and decisions.state <> 'unresolved'
+    join library.local_albums albums
+      on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
+"""
+_FORGET_HIDDEN_SQL = """
+    delete from library.series_hidden_editions
+    where library_id = %(library_id)s and album_id = any(%(album_ids)s::bigint[])
+"""
+_STORE_HIDDEN_SQL = """
+    insert into library.series_hidden_editions (library_id, album_id, series_mbid, release_group_mbid, shown_album_id)
+    select %(library_id)s, hidden.album_id, hidden.series_mbid, hidden.release_group_mbid, hidden.shown_album_id
+    from jsonb_to_recordset(%(hidden)s::jsonb)
+      as hidden(album_id bigint, series_mbid uuid, release_group_mbid uuid, shown_album_id bigint)
+"""
+
+
+@cache
+def _rivals_sql() -> str:
+    """The named albums a series lists beside another edition of their release group, with an eligible track: what
+    ``hidden_editions`` compares them by."""
+    from music_app.services.library_browse_postgres import _eligible_album_tracks_cte_sql
+
+    return f"""
+        with bootstrap_context as (select %(library_id)s::bigint as library_id),
+        decided as materialized (
+          select albums.id as album_id, decisions.release_group_mbid,
+                 case when decisions.state = 'release' then decisions.release_mbid end as release_mbid
+          from library.local_albums albums
+          join library.local_album_musicbrainz_releases decisions
+            on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+          where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
+            and not (albums.metadata ? 'stray_duplicate_of')
+            and decisions.state <> 'unresolved' and decisions.release_group_mbid is not null
+        ),
+        memberships as materialized (
+          select named.series_mbid, named.album_id, named.release_group_mbid, max(named.release) as release_mbid
+          from (
+            select links.series_mbid, decided.album_id, decided.release_group_mbid, null::text as release
+            from decided
+            join integration.musicbrainz_release_group_series links
+              on links.release_group_mbid = decided.release_group_mbid
+            union all
+            select links.series_mbid, decided.album_id, decided.release_group_mbid, decided.release_mbid::text
+            from decided
+            join integration.musicbrainz_release_series links on links.release_mbid = decided.release_mbid
+          ) named
+          group by named.series_mbid, named.album_id, named.release_group_mbid
+        ),
+        rivals as materialized (
+          select listed.album_id, listed.release_group_mbid,
+                 jsonb_agg(jsonb_build_object('series_mbid', listed.series_mbid,
+                                              'release_mbid', listed.release_mbid)) as memberships
+          from (select memberships.*, count(*) over (
+                  partition by memberships.series_mbid, memberships.release_group_mbid) as editions
+                from memberships) listed
+          where listed.editions > 1
+          group by listed.album_id, listed.release_group_mbid
+        ),
+        search_candidate_album_ids as materialized (
+          select %(library_id)s::bigint as library_id, rivals.album_id from rivals
+        ),
+        {_eligible_album_tracks_cte_sql(candidate_albums_only=True)}
+        select rivals.album_id, rivals.release_group_mbid::text as release_group_mbid, rivals.memberships,
+               coalesce(albums.corrected_title, albums.title) as title,
+               nullif(btrim(coalesce(albums.corrected_edition, albums.metadata ->> 'edition')), '') as edition,
+               held.songs, originals.tracks as original
+        from rivals
+        join library.local_albums albums on albums.id = rivals.album_id
+        cross join lateral (
+          select jsonb_agg(jsonb_build_array(
+                   tracks.disc_number, coalesce(tracks.corrected_track_number, tracks.track_number),
+                   coalesce(tracks.corrected_title, tracks.title), eligible_album_tracks.duration_seconds)
+                   order by tracks.disc_number, tracks.track_number, tracks.id) as songs
+          from eligible_album_tracks
+          join library.local_tracks tracks on tracks.id = eligible_album_tracks.track_id
+          where eligible_album_tracks.album_id = rivals.album_id
+        ) held
+        left join integration.musicbrainz_release_group_originals originals
+          on originals.release_group_mbid = rivals.release_group_mbid
+        where held.songs is not null
+    """
+
+
 @cache
 def _evaluate_sql() -> str:
     """The series of the named albums, as the Series view counts them: decided (a release
-    group, or a certain release), not a stray copy, with an eligible track; with the album's
-    category set (sorted; empty: uncategorized)."""
+    group, or a certain release), not a stray copy, with an eligible track, and not hidden behind
+    another edition; with the album's category set (sorted; empty: uncategorized)."""
     from music_app.services.library_browse_postgres import _eligible_album_tracks_cte_sql
 
     places = ", ".join(_PLACE_COLUMNS)
@@ -123,6 +231,9 @@ def _evaluate_sql() -> str:
           join library.local_albums albums on albums.id = memberships.album_id
           cross join lateral library.series_tree_album_place(memberships.album_id, memberships.series_mbid) placed
           where exists (select 1 from eligible_album_tracks where eligible_album_tracks.album_id = memberships.album_id)
+            and not exists (select 1 from library.series_hidden_editions hidden
+                            where hidden.library_id = %(library_id)s and hidden.album_id = memberships.album_id
+                              and hidden.series_mbid = memberships.series_mbid)
         ),
         removed as (
           delete from library.series_tree_albums stored
@@ -262,8 +373,29 @@ def _library_id(connection: Any) -> int | None:
 
 
 def _evaluate(connection: Any, library_id: int, album_ids: list[int]) -> None:
-    if album_ids:
-        connection.execute(_evaluate_sql(), {"library_id": library_id, "album_ids": album_ids})
+    """Stores the series of the named albums and of their groups' other editions: which edition a series shows
+    depends on all of them."""
+    if not album_ids:
+        return
+    editions = [_row(row) for row in connection.execute(
+        _EDITIONS_SQL, {"library_id": library_id, "album_ids": album_ids}).fetchall()]
+    params = {"library_id": library_id,
+              "album_ids": sorted({*album_ids, *(int(edition["album_id"]) for edition in editions)})}
+    # Before any row goes, so that none is taken for the shown edition of an album read here anyway (0957).
+    connection.execute(_FORGET_HIDDEN_SQL, params)
+    held = Counter(edition["release_group_mbid"] for edition in editions)
+    rivals = [int(edition["album_id"]) for edition in editions if held[edition["release_group_mbid"]] > 1]
+    if rivals and (hidden := hidden_editions(_rivals(connection, library_id, rivals))):
+        connection.execute(_STORE_HIDDEN_SQL, {"library_id": library_id, "hidden": json.dumps(hidden)})
+    connection.execute(_evaluate_sql(), params)
+
+
+def _rivals(connection: Any, library_id: int, album_ids: list[int]) -> list[dict[str, Any]]:
+    rows = [_row(row) for row in connection.execute(
+        _rivals_sql(), {"library_id": library_id, "album_ids": album_ids}).fetchall()]
+    return [{**row, "label": row["edition"] or split_edition(row["title"])[1],
+             **{key: json.loads(row[key]) if isinstance(row[key], str) else row[key]
+                for key in ("memberships", "songs", "original")}} for row in rows]
 
 
 def _drain(connection: Any, library_id: int, limit: int) -> int:
@@ -459,6 +591,7 @@ def backfill_batch(connection: Any, *, limit: int = BATCH_SIZE, observed_at: dat
         if restarted and not _ready(state):
             # Rows no backfill finished are begun again. It evaluates every decided album from here on, so the marks
             # made before it are spent; a later change marks again. Finished rows stay shown and are filled in place.
+            connection.execute("delete from library.series_hidden_editions where library_id = %(library_id)s", params)
             connection.execute("delete from library.series_tree_albums where library_id = %(library_id)s", params)
             connection.execute("delete from library.series_tree_dirty_albums where library_id = %(library_id)s",
                                params)

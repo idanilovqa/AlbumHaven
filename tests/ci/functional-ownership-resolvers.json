@@ -217,6 +217,9 @@
     "integration.musicbrainz_release_group_editions": {
       "kind": "global"
     },
+    "integration.musicbrainz_release_group_originals": {
+      "kind": "global"
+    },
     "integration.musicbrainz_release_group_series": {
       "kind": "global"
     },
@@ -1284,6 +1287,14 @@
         [
           "release_key",
           "album_key"
+        ]
+      ]
+    },
+    "library.series_hidden_editions": {
+      "owner": [
+        [
+          "album_id",
+          "album"
         ]
       ]
     },

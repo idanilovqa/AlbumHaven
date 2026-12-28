@@ -25,6 +25,11 @@ async function loadProblematicFiles(force = false, options = {}) {
       && pendingLoad.problematicSummaryRequestToken !== Number(state.utility.problematicSummaryRequestToken || 0)) {
       return loadProblematicFiles(force, options);
     }
+    // A background refresh may have read the list before the change this load was asked for, and it leaves the
+    // Artist rows as they were: an artist just assigned stayed listed.
+    if (force && options.keepUnchangedDetail !== true && pendingLoad?.keepsArtistRows) {
+      return loadProblematicFiles(force, options);
+    }
     return result;
   }
   const pendingCompleteLoad = state.utility.completeLoadPromise;
@@ -334,6 +339,7 @@ async function loadProblematicFiles(force = false, options = {}) {
     }
   })();
   requestPromise.problematicSummaryRequestToken = requestToken;
+  requestPromise.keepsArtistRows = keepsArtistRows;
   state.utility.loadPromise = requestPromise;
   state.utility.completeLoadPromise = requestPromise;
   return requestPromise;

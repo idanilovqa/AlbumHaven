@@ -3882,6 +3882,37 @@ test('a background refresh keeps the open detail whose album row did not change,
   assert.equal(detailReads(), afterFirst + 1, "the album's own changed row reads its detail again");
 });
 
+test('an assigned artist leaves the list although a background refresh was reading it (FTC-MBID-003)', async () => {
+  const answers = [];
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    fetch() { return new Promise((resolve) => { answers.push(resolve); }); },
+  });
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const album = { key: 'other', name: 'Other', problem_reasons: ['Missing year'], detail_loaded: false };
+  const artist = { key: 'musicbrainz-artist:6', name: 'Invented Artist', problem_reasons: ['MBID: Not found'], detail_loaded: false };
+  const answer = async (items) => {
+    answers.shift()({ ok: true, status: 200, async json() { return { complete: true, has_more: false, items }; } });
+    await settle();
+  };
+  const listed = () => [...context.state.utility.problematicFiles, ...context.state.utility.problematicArtistItems]
+    .map((item) => item.key).join();
+  Object.assign(context.state.utility, { loaded: true, problematicFiles: [album], problematicArtistItems: [artist],
+    problematicArtistHasMore: false });
+
+  const background = context.loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+  await settle();
+  const asked = context.loadProblematicFiles(true); // the assignment is saved; its own refresh
+  await settle();
+  assert.equal(answers.length, 1, 'one list is read at a time');
+  await answer([{ ...album }, { ...artist }]);
+  await background;
+  assert.equal(answers.length, 1, 'the list is read again after the assignment');
+  await answer([{ ...album }]);
+  await asked;
+  assert.equal(listed(), album.key);
+});
+
 test('a reload keeps a settled save over its album\'s pending index row until a read shows the album evaluated (FTC-UTIL-PROBLEMS-017)', async () => {
   const pages = [];
   const json = (body) => ({ ok: true, status: 200, async json() { return body; } });

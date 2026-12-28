@@ -14,14 +14,14 @@ import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
 from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_persistence_stages, persistence_stage
-from music_app.services.edited_songs import check_edited_songs, file_number
+from music_app.services.edited_songs import LOOK_AGAIN_ERROR, check_edited_songs, file_number
 from music_app.services.file_write_access import HELD_BY_ANOTHER_PROGRAM, windows_open_error
 from music_app.services.media_write_reservations import REPLACED_ERROR, MediaFileChanged
 from music_app.services.metadata import TagVerificationError
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
 from music_app.services.tag_edit_left_alone import (
-    ANOTHER_FILE_IN_ITS_PLACE, WRITE_BROKE_OFF, file_stamp, known_stamp, same_file_stamp,
+    ANOTHER_FILE_IN_ITS_PLACE, MAYBE_ANOTHER_FILE, WRITE_BROKE_OFF, file_stamp, known_stamp, same_file_stamp,
 )
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
@@ -406,9 +406,11 @@ def _refuse_replaced_songs(
     if read_again is not None:
         for path in replaced:
             read_again(path)
+    # A wrongly stored length alone is no replacement: the read asked for above corrects it.
+    unsure = set(replaced.values()) == {MAYBE_ANOTHER_FILE}
     refusal = _record_tag_edit_failure(
-        album=album, paths=replaced, error_text=REPLACED_ERROR,
-        reasons=dict.fromkeys(replaced, ANOTHER_FILE_IN_ITS_PLACE), **failure_options,
+        album=album, paths=list(replaced), error_text=LOOK_AGAIN_ERROR if unsure else REPLACED_ERROR,
+        reasons=replaced, **failure_options,
     )
     return checked, {**refusal, "code": "file_replaced"}
 

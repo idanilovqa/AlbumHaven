@@ -11,9 +11,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 TREES = {}
-JOINS = {"names_before": "fe527adbabe0314878e41f985a7716723e4d74a8", "names": "d3dcda0097754ee3e2f3d286791434339a1fe3f3",
-         # The pull request's commit with one read of an album's matches: its opening alone.
-         "opening": "8f954d21ce193903c01131bd83941fa292dfdff6"}
+JOINS = {"opening": "4781aee3389a45b3b678398fb934796d197333f5"}  # The pull request's branch with the read worked out from the album's own row.
 SHAPES = ("one shape", "spread titles")
 PORT, ROUNDS = 56611, 3
 OUT = REPO / "test-results/regression-gates/replay-shares"

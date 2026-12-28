@@ -318,13 +318,15 @@ def test_join_saves(monkeypatch):
 
 def older_read(sql):
     """The opening's statement as it read the matches before: the album's own alone, and the joined albums' per join."""
-    import re
-    older, cut = re.subn(r"read_decisions as materialized \(.*?applied_at is not null\)\)\s*\), ", "", sql, count=1, flags=re.S)
-    assert cut == 1
-    for new, name in (("join read_decisions decision", "decision"), ("from read_decisions own", "own")):
-        assert older.count(new) == 1, new
-        older = older.replace(new, f"{new.split()[0]} library.local_album_musicbrainz_releases {name}")
-    return older
+    from music_app.services.loose_album_scope import out_of_scope_decision_sql
+    start, end = sql.index("read_decisions as materialized ("), sql.index("select * from read_decisions where own")
+    older = sql[:start] + "album_decision as materialized (select decision.*, " + out_of_scope_decision_sql("decision", "album") + """ as out_of_scope
+          from library.local_albums album
+          join library.local_album_musicbrainz_releases decision
+            on decision.library_id = album.library_id and decision.album_key = album.album_key
+          where album.id = %(album_id)s""" + sql[end + len("select * from read_decisions where own"):]
+    assert older.count("from read_decisions own") == 1
+    return older.replace("from read_decisions own", "from library.local_album_musicbrainz_releases own")
 
 
 def test_album_opening():

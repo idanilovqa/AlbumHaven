@@ -94,11 +94,13 @@ create trigger sound_lookup_suggestion_delete
 
 create or replace function library.note_sound_release_decision()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  decided library.local_album_musicbrainz_correction_decisions := case when TG_OP = 'DELETE' then old else new end;
 begin
   update library.sound_lookups
-  set approved_at = case when new.decision = 'approved' then new.decided_at end
-  where library_id = new.library_id and album_key = new.album_key and result = 'suggested'
-    and release_group_mbid::text = new.proposed_value;
+  set approved_at = case when TG_OP <> 'DELETE' and decided.decision = 'approved' then decided.decided_at end
+  where library_id = decided.library_id and album_key = decided.album_key and result = 'suggested'
+    and release_group_mbid::text = decided.proposed_value;
   return null;
 end;
 $$;
@@ -108,6 +110,12 @@ drop trigger if exists sound_release_decided on library.local_album_musicbrainz_
 create trigger sound_release_decided
   after insert or update of decision on library.local_album_musicbrainz_correction_decisions
   for each row when (new.field = 'release')
+  execute function library.note_sound_release_decision();
+-- An approval taken back is a deleted decision.
+drop trigger if exists sound_release_decision_deleted on library.local_album_musicbrainz_correction_decisions;
+create trigger sound_release_decision_deleted
+  after delete on library.local_album_musicbrainz_correction_decisions
+  for each row when (old.field = 'release')
   execute function library.note_sound_release_decision();
 
 create table if not exists library.sound_lookup_cursors (

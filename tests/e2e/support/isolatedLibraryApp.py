@@ -6484,6 +6484,9 @@ def main() -> None:
             from tests.e2e.support.tagLibraryOpenClock import time_the_tag_library_opening_files
 
             time_the_tag_library_opening_files()
+            from tests.e2e.support import trialSaveDiskWatch  # trial branch only, never merged
+
+            trialSaveDiskWatch.start()
         app = create_asgi_app()
         _prepare_timing("app-created")
         from tests.e2e.support.playback_handover_reset import PlaybackHandoverReset

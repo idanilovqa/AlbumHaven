@@ -1011,6 +1011,8 @@ def _preserve_isolated_environment(monkeypatch):
         "MUSICBRAINZ_ENABLED",
         "DISCOGS_CONSUMER_KEY",
         "DISCOGS_CONSUMER_SECRET",
+        "ACOUSTID_APP_KEY",
+        "ACOUSTID_USER_KEY",
         "SPOTIFY_CLIENT_ID",
         "SPOTIFY_CLIENT_SECRET",
         "LASTFM_API_KEY",

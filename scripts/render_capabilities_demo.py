@@ -105,7 +105,7 @@ def configure(runtime_url: str) -> None:
         'MUSIC_APP_DATA_DIR': str(DEMO_ROOT / 'app-data'),
     })
     for key in ('LASTFM_API_KEY', 'LASTFM_API_SECRET', 'SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET',
-                'DISCOGS_CONSUMER_KEY', 'DISCOGS_CONSUMER_SECRET'):
+                'DISCOGS_CONSUMER_KEY', 'DISCOGS_CONSUMER_SECRET', 'ACOUSTID_APP_KEY', 'ACOUSTID_USER_KEY'):
         os.environ[key] = ''
     for key in tuple(os.environ):
         if key.startswith('ALBUM_HAVEN_SMTP_'):

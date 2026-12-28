@@ -610,6 +610,8 @@ def configure_environment(scenario: str = "cold") -> Path:
     os.environ["SPOTIFY_CLIENT_SECRET"] = ""
     os.environ["LASTFM_API_KEY"] = ""
     os.environ["LASTFM_API_SECRET"] = ""
+    os.environ["ACOUSTID_APP_KEY"] = ""
+    os.environ["ACOUSTID_USER_KEY"] = ""
     for key in ("TMP", "TEMP", "TMPDIR"):
         os.environ[key] = str(session_temp)
     tempfile.tempdir = None

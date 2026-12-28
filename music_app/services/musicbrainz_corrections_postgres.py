@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from time import sleep
 from typing import Any
 
-from music_app.services import edits_queue_flat_order, foreground_requests
+from music_app.services import edits_queue_flat_order, foreground_requests, musicbrainz_shown_values_fill
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
@@ -34,7 +34,7 @@ from music_app.services.musicbrainz_corrections_search import (
     ARTIST_FIELDS, artists_joined_kind, contains_indexed, contains_patterns, fill_search_texts, row_search_text,
     unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
-    ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
+    ALBUM_OWN_FIELDS, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
@@ -175,17 +175,19 @@ _STATE_SQL = f"""
     end
 """
 
-# The song values that wait with their album's match: shown before approval on a certain match alone.
-_SONG_VALUE_FIELDS_SQL = "'title', 'artist', 'track_number', 'disc_number'"
+# The values that wait with their album's match, the album's own and its songs': shown before approval on a certain
+# match alone.
+_MATCH_VALUE_FIELDS_SQL = f"{_ALBUM_OWN_FIELDS_SQL}, 'title', 'artist', 'track_number', 'disc_number'"
 # Whether a row's value is shown in place of the tag, the one rule of every reader: an applied row is; a waiting one
-# of the album's own fields never, nor the artist's new name on its songs; a song's value only on a certain match (a release the matcher does not hold back
-# on; an album with a release group, a Discogs release or no match has none) or where its own pair proves the song
-# on a partial one (``pair_proven``), any other at once; none where the user undid another value (``after_undo``). The decision is read by its key, for a waiting song value alone.
+# of the album's own fields (the artist's new name on its songs too) or of a song only on a certain match (a release the
+# matcher does not hold back on; an album with a release group, a Discogs release or no match has none) or where its own
+# pair proves the song on a partial one (``pair_proven``), any other at once; none where the user undid another value
+# (``after_undo``). Approval is for writing to files alone. The decision is read by its key, for such a value alone.
 _SHOWN_SQL = f"""
     case ({_STATE_SQL})
       when 'applied' then true
-      when 'pending' then not correction.after_undo and correction.field not in ({_ALBUM_OWN_FIELDS_SQL}) and correction.kind <> '{ARTIST_RENAME_KIND}'
-        and (correction.field not in ({_SONG_VALUE_FIELDS_SQL}) or correction.pair_proven
+      when 'pending' then not correction.after_undo
+        and (correction.field not in ({_MATCH_VALUE_FIELDS_SQL}) or correction.pair_proven
           -- As a value, by its key: as an EXISTS test the planner may read every decision once instead.
           or coalesce((select true from library.local_album_musicbrainz_releases certain
                        where certain.library_id = correction.library_id and certain.album_key = correction.album_key
@@ -1860,7 +1862,8 @@ _EDITION_READS_SQL = "".join(f"""
 # Write the shown values (_SHOWN_SQL) beside the tag-derived ones
 # (local_albums.corrected_title and corrected_album_artist, local_tracks.corrected_title, corrected_artist and
 # corrected_track_number) for the given albums; null where nothing is shown. A row naming its track
-# (local_track_id) shows on that track alone, one naming none on every track at its place. An artist rename shows
+# (local_track_id) shows on that track alone, wherever it stands (it may have no number), over one naming none, which
+# shows on every track at its place. An artist rename shows
 # on each track whose artist is still the old name, in any case, as approving it writes them. An album that shows an
 # edition whose placement is not known is marked to be read (0765). Returns the albums whose values changed.
 _SYNC_SQL = _active_library_cte() + f"""
@@ -1938,24 +1941,37 @@ _SYNC_SQL = _active_library_cte() + f"""
       left join lateral (
         select name from library.local_artists where id = tracks.artist_id offset 0
       ) track_artist on true
+    ), song_values as materialized (
+      select tracks.id, applied.field, applied.proposed_value, true as named
+      from applied
+      join scope_tracks tracks on tracks.id = applied.local_track_id and tracks.album_key = applied.album_key
+      where applied.field in ('title', 'artist', 'track_number')
+      union all
+      select tracks.id, applied.field, applied.proposed_value, false
+      from applied
+      join scope_tracks tracks on tracks.album_key = applied.album_key and tracks.disc_number = applied.disc_number
+       and tracks.track_number = applied.track_number
+      where applied.local_track_id is null and applied.field in ('title', 'artist', 'track_number')
+    ), placed_values as (
+      select id,
+             coalesce(max(proposed_value) filter (where field = 'title' and named),
+                      max(proposed_value) filter (where field = 'title')) as title,
+             coalesce(max(proposed_value) filter (where field = 'artist' and named),
+                      max(proposed_value) filter (where field = 'artist')) as artist,
+             coalesce(max(number) filter (where named), max(number)) as track_number
+      from song_values
+      cross join lateral (select case when field = 'track_number' and proposed_value ~ '^0*[1-9][0-9]{{0,3}}$'
+                                      then proposed_value::integer end as number) numbered
+      group by id
     ), track_values as (
-      select tracks.id, tracks.album_key,
-             max(applied.proposed_value) filter (where applied.field = 'title') as title,
-             coalesce(max(applied.proposed_value) filter (where applied.field = 'artist'),
-                      max(renamed.proposed_value)) as artist,
-             max(applied.proposed_value::integer)
-               filter (where applied.field = 'track_number' and applied.proposed_value ~ '^0*[1-9][0-9]{{0,3}}$')
-               as track_number
+      select tracks.id, tracks.album_key, placed.title, coalesce(placed.artist, max(renamed.proposed_value)) as artist,
+             placed.track_number
       from scope_tracks tracks
-      left join applied
-        on applied.album_key = tracks.album_key and applied.field in ('title', 'artist', 'track_number')
-       and applied.disc_number = tracks.disc_number
-       and applied.track_number = tracks.track_number
-       and (applied.local_track_id is null or applied.local_track_id = tracks.id)
+      left join placed_values placed on placed.id = tracks.id
       left join applied renamed
         on renamed.album_key = tracks.album_key and renamed.kind = 'artist_rename' and renamed.field = 'album_artist'
        and lower(tracks.artist_name) = lower(renamed.current_value)
-      group by tracks.id, tracks.album_key
+      group by tracks.id, tracks.album_key, placed.title, placed.artist, placed.track_number
     ), tracks_changing as materialized (
       select track_values.*
       from track_values
@@ -2257,6 +2273,11 @@ class MusicBrainzCorrectionsPostgresRepository:
         """Store the given albums' groups, totals and corrected values. Returns the albums whose
         corrected values changed."""
         recount_albums(connection, album_keys)
+        return self._store_shown(connection, album_keys)
+
+    @staticmethod
+    def _store_shown(connection: Any, album_keys: list[str]) -> tuple[str, ...]:
+        """Store the given albums' shown values. Returns the albums whose values changed."""
         return tuple(sorted(str(_row_mapping(row)["album_key"]) for row in connection.execute(
             _SYNC_SQL, {"album_keys": album_keys}).fetchall()))
 
@@ -2294,6 +2315,20 @@ class MusicBrainzCorrectionsPostgresRepository:
                 connection.execute(_LOCK_SQL)
                 if not edits_queue_flat_order.fill_flat_order(connection, unopened=unopened):
                     return
+
+    def _fill_shown_values(self, connection: Any, changed: list[str]) -> None:
+        """The one-time refresh of the shown values, a batch per transaction; ``changed`` takes each committed
+        batch's albums. No read waits for it."""
+        more = True
+        while more:
+            foreground_requests.step_aside()
+            with _transaction(connection):
+                # Counted before the lock: a user's change never waits for it.
+                unopened = musicbrainz_shown_values_fill.unopened_fills(connection)
+                connection.execute(_LOCK_SQL)
+                more, stored = musicbrainz_shown_values_fill.fill_shown_values(
+                    connection, unopened=unopened, store=lambda keys: self._store_shown(connection, keys))
+            changed.extend(stored)
 
     def _changed(self, album_keys: tuple[str, ...]) -> None:
         """Search, gallery and Problematic Files caches follow the changed corrected values."""
@@ -2687,6 +2722,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                         synced.extend(changed)
                     if len(marks) < REFRESH_BATCH_MARKS:
                         self._remove_left_groups(connection)
+                        self._fill_shown_values(connection, synced)
                         self._fill_search_texts(connection)
                         self._fill_flat_order(connection)
                         return total

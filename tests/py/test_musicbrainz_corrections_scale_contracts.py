@@ -15,7 +15,7 @@ import re
 from urllib.parse import quote
 
 from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
-from music_app.services import edits_queue_flat_order
+from music_app.services import edits_queue_flat_order, musicbrainz_shown_values_fill
 from music_app.services import musicbrainz_corrections_postgres as corrections, musicbrainz_corrections_search as corrections_search
 from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
 from music_app.services.musicbrainz_correction_decision_runs import RUN_ALBUMS, MusicBrainzCorrectionDecisionRuns
@@ -41,7 +41,9 @@ _LIBRARY_SIZED = re.compile(
 # What a refresh asks of the one-time fill: a library without its run, and a run still open.
 _FILL_RUN_READS = {" ".join(statement.split()).lower()
                    for statement in (corrections_search._COUNT_FILLS_SQL, corrections_search._OPEN_RUN_SQL,
-                                     edits_queue_flat_order._COUNT_FILLS_SQL, edits_queue_flat_order._OPEN_RUN_SQL)}
+                                     edits_queue_flat_order._COUNT_FILLS_SQL, edits_queue_flat_order._OPEN_RUN_SQL,
+                                     musicbrainz_shown_values_fill._COUNT_FILLS_SQL,
+                                     musicbrainz_shown_values_fill._OPEN_RUN_SQL)}
 
 
 class _Result:

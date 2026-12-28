@@ -305,3 +305,40 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
     assert [album["album_key"] for album in single["case"]["albums"]] == ["scale::8"], "the first album always fits"
     last = repository.kind_pages(section="applied", kinds=["case"], after=("album 8", "scale::8"), limit=50, rows=50)
     assert ([album["album_key"] for album in last["case"]["albums"]], last["case"]["more"]) == (["scale::9"], False)
+
+
+def test_the_shown_values_of_a_large_library_are_refreshed_in_small_batches(monkeypatch):
+    """The one-time refresh after the rule changed, on 15,000 albums of which 3,000 wait: its batches and their time."""
+    from time import perf_counter
+
+    from music_app.services import musicbrainz_shown_values_fill as shown_fill
+
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    _add_albums(setup_url, 1, 15000, waiting=3000)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set certainty_tier = null,"
+                           " uncertain_evidence = null where album_key like 'scale::%'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = %s",
+                           (shown_fill.FILL_REASON,))
+    batches, started = [], perf_counter()
+    counted = None
+    with isolatedPostgres._connect(setup_url) as connection:
+        more = True
+        while more:
+            began = perf_counter()
+            unopened = shown_fill.unopened_fills(connection)
+            counted = counted or (perf_counter() - began) * 1000
+            began = perf_counter()
+            more, changed = shown_fill.fill_shown_values(
+                connection, unopened=unopened, store=lambda keys: repository._store_shown(connection, keys))
+            connection.commit()
+            batches.append(((perf_counter() - began) * 1000, len(changed)))
+        waiting = connection.execute("select count(*) as n from library.local_albums"
+                                     " where album_key like 'scale::%' and corrected_title is null"
+                                     " and corrected_edition is null").fetchone()["n"]
+    print(f"[shown-values] count {counted:.1f} ms; {len(batches)} batches of {shown_fill.FILL_ALBUMS}, longest"
+          f" {max(batches)[0]:.1f} ms, all {perf_counter() - started:.2f} s; {sum(b[1] for b in batches)} albums changed")
+    assert waiting == 0, "every waiting change of a certain match is shown"
+    assert max(b[1] for b in batches) <= shown_fill.FILL_ALBUMS
+    assert sum(b[1] for b in batches) >= 3000

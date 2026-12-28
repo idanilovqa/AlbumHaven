@@ -1,11 +1,12 @@
-"""Which waiting corrections the app shows, on real Postgres: an album's own title, edition, artist and year show the tags
-until approved, and so does every song value on a match that is not certain. The Edits Queue lists them all."""
+"""Which waiting corrections the app shows, on real Postgres: every one on a certain match, the album's own title, edition,
+artist and year too; on a match that is not certain the tags until approved. The Edits Queue lists them all."""
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
 
+from music_app.services import musicbrainz_shown_values_fill as shown_fill
 from music_app.services.library_browse_postgres import _album_musicbrainz_detail, _album_musicbrainz_release
 from music_app.services.musicbrainz_correction_display import apply_correction_display, project_correction_display
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
@@ -44,7 +45,7 @@ def _shown(setup_url, album_key, *, artist="Amberline", title="Harbor Field"):
 
 
 @pytest.mark.parametrize("certain", [False, True])
-def test_an_albums_waiting_title_and_year_are_shown_nowhere_until_approved(monkeypatch, certain):
+def test_an_albums_waiting_title_and_year_are_shown_at_once_on_a_certain_match_alone(monkeypatch, certain):
     setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     with isolatedPostgres._connect(setup_url) as connection:
@@ -56,6 +57,13 @@ def test_an_albums_waiting_title_and_year_are_shown_nowhere_until_approved(monke
                                " uncertain_evidence = null where album_key = 'rel-harbor'")
             repository._store_derived(connection, ["rel-harbor"])
 
+    def assert_new_values():
+        card, details, heard = _shown(setup_url, "rel-harbor")
+        for shown in (card, details):
+            assert (shown["display_title"], shown["display_year"]) == ("Harbour Field", "1977")
+        assert heard["album"] == "Harbour Field"
+        assert _search(setup_url, "Harbour Field"), "search finds the title the app shows"
+
     def assert_own_values():
         card, details, heard = _shown(setup_url, "rel-harbor")
         for shown in (card, details):
@@ -63,15 +71,12 @@ def test_an_albums_waiting_title_and_year_are_shown_nowhere_until_approved(monke
         assert heard["album"] == "Harbor Field"
         assert not _search(setup_url, "Harbour Field"), "nor does search find the title that waits"
 
-    assert_own_values()
+    assert_new_values() if certain else assert_own_values()
     assert _own_fields(repository, "rel-harbor") == {"album": ("review", "pending"), "year": ("review", "pending")}, \
         "the Edits Queue still lists both"
 
     assert decide_album(service, "approve", "rel-harbor", "review") == 2
-    card, details, heard = _shown(setup_url, "rel-harbor")
-    assert (card["display_title"], card["display_year"]) == ("Harbour Field", "1977")
-    assert (details["display_title"], details["display_year"]) == ("Harbour Field", "1977")
-    assert heard["album"] == "Harbour Field"
+    assert_new_values()
 
     assert decide_album(service, "undo", "rel-harbor", "review") == 2
     assert_own_values()
@@ -203,3 +208,80 @@ def test_a_track_whose_length_proves_its_song_on_a_partial_match_shows_the_corre
             "select track_number, pair_proven from library.local_album_musicbrainz_correction_rows"
             " where album_key = 'rel-cedar'")} == {(1, False), (2, True)}
     assert [row[-1] for row in _rows(repository, "rel-cedar")] == ["applied", "pending"], "it still waits in the queue"
+
+
+def _numberless(connection, *tracks):
+    connection.execute("update library.local_tracks set track_number = null where track_key = any(%s)", (list(tracks),))
+
+
+def _stored_songs(connection):
+    return {row["track_key"]: row["corrected_artist"] for row in connection.execute(
+        "select track_key, corrected_artist from library.local_tracks where track_key in ('rel-cedar-1', 'rel-cedar-2')")}
+
+
+def _name_the_row(connection, track_key):
+    """The waiting artist row of rel-cedar names this track, whatever place it names."""
+    connection.execute(
+        "update library.local_album_musicbrainz_correction_rows set local_track_id ="
+        " (select id from library.local_tracks where track_key = %s)"
+        " where album_key = 'rel-cedar' and field = 'artist'", (track_key,))
+
+
+def test_a_change_that_names_its_track_shows_on_it_though_the_track_has_no_number(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _name_the_row(connection, "rel-cedar-2")
+        _numberless(connection, "rel-cedar-2")
+        repository._store_shown(connection, ["rel-cedar"])
+        assert _stored_songs(connection) == {"rel-cedar-1": None, "rel-cedar-2": "Amberline & Guest Singer"}
+
+
+def test_a_change_that_names_its_track_shows_there_over_one_that_names_only_the_place(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _name_the_row(connection, "rel-cedar-2")
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, kind, mode)"
+            " select library_id, album_key, field, disc_number, track_number, 'Someone', 'Zed Another', kind, mode"
+            " from library.local_album_musicbrainz_correction_rows where album_key = 'rel-cedar' and field = 'artist'")
+        repository._store_shown(connection, ["rel-cedar"])
+        assert _stored_songs(connection)["rel-cedar-2"] == "Amberline & Guest Singer"
+    track = {"key": "rel-cedar-2", "disc_number": 1, "track_number": 2, "title": "Song 2", "artist": "Amberline"}
+    with isolatedPostgres._connect(setup_url) as connection:
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+        apply_correction_display(connection, details := {"name": "Amber Cedar", "album_artist": "Amberline", "year": "1994",
+                                                         "tracks": [track]}, album_id=album_id)
+    assert details["tracks"][0]["display_artist"] == "Amberline & Guest Singer"
+
+
+def test_values_stored_before_the_rule_are_refreshed_once_in_batches_with_progress(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    runs = "library.musicbrainz_correction_refresh_runs"
+    with isolatedPostgres._connect(setup_url) as connection:
+        # As stored before: the waiting title of a certain match is not shown, and the refresh has not run.
+        connection.execute("update library.local_album_musicbrainz_releases set certainty_tier = null,"
+                           " uncertain_evidence = null where album_key = 'rel-harbor'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_albums set corrected_title = null where album_key = 'rel-harbor'")
+        connection.execute(f"delete from {runs} where reason = %s", (shown_fill.FILL_REASON,))
+        decided = connection.execute("select count(*) as n from library.local_album_musicbrainz_correction_decisions"
+                                     ).fetchone()["n"]
+
+    assert repository.refresh(observed_at=NOW) == 0, "nothing is compared again"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_title from library.local_albums where album_key = 'rel-harbor'"
+                                  ).fetchone()["corrected_title"] == "Harbour Field"
+        run = connection.execute(f"select total_albums, checked_albums, completed_at from {runs} where reason = %s",
+                                 (shown_fill.FILL_REASON,)).fetchall()
+        assert len(run) == 1 and run[0]["completed_at"] is not None
+        assert run[0]["checked_albums"] == run[0]["total_albums"] > 0
+        assert connection.execute("select count(*) as n from library.local_album_musicbrainz_correction_decisions"
+                                  ).fetchone()["n"] == decided
+        # Once complete, a refresh finds no open run and changes nothing.
+        assert shown_fill.fill_shown_values(connection, unopened=shown_fill.unopened_fills(connection),
+                                            store=lambda keys: pytest.fail("refreshed again")) == (False, ())

@@ -157,6 +157,8 @@ export function readLibraryStartupEntrySnapshot(selectors) {
   return selectors.snapshot || snapshot.ready ? snapshot : false;
 }
 
+// For a page that opens on Home. Under a selected artist or a search only the start-up loader answers, and a quick
+// page hides it before the first look: wait for that page's own end state there.
 export async function waitForLibraryStartupEntryVisible(
   page,
   galleryActions,

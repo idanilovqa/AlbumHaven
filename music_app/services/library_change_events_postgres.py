@@ -10,6 +10,13 @@ from music_app.services.postgres_connections import pooled_connection
 
 REPLAY_LIMIT = 500
 RETENTION_HOURS = 24
+# The highest revision ever logged. A library quiet for longer than the retention keeps no event, so the pruned ones
+# still count: a head below them would tell every reader to reload although it missed nothing.
+_HEAD_SQL = """greatest(
+                    (select max(revision) from library.change_events),
+                    (select pruned_through from library.change_event_watermark),
+                    0
+                )"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,9 +47,7 @@ class LibraryChangeEventRepository:
 
     def head(self) -> int:
         with self._connect(self._database_url, workload="live-events") as connection:
-            row = connection.execute(
-                "select coalesce(max(revision), 0) as head from library.change_events"
-            ).fetchone()
+            row = connection.execute(f"select {_HEAD_SQL} as head").fetchone()
         return int(row["head"])
 
     def read_since(
@@ -56,8 +61,8 @@ class LibraryChangeEventRepository:
         """Events after ``since`` for one reader, or a resync when they cannot all be replayed."""
         with self._connect(self._database_url, workload="live-events") as connection:
             bounds = connection.execute(
-                """
-                select coalesce((select max(revision) from library.change_events), 0) as head,
+                f"""
+                select {_HEAD_SQL} as head,
                        (select pruned_through from library.change_event_watermark) as pruned_through
                 """
             ).fetchone()

@@ -2017,7 +2017,7 @@ test('broad Problematic Files benchmark retains timing classification before its
   assert.ok(retainedMetrics > evaluation);
   assert.ok(hardAssertion > retainedMetrics, 'hard failure must retain the benchmark payload before throwing');
   assert.match(spec, /problematicReadyPerformanceStatus: problematicReadyOutcome\.status/);
-  const coldStart = spec.indexOf('Measure the cold native Problematic Files API response');
+  const coldStart = spec.indexOf("Measure the API response of the page's first Problematic Files open");
   const coldEnd = spec.indexOf('await galleryActions.goto();', coldStart);
   const coldBlock = spec.slice(coldStart, coldEnd);
   assert.ok(spec.indexOf('await galleryActions.goto();') < coldStart);

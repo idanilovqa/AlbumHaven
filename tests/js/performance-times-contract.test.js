@@ -123,7 +123,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
     },
-    'utility-problematic-files-isolated-postgres.coldProblematicApiMs': {
+    'utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs': {
       local: [1000, 200, 1200],
       ci: [170, 79, 249],
     },

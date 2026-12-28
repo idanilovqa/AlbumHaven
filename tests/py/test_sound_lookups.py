@@ -184,14 +184,14 @@ def test_a_look_up_no_longer_open_is_dropped_and_an_album_waits_for_discogs(tmp_
 
 
 @pytest.mark.parametrize("outcome, dropped, held, told", [
-    ("saved", 1, [], []), ("later", 0, [timedelta(minutes=5)], []),
+    ("saved", 1, [], []), ("later", 0, [timedelta(minutes=5)], []), ("withdrawn", 0, [timedelta(0)], []),
     ("refused", 0, [], [("not_found", timedelta(days=30), [])])])
 def test_an_approved_release_is_saved_before_anything_is_asked(tmp_path, outcome, dropped, held, told):
     lane = _Lane(tmp_path)
     lane.outcome = outcome
     lane.approved = {**lane.lookup, "release_group_mbid": "group-album", "decided_by_account_id": 7}
     assert lane.step() == f"release_{outcome}"
-    assert lane.saves == [{"album_key": "a", "actor_account_id": 7, "release_group_mbid": "group-album", "now": NOW}]
+    assert lane.saves == [{"library_id": 1, "album_key": "a", "actor_account_id": 7, "release_group_mbid": "group-album", "now": NOW}]
     assert (lane.dropped, lane.held, lane.told, lane.asked) == (dropped, held, told, [])
 
 

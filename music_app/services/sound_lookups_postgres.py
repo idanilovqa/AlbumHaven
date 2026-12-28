@@ -131,6 +131,14 @@ _CLAIM_APPROVED_SQL = _active_library_cte() + f"""
     returning lookups.id, lookups.library_id, lookups.track_id, lookups.album_key,
               lookups.release_group_mbid::text as release_group_mbid, approved.decided_by_account_id
 """
+# Whether that approval still stands, held until the save that asks has ended: one taken back meanwhile waits for it.
+_APPROVAL_STANDS_SQL = f"""
+    select 1 from library.local_album_musicbrainz_correction_decisions
+    where library_id = %(library_id)s and album_key = %(album_key)s and field = '{SOUND_FIELD}'
+      and disc_number = 0 and track_number = 0 and current_value = '' and proposed_value = %(release_group_mbid)s::text
+      and decision = 'approved'
+    for share
+"""
 # A song (``tracks``) with its live file, its place in it and what was stored of its sound. A song of a CUE sheet that
 # splits an image is the image's part.
 _SONG_COLUMNS = """
@@ -218,6 +226,11 @@ _STORE_SOUND_CHANGES_SQL = f"""
       where kept.found_by = 'sound' and kept.decision is null and kept.written_at is null
         and (kept.current_value, kept.proposed_value) is distinct from (excluded.current_value, excluded.proposed_value)
 """
+
+
+def approval_stands(connection: Any, approval: Mapping[str, object]) -> bool:
+    """Read in the save's own transaction, before it locks the album: ``approval`` names the library, album and group."""
+    return connection.execute(_APPROVAL_STANDS_SQL, approval).fetchone() is not None
 
 
 class SoundLookups:

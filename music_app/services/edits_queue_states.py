@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 PENDING, APPROVED, APPROVED_SHOWN = "state_pending", "state_approved", "state_approved_shown"
 APPLIED, CHOSEN, APPLIED_SHOWN = "state_applied", "state_chosen", "state_applied_shown"
+# HELD is kept for the record of a write run (0960): nothing stores it yet.
 WRITTEN, UNDONE, HELD = "state_written", "state_undone", "state_held"
 # Undone while it waited for approval: it left the queue, which lists it only under the filter's "Undone".
 UNDONE_WAITED = "state_undone_waited"
@@ -111,8 +112,12 @@ FILL_REASON = "queue-states"
 FILL_ALBUMS = 25
 _COUNT_FILL_SQL = f"""
     select active_library.library_id, (
-      select count(distinct groups.album_key) from library.local_album_musicbrainz_correction_groups groups
-      where groups.library_id = active_library.library_id) as albums
+      select count(*) from (
+        select groups.album_key from library.local_album_musicbrainz_correction_groups groups
+        where groups.library_id = active_library.library_id
+        union
+        select correction.album_key from library.local_album_musicbrainz_correction_rows correction
+        where correction.library_id = active_library.library_id) stored) as albums
     from active_library
     where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
                       where earlier.library_id = active_library.library_id and earlier.reason = '{FILL_REASON}');
@@ -134,9 +139,17 @@ _BATCH_SQL = f"""
     )
     select run.id, batch.album_key from run
     left join lateral (
-      select distinct groups.album_key from library.local_album_musicbrainz_correction_groups groups
-      where groups.library_id = run.library_id and groups.album_key > run.cursor
-      order by groups.album_key limit {FILL_ALBUMS}
+      -- An album with groups, and one with rows alone: before 0961 a change undone while it waited had no group.
+      select stored.album_key from (
+        (select distinct groups.album_key from library.local_album_musicbrainz_correction_groups groups
+         where groups.library_id = run.library_id and groups.album_key > run.cursor
+         order by groups.album_key limit {FILL_ALBUMS})
+        union
+        (select distinct correction.album_key from library.local_album_musicbrainz_correction_rows correction
+         where correction.library_id = run.library_id and correction.album_key > run.cursor
+         order by correction.album_key limit {FILL_ALBUMS})
+      ) stored
+      order by stored.album_key limit {FILL_ALBUMS}
     ) batch on true
     order by batch.album_key;
 """

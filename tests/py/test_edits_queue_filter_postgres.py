@@ -1,0 +1,352 @@
+"""The Edits Queue by state on real isolated PostgreSQL (0961): the stored states follow every change of a row, the
+filter lists exactly what it counts, and Approve all and Undo all decide exactly what it lists."""
+from __future__ import annotations
+
+import time
+from datetime import timedelta
+
+import pytest
+
+from music_app.services import edits_queue_states as states
+from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
+from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from tests.e2e.support import isolatedPostgres
+from tests.py.edits_queue_runs_testing import decision_runs
+from tests.py.test_edits_queue_search_postgres import _searched
+from tests.py.test_musicbrainz_corrections_postgres import library_writes_tags
+from tests.py.test_musicbrainz_corrections_scale_postgres import (
+    PRODUCTION, READ_BUDGET, SMALL, _add_albums, _corrections_of, _rows_read,
+)
+from tests.py.test_musicbrainz_release_identity_postgres import NOW, _seed
+
+GROUPS = "library.local_album_musicbrainz_correction_groups"
+FAILURES = "library.local_album_musicbrainz_correction_failures"
+RUNS = "library.musicbrainz_correction_refresh_runs"
+_KEY = ("field", "disc_number", "track_number", "current_value", "proposed_value")
+
+
+def _choice(service, *keys, kinds=()):
+    """The filter of the menu's choices, as the page sends it."""
+    known = {choice["key"]: choice for choice in service.edits_queue_sections()["choices"]}
+    return states.queue_filter([state for key in keys for state in known[key]["states"]],
+                               [state for key in keys for state in known[key]["left"]], kinds)
+
+
+def _grouped(service, wanted, query=""):
+    """The listed rows by album and change, each with its state; the counts must be the rows listed."""
+    queue = service.edits_queue_sections(wanted=wanted, **({"query": query} if query else {}))
+    listed = {}
+    for section, part in queue["sections"].items():
+        for kind in part["kinds"]:
+            albums = service.edits_queue_page(section=section, kind=kind["kind"], after=None, limit=50,
+                                              wanted=wanted)["albums"] if not query else \
+                part["pages"][kind["kind"]]["albums"]
+            assert sum(len(album["rows"]) for album in albums) == kind["rows"], (section, kind)
+            listed |= {(album["album_key"], *(row[field] for field in _KEY)): row["state"]
+                       for album in albums for row in album["rows"]}
+    return listed
+
+
+def _flat(service, wanted):
+    page = service.edits_queue_flat_page(after=None, limit=50, wanted=wanted)
+    assert page["next"] is None
+    return {(album["album_key"], *(row[field] for field in _KEY)): row["state"]
+            for album in page["albums"] for row in album["rows"]}
+
+
+def _states(service):
+    """How many changes stand in each stored state."""
+    counted = {}
+    for row in service.queue_filter_counts()["counts"]:
+        counted[row["state"]] = counted.get(row["state"], 0) + row["rows"]
+    return {state: rows for state, rows in counted.items() if rows}
+
+
+def _queue(monkeypatch):
+    setup_url, service = _searched(monkeypatch)
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}
+    flat = EditsQueueFlatPages(config, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    return setup_url, MusicBrainzCorrectionService(service._repository, flat_pages=flat, now=lambda: NOW)
+
+
+def _named(key):
+    return {"album_key": key[0], **dict(zip(_KEY, key[1:], strict=True))}
+
+
+def _decide(service, decision, key, *, from_states):
+    assert service._repository.decide(decision=decision, from_states=from_states, rows=[_named(key)],
+                                      actor_account_id=None, observed_at=NOW) == 1
+
+
+def test_every_change_stands_in_exactly_one_state_and_follows_each_decision_at_once(monkeypatch):
+    _url, service = _queue(monkeypatch)
+    waiting = _grouped(service, _choice(service, "pending"))
+    applied = _grouped(service, _choice(service, "applied"))
+    whole = len(waiting) + len(applied)
+    assert waiting and applied and set(waiting.values()) == {"pending"}
+    before = _states(service)
+    assert before == {"state_pending": len(waiting), "state_applied": len(applied)} and sum(before.values()) == whole
+
+    first, *others = sorted(waiting)
+    _decide(service, "approved", first, from_states=("pending",))
+    assert _states(service) == {state: rows for state, rows in
+                                {**before, "state_pending": len(others), "state_approved": 1}.items() if rows}
+    assert _grouped(service, _choice(service, "to_write")) == {first: "approved"}
+    assert first not in _grouped(service, _choice(service, "pending"))
+
+    service._repository.decide(decision=None, from_states=("approved",), rows=[_named(first)], actor_account_id=None,
+                               observed_at=NOW)
+    assert _states(service) == before
+
+    undone = min(applied)
+    _decide(service, "undone", undone, from_states=("applied",))
+    assert _grouped(service, _choice(service, "undone")) == {undone: "undone"}
+    assert sum(_states(service).values()) == whole, "a change is never counted twice or lost"
+
+
+def test_grouped_flat_and_the_search_list_the_same_changes_under_every_choice(monkeypatch):
+    _url, service = _queue(monkeypatch)
+    whole = _grouped(service, None)
+    _decide(service, "approved", min(key for key, state in whole.items() if state == "pending"), from_states=("pending",))
+    _decide(service, "undone", min(key for key, state in whole.items() if state == "applied"), from_states=("applied",))
+
+    seen = {}
+    for choice in states.CHOICES:
+        wanted = _choice(service, choice)
+        seen[choice] = _grouped(service, wanted)
+        assert _flat(service, wanted) == seen[choice], choice
+        assert _grouped(service, wanted, "amberline") == seen[choice], f"{choice}: every album is that artist's"
+    assert seen["pending"] and len(seen["to_write"]) == len(seen["undone"]) == 1
+
+    both = _choice(service, "pending", "undone")
+    assert _grouped(service, both) == {**seen["pending"], **seen["undone"]} == _flat(service, both)
+    only_case = _choice(service, kinds=["case"])
+    case = _grouped(service, only_case)
+    assert case and set(case) < set(whole) and _flat(service, only_case) == case
+    assert _grouped(service, _choice(service, "pending", kinds=["case"])) == {
+        key: state for key, state in case.items() if state == "pending"}
+
+
+def test_to_be_written_is_the_buttons_count_also_after_the_changes_left_the_queue(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    library_writes_tags(setup_url, True)
+    wanted = _choice(service, "to_write")
+    listed = _grouped(service, wanted)
+    assert len(listed) == service.edits_queue_sections()["write_count"] > 0
+
+    assert service.clear_applied(actor_account_id=None) > 0
+    assert _grouped(service, _choice(service, "applied")) == {}, "they left the queue"
+    assert set(_grouped(service, wanted)) == set(_flat(service, wanted)) == set(listed)
+    assert service.edits_queue_sections()["write_count"] == len(listed)
+
+    # Display only again: the automatic ones are shown, not written.
+    library_writes_tags(setup_url, False)
+    assert _grouped(service, _choice(service, "to_write")) == {}
+    assert service.edits_queue_sections()["write_count"] == 0
+
+
+def test_a_change_that_could_not_be_written_says_why_until_a_write_saves_it_or_the_album_loses_it(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    library_writes_tags(setup_url, True)
+    repository = service._repository
+    before = _states(service)
+    key = min(_grouped(service, _choice(service, "to_write")))
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where album_key = %s",
+                                        (key[0],)).fetchone()["library_id"]
+
+    def write(reason):
+        repository.record_write_outcome(library_id=library_id, album_key=key[0], rows=[_named(key)], reason=reason,
+                                        observed_at=NOW)
+
+    write("The file is in use.")
+    failed = _choice(service, "failed")
+    assert set(_grouped(service, failed)) == set(_flat(service, failed)) == {key}
+    assert _states(service) == {**before, "state_applied": before["state_applied"] - 1, "state_failed_applied": 1}
+    [row] = [row for part in service.edits_queue_sections(wanted=failed)["sections"].values()
+             for page in part["pages"].values() for album in page["albums"] for row in album["rows"]]
+    assert row["reason"] == "The file is in use."
+    assert key in _grouped(service, _choice(service, "to_write")), "the next run tries it again"
+    assert service.edits_queue_sections()["write_count"] == len(_grouped(service, _choice(service, "to_write")))
+
+    write(None)
+    assert _states(service) == before
+
+    # A waiting change was not to be written, so it cannot fail; one the album no longer has forgets that it did.
+    waiting = min(_grouped(service, _choice(service, "pending")))
+    repository.record_write_outcome(library_id=library_id, album_key=waiting[0], rows=[_named(waiting)],
+                                    reason="No.", observed_at=NOW)
+    assert _grouped(service, failed) == {}
+    write("The file is in use.")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'recompute'"
+                           " where album_key = %s", (key[0],))
+        connection.execute("update library.local_tracks set title = 'Something Else' where track_number = %s and album_id ="
+                           " (select id from library.local_albums where album_key = %s)", (key[3], key[0]))
+        ids = [row["id"] for row in connection.execute("select id from library.local_albums where album_key = %s",
+                                                       (key[0],)).fetchall()]
+    repository.refresh(album_ids=ids, observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert not connection.execute(f"select 1 from {FAILURES}").fetchall()
+    assert "state_failed_applied" not in _states(service)
+
+
+@pytest.mark.parametrize("action,choice,sections", [
+    ("undo", ("pending",), ["review", "applied"]), ("undo", ("applied",), ["review", "applied"]),
+    ("approve", ("pending",), ["review"]),
+])
+def test_approve_all_and_undo_all_decide_exactly_what_the_filter_lists(monkeypatch, action, choice, sections):
+    _url, service = _queue(monkeypatch)
+    service._repository = runs = decision_runs(service._repository)
+    # One album's change waits on; the run may not reach it, though its album has others.
+    before = _grouped(service, None)
+    wanted = _choice(service, *choice)
+    listed = _grouped(service, wanted)
+    assert listed and set(listed) < set(before)
+
+    started = runs.start(action=action, sections=sections, actor_account_id=None, observed_at=NOW, queue_filter=wanted)
+    assert started["total_changes"] == len(listed)
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+
+    after = _grouped(service, None)
+    changed = {key for key in before if after.get(key) != before[key]}
+    assert set(listed) <= changed
+    # Beyond them only what one decision always takes along: an album's own fields.
+    assert all(key[1] in ("album", "edition", "year", "album_artist") for key in changed - set(listed))
+    assert runs.latest()["checked_changes"] == len(listed)
+
+
+def test_a_run_of_one_kind_leaves_the_others(monkeypatch):
+    _url, service = _queue(monkeypatch)
+    service._repository = runs = decision_runs(service._repository)
+    before = _grouped(service, None)
+    wanted = _choice(service, kinds=["case"])
+    listed = _grouped(service, wanted)
+    assert listed and set(listed) < set(before)
+
+    assert runs.start(action="undo", sections=["review", "applied"], actor_account_id=None, observed_at=NOW,
+                      queue_filter=wanted)["total_changes"] == len(listed)
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+
+    after = _grouped(service, None)
+    assert {key for key in before if after.get(key) != before[key]} == set(listed)
+
+
+def _before_the_fill(setup_url):
+    """The library as 0961 found it: no album stored by state, and no fill."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        wanted = _stored(connection)
+        connection.execute(f"delete from {GROUPS} where left(section, 6) = 'state_'")
+        connection.execute(f"delete from {RUNS} where reason = '{states.FILL_REASON}'")
+    return wanted
+
+
+def _stored(connection):
+    return [row["row"] for row in connection.execute(
+        f"select to_jsonb(stored) as row from {GROUPS} stored where left(section, 6) = 'state_'"
+        " order by album_key, section, grouping, leaves_at::text").fetchall()]
+
+
+def test_the_filter_gives_no_number_until_every_album_is_stored_by_state(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    _add_albums(setup_url, 1, SMALL)
+    monkeypatch.setattr(states, "_BATCH_SQL", states._BATCH_SQL.replace(f"limit {states.FILL_ALBUMS}", "limit 4"))
+    listed = _grouped(service, None)
+    wanted = _before_the_fill(setup_url)
+    pending = _choice(service, "pending")
+
+    def told():
+        found = service.queue_filter_counts()
+        opened = service.edits_queue_sections()
+        assert found["ready"] is opened["states_ready"] and opened["sections"]["review"]["kinds"], "the list opens as before"
+        if not found["ready"]:
+            assert found["counts"] == [] and service.edits_queue_sections(wanted=pending) is None
+        return found["ready"]
+
+    assert told() is False
+    from music_app.services.musicbrainz_corrections_postgres import _LOCK_SQL, _active_library_cte, recount_albums
+
+    ready, active = [], _active_library_cte()
+    with isolatedPostgres._connect(setup_url) as connection:
+        while True:
+            with connection.transaction():
+                unopened = states.unopened_fill(connection, active_library=active)
+                connection.execute(_LOCK_SQL)
+                batch = states.next_fill_batch(connection, unopened=unopened, active_library=active)
+                if batch is None:
+                    break
+                if batch[1]:
+                    recount_albums(connection, batch[1])
+                states.move_fill_on(connection, *batch)
+            ready.append(told())
+        assert len(ready) > 2 and ready == [False] * (len(ready) - 1) + [True]
+        assert _stored(connection) == wanted, "the fill stores what a comparison stores"
+    assert _grouped(service, None) == listed
+
+
+def test_the_fill_steps_aside_and_a_second_refresh_fills_nothing(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    wanted = _before_the_fill(setup_url)
+    service._repository.refresh(observed_at=NOW)
+    assert service.queue_filter_counts()["ready"] is True
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _stored(connection) == wanted
+        [run] = connection.execute(f"select checked_albums, total_albums from {RUNS} where reason = %s",
+                                   (states.FILL_REASON,)).fetchall()
+    assert run["checked_albums"] == run["total_albums"] > 0
+    service._repository.refresh(observed_at=NOW + timedelta(hours=1))
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute(f"select count(*) as n from {RUNS} where reason = %s",
+                                  (states.FILL_REASON,)).fetchone()["n"] == 1
+
+
+def test_a_filtered_queue_reads_one_page_and_its_counts_at_production_album_count(monkeypatch, capsys):
+    """Every read of the filter is bounded at 15,000 albums. What the fill and one decision take is printed."""
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+
+    def reads():
+        def of(read):
+            def interaction(connection, repository):
+                from contextlib import nullcontext
+
+                flat = EditsQueueFlatPages({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
+                                           connect=lambda _url: nullcontext(connection))
+                read(MusicBrainzCorrectionService(repository, flat_pages=flat, now=lambda: NOW))
+            return _rows_read(setup_url, interaction)
+
+        applied, pending = (states.queue_filter(states.CHOICES[key], (), ()) for key in ("applied", "pending"))
+        return {
+            "counts": of(lambda service: service.queue_filter_counts()),
+            "opening": of(lambda service: service.edits_queue_sections(wanted=pending)),
+            "grouped": of(lambda service: service.edits_queue_page(section="applied", kind="case", after=None, limit=50,
+                                                                   wanted=applied)),
+            "flat": of(lambda service: service.edits_queue_flat_page(after=None, limit=50, wanted=applied)),
+        }
+
+    _add_albums(setup_url, 1, SMALL)
+    small = reads()
+    _add_albums(setup_url, SMALL + 1, PRODUCTION)
+    large = reads()
+    _before_the_fill(setup_url)
+    laps = []
+    moved = states.move_fill_on
+    monkeypatch.setattr(states, "move_fill_on", lambda *args: (laps.append(time.perf_counter()), moved(*args))[1])
+    started = time.perf_counter()
+    _corrections_of(setup_url).refresh(observed_at=NOW)
+    ended = time.perf_counter()
+    batches = [after - before for before, after in zip([started, *laps], laps, strict=False)]
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url),
+        on_change=lambda _keys: None)
+    decided = time.perf_counter()
+    repository.decide(decision="approved", from_states=("pending",), rows=[
+        {"album_key": "scale::1", "field": "edition", "disc_number": 0, "track_number": 0, "current_value": "",
+         "proposed_value": "Deluxe"}], actor_account_id=None, observed_at=NOW)
+    with capsys.disabled():
+        print(f"\n[queue-states] rows read, small {small}, large {large}; fill {ended - started:.2f} s in {len(laps)}"
+              f" batches, longest {max(batches) * 1000:.1f} ms; one approval"
+              f" {(time.perf_counter() - decided) * 1000:.1f} ms", flush=True)
+    assert {read: (small[read], rows) for read, rows in large.items() if rows > READ_BUDGET} == {}

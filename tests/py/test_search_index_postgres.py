@@ -17,6 +17,7 @@ from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
     watcher_repair_inventory,
 )
 from tests.py.test_search_alias_maps_postgres import _nodes, _rows_read
+from tests.py.test_search_file_name_match_postgres import NAMED_ARTIST
 from tests.py.test_search_file_name_match_postgres import _seed as _seed_calibration_library
 
 # Found by: an album title, an artist, a credit only, a track title, a file name with and without its
@@ -277,7 +278,7 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
             return answer, len(rows), plan
 
         # One album, a few hundred, every album, one letter with matches, one letter without.
-        for query in ("song 123456", "neal morse", "song", "s", "q"):
+        for query in ("song 123456", NAMED_ARTIST.lower(), "song", "s", "q"):
             answer, matched, plan = run(query, True)
             live_answer, live_matched, live_plan = run(query, False)
             read = _detail_rows_read(plan)

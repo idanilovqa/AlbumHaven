@@ -12,6 +12,8 @@ from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_ski
 from tests.py.test_search_alias_maps_postgres import _nodes, _rows_read
 
 # The owner's library: about 163k files; 612 under the Neal Morse folders, 166 of them named for him.
+# The artist the seed names its folders for, and the search for him; other tests of this library search the same.
+NAMED_ARTIST = "Neal Morse"
 _LIBRARY_FILES = 163_000
 _FOLDER_FILES = 612
 _NAMED_FILES = 166
@@ -38,7 +40,7 @@ def _seed(connection) -> None:
                values (%s, %s, %s, %s) returning id""",
             (library_id, name.lower(), name, name),
         ).fetchone()["id"]
-        for name in ("Neal Morse", "Calibration Artist")
+        for name in (NAMED_ARTIST, "Calibration Artist")
     ]
     # Each inserted track and file fires row triggers that journal it for projections this search never reads, most
     # of this test's time. Both tables have AFTER triggers only, so their rows are the same without them.
@@ -110,7 +112,7 @@ def test_live_a_file_name_match_reads_only_matching_names_at_library_scale(monke
 
         with isolatedPostgres._connect(runtime_url) as connection:
             rows = repository._load_search_rows(
-                "neal morse", browse._root_sidebar_view_state({}), connection=Recording(connection),
+                NAMED_ARTIST.lower(), browse._root_sidebar_view_state({}), connection=Recording(connection),
             )
             assert len(executed) == 1, "a search reads its rows in one statement"
             sql, params = executed[0]

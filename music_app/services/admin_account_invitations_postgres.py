@@ -16,7 +16,7 @@ from music_app.services.admin_member_mutation_postgres import (
     RecentAuthenticationRequired,
     lock_current_actor_session,
 )
-from music_app.services.admin_authority import ADMIN_LIBRARY_AUTHORITY_SQL
+from music_app.services.admin_authority import ADMIN_LIBRARY_AUTHORITY_SQL, ADMIN_TARGET_PROTECTION_SQL
 from music_app.services.auth_audit_postgres import (
     InvitationAuditReason,
     SecurityAuditCategory,
@@ -252,6 +252,7 @@ def _rotate_invitation_in_transaction(
           and actor.is_active is true
           and actor.disabled_at is null
           and {ADMIN_LIBRARY_AUTHORITY_SQL}
+          and {ADMIN_TARGET_PROTECTION_SQL}
           and target.account_kind = 'managed_user'
           and target.is_active is true
           and target.disabled_at is null

@@ -48,7 +48,7 @@
         {% elif allowed_actions.allows('accounts.manage') %}
         {{ ui_switch('Account enabled', 'is_active', checked=member.is_active, description='When disabled, the user cannot sign in.', class_name='detail-setting') }}
         {% else %}
-        <div class="detail-setting"><span><strong>Account status</strong><small>Only an authorized administrator can change this setting.</small></span><span>{{ "Enabled" if member.is_active else "Disabled" }}</span></div>
+        <div class="detail-setting"><span><strong>Account status</strong><small>{{ "Only the owner can change an administrator's account." if member.is_bootstrap_owner or member.is_administrator else "Only an authorized administrator can change this setting." }}</small></span><span>{{ "Enabled" if member.is_active else "Disabled" }}</span></div>
         {% endif %}
 
         {% if not member or allowed_actions.allows('accounts.capabilities.manage') %}

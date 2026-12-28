@@ -204,7 +204,8 @@ class Connection:
             assert self.locked, "Grant check must start after the ordered account lock statement"
             assert "admin_grant.revoked_at is null" in statement
             assert "admin_membership.library_id = locked_library.id" in statement
-            assert "protected_target.account_id = target.id" in statement
+            assert "target.id = actor.id or not ( exists" in statement
+            assert "held.account_id = target.id and held.capability_key = 'capability.admin'" in statement
             if not self.authorized: return Result()
             return Result([dict(target_is_active=True, target_has_library_access=True,
                 target_is_bootstrap_owner=False, current_capability_keys=self.keys,

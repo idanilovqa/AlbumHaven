@@ -261,8 +261,9 @@ def test_live_an_owner_and_the_server_command_can_take_it_off(account, monkeypat
 
 
 def test_live_the_migration_gives_administrators_fourteen_days(account):
-    dates = account.execute("select administrators_need_second_step_from from app.sign_in_policy")
+    dates = account.execute("select * from app.sign_in_policy")
     assert len(dates) == 1
+    assert dates[0]["administrators_need_second_step_from"] - dates[0]["administrator_sessions_limited_from"] == timedelta(days=14)
     assert timedelta(days=13) < dates[0]["administrators_need_second_step_from"] - account.fixture.now <= timedelta(days=14)
 
 

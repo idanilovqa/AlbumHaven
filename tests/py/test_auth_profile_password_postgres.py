@@ -34,7 +34,8 @@ class Transaction:
 
 class Connection:
     session = {"created_at": NOW - timedelta(days=1), "idle_expires_at": NOW + timedelta(days=20),
-               "absolute_expires_at": NOW + timedelta(days=80), "is_administrator": True}
+               "absolute_expires_at": NOW + timedelta(days=80), "is_administrator": True,
+               "administrator_limits_from": NOW - timedelta(days=100)}
 
     def __init__(self, *, current=True):
         self.current = current

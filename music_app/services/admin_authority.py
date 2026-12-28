@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+from music_app.services.auth_sessions_postgres import administrator_sql
 from music_app.services.capabilities import CAPABILITY_ACTIONS, ROLE_PRESETS, effective_capability_keys
 from music_app.services.current_actor import CapabilityGrant, CurrentActor
 
@@ -35,11 +36,11 @@ ADMIN_LIBRARY_AUTHORITY_SQL = """
 )
 """
 
-# Delegated administrators cannot modify/recover/revoke the protected account.
-ADMIN_TARGET_PROTECTION_SQL = """
+# Only the owner changes the owner's or an administrator's account; an administrator can still change their own.
+ADMIN_TARGET_PROTECTION_SQL = f"""
 (
-  not exists (select 1 from app.bootstrap_owners protected_target
-              where protected_target.account_id = target.id)
+  target.id = actor.id
+  or not {administrator_sql("target.id")}
   or exists (select 1 from app.bootstrap_owners protected_actor
              where protected_actor.account_id = actor.id
                and protected_actor.owner_key = 'local-bootstrap-owner')

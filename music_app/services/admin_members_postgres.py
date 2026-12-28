@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from music_app.services.admin_authority import ADMIN_LIBRARY_AUTHORITY_SQL
+from music_app.services.auth_sessions_postgres import administrator_sql
 
 
 
@@ -31,6 +32,7 @@ class AdminMemberSummary:
     invitation_delivery_status: str | None
     access_assignment: Mapping[str, object] | None = None
     two_step_on: bool = False
+    is_administrator: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +90,7 @@ class PostgresAdminMembersService:
                            account.username_display, account.contact_email,
                            account.is_active, account.disabled_at,
                            (owner.account_id is not null) as is_bootstrap_owner,
+                           {administrator_sql("account.id")} as is_administrator,
                            membership.membership_role,
                            account.metadata -> 'library_access_assignments_v1'
                              -> authority.library_id::text as access_assignment,
@@ -218,6 +221,7 @@ def _member(value: object) -> AdminMemberSummary:
         last_active_at=_optional_datetime(row.get("last_active_at")),
         has_credential=has_credential,
         two_step_on=row.get("two_step_on") is True,
+        is_administrator=row.get("is_administrator") is True,
         account_status=_account_status(
             is_active=is_active, has_credential=has_credential
         ),

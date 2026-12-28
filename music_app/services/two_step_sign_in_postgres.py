@@ -15,7 +15,7 @@ from music_app.services.auth_audit_postgres import (
     CredentialAuditReason, LoginAuditReason, SecurityAuditCategory, SecurityAuditOutcome,
 )
 from music_app.services.auth_credential_attempts_postgres import PostgresCredentialAttempts
-from music_app.services.auth_sessions_postgres import ADMINISTRATOR_SQL, IssuedBrowserSession, second_step_sql
+from music_app.services.auth_sessions_postgres import IssuedBrowserSession, administrator_sql, second_step_sql
 from music_app.services.auth_tokens import hash_opaque_token, issue_opaque_token
 from music_app.services.authenticator_codes import (
     accepted_step, is_app_code, new_key, new_recovery_codes, typed_code,
@@ -248,7 +248,7 @@ class AccountSecondSteps:
                 f"""
                 select 1 as required from app.accounts a join app.sign_in_policy policy
                   on policy.administrators_need_second_step_from <= %s
-                where a.id = %s and {ADMINISTRATOR_SQL}
+                where a.id = %s and {administrator_sql("a.id")}
                 """, (now, account_id)).fetchall():
                 raise SecondStepRequired
             remove_second_step(connection, account_id)

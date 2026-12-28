@@ -25,7 +25,7 @@ from music_app.services.auth_passwords import (
     verify_password,
 )
 from music_app.services.auth_sessions_postgres import (
-    IS_ADMINISTRATOR_SQL, SessionRevocationReason, second_step_sql, session_ends,
+    ADMINISTRATOR_SESSION_SQL, SessionRevocationReason, second_step_sql, session_ends,
 )
 from music_app.services.security_notices import SecurityNoticeKind, queue_security_notice
 from music_app.services.sign_in_devices import device_label
@@ -161,7 +161,7 @@ class PostgresProfilePasswordService:
                 sessions = connection.execute(
                     f"""
                     select s.id, s.user_agent, s.last_seen_at, s.created_at,
-                           s.idle_expires_at, s.absolute_expires_at, {IS_ADMINISTRATOR_SQL}
+                           s.idle_expires_at, s.absolute_expires_at, {ADMINISTRATOR_SESSION_SQL}
                     from app.account_sessions s
                     join app.accounts a on a.id = s.account_id
                     where s.account_id = %s and s.revoked_at is null

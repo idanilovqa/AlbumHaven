@@ -333,6 +333,7 @@ async def members_roster(request: Request) -> Response:
         created=request.query_params.get("created") == "1",
         listener_defaults=_LISTENER_DEFAULTS,
         member_role_label=member_role_label,
+        may_change=lambda member: _may_change(request, member),
         allowed_actions=_allowed_actions(request),
         invitation_email_enabled=_invitation_email_enabled(request.app),
     )
@@ -371,7 +372,7 @@ async def edit_managed_account(request: Request, account_id: int) -> Response:
         capability_groups=_CAPABILITY_GROUPS,
         listener_defaults=_LISTENER_DEFAULTS,
         allowed_actions=_allowed_actions(request, target_account_id=account_id,
-            protected_target=member.is_bootstrap_owner),
+            protected_target=not _may_change(request, member)),
         invitation_email_enabled=_invitation_email_enabled(request.app),
     )
 
@@ -928,10 +929,16 @@ async def _render_admin(request: Request, template: str, **context) -> Response:
     return response
 
 
+def _may_change(request: Request, member) -> bool:
+    """What the pages offer. The services enforce the same rule: `ADMIN_TARGET_PROTECTION_SQL`."""
+    actor = request.state.current_actor
+    return (actor.is_bootstrap_owner or member.account_id == actor.account_id
+            or not (member.is_bootstrap_owner or member.is_administrator))
+
+
 def _allowed_actions(request: Request, *, target_account_id: int | None = None,
                      protected_target: bool = False):
-    actions = (("accounts.read",) if protected_target and not request.state.current_actor.is_bootstrap_owner
-               else _ADMIN_ACTIONS)
+    actions = ("accounts.read",) if protected_target else _ADMIN_ACTIONS
     return allowed_actions_for_request(
         request, actions, target_account_id=target_account_id
     )

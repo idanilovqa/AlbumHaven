@@ -132,6 +132,7 @@ def _resolved_row(**overrides):
         "revocation_reason": None,
         "user_agent": "Album Haven Browser",
         "is_administrator": False,
+        "administrator_limits_from": NOW - timedelta(days=100),
     }
     row.update(overrides)
     return row
@@ -438,6 +439,18 @@ def test_an_administrators_activity_renews_12_hours_within_the_7_days(sessions):
         assert service.resolve_session(RAW_TOKEN).idle_expires_at == NOW + ends
         update = next(params for sql, params in connection.operations if sql.startswith("update app.account_sessions"))
         assert update[1] == NOW + ends
+
+
+def test_the_update_that_brings_the_administrator_limits_signs_nobody_out(sessions):
+    """Someone signed in for weeks and away for days stays signed in; the limits count from the update."""
+    for since_update, stays in ((timedelta(hours=11), True), (timedelta(hours=12), False)):
+        connection = RecordingConnection(session_rows=(_resolved_row(
+            created_at=NOW - timedelta(days=40), last_seen_at=NOW - timedelta(days=5),
+            idle_expires_at=NOW + timedelta(days=20), absolute_expires_at=NOW + timedelta(days=50),
+            is_administrator=True, administrator_limits_from=NOW - since_update,
+        ),))
+        service = _service(sessions, connection, idle_seconds=30 * 86400, absolute_seconds=90 * 86400)
+        assert (service.resolve_session(RAW_TOKEN) is not None) is stays
 
 
 def test_resolve_below_activity_threshold_does_not_write(sessions):

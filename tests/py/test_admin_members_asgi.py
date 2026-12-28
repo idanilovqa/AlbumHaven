@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
+from html import unescape
 from html.parser import HTMLParser
 import json
 
@@ -553,6 +554,42 @@ def test_members_controls_follow_server_derived_allowed_actions():
     assert update_status == 403
     assert update_body == b'{"detail":"Action not permitted."}'
     assert _service.update_calls == []
+
+
+def _administrator(account_id):
+    return CurrentActor(
+        state=ActorState.ACTIVE, account_id=account_id, session_id=12, username_display="delegated.admin",
+        authenticated_at=NOW, is_bootstrap_owner=False, current_library_id=9,
+        library_relationships=(LibraryRelationship(9, "member", False),),
+        capability_grants=(CapabilityGrant("capability.admin", "library", 9),),
+    )
+
+
+@pytest.mark.parametrize(("actor", "offered"), [
+    (_administrator(8), False),
+    (_administrator(41), True),  # Their own account.
+    (None, True),  # The owner.
+])
+def test_only_the_owner_is_offered_changes_to_another_administrator(actor, offered):
+    app, service = _app(actor)
+    load = service.load_roster
+
+    def with_an_administrator(**kwargs):
+        roster = load(**kwargs)
+        return replace(roster, members=tuple(
+            replace(member, is_administrator=member.account_id == 41, two_step_on=True) for member in roster.members))
+
+    service.load_roster = with_an_administrator
+    status, _headers, body = _get(app, "/admin/accounts/41")
+    roster_status, _headers, roster = _get(app, "/admin/members")
+
+    assert (status, roster_status) == (200, 200)
+    for control in ("Save changes", 'data-admin-action="revoke"', 'data-admin-action="reset-two-step"'):
+        assert (control in body) is offered, control
+    assert ("Only the owner can change an administrator's account." in unescape(body)) is not offered
+    for control in ('data-copy-invitation="41"', 'data-send-invitation="41"', 'href="/admin/accounts/41"'):
+        assert (control in roster) is offered, control
+    assert 'href="/admin/accounts/42"' in roster, "Other people's accounts stay as they were."
 
 
 def test_member_update_and_session_revoke_use_bounded_confirmed_contracts():

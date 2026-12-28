@@ -94,6 +94,8 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
         });
 
         await stepLogger.step('Pointing at the counted label lists every genre inside the card; leaving it closes the list', async () => {
+          // Pointing at a label off the screen scrolls the page, so the card is brought into view before it is measured.
+          await pills.counted(manyCard).scrollIntoViewIfNeeded();
           const before = await pills.readCardLayout(manyCard);
           await pills.counted(manyCard).hover();
           await expect(pills.popover(manyCard)).toBeVisible();

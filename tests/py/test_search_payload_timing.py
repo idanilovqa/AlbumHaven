@@ -31,6 +31,7 @@ def test_search_payload_phase_diagnostics_are_numeric_and_private_free(caplog):
                     },
                 ],
                 "artists_sidebar": [{"artist": "Private Artist"}],
+                "query": "Searched Words",
             },
             exact_artist_match=True,
             omit_sidebar=False,
@@ -56,11 +57,13 @@ def test_search_payload_phase_diagnostics_are_numeric_and_private_free(caplog):
             "selected_payload": 40.0,
             "sidebar": 30.0,
         },
+        "query_length": 14,
         "sidebar_artist_count": 1,
         "thread_cpu_ms": 87.25,
     }
     message = records[0].getMessage()
     assert "Private Artist" not in message
+    assert "Searched Words" not in message
     assert "private-credential" not in message
     assert "album-key" not in message
 

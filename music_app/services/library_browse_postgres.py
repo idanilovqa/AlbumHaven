@@ -528,6 +528,8 @@ def _log_search_payload_timing(
                     str(key): round(float(value), 2)
                     for key, value in sorted(phase_ms.items())
                 },
+                # The length alone: this line never holds what was searched.
+                "query_length": len(str(payload.get("query") or "")),
                 "sidebar_artist_count": len(artists_sidebar),
                 "thread_cpu_ms": round(float(thread_cpu_ms), 2),
             },

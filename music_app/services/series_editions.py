@@ -7,6 +7,9 @@ own facts: one without an edition label first, then the one with more songs, the
 matched release says nothing: a reissue of the original is still the original's songs.
 
 A series that names a release shows that release's album, and no other edition of its group.
+
+A view that leaves out the sources (root categories) of the shown edition shows the nearest one it has: each hidden
+edition is given the sources of all nearer ones, and is shown where none of those is.
 """
 from __future__ import annotations
 
@@ -20,27 +23,31 @@ _SAME_LENGTH_SECONDS = 5
 
 
 def hidden_editions(albums: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
-    """The albums each series does not show, each with the one shown in its place.
+    """The albums each series does not show, each with the one shown in its place and the sources of all that go
+    before it (``behind``).
 
     An album: ``album_id``, ``release_group_mbid``, ``label`` (its edition, if it names one), ``songs`` ([disc,
     number, title, seconds]), ``original`` (its group's original, [disc, position, title, milliseconds]; empty when
-    not known) and ``memberships`` ({"series_mbid", "release_mbid"}: the release where the series names that)."""
+    not known), ``categories`` (its sources; none: the main library) and ``memberships`` ({"series_mbid",
+    "release_mbid"}: the release where the series names that)."""
     listed: dict[tuple[str, str], list[tuple[tuple, str | None]]] = defaultdict(list)
+    sources: dict[int, list[str]] = {}
     for album in albums:
         place = _nearness(album)
+        sources[place[-1]] = list(album["categories"]) or ["main_library"]
         for membership in album["memberships"]:
             listed[str(membership["series_mbid"]), str(album["release_group_mbid"])].append(
                 (place, membership.get("release_mbid")))
     hidden = []
     for (series, group), editions in listed.items():
-        named = [edition for edition in editions if edition[1]]
-        # One album of each release the series names, or else one of the group.
-        shown = {release: min(place for place, of in named if of == release) for _place, release in named} \
-            or {None: min(place for place, _release in editions)}
-        nearest = min(shown.values())
-        hidden += [{"album_id": place[-1], "series_mbid": series, "release_group_mbid": group,
-                    "shown_album_id": shown.get(release, nearest)[-1]}
-                   for place, release in editions if place not in shown.values()]
+        # The albums of the releases the series names go before the group's others, each release's by themselves.
+        editions.sort(key=lambda edition: (edition[1] is None, edition[0]))
+        for index, (place, release) in enumerate(editions):
+            before = [other[-1] for other, of in editions[:index] if release is None or of == release]
+            if before:
+                hidden.append({"album_id": place[-1], "series_mbid": series, "release_group_mbid": group,
+                               "shown_album_id": before[0],
+                               "behind": sorted({source for album in before for source in sources[album]})})
     return hidden
 
 

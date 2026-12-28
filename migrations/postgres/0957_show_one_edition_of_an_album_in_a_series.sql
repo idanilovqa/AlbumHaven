@@ -9,14 +9,19 @@
 -- 2. library.series_hidden_editions: the editions a series does not show, each with the one shown in its place. The
 --    Series tree's evaluator writes it beside series_tree_albums, which holds the shown edition alone; the album page
 --    and the search by a series' name leave a hidden edition out. Derived output only.
+--    Each hidden edition has the sources (root categories) of the nearer ones. A view that shows none of those sources
+--    shows it, so that a listed album does not vanish there. Such an edition has a row in series_tree_albums too, with
+--    the same sources in "behind", and series_tree_counts counts it apart: a reader tells from the row alone whether
+--    it is shown. An edition whose own sources are all among them is never shown and has no such row.
 -- 3. The evaluator reads a marked album together with its group's other local editions, so one mark is enough for all
---    of them. Two changes mark no album yet, and do now: the shown edition is deleted, and a group's original becomes
+--    of them. Two changes mark no album yet, and do now: a nearer edition is deleted, and a group's original becomes
 --    known or changes.
 -- 4. The albums listed twice so far are marked once, to be read by key in the background. They are found among the
 --    stored memberships: two editions of one group have the same place in a series, so only the albums that share a
 --    place are looked up. No row, decision or file is changed here.
--- Rollback: drop the two triggers and their functions, recreate the view of 0193, drop both tables and mark every
--- album of series_hidden_editions first, so that both editions are listed again.
+-- Rollback: mark every album of series_hidden_editions, so that both editions are listed again; drop the four triggers
+-- and three functions made here, delete the rows of series_tree_albums with a "behind", recreate the counting function
+-- and trigger of 0398 and the view of 0193, and drop both tables and the two "behind" columns (with the counts' key).
 
 -- jsonb-bound: per release group, one release's tracks: [[disc, position, title, length_ms]]; audio tracks only.
 create table if not exists integration.musicbrainz_release_group_originals (
@@ -35,6 +40,8 @@ create table if not exists library.series_hidden_editions (
   release_group_mbid uuid not null,
   -- No foreign key: the trigger below reads the row after the shown album is gone.
   shown_album_id bigint not null,
+  -- The sources of the nearer editions, sorted: where one of them is shown, this one is not.
+  behind text[] not null,
   primary key (library_id, album_id, series_mbid)
 );
 create index if not exists series_hidden_editions_shown_idx
@@ -43,6 +50,39 @@ create index if not exists series_hidden_editions_group_idx
   on library.series_hidden_editions (release_group_mbid);
 comment on table library.series_hidden_editions is
   'Local editions a MusicBrainz series does not show, and the one shown in their place; derived output only.';
+
+alter table library.series_tree_albums add column if not exists behind text[] not null default '{}';
+alter table library.series_tree_counts add column if not exists behind text[] not null default '{}';
+alter table library.series_tree_counts drop constraint if exists series_tree_counts_pkey;
+alter table library.series_tree_counts add constraint series_tree_counts_pkey
+  primary key (library_id, series_mbid, categories, behind);
+
+-- 0398's counting, for each set of categories and nearer editions' sources.
+create or replace function library.count_series_tree_album()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  if tg_op in ('DELETE', 'UPDATE') then
+    delete from library.series_tree_counts
+      where library_id = old.library_id and series_mbid = old.series_mbid and categories = old.categories
+        and behind = old.behind and album_count = 1;
+    if not found then
+      update library.series_tree_counts set album_count = album_count - 1
+        where library_id = old.library_id and series_mbid = old.series_mbid and categories = old.categories
+          and behind = old.behind;
+    end if;
+  end if;
+  if tg_op in ('INSERT', 'UPDATE') then
+    insert into library.series_tree_counts (library_id, series_mbid, categories, behind, album_count)
+      values (new.library_id, new.series_mbid, new.categories, new.behind, 1)
+      on conflict (library_id, series_mbid, categories, behind)
+      do update set album_count = library.series_tree_counts.album_count + 1;
+  end if;
+  return null;
+end $$;
+drop trigger if exists series_tree_albums_count on library.series_tree_albums;
+create trigger series_tree_albums_count
+  after insert or delete or update of series_mbid, categories, behind on library.series_tree_albums
+  for each row execute function library.count_series_tree_album();
 
 -- An edition whose shown one left the series takes its place at the next evaluation.
 create or replace function library.mark_series_editions_behind()
@@ -64,6 +104,28 @@ revoke all on function library.mark_series_editions_behind() from public;
 drop trigger if exists series_tree_albums_editions_behind on library.series_tree_albums;
 create trigger series_tree_albums_editions_behind after delete on library.series_tree_albums
   referencing old table as changed_rows for each statement execute function library.mark_series_editions_behind();
+
+-- A deleted edition that was hidden itself may have been nearer than others. The evaluator, which writes these rows
+-- anew, deletes none of an album that is gone.
+create or replace function library.mark_series_editions_beside()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  insert into library.series_tree_dirty_albums (library_id, album_id)
+  select distinct hidden.library_id, hidden.album_id
+  from changed_rows gone
+  join library.series_hidden_editions hidden
+    on hidden.release_group_mbid = gone.release_group_mbid and hidden.library_id = gone.library_id
+   and hidden.series_mbid = gone.series_mbid
+  join library.libraries on libraries.id = hidden.library_id
+  where not exists (select 1 from library.local_albums where local_albums.id = gone.album_id)
+  order by 1, 2
+  on conflict (library_id, album_id) do update set marked_xid = excluded.marked_xid;
+  return null;
+end $$;
+revoke all on function library.mark_series_editions_beside() from public;
+drop trigger if exists series_hidden_editions_beside on library.series_hidden_editions;
+create trigger series_hidden_editions_beside after delete on library.series_hidden_editions
+  referencing old table as changed_rows for each statement execute function library.mark_series_editions_beside();
 
 -- Only a group with a hidden edition has a choice to make again.
 create or replace function library.mark_series_editions_of_original()

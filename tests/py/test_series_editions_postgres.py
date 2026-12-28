@@ -52,13 +52,15 @@ class Library:
     def connect(self):
         return isolatedPostgres._connect(self.url)
 
-    def album(self, key, title, songs, *, edition=None, group=GROUP, release=None):
+    def album(self, key, title, songs, *, edition=None, group=GROUP, release=None, source=None):
         with self.connect() as connection:
             album_id = connection.execute(
                 "insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
                 " values (%s, %s, %s, %s, 1971, jsonb_strip_nulls(jsonb_build_object("
-                " 'album_artist', 'The Quiet Anchors', 'edition', %s::text))) returning id",
-                (self.id, self.artist, key, title, edition)).fetchone()["id"]
+                " 'album_artist', 'The Quiet Anchors', 'edition', %s::text,"
+                " 'root_provenance', case when %s::text is not null"
+                "                         then jsonb_build_object('primary_category', %s::text) end))) returning id",
+                (self.id, self.artist, key, title, edition, source, source)).fetchone()["id"]
             connection.execute("insert into library.local_album_featured_artists (library_id, album_id, artist_id,"
                                " featured_kind) values (%s, %s, %s, 'owner')", (self.id, album_id, self.artist))
             for number, song in enumerate(songs, start=1):
@@ -214,6 +216,45 @@ def test_a_better_edition_takes_over_when_it_arrives_or_gets_its_songs(library):
     library.run("delete from library.local_tracks where album_id = %s and track_number > 2", north)
     _expect_shown(library, "south")
     assert south != north
+
+
+def _listed_in(library, *sources):
+    """What a view of these sources shows of the list: the tree's count, the gallery's and the name search's albums."""
+    browse = library.browse()
+    params = {"category": list(sources)}
+    counts = {item["mbid"]: item["count"] for item in browse.build_series_tree(query_params=params)["series_sidebar"]}
+    payload = browse.build_series_payload(query_params={**params, "series": LIST})
+    albums = [album["key"] for group in (payload or {}).get("artist_groups", []) for album in group["albums"]]
+    found = {row["album_key"] for row in browse._load_search_rows(LIST_NAME, {"visible_library_categories": list(sources)})}
+    assert found == set(albums) and len(albums) == counts.get(LIST, 0)
+    return albums
+
+
+def test_a_view_without_the_shown_editions_source_shows_the_nearest_one_it_has(library):
+    north = library.north(source="hoard")
+    library.south()
+    third = library.album("third", "Harbour Lights (Demo)", SOUTH_SONGS[:2], edition="Demo", source="new_arrivals")
+    copy = library.album("copy", "Harbour Lights (Demo)", SOUTH_SONGS[:2], edition="Demo", source="new_arrivals")
+    library.store_original()
+    _expect_shown(library, "north")
+    views = {("hoard",): "north", ("main_library",): "south", ("new_arrivals",): "third",
+             ("main_library", "hoard"): "north", ("main_library", "new_arrivals"): "south"}
+    assert {sources: _listed_in(library, *sources) for sources in views} == {
+        sources: [key] for sources, key in views.items()}
+    assert library.value("select count(*) from library.series_tree_albums where album_id = %s", copy) == 0, \
+        "never shown: its nearer copy has the same source"
+    # The one between leaves: those behind it alone are shown where it was.
+    library.run("delete from library.local_tracks where album_id = (select id from library.local_albums"
+                " where album_key = 'south')")
+    library.run("delete from library.local_albums where album_key = 'south'")
+    assert _listed_in(library, "main_library", "new_arrivals") == ["third"]
+    library.run("delete from library.local_tracks where album_id = %s", third)
+    library.run("delete from library.local_albums where id = %s", third)
+    assert _listed_in(library, "new_arrivals") == ["copy"]
+    # The nearest one moves to another source.
+    library.run("update library.local_albums set metadata = jsonb_set(metadata, '{root_provenance,primary_category}',"
+                " '\"new_arrivals\"') where id = %s", north)
+    assert _listed_in(library, "new_arrivals") == ["north"] and _listed_in(library, "hoard") == []
 
 
 def test_two_copies_of_the_same_edition_show_one_and_the_other_after_it(library):

@@ -38,5 +38,35 @@ begin
   return null;
 end
 $$;
--- Rollback: re-run 0484's queue_album_bonus_joins_of_removed_mains and drop both columns; a join then ends when its main
--- album gets another title, as before.
+
+-- 0484's trigger on a main album given another key in place, which now takes its joins along in the same write: Album
+-- Details finds them by that key, and the pass comes only after the save. Only a join of that very row whose named songs
+-- are all still on it; any other waits for the pass, which decides. A carried rating the write moved too, by its new time.
+create or replace function library.queue_album_bonus_joins_of_rekeyed_main()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  perform library.queue_album_separation_families(array_agg(joins.library_id), array_agg(joins.bonus_album_key), false)
+  from library.album_bonus_joins joins
+  where joins.library_id = old.library_id and joins.main_album_key = old.album_key and joins.applied_at is not null
+  having count(*) > 0;
+  if found then
+    update library.album_bonus_joins joins
+    set main_album_key = new.album_key,
+        carried = (select jsonb_agg(jsonb_build_object('id', held.id, 'account_id', held.account_id,
+                                                       'rating', held.rating, 'updated_at', held.updated_at))
+                   from jsonb_to_recordset(coalesce(joins.carried, '[]'::jsonb))
+                     as was(id bigint, account_id bigint, rating smallint, updated_at timestamptz)
+                   join app.album_ratings held on held.library_id = joins.library_id
+                    and held.album_key = new.album_key and held.account_id = was.account_id
+                    and held.rating is not distinct from was.rating
+                    and (held.updated_at = was.updated_at or (held.id = was.id and held.updated_at = now())))
+    where joins.library_id = old.library_id and joins.main_album_key = old.album_key and joins.main_album_id = new.id
+      and joins.state = 'joined' and joins.applied_at is not null and joins.main_track_ids is not null
+      and not exists (select 1 from library.local_tracks tracks
+                      where tracks.id = any(joins.main_track_ids) and tracks.album_id is distinct from new.id);
+  end if;
+  return null;
+end
+$$;
+-- Rollback: re-run 0484's queue_album_bonus_joins_of_removed_mains and queue_album_bonus_joins_of_rekeyed_main, and drop
+-- both columns; a join then ends when its main album gets another title, as before.

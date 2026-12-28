@@ -322,6 +322,9 @@ def test_live_an_applied_join_follows_its_main_album_given_another_key_in_place(
         assert connection.execute("select count(*) as count from library.album_separation_due"
                                   " where library_id = %s and album_id = %s",
                                   (library_id, bonus["id"])).fetchone()["count"] == 1, "queued by the new key"
+        moved = _stored(connection, library_id, bonus)
+        assert (moved["state"], moved["main_album_key"]) == ("joined", renamed), "before the pass: the page shows the disc"
+        assert [held["rating"] for held in moved["carried"]] == [7], "the carried rating is still known"
 
         assert apply_bonus_joins(connection, library_id, [bonus["id"]]) == (), "no song moved: nothing to publish"
 
@@ -637,6 +640,8 @@ def test_live_the_one_time_pass_names_the_main_songs_of_joins_applied_before_onl
         assert _stored(connection, library_id, changed_disc)["main_track_ids"] is None
         for album in (main, changed_main):
             _rekey(connection, library_id, album, album["album_key"] + " harbour")
+        assert _stored(connection, library_id, changed_disc)["main_album_key"] == changed_main["album_key"], (
+            "without named songs the save moves no join: the pass decides")
         apply_bonus_joins(connection, library_id, [bonus["id"], changed_disc["id"], main["id"], changed_main["id"]])
         assert _on(connection, bonus["track_ids"]) == {main["album_key"] + " harbour"}
         assert _on(connection, changed_disc["track_ids"]) == {changed_disc["album_key"]}

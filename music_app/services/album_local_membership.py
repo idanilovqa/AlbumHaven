@@ -46,6 +46,7 @@ def rejected_local_album_paths(
     the rule before a folder of one album's songs counted as its copy, for the one-time copy label pass."""
     from music_app.services.non_album_view_payloads import is_loose_track_album_value
     from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
+    from music_app.services.untagged_folder_albums import in_its_folders_album
 
     physical_sources: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
     physical_roots_by_folder: dict[tuple[str, str, str], str] = {}
@@ -55,6 +56,7 @@ def rejected_local_album_paths(
     for count, entry in enumerate(entries, start=1):
         if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
             foreground_requests.pause_every(count, max_wait_seconds=0.05)
+        entry = in_its_folders_album(entry)
         if (
             normalize_exception_value(entry.get("exception_type"))
             in NON_ALBUM_EXCEPTION_VALUES.values()
@@ -198,23 +200,34 @@ _PLACEHOLDER_ARTISTS = frozenset({"", "unknown artist"})
 _PLACEHOLDER_ALBUMS = frozenset({"", "unknown album"})
 
 
+UNTAGGED_LABEL = "Missing artist and album"
+
+
 def missing_album_identity_tags(entry: Mapping[str, object]) -> str | None:
     """Name the absent tags that keep a file out of every album.
 
     Blank or placeholder artist and album values mean the tags are absent, so
     the file is a loose track, never an "Unknown Artist" or "Unknown Album".
+    A song that takes them from its folder's release lacks neither.
     """
-    artist_missing = all(
-        _text(entry.get(field)) in _PLACEHOLDER_ARTISTS for field in ("album_artist", "artist")
-    )
-    album_missing = _text(entry.get("album")) in _PLACEHOLDER_ALBUMS
+    artist_missing, album_missing = _identity_tags_missing(entry)
     if artist_missing and album_missing:
-        return "Missing artist and album"
+        return None if entry.get("album_from_folder") else UNTAGGED_LABEL
     if artist_missing:
         return "Missing artist"
     if album_missing:
         return "Missing album"
     return None
+
+
+def _identity_tags_missing(entry: Mapping[str, object]) -> tuple[bool, bool]:
+    return (all(_text(entry.get(field)) in _PLACEHOLDER_ARTISTS for field in ("album_artist", "artist")),
+            _text(entry.get("album")) in _PLACEHOLDER_ALBUMS)
+
+
+def untagged(entry: Mapping[str, object]) -> bool:
+    """Whether the file's own tags name neither an artist nor an album."""
+    return all(_identity_tags_missing(entry))
 
 
 # How a file entry without an album artist says so, as the tag readers and the stored entries write it: compared as it

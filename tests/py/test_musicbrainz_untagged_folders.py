@@ -33,14 +33,14 @@ class MusicBrainz:
     def add(self, title, artist, *discs, number=None):
         number = number or len(self.releases) + 1
         media = [{"position": position, "format": "CD", "track-count": len(songs), "tracks": [
-            {"id": _mbid(number * 1000 + position * 100 + place), "position": place, "number": str(place), "title": song,
-             "length": seconds and seconds * 1000, "recording": {"id": _mbid(number * 2000 + position * 100 + place),
+            {"id": _mbid(number * 1000 + position * 100 + place), "position": place, "number": str(place),
+             "title": song, "length": seconds and seconds * 1000, "recording": {"id": _mbid(number * 2000 + position * 100 + place),
                                                                  "title": song, "length": seconds and seconds * 1000},
              "artist-credit": _credit(artist)} for place, (song, seconds) in enumerate(songs, start=1)]}
             for position, songs in enumerate(discs, start=1)]
         self.releases[_mbid(number)] = {
-            "id": _mbid(number), "title": title, "status": "Official", "date": "2026", "track-count": sum(map(len, discs)),
-            "artist-credit": _credit(artist), "media": media, "release-group": {
+            "id": _mbid(number), "title": title, "status": "Official", "date": "2026",
+            "track-count": sum(map(len, discs)), "artist-credit": _credit(artist), "media": media, "release-group": {
                 "id": _mbid(number + 500), "title": title, "primary-type": "Album", "first-release-date": "2026"}}
         return _mbid(number)
 
@@ -113,11 +113,25 @@ def test_a_folder_whose_name_says_nothing_is_found_by_its_songs(musicbrainz):
     assert _answer(musicbrainz, _harbour("New/Untitled folder"))["state"] == "certain"
 
 
+def test_a_song_without_a_title_tag_takes_the_releases_title_and_keeps_its_names_version_words(musicbrainz):
+    folder = _harbour()
+    folder["songs"][1]["name"] = "02 - Lantern Stret.flac"
+    folder["songs"][2].update(title="Salt and Timbre", name="03 - Salt and Timber.flac")
+    folder["songs"][3]["name"] = "04 - Northern Ferry - Low Tide.flac"
+    for song in (folder["songs"][1], folder["songs"][3]):
+        song["title"] = song["name"].removesuffix(".flac")
+    songs = _answer(musicbrainz, folder)["songs"]
+    assert [(song["title"], song["untitled"]) for song in songs[:4]] == [
+        ("Copper Tide", True), ("Lantern Street", True), ("Salt and Timber", False),
+        ("Northern Ferry - Low Tide", True)]
+
+
 def test_disc_folders_are_the_discs_of_one_release():
     musicbrainz = MusicBrainz()
     musicbrainz.add("Quiet Opera", "Ada North", _songs(HARBOUR[:3]), _songs(HARBOUR[3:], 300))
     folder = _folder("Works/Quiet Opera", *(f"CD1/{n:02d} {title}.flac" for n, title in enumerate(HARBOUR[:3], 1)))
-    second = _folder("", *(f"CD2/{n:02d} {title}.flac" for n, title in enumerate(HARBOUR[3:], 1)), seconds=300, number=2)
+    second = _folder("", *(f"CD2/{n:02d} {title}.flac" for n, title in enumerate(HARBOUR[3:], 1)),
+                     seconds=300, number=2)
     folder["songs"] += second["songs"]
     decision = _answer(musicbrainz, folder)
     assert decision["state"] == "certain"
@@ -175,8 +189,8 @@ def test_an_unanswering_musicbrainz_decides_nothing(musicbrainz):
 
 
 def _works(musicbrainz_songs):
-    return [_folder(f"New/Collected Works/{place} {name}", *(f"{n:02d} - {title}.flac" for n, title in enumerate(songs, 1)),
-                    number=place) for place, (name, songs) in enumerate(musicbrainz_songs, start=1)]
+    return [_folder(f"New/Collected Works/{place} {name}",
+                    *(f"{n:02d} - {title}.flac" for n, title in enumerate(songs, 1)), number=place) for place, (name, songs) in enumerate(musicbrainz_songs, start=1)]
 
 
 def test_folders_beside_each_other_that_are_one_box_are_each_its_discs():

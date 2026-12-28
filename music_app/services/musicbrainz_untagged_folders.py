@@ -6,12 +6,13 @@ name stand in for the tags. A name every song of the folder repeats ("01 - Quiet
 work's, not the song's. A folder's names are hints alone: the release found gives the album and the artist.
 
 Where no release fits a folder whole, it and the untagged folders beside it are compared as the discs of one box.
-Nothing is read from the database or written here.
+The rules read and write nothing themselves; ``UntaggedFolderProcessor``, at the end, is their lane.
 """
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import timedelta
 from pathlib import PurePosixPath
 
 from music_app.services.filename_evidence import (
@@ -22,14 +23,18 @@ from music_app.services.filename_evidence import (
     title_missing,
 )
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
+from music_app.services.musicbrainz_loose_tracks import title_for_name
 from music_app.services.musicbrainz_release_identity import artistless_decisions, credit_text, resolve_album_releases
 
+JOB_KIND = "musicbrainz_untagged_folder"
+# Raised when the rules below change what is decided, so every folder is asked about again.
+UNTAGGED_FOLDER_MATCHER_VERSION = 1
 # Fewer songs than this prove no release by themselves: a person approves it.
 CERTAIN_SONGS = 4
 # The folders and songs one box may have.
 MAX_BOX_FOLDERS, MAX_BOX_SONGS = 40, 800
 _VARIOUS = "Various Artists"
-_NOTHING = {"state": "none", "reason": "no_release", "release_group_mbid": None, "release_mbid": None, "album": None,
+NOTHING = {"state": "none", "reason": "no_release", "release_group_mbid": None, "release_mbid": None, "album": None,
             "album_artist": None, "songs": []}
 _ANSWERED = "complete"
 _DISC_NAME = re.compile(r"^(?:cd|disc|disk)[\s_]*(\d{1,2})\b", re.IGNORECASE)
@@ -92,11 +97,12 @@ def _shared_names(tracks: list[dict[str, object]]) -> list[str]:
 def match_folder(folder: Mapping[str, object], client) -> tuple[str, dict[str, object]]:
     """The provider's classification ("complete" also where nothing was found) and the decision: its ``state``
     ("certain", "review" or "none"), a ``reason``, the release with the ``album`` and ``album_artist`` it gives, and
-    ``songs``, one entry a file with its ``disc``, ``number``, ``title`` and ``artist`` there."""
+    ``songs``, one entry a file with its ``disc``, ``number``, ``title`` and ``artist`` there; ``untitled``: the file
+    has no title tag, and the title is the release's by the rules a tag follows, read against the file's name."""
     album = folder_album(folder)
     if len(album["tracks"]) < 2:
-        return _ANSWERED, {**_NOTHING, "reason": "one_song"}
-    found = dict(_NOTHING)
+        return _ANSWERED, {**NOTHING, "reason": "one_song"}
+    found = dict(NOTHING)
     for name, artist in _readings(album):
         classification, decision = _ask(album, name, artist, client)
         if classification != _ANSWERED or decision["state"] == "certain":
@@ -115,7 +121,8 @@ def _readings(album: Mapping[str, object]) -> list[tuple[str, str]]:
     return list(dict.fromkeys(readings))
 
 
-def match_box(folders: Sequence[Mapping[str, object]], parent: str, client) -> tuple[str, dict[object, dict[str, object]]]:
+def match_box(folders: Sequence[Mapping[str, object]], parent: str, client,
+              ) -> tuple[str, dict[object, dict[str, object]]]:
     """The folders beside each other under ``parent`` as the discs of one release, in the order of their names: a
     decision for each folder's ``id``, or none at all. Only a release they hold whole counts."""
     ordered = sorted(folders, key=lambda folder: _natural(str(folder["path"])))
@@ -139,7 +146,8 @@ def match_box(folders: Sequence[Mapping[str, object]], parent: str, client) -> t
 
 
 def _natural(text: str) -> list[object]:
-    return [(0, int(part), "") if part.isdigit() else (1, 0, part.casefold()) for part in re.split(r"(\d+)", text) if part]
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part.casefold())
+            for part in re.split(r"(\d+)", text) if part]
 
 
 def _ask(album: Mapping[str, object], name: str, artist: str, client) -> tuple[str, dict[str, object]]:
@@ -149,12 +157,12 @@ def _ask(album: Mapping[str, object], name: str, artist: str, client) -> tuple[s
     context = {"local_name": artist, "albums": [asked]}
     outcome = resolve_album_releases(context, client=client)
     if outcome.get("classification") != _ANSWERED:
-        return str(outcome.get("classification")), dict(_NOTHING)
+        return str(outcome.get("classification")), dict(NOTHING)
     outcome = artistless_decisions(context, outcome)
     result = next(iter(outcome.get("albums") or []), {})
     release = (outcome.get("releases") or {}).get(result.get("release_mbid") or "")
     if result.get("state") != "release" or not release:
-        return _ANSWERED, dict(_NOTHING)
+        return _ANSWERED, dict(NOTHING)
     group = (outcome.get("release_groups") or {}).get(result.get("release_group_mbid")) or {}
     return _ANSWERED, _decision(album, result, release, group)
 
@@ -163,25 +171,28 @@ def _decision(album: Mapping[str, object], result: Mapping[str, object], release
               group: Mapping[str, object]) -> dict[str, object]:
     credit = release.get("artist_credit") or []
     title, artist = str(group.get("title") or release.get("title") or "").strip(), credit_text(credit).strip()
-    songs = list(_songs(result, release, artist))
+    songs = list(_songs(album, result, release, artist))
     if not title or not artist or len(songs) < 2 or len(songs) * 2 <= len(album["tracks"]):
-        return dict(_NOTHING)
+        return dict(NOTHING)
     reason = _short_of_certain(album, result, credit, len(songs))
     return {"state": "review" if reason else "certain", "reason": reason or "whole_release",
             "release_group_mbid": result.get("release_group_mbid"), "release_mbid": result["release_mbid"],
             "album": title, "album_artist": artist, "songs": songs}
 
 
-def _songs(result: Mapping[str, object], release: Mapping[str, object], artist: str) -> Iterable[dict[str, object]]:
+def _songs(album: Mapping[str, object], result: Mapping[str, object], release: Mapping[str, object],
+           artist: str) -> Iterable[dict[str, object]]:
+    own = {track["id"]: track for track in album["tracks"]}
     listed = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track
               for medium in release.get("media") or [] for track in medium.get("tracks") or []}
     for pair in (result.get("edition") or {}).get("track_pairing") or []:
         place = (int(pair.get("release_disc") or 1), int(pair.get("release_position") or 0))
         if pair.get("joined") or place not in listed:
             continue
-        song = listed[place]
-        yield {"track_file_id": pair["local_track_id"], "disc": place[0], "number": place[1],
-               "title": " ".join(str(song.get("title") or "").split()),
+        song, track = listed[place], own[pair["local_track_id"]]
+        title = " ".join(str(song.get("title") or "").split())
+        yield {"track_file_id": track["id"], "disc": place[0], "number": place[1], "untitled": not track["tagged"],
+               "title": title if track["tagged"] else title_for_name(track["title"], title),
                "artist": credit_text(song.get("artist_credit") or []).strip() or artist}
 
 
@@ -207,3 +218,79 @@ def _short_of_certain(album: Mapping[str, object], result: Mapping[str, object],
     if album["artist_named"] and not credit_names_artist(str(album["artist"]), credit):
         return "artist_differs"
     return None
+
+
+# -- the lane: one job a folder ----------------------------------------------------------------------------------------
+_SCAN_WAIT = timedelta(minutes=1)
+
+
+class UntaggedFolderProcessor:
+    """One job a step: claim, read the folder's songs by key, ask MusicBrainz where they changed, store what is found
+    and group the songs as it says. No file is written here. With no job left, the folders asked longest ago are queued
+    again (``queue_due``)."""
+
+    def __init__(self, *, jobs, client, now) -> None:
+        self._jobs, self._client, self._now = jobs, client, now
+
+    def process_next(self, *, worker_id: str, min_priority: int | None = None) -> dict[str, object]:
+        """With ``min_priority`` only the folders just decided on, and nothing is queued."""
+        from music_app.services.enrichment_job_leases import RENEWED_LEASE
+        from music_app.services.musicbrainz_enrichment import retry_delay
+
+        def claim():
+            return self._jobs.claim_due_job(worker_id=worker_id, now=self._now(), lease_duration=RENEWED_LEASE,
+                                            min_priority=min_priority)
+
+        job = claim()
+        if not job and min_priority is None and self._jobs.queue_due(observed_at=self._now()):
+            job = claim()
+        if not job:
+            return {"processed": False}
+        job_id = int(job["id"])
+
+        def finish(state: str, classification: str, **retry) -> dict[str, object]:
+            self._jobs.finish(job_id=job_id, worker_id=worker_id, state=state, classification=classification,
+                              observed_at=self._now(), **retry)
+            return {"processed": True, "state": state, "classification": classification}
+
+        folder = self._jobs.load(int(job["untagged_folder_id"]))
+        if not folder:
+            return finish("succeeded", "folder_gone")
+        if not folder["songs"]:
+            finished = finish("succeeded", "no_untagged_song")
+            self._jobs.forget(folder)
+            return finished
+        if not folder["compared"]:
+            classification = self._match(folder)
+            if classification != _ANSWERED:
+                delay = retry_delay(classification, attempt_count=int(job.get("attempt_count") or 1))
+                if delay is None:
+                    self._jobs.asked(folder, observed_at=self._now())
+                    return finish("exhausted", classification)
+                return finish("retry_wait", classification, retry_at=self._now() + delay)
+        if not self._jobs.group_songs(int(folder["id"])):
+            return finish("retry_wait", "scan_running", retry_at=self._now() + _SCAN_WAIT, attempted=False)
+        finished = finish("succeeded", "matched")
+        # Marked again since it was read, by its own regrouping or by a file changed meanwhile: looked at once more.
+        self._jobs.ask_again_if_marked(folder)
+        return finished
+
+    def _match(self, folder: Mapping[str, object]) -> str:
+        if folder["others"]:  # A song of a folder with tagged songs is a loose track of its own.
+            self._jobs.store(folder, {**NOTHING, "reason": "tagged_neighbours"}, observed_at=self._now())
+            return _ANSWERED
+        classification, decision = match_folder(folder, self._client)
+        if classification != _ANSWERED:
+            return classification
+        if decision["state"] != "certain":
+            box = self._jobs.box_folders(folder)
+            classification, found = match_box(box, str(folder["parent"]), self._client) if box else (_ANSWERED, {})
+            if classification != _ANSWERED:
+                return classification
+            for other in box if found else ():
+                if other["id"] != folder["id"]:
+                    self._jobs.store(other, found[other["id"]], observed_at=self._now())
+                    self._jobs.group_later(other)
+            decision = found.get(folder["id"], decision)
+        self._jobs.store(folder, decision, observed_at=self._now())
+        return _ANSWERED

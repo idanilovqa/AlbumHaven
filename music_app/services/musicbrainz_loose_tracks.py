@@ -8,13 +8,14 @@ tag, for a person to approve. The track stays a loose track whatever is found
 (``album_local_membership.keeps_loose_album``); no album decision is stored for it.
 
 ``decide_loose_track`` reads nothing: it is given the artist's recordings of the title, or the editions of the album
-the file names. A copy of an album's song asks nothing: it is the song its original is matched to (``decide_copy``).
+the file names. A file without an artist tag named "Artist - Title" gives both by its name (``named_by_its_file``).
+A copy of an album's song asks nothing: it is the song its original is matched to (``decide_copy``).
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from music_app.services.filename_evidence import is_placeholder
+from music_app.services.filename_evidence import is_placeholder, parse_file_name, title_candidates, title_missing
 from music_app.services.musicbrainz_correction_kinds import (
     VARIOUS_ARTISTS_MBID,
     classify,
@@ -142,11 +143,14 @@ _SPELLINGS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accen
 def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> list[dict[str, object]]:
     """The tags ``decision`` corrects, each with its ``field``, ``current_value``, ``proposed_value`` and ``state``.
     An artist is corrected in its spelling alone (one misspelt waits for a person), and only where the song is that
-    artist's own: another name of the act, or a tag that names others too, stays."""
+    artist's own: another name of the act, or a tag that names others too, stays. With ``untitled`` the file has no
+    title tag and gets the title as it is (``title_for_name``)."""
     state = decision["state"]
     if state == "none":
         return []
     proposed = {field: (decision[field], state) for field in ("title", "album", "year")}
+    if is_placeholder("artist", track.get("artist")):
+        track = {**track, "artist": ""}  # The scan's own word for a missing tag.
     if decision["year"] and str(track.get("year") or "").startswith(str(decision["year"])):
         del proposed["year"]  # A full date of that year.
     name = track.get("artist_name")
@@ -158,9 +162,22 @@ def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> 
         elif len(letters := plain_letters(str(name))) >= _ARTIST_LETTERS and edit_distance(
                 plain_letters(str(track.get("artist") or "")), letters, limit=_ARTIST_EDITS) <= _ARTIST_EDITS:
             proposed["artist"] = (name, "review")
+    def change(field: str, found: object) -> str | None:
+        if field == "title" and decision.get("untitled"):
+            return str(found) if found and found != track.get("title") else None
+        return one_tag_change(field, track.get(field), found)
+
     return [{"field": field, "current_value": str(track.get(field) or ""), "proposed_value": value, "state": how}
             for field, (found, how) in proposed.items()
-            if (value := one_tag_change(field, track.get(field), found)) is not None and len(value) <= _MAX_VALUE]
+            if (value := change(field, found)) is not None and len(value) <= _MAX_VALUE]
+
+
+def title_for_name(name: object, found: str) -> str:
+    """The title of a song without a title tag whose file name gives ``name``: the one found, by the rules a tag
+    follows (version words and a richer title kept), else the name's own; the one found where the name gives none."""
+    if is_placeholder("title", name):
+        return found
+    return one_tag_change("title", name, found) or str(name)
 
 
 def _names_album(album: str, title: object) -> str | None:
@@ -213,7 +230,7 @@ def _one_album(recordings: Iterable[Mapping[str, object]]) -> Mapping[str, objec
 # -- the lane: one job a track ------------------------------------------------------------------------------------------
 JOB_KIND = "musicbrainz_loose_track"
 # Raised when the rules above change what is decided, so every stored match is asked again.
-LOOSE_TRACK_MATCHER_VERSION = 1
+LOOSE_TRACK_MATCHER_VERSION = 2
 # Release groups of the named album whose editions are read: an album and its single may share the title.
 _MAX_ALBUM_GROUPS = 3
 _ANSWERED = frozenset({"complete", "not_found", None})
@@ -223,7 +240,11 @@ def match_loose_track(track: Mapping[str, object], client) -> tuple[str, dict[st
     """What MusicBrainz says of ``track`` (its title, artist, album and ``artist_mbid``): the provider's classification
     ("complete" also where nothing was found) and the decision. Where its artist has no certain match, or no such
     song, the album, title and length may name another artist."""
-    if track.get("artist_mbid"):
+    if track.get("file_artist"):
+        classification, decision = _of_its_files_artist(track, client)
+        if classification != "complete" or decision["state"] != "none":
+            return classification, decision
+    elif track.get("artist_mbid"):
         classification, decision = _of_its_artist(track, client)
         if classification != "complete" or decision["state"] != "none":
             return classification, decision
@@ -234,6 +255,44 @@ def _names_a_song(track: Mapping[str, object]) -> bool:
     """Whether the tags name one song without its artist: a title and an album of their own, and a length."""
     return bool(track.get("duration_seconds")) and not any(
         is_placeholder(field, track.get(field)) for field in ("title", "album"))
+
+
+def named_by_its_file(track: Mapping[str, object]) -> dict[str, object]:
+    """The track with the ``file_artist`` and ``file_title`` its file name gives ("Artist - Title", with or without a
+    number), where no artist is tagged and the title tag, if any, is the name's own title; else as it is."""
+    name = str(track.get("file_name") or "")
+    if not is_placeholder("artist", track.get("artist")) or not (parsed := parse_file_name(name)) \
+            or not parsed["title"]:
+        return dict(track)
+    title, artist = (parsed["title"], parsed["artist"]) if parsed["artist"] else title_candidates(parsed["title"])[-1]
+    if not artist or is_placeholder("artist", artist) or is_placeholder("title", title) or not (
+            title_missing(track.get("title"), name) or same_track_title(track.get("title"), title)):
+        return dict(track)
+    return {**track, "file_artist": artist, "file_title": title}
+
+
+def _of_its_files_artist(track: Mapping[str, object], client) -> tuple[str, dict[str, object]]:
+    """The song the file is named by, where exactly one artist of that very name has one of that title and length."""
+    named = {**track, "title": track["file_title"], "artist": track["file_artist"]}
+    found = client.search_recordings(named["title"], [], credit_name=named["artist"])
+    if found.get("classification") not in _ANSWERED and not found.get("recordings"):
+        return str(found.get("classification")), dict(_NOTHING)
+    by_artist: dict[tuple[object, str], list[Mapping[str, object]]] = {}
+    for recording in found.get("recordings") or []:
+        credit = list(zip(recording.get("artist_mbids") or (), recording.get("artist_names") or ()))
+        if len(credit) == 1 and plain_letters(str(credit[0][1])) == plain_letters(str(named["artist"])) \
+                and _fits(named, recording) is not None:
+            by_artist.setdefault(credit[0], []).append(recording)
+    if len(by_artist) != 1:
+        return "complete", dict(_NOTHING)
+    [((mbid, name), recordings)] = by_artist.items()
+    decision = decide_loose_track({**named, "artist_mbid": mbid}, recordings=recordings)
+    if decision["state"] == "none":
+        return "complete", decision
+    decision |= {"artist": name}
+    if title_missing(track.get("title"), str(track["file_name"])):
+        decision |= {"title": title_for_name(named["title"], decision["title"] or named["title"]), "untitled": True}
+    return _with_its_year(track, decision, client)
 
 
 def _of_another_artist(track: Mapping[str, object], client) -> tuple[str, dict[str, object]]:
@@ -271,7 +330,11 @@ def _of_its_artist(track: Mapping[str, object], client) -> tuple[str, dict[str, 
     found = client.search_recordings(track.get("title"), [track.get("artist_mbid")])
     if found.get("classification") not in _ANSWERED and not found.get("recordings"):
         return str(found.get("classification")), dict(_NOTHING)
-    decision = decide_loose_track(track, recordings=found.get("recordings") or [])
+    return _with_its_year(track, decide_loose_track(track, recordings=found.get("recordings") or []), client)
+
+
+def _with_its_year(track: Mapping[str, object], decision: dict[str, object],
+                   client) -> tuple[str, dict[str, object]]:
     if decision["group"]:
         # A recording's releases do not say when the album first came out: one read of the album found.
         read = client.lookup_release_group(decision["group"])
@@ -320,7 +383,7 @@ def skipped_reason(track: Mapping[str, object]) -> str | None:
         return None if track.get("originals") else "known_copy"
     if not str(track.get("title") or "").strip():
         return "missing_tags"
-    if _names_a_song(track):
+    if _names_a_song(track) or track.get("file_artist"):
         return None
     if not str(track.get("artist") or "").strip():
         return "missing_tags"
@@ -369,9 +432,13 @@ class LooseTrackProcessor:
             if track:
                 self._jobs.asked(track, observed_at=self._now())
             return finish("succeeded", "not_loose")
+        if track.get("of_folder"):  # Its untagged folder is matched as a whole (musicbrainz_untagged_folders).
+            self._jobs.asked(track, observed_at=self._now())
+            return finish("succeeded", "of_folder")
         copy = bool(track.get("known_copy"))
         if track.get("compared") and not copy:  # A copy costs no request, and its original's match may have changed.
             return finish("succeeded", "unchanged")
+        track = track if copy else named_by_its_file(track)
         reason = skipped_reason(track)
         if reason:
             self._jobs.store(track, dict(_NOTHING), [], reason=reason, observed_at=self._now())
@@ -389,7 +456,7 @@ class LooseTrackProcessor:
                 return finish("exhausted", classification)
             return finish("retry_wait", classification, retry_at=self._now() + delay)
         # Asked again once its artist is matched (``queue_artist``), whatever the album said of it.
-        reason = "artist_not_matched" if not track.get("artist_mbid") \
+        reason = "artist_not_matched" if not (track.get("artist_mbid") or track.get("file_artist")) \
             else "matched" if decision["state"] != "none" else "no_certain_song"
         self._jobs.store(track, decision, tag_changes(track, decision), reason=reason, observed_at=self._now())
         return finish("succeeded", str(decision["state"]))

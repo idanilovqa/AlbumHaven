@@ -72,11 +72,13 @@ _LOAD_SQL = _active_library_cte() + f"""
            coalesce(nullif(btrim({_TITLE}), ''), tracks.title) as title, coalesce(btrim({_ARTIST}), '') as artist,
            coalesce(btrim({_ALBUM}), '') as album, coalesce(btrim({_YEAR}), '') as year,
            coalesce(tracks.duration_seconds, 0) as duration_seconds,
+           regexp_replace(files.private_path, '^.*[/' || chr(92) || chr(92) || ']', '') as file_name,
            {LOOSE_FILE_SQL} as loose,
            {_LABEL} = 'Duplicate track outside album folder' or exists (
              select 1 from library.local_tracks songs where {_ORIGINAL}) as known_copy,
            {ORIGINALS_SQL} as originals,
            nullif(btrim({_SET_APART}), '') is not null as set_apart,
+           stored.untagged_folder_id is not null as of_folder,
            artist_match.artist_mbid::text as artist_mbid, remote.canonical_name as artist_name,
            jobs.reason <> 'manual_lookup' and stored.track_id is not null and stored.matcher_version = %(matcher_version)s
              and (stored.compared_title, stored.compared_artist, stored.compared_album, stored.compared_year,

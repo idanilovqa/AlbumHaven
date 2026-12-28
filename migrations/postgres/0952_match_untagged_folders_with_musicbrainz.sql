@@ -1,17 +1,20 @@
--- depends on: 0761_match_loose_tracks_with_musicbrainz.sql
+-- depends on: 0939_correct_loose_track_tags.sql
 -- MusicBrainz Delivery 2: a folder whose songs have neither an artist nor an album tag is matched to a release by the
 -- songs together (file names, numbers, lengths, folder names, disc folders). Alone, such a song names nothing to ask.
 --
 -- library.untagged_folder_matches: one row per album folder (a disc folder counts as its parent, as the files' stored
--- scan_physical_album_container has it) that holds such a song, with what MusicBrainz said of its songs and the owner's
--- decision. "applies" is worked out from the two: only then do the folder's songs, and no others, take the album and
--- artist, and a song's own tags always come before them. It holds no tag and writes none.
+-- scan_physical_album_container has it) that holds such a song, with what MusicBrainz said of its songs and what the
+-- user decided. "applies" is worked out from the two: only then do the folder's songs, and no others, take the album
+-- and artist, and a song's own tags always come before them. It holds no tag and writes none.
+-- What each song's tags are corrected to, and the decisions on it, are the loose tracks' rows (0939), and the song's
+-- stored match names its folder. A decision on a song's album or artist is its folder's: a trigger takes it over.
 -- One job a folder in the shared enrichment queue. A changed file marks its folder's row by key: a file without both
 -- tags, or one that took them from its folder ("album_from_folder" in its stored scan entry). marked_xid tells a job
 -- that the folder changed while it was asked about.
 -- The first jobs come from the stored loose groups (0294), each asking the partial index of loose files once: no other
 -- song, album or decision is read, and none is changed. The jobs table's checks are replaced as in 0466.
--- Rollback: drop the three triggers, the two functions, the jobs of the kind, the jobs' column and the table.
+-- Rollback: drop the four triggers, the five functions, the jobs of the kind, the added column of the jobs and of the
+-- matches, and the table.
 
 create table if not exists library.untagged_folder_matches (
   id bigint generated always as identity primary key,
@@ -20,7 +23,9 @@ create table if not exists library.untagged_folder_matches (
   -- As scan_physical_parent keys a folder.
   folder text not null check (folder <> ''),
   -- The folders beside it may hold the other discs of one release.
-  parent_folder text generated always as (regexp_replace(folder, '/[^/]*$', '')) stored,
+  parent_folder text not null generated always as (regexp_replace(folder, '/[^/]*$', '')) stored,
+  -- Its disc folders that held such a song: with the folder itself, where its songs are read from.
+  disc_folders text[] not null default '{}',
   marked_xid xid8 not null default pg_current_xact_id(),
   state text not null default 'waiting' check (state in ('waiting', 'certain', 'review', 'none')),
   reason text check (char_length(reason) between 1 and 64),
@@ -36,10 +41,9 @@ create table if not exists library.untagged_folder_matches (
   matcher_version integer,
   observed_at timestamptz,
   decision text check (decision in ('approved', 'undone')),
-  decided_at timestamptz,
-  decided_by_account_id bigint,
   applies boolean generated always as (
-    state in ('certain', 'review') and coalesce(decision, case state when 'certain' then 'approved' end, '') = 'approved'
+    state in ('certain', 'review')
+    and coalesce(decision, case state when 'certain' then 'approved' end, '') = 'approved'
   ) stored,
   constraint untagged_folder_matches_found_check check (
     (state in ('certain', 'review'))
@@ -54,6 +58,12 @@ create index if not exists untagged_folder_matches_asked_idx
 
 comment on table library.untagged_folder_matches is
   'The release the songs of one folder without artist and album tags are together, and the decision on it.';
+
+-- The folder a song's stored match is of; none for a song matched by itself.
+alter table library.local_track_musicbrainz_matches
+  add column if not exists untagged_folder_id bigint references library.untagged_folder_matches(id) on delete set null;
+create index if not exists local_track_musicbrainz_matches_untagged_folder_idx
+  on library.local_track_musicbrainz_matches (untagged_folder_id) where untagged_folder_id is not null;
 
 alter table ops.metadata_enrichment_jobs
   add column if not exists untagged_folder_id bigint references library.untagged_folder_matches(id) on delete cascade;
@@ -76,36 +86,49 @@ create index if not exists metadata_enrichment_jobs_untagged_folder_idx
 create index if not exists metadata_enrichment_jobs_untagged_folder_progress_idx
   on ops.metadata_enrichment_jobs (library_id, job_kind, created_at) where untagged_folder_id is not null;
 
--- Marks the album folder of one file and queues its job; once a transaction, however many of its files change. A job
--- that runs meanwhile finds the new mark when it stores, and asks again. A disc folder right under a library root
--- stays a folder of its own: the root is no album.
+-- One waiting job for a folder. A job that runs meanwhile finds the folder's new mark when it ends, and asks again.
+create or replace function library.ask_untagged_folder(selected_folder_id bigint, selected_reason text,
+  selected_priority integer)
+returns void language sql security definer set search_path = pg_catalog as $$
+  insert into ops.metadata_enrichment_jobs (
+    library_id, untagged_folder_id, target_kind, job_kind, reason, state, priority, next_attempt_at, created_at,
+    updated_at)
+  select matches.library_id, matches.id, 'untagged_folder', 'musicbrainz_untagged_folder', selected_reason, 'queued',
+         selected_priority, now(), now(), now()
+  from library.untagged_folder_matches matches where matches.id = selected_folder_id
+  on conflict (untagged_folder_id, job_kind)
+    where state in ('queued', 'leased', 'retry_wait') and untagged_folder_id is not null
+  do nothing;
+$$;
+
+-- Marks the album folder of one file and queues its job; once a transaction, however many of its files change. A disc
+-- folder right under a library root stays a folder of its own: the root is no album.
 create or replace function library.queue_untagged_folder(
   selected_root_id bigint, selected_folder text, selected_directory text, selected_container text, selected_reason text,
   selected_priority integer)
 returns void language plpgsql security definer set search_path = pg_catalog as $$
 declare
-  marked record;
+  marked_id bigint;
 begin
-  insert into library.untagged_folder_matches as matches (library_id, root_id, folder)
-  select roots.library_id, roots.id,
-         case when selected_container is not distinct from selected_directory
-                or album_folder.key = replace(library.local_path_key(roots.root_path), chr(92), '/')
-              then selected_folder else album_folder.key end
+  insert into library.untagged_folder_matches as matches (library_id, root_id, folder, disc_folders)
+  select roots.library_id, roots.id, place.folder,
+         case when place.folder = selected_folder then '{}'::text[] else array[selected_folder] end
   from library.library_roots roots
   cross join (select regexp_replace(selected_folder, '/[^/]*$', '') as key) album_folder
+  cross join lateral (
+    select case when selected_container is not distinct from selected_directory
+                  or album_folder.key = replace(library.local_path_key(roots.root_path), chr(92), '/')
+                then selected_folder else album_folder.key end as folder) place
   where roots.id = selected_root_id and selected_folder <> ''
-  on conflict (library_id, root_id, folder) do update set marked_xid = excluded.marked_xid
+  on conflict (library_id, root_id, folder) do update
+    set marked_xid = excluded.marked_xid,
+        disc_folders = case when excluded.disc_folders <@ matches.disc_folders then matches.disc_folders
+                            else matches.disc_folders || excluded.disc_folders end
     where matches.marked_xid is distinct from excluded.marked_xid
-  returning matches.id, matches.library_id into marked;
-  if marked.id is not null then
-    insert into ops.metadata_enrichment_jobs (
-      library_id, untagged_folder_id, target_kind, job_kind, reason, state, priority, next_attempt_at, created_at,
-      updated_at)
-    values (marked.library_id, marked.id, 'untagged_folder', 'musicbrainz_untagged_folder', selected_reason, 'queued',
-            selected_priority, now(), now(), now())
-    on conflict (untagged_folder_id, job_kind)
-      where state in ('queued', 'leased', 'retry_wait') and untagged_folder_id is not null
-    do nothing;
+       or not excluded.disc_folders <@ matches.disc_folders
+  returning matches.id into marked_id;
+  if marked_id is not null then
+    perform library.ask_untagged_folder(marked_id, selected_reason, selected_priority);
   end if;
 end $$;
 
@@ -123,6 +146,27 @@ begin
   end if;
   return null;
 end $$;
+
+-- A song's album or artist approved, undone or taken back: so is its folder's release, and a job regroups the songs,
+-- ahead of the folders still to be asked about.
+create or replace function library.take_untagged_folder_decision()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  decided_id bigint;
+begin
+  update library.untagged_folder_matches folders
+  set decision = new.decision, marked_xid = pg_current_xact_id()
+  from library.local_track_musicbrainz_matches matches
+  where matches.library_id = new.library_id and matches.track_id = new.track_id
+    and folders.id = matches.untagged_folder_id and folders.decision is distinct from new.decision
+  returning folders.id into decided_id;
+  if decided_id is not null then
+    perform library.ask_untagged_folder(decided_id, 'untagged_folder_decided', 100);
+  end if;
+  return null;
+end $$;
+revoke all on function library.ask_untagged_folder(bigint, text, integer) from public;
+revoke all on function library.take_untagged_folder_decision() from public;
 revoke all on function library.queue_untagged_folder(bigint, text, text, text, text, integer) from public;
 revoke all on function library.queue_changed_untagged_folder() from public;
 
@@ -152,10 +196,19 @@ create trigger local_track_files_untagged_folder_deleted after delete on library
         or old.metadata #> '{scan_cache,file_entry,album_from_folder}' is not null)
   execute function library.queue_changed_untagged_folder();
 
+drop trigger if exists local_track_musicbrainz_corrections_untagged_folder on
+  library.local_track_musicbrainz_corrections;
+create trigger local_track_musicbrainz_corrections_untagged_folder
+  after update of decision on library.local_track_musicbrainz_corrections
+  for each row
+  when (old.decision is distinct from new.decision and new.field in ('album', 'artist'))
+  execute function library.take_untagged_folder_decision();
+
 revoke all on table library.untagged_folder_matches from public;
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'album_haven_app') then
     grant select, update, delete on library.untagged_folder_matches to album_haven_app;
+    grant execute on function library.ask_untagged_folder(bigint, text, integer) to album_haven_app;
   end if;
   if exists (select 1 from pg_roles where rolname = 'album_haven_readonly') then
     grant select on library.untagged_folder_matches to album_haven_readonly;

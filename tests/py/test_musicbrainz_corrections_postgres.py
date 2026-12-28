@@ -106,13 +106,13 @@ def _corrections(monkeypatch, *, harbor_tier="cautious"):
 
 
 @pytest.mark.parametrize("last_length_ms,mode,state", [
-    (200_000, "auto", "applied"),  # every song and length the same: the songs' artist applies too, with Undo
-    (260_000, "review", "pending"),  # one length differs: the songs' artist waits for approval
+    (200_000, "auto", "applied"),  # every song and length the same: the artist applies everywhere, with Undo
+    (260_000, "review", "pending"),  # one length far off: a name with nothing of the tag's waits for approval
 ])
-def test_another_artists_release_applies_the_album_artist_on_a_certain_match_and_the_songs_artist_when_every_track_agrees(
+def test_another_artists_release_applies_its_artist_on_a_certain_match_when_every_track_agrees(
         monkeypatch, last_length_ms, mode, state):
     # MBID Info matches the album to another artist's release and flags the decision "artist_differs": the album
-    # needs a data correction and its artist tags show the credited artist at once.
+    # needs a data correction, and its artist tags show the credited artist at once where the songs prove it whole.
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
@@ -138,8 +138,8 @@ def test_another_artists_release_applies_the_album_artist_on_a_certain_match_and
 
     rows = _rows(repository, "rel-cedar")
     assert {(row[0], row[2], row[3], row[4], row[5]) for row in rows} == {
-        # The album's own field follows the match's stored certainty: this release has no certainty tier.
-        ("album_artist", "Robin Example", "album_artist_renamed", "auto", "applied"),
+        # Certain (no certainty tier) in both cases: what waits is the unrelated name.
+        ("album_artist", "Robin Example", "album_artist_renamed", mode, state),
         ("artist", "Robin Example", "track_artist_renamed", mode, state)}
     # Data Correction Needed lists an album with a change waiting; one whose changes all applied has none.
     assert [item["album_key"] for item in repository.list_summaries()["items"]] == (
@@ -147,11 +147,11 @@ def test_another_artists_release_applies_the_album_artist_on_a_certain_match_and
     with isolatedPostgres._connect(setup_url) as connection:
         shown = connection.execute("select corrected_album_artist from library.local_albums"
                                    " where album_key = 'rel-cedar'").fetchone()
-    assert shown["corrected_album_artist"] == "Robin Example", "shown at once"
+    assert shown["corrected_album_artist"] == ("Robin Example" if state == "applied" else None), "hidden while it waits"
     if state == "applied":
         return
     assert decide_all(service, action="approve", section="review") == \
-        len(rows) - 1, "Approve all approves the songs' artist changes; the album artist was applied already"
+        len(rows), "Approve all approves the album's and the songs' artist changes"
     assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}, "written only once approved"
 
 

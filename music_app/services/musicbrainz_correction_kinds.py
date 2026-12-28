@@ -24,7 +24,7 @@ from music_app.services.musicbrainz_evidence import collaboration_participants, 
 from music_app.services.musicbrainz_file_conversion import conversion_rows
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
-from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
+from music_app.services.musicbrainz_track_order import lengths_agree_in_place, same_track_title, track_length_agrees
 from music_app.services.release_versions import (
     album_loses_part, is_instrumental, song_loses_part, with_version_words, without_added_marker)
 from music_app.services.suite_titles import (
@@ -613,13 +613,26 @@ def _differs(current: object, proposed: object) -> bool:
 def perfect_match(album: Mapping[str, object], quality: object, pairs) -> bool:
     """The album is its release: every local track pairs with a release track (in any order), and every pair
     agrees (``_every_pair_agrees``)."""
-    if not _every_pair_agrees(quality, pairs):
-        return False
+    return _every_pair_agrees(quality, pairs) and _every_track_paired(album, pairs)
+
+
+def _every_track_paired(album: Mapping[str, object], pairs) -> bool:
     paired = {(disc, number) for disc, number, _local, _remote in pairs}
     untagged = untagged_disc(local.get("disc_number") for local in album.get("tracks") or [])
     addressed = {(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
                  for local in album.get("tracks") or []}
     return addressed <= paired
+
+
+def _proves_new_names(album: Mapping[str, object], quality: object, pairs) -> bool:
+    """Whether a match may give the album a title or an artist that has nothing of its own: every track of the album is
+    a track of the release, or of its one disc the album is, none missing, with lengths that agree."""
+    position = int(album.get("disc_position") or 0)
+    listed = sum(len(medium.get("tracks") or ()) for medium in album.get("media") or ()
+                 if not position or int(medium.get("position") or 0) == position)
+    return quality in ("order_exact", "reordered") and _every_track_paired(album, pairs) and listed <= len(pairs) \
+        and lengths_agree_in_place([dict(local) for _disc, _number, local, _remote in pairs],
+                                   [dict(remote) for _disc, _number, _local, remote in pairs])
 
 
 def _every_pair_agrees(quality: object, pairs) -> bool:
@@ -1235,6 +1248,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # The album's own fields follow the match's stored certainty (``certain_match``); a source that stores none
     # (a Discogs release) is certain when every track agrees.
     certain = bool(album["certain_match"]) if "certain_match" in album else perfect
+    # Together they wait too where the title or the artist would be replaced by a name with nothing of it, unless the
+    # songs prove the release whole or a person chose it.
+    certain_names = certain and (bool(album.get("artist_chosen")) or _proves_new_names(album, quality, pairs) or not any(
+        row["field"] in ("album", "album_artist") and row["kind"] != "placeholder"
+        and is_drastic(row["current_value"], row["proposed_value"]) for row in rows))
     partial = album.get("partial_match")
     automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if perfect or partial and _every_pair_agrees(quality, pairs)
                               else frozenset())
@@ -1252,7 +1270,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             # A person who saved the release already chose its artist (``artist_chosen``): that never waits again.
             chosen = row["field"] == "album_artist" and album.get("artist_chosen")
             row["mode"] = "auto" if not kept and (chosen or not review_whole and (
-                certain or row["field"] == "year" and album.get("group_known"))) else "review"
+                certain_names or row["field"] == "year" and album.get("group_known"))) else "review"
         elif marker and certain and not review_whole and not kept:
             row.update(kind="edition_suffix", mode="auto")
         else:

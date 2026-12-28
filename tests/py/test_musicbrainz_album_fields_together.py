@@ -96,3 +96,35 @@ def test_the_matchers_stored_certainty_decides_the_album_fields_not_every_tracks
     # Every track agrees, and the matcher holds back on the release (it stored a certainty tier).
     held_back = _modes({**_perfect(_lantern()), "certain_match": False})
     assert {held_back[(field, 0)] for field in ALBUM_OWN_FIELDS} == {"review"}
+
+
+def _unrelated(**extra):
+    """A certain match whose title and artist share nothing with the album's; no length is known."""
+    return _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, title="Lantern Evenings",
+                  release_title="Winter Orchard", artist_name="Robin Example", release_credit="Amberline",
+                  certain_match=True, proposals=[_YEAR], **extra)
+
+
+def test_an_unrelated_title_and_artist_apply_only_where_the_songs_prove_the_release_whole():
+    names = ("album", 0), ("album_artist", 0)
+    whole = _modes(_perfect(_unrelated()))
+    assert [whole[name] for name in names] == ["auto", "auto"]
+    missing = _perfect(_unrelated())
+    missing["media"][0]["tracks"].append({"position": 3, "title": "Hidden Song", "length": 200_000})
+    for held in (_unrelated(), _uncertain_lengths(_unrelated()), missing):
+        modes = _modes(held)
+        assert {modes[name] for name in (*names, ("year", 0))} == {"review"}, "certain, yet all wait together"
+    # The release group is known: its year is the album's whatever it is called. A person's choice is no doubt.
+    assert _modes({**_unrelated(), "group_known": True})[("year", 0)] == "auto"
+    chosen = _modes({**_unrelated(), "artist_chosen": True})
+    assert {chosen[name] for name in names} == {"auto"}
+
+
+def test_one_disc_is_measured_by_its_own_songs_and_a_placeholder_is_no_name():
+    disc = _unrelated(disc_position=2)
+    disc["media"][0]["position"] = 2
+    disc["media"].insert(0, {"position": 1, "title": "", "tracks": [{"position": 1, "title": "Other"}]})
+    disc["pairing"] = {"match_quality": "order_exact", "pairing": {(1, 1): (2, 1), (1, 2): (2, 2)}}
+    assert _modes(_perfect(disc))[("album_artist", 0)] == "auto"
+    nameless = _modes({**_unrelated(), "title": "Unknown Album", "artist_name": "Unknown Artist"})
+    assert nameless[("album", 0)] == nameless[("album_artist", 0)] == "auto"

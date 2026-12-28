@@ -77,6 +77,21 @@ def release_title_key(value: object) -> str:
     return " ".join(_NON_WORD.sub(" ", text).split())
 
 
+def _related_artists(payload: object):
+    """Each artist a relationship names, wherever in the answer it stands (a recording's, its work's)."""
+    if isinstance(payload, list):
+        for item in payload:
+            yield from _related_artists(item)
+    elif isinstance(payload, dict):
+        for relation in payload.get("relations") or []:
+            artist = relation.get("artist") if isinstance(relation, dict) else None
+            if isinstance(artist, dict) and artist.get("id"):
+                yield {"type": _text(relation.get("type")), "mbid": _text(artist["id"]).lower(),
+                       "name": _text(artist.get("name"))}
+        for key in ("relations", "media", "tracks", "recording", "work"):
+            yield from _related_artists(payload.get(key))
+
+
 def _valid_mbid(value: object) -> str | None:
     text = _text(value).lower()
     try:
@@ -561,20 +576,29 @@ class MusicBrainzClient:
             return {"classification": "invalid_response", "artist": None, "transport": transport}
         return {"classification": "matched", "artist": artist, "transport": transport}
 
-    def band_relations(self, mbid: object) -> JsonDict:
-        """The artists an artist's "member of band" relationships name, either way: the bands a person plays in
-        and a band's members (matcher 12: a release credited to one of them is the same act's)."""
+    def artist_links(self, mbid: object) -> JsonDict:
+        """An artist's ``aliases`` and the artists its relationships name, either way (``related``:
+        [{type, mbid, name}]): the bands a person plays in, a band's members, a collaboration's artists."""
+        return self._artist_relations("artist", mbid, "aliases artist-rels")
+
+    def release_people(self, release_mbid: object) -> JsonDict:
+        """The artists a release's relationships name (``related``), its recordings' and its works' included: who
+        performed and who composed it."""
+        return self._artist_relations(
+            "release", release_mbid, "artist-rels recordings recording-level-rels work-rels work-level-rels")
+
+    def _artist_relations(self, entity: str, mbid: object, inc: str) -> JsonDict:
         normalized = _valid_mbid(mbid)
         if not normalized:
-            return {"classification": "invalid_request", "artist_mbids": []}
-        query = urllib.parse.urlencode({"fmt": "json", "inc": "artist-rels"})
-        payload, transport = self.get_json(f"{self.base_url}/artist/{normalized}?{query}", self.user_agent)
+            return {"classification": "invalid_request", "aliases": [], "related": []}
+        query = urllib.parse.urlencode({"fmt": "json", "inc": inc})
+        payload, transport = self.get_json(f"{self.base_url}/{entity}/{normalized}?{query}", self.user_agent)
         if not isinstance(payload, dict):
-            return {"classification": _transport_classification(transport), "artist_mbids": [], "transport": transport}
-        mbids = [str(relation["artist"]["id"]).lower() for relation in payload.get("relations") or []
-                 if isinstance(relation, dict) and relation.get("type") == "member of band"
-                 and isinstance(relation.get("artist"), dict) and relation["artist"].get("id")]
-        return {"classification": "complete", "artist_mbids": list(dict.fromkeys(mbids))}
+            return {"classification": _transport_classification(transport), "aliases": [], "related": [],
+                    "transport": transport}
+        aliases = [_text(alias.get("name")) for alias in payload.get("aliases") or [] if isinstance(alias, dict)]
+        return {"classification": "complete", "aliases": [name for name in aliases if name],
+                "related": list(_related_artists(payload))}
 
     def browse_release_group_titles(
         self,

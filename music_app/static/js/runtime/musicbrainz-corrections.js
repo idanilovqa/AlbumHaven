@@ -65,7 +65,8 @@ function syncMusicBrainzCorrectionRows() {
   if (pages.query !== query) {
     Object.assign(pages, { query, items: [], nextOffset: 0, nextAfter: '', readRows: 0, keepsRows: false, failed: null });
   }
-  const token = Number(state.utility.problematicSummaryRequestToken || 0);
+  // The list last read, not one being read: that one's count of these albums is not known yet.
+  const token = Number(state.utility.problematicListToken || 0);
   if (pages.token !== token && !pages.loading) {
     // A background refresh (another album changed) reads the pages again only when the number of albums needing a
     // correction moved; else only the open one.

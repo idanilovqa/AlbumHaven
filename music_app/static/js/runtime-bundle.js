@@ -47238,6 +47238,7 @@ async function loadProblematicFiles(force = false, options = {}) {
         }).concat(pinnedAlbum ? [pinnedAlbum] : []);
         state.utility.libraryWatchHealthProblems = operationalItems;
         state.utility.musicBrainzCorrectionAlbumCount = Number(data.musicbrainz_correction_album_count || 0);
+        state.utility.problematicListToken = requestToken;
         state.utility.detailLoadPromises = selectedPendingDetail
           ? { [selectedKey]: selectedPendingDetail } : {};
         previousSummaryItems = summaryItems.map(item => ({ ...item }));
@@ -60593,7 +60594,8 @@ function syncMusicBrainzCorrectionRows() {
   if (pages.query !== query) {
     Object.assign(pages, { query, items: [], nextOffset: 0, nextAfter: '', readRows: 0, keepsRows: false, failed: null });
   }
-  const token = Number(state.utility.problematicSummaryRequestToken || 0);
+
+  const token = Number(state.utility.problematicListToken || 0);
   if (pages.token !== token && !pages.loading) {
 
 

@@ -1206,6 +1206,17 @@ test('the next page is read by key, after the last album of the page before', as
   assert.equal(pagedKeys(context).length, 199);
 });
 
+function startReadingList(context, { background = false } = {}) {
+  const { utility } = context.state;
+  utility.problematicSummaryRequestToken = Number(utility.problematicSummaryRequestToken || 0) + 1;
+  utility.problematicBackgroundSince = background ? utility.problematicBackgroundSince || utility.problematicSummaryRequestToken : 0;
+}
+
+function readListAgain(context, options) {
+  startReadingList(context, options);
+  context.state.utility.problematicListToken = context.state.utility.problematicSummaryRequestToken;
+}
+
 const pagedKeys = (context) => Array.from(context.getAllProblematicItems()
   .filter((item) => item.entity_kind === 'musicbrainz_correction'), (item) => item.key);
 
@@ -1333,7 +1344,7 @@ test('a reloaded list starts again from page 1 and replaces the rows it had', as
   context.loadMoreMusicBrainzCorrectionRows(85, 100);
   await vm.runInContext('musicBrainzCorrectionPages.loading', context);
 
-  context.state.utility.problematicSummaryRequestToken = Number(context.state.utility.problematicSummaryRequestToken || 0) + 1;
+  readListAgain(context);
   context.syncMusicBrainzCorrectionRows();
   assert.equal(pagedKeys(context).length, 199, 'the rows stay until page 1 answers');
   await vm.runInContext('musicBrainzCorrectionPages.loading', context);
@@ -1341,6 +1352,35 @@ test('a reloaded list starts again from page 1 and replaces the rows it had', as
   assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100',
     '/api/musicbrainz/corrections/albums?offset=100&limit=100', '/api/musicbrainz/corrections/albums?offset=0&limit=100']);
   assert.equal(pagedKeys(context).length, 99);
+});
+
+test('a background refresh reads the albums again only once the list it read has another count of them', async () => {
+  const { context, requests } = pagingContext();
+  const { utility } = context.state;
+  utility.selectedProblemFilters = ['Data Correction Needed'];
+  const drawn = async () => {
+    context.syncMusicBrainzCorrectionRows();
+    await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+    return requests.length;
+  };
+  // Opening Settings draws the tab before the list, and with it the count, has arrived.
+  utility.musicBrainzCorrectionAlbumCount = 0;
+  startReadingList(context);
+  assert.equal(await drawn(), 0);
+  utility.musicBrainzCorrectionAlbumCount = 250;
+  utility.problematicListToken = utility.problematicSummaryRequestToken;
+  assert.equal(await drawn(), 1);
+
+  startReadingList(context, { background: true });
+  assert.equal(await drawn(), 1, 'nothing is known of the count while the list is read');
+  utility.problematicListToken = utility.problematicSummaryRequestToken;
+  assert.equal(await drawn(), 1, 'the same count reads nothing again');
+
+  startReadingList(context, { background: true });
+  assert.equal(await drawn(), 1);
+  utility.musicBrainzCorrectionAlbumCount = 249;
+  utility.problematicListToken = utility.problematicSummaryRequestToken;
+  assert.equal(await drawn(), 2, 'another count reads them again at once');
 });
 
 test('a page that fails is not asked for again by the render it causes, only by a reload', async () => {
@@ -1355,7 +1395,7 @@ test('a page that fails is not asked for again by the render it causes, only by 
   for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(requests.length, 1);
 
-  context.state.utility.problematicSummaryRequestToken = Number(context.state.utility.problematicSummaryRequestToken || 0) + 1;
+  readListAgain(context);
   context.syncMusicBrainzCorrectionRows();
   await vm.runInContext('musicBrainzCorrectionPages.loading', context);
   assert.equal(requests.length, 2);

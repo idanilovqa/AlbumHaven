@@ -17,7 +17,7 @@ try:
     from mutagen.easyid3 import EasyID3
 except ImportError:
     EasyID3 = None
-from music_app.services.edit_tag_timings import file_write_step
+from music_app.services.edit_tag_timings import file_write_step, persistence_stage
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
@@ -760,8 +760,10 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     if standard_fields_changed:
         try:
             with file_write_step("save"):
-                clear_read_only_flag(path)
-                audio.save()
+                with persistence_stage("save.flag"):
+                    clear_read_only_flag(path)
+                with persistence_stage("save.library"):
+                    audio.save()
         except Exception as exc:
             raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc
 
@@ -844,8 +846,10 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
                             exception_changed = True
                 if exception_changed:
                     with file_write_step("save", file_unchanged=not standard_fields_changed):
-                        clear_read_only_flag(path)
-                        audio_full.save()
+                        with persistence_stage("save.flag"):
+                            clear_read_only_flag(path)
+                        with persistence_stage("save.library"):
+                            audio_full.save()
                     changed_fields.append("exception_type")
         except Exception as exc:
             raise RuntimeError(

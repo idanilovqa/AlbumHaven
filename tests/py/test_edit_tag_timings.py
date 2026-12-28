@@ -206,5 +206,6 @@ def test_a_file_write_reports_its_open_its_tag_steps_and_the_wait_before_a_retry
     (stages,) = files
     assert {"open", "open_tags", "retry_wait", "save", "read_back", "total"} <= set(stages)
     assert stages["retry_wait"] >= 10.0
-    parts = sum(ms for name, ms in stages.items() if name != "total" and not name.startswith("gc."))
+    # `save.flag` and `save.library` lie inside `save`.
+    parts = sum(ms for name, ms in stages.items() if name != "total" and not name.startswith(("gc.", "save.")))
     assert parts <= stages["total"]

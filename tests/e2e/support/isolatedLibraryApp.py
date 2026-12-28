@@ -6480,6 +6480,10 @@ def main() -> None:
         assert_production_runtime_configuration(
             _runtime_config(), temp_root, fixture_media_root=fixture_media_root
         )
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            from tests.e2e.support.tagLibraryOpenClock import time_the_tag_library_opening_files
+
+            time_the_tag_library_opening_files()
         app = create_asgi_app()
         _prepare_timing("app-created")
         from tests.e2e.support.playback_handover_reset import PlaybackHandoverReset

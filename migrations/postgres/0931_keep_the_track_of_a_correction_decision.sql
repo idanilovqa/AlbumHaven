@@ -3,14 +3,18 @@
 --
 -- 1. Decisions name a song by its disc and track number. Once the track is numbered anew, an Undo no longer met its
 --    change, which was applied again. A decision now keeps the track it was made for, and the album's next comparison
---    moves it to that track's place. No row is changed here: a decision stored before is given its track when its
---    album is next decided on or compared, and only where exactly one track at its place holds the very value it was
---    made on; every other one stays as it is. No foreign key: the decision of a deleted track stays at its place.
+--    moves it to that track's place. The comparison stores that track with the change (song_track_id), and a decision
+--    copies it. No row is changed here: a change or a decision stored before is given its track when its album is next
+--    compared, and only where exactly one track at its place holds the very value it was made on; every other one
+--    stays as it is. No foreign key: the decision of a deleted track stays at its place.
+--    A change's own local_track_id is another thing: the one track it is written to and shown on, where several share
+--    its place.
 -- 2. A row that proposes another value where the user undid one waits for approval and is not shown before it.
 --
--- Rollback: drop both columns.
+-- Rollback: drop the three columns.
 
 alter table library.local_album_musicbrainz_correction_decisions
   add column if not exists local_track_id bigint;
 alter table library.local_album_musicbrainz_correction_rows
-  add column if not exists after_undo boolean not null default false;
+  add column if not exists after_undo boolean not null default false,
+  add column if not exists song_track_id bigint;

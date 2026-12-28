@@ -39,7 +39,7 @@ from music_app.services.musicbrainz_one_file import (
     SPLIT_FIELD, SPLIT_KIND, SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD, CONVERT_KIND
 from music_app.services.musicbrainz_release_folders import release_folder_name
-from music_app.services.musicbrainz_decision_places import SONG_FIELDS, change_of, followed, wait_after_undo
+from music_app.services.musicbrainz_decision_places import change_of, followed, name_songs, wait_after_undo
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
     _aware_utc,
@@ -588,43 +588,6 @@ _MOVED = tuple((_TAKE_MOVED_SQL.format(table=table, track=track), _PUT_MOVED_SQL
         decided_by_account_id = excluded.decided_by_account_id, local_track_id = excluded.local_track_id
     where kept.decision = 'approved' and excluded.decision <> 'approved'"""),
     ("library.local_album_musicbrainz_correction_clears", "", "cleared_at desc", "do nothing")))
-# The track of each of the albums' song decisions that names none: the one at its place, by its tags, that holds the
-# very value decided on; none where no track or more than one does.
-_NAME_DECISIONS_SQL = _active_library_cte() + f"""
-    , unnamed as materialized (
-      select decision.* from library.local_album_musicbrainz_correction_decisions decision
-      where decision.library_id = (select library_id from active_library)
-        and decision.album_key = any(%(album_keys)s::text[]) and decision.local_track_id is null
-        and decision.field in ({", ".join(f"'{field}'" for field in SONG_FIELDS)}) and decision.track_number > 0
-    ), placed as materialized (
-      select albums.album_key, tracks.id, tracks.track_number, tracks.title, artists.name as artist,
-             case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
-                  when bool_or(coalesce(tracks.disc_number, 0) > 0) over (partition by albums.id) then 0
-                  else 1 end as disc_number
-      from library.local_albums albums
-      join library.local_tracks tracks on tracks.album_id = albums.id and {COMPARED_TRACK_SQL}
-      left join library.local_artists artists on artists.id = tracks.artist_id
-      where albums.library_id = (select library_id from active_library)
-        and albums.album_key = any(array(select album_key from unnamed))
-    ), named as (
-      select unnamed.library_id, unnamed.album_key, unnamed.field, unnamed.disc_number, unnamed.track_number,
-             unnamed.current_value, unnamed.proposed_value, min(placed.id) as track_id
-      from unnamed
-      join placed on placed.album_key = unnamed.album_key and placed.disc_number = unnamed.disc_number
-       and placed.track_number = unnamed.track_number
-       and unnamed.current_value = case unnamed.field when 'title' then placed.title else placed.artist end
-      group by unnamed.library_id, unnamed.album_key, unnamed.field, unnamed.disc_number, unnamed.track_number,
-               unnamed.current_value, unnamed.proposed_value
-      having count(*) = 1
-    )
-    update library.local_album_musicbrainz_correction_decisions decision set local_track_id = named.track_id
-    from named
-    where decision.library_id = named.library_id and decision.album_key = named.album_key
-      and decision.field = named.field and decision.disc_number = named.disc_number
-      and decision.track_number = named.track_number and decision.current_value = named.current_value
-      and decision.proposed_value = named.proposed_value
-"""
-
 # Everything one comparison needs, for the given albums.
 _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
@@ -798,17 +761,19 @@ _STORE_ROWS_SQL = """
     )
     insert into library.local_album_musicbrainz_correction_rows (
       library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra,
-      shown_only, pair_proven, after_undo, local_track_id, search_text, joined_kind, applied_at)
+      shown_only, pair_proven, after_undo, local_track_id, song_track_id, search_text, joined_kind,
+      applied_at)
     select rows.library_id, rows.album_key, rows.field, rows.disc_number, rows.track_number, rows.current_value,
            rows.proposed_value, rows.kind, rows.mode, coalesce(rows.extra, false), coalesce(rows.shown_only, false),
-           coalesce(rows.pair_proven, false), coalesce(rows.after_undo, false), rows.local_track_id, rows.search_text, rows.joined_kind,
+           coalesce(rows.pair_proven, false), coalesce(rows.after_undo, false), rows.local_track_id, rows.song_track_id,
+           rows.search_text, rows.joined_kind,
            case when rows.mode <> 'auto' then null
                 when applied.album_key is not null then applied.applied_at
                 else %(now)s end
     from jsonb_to_recordset(%(rows)s::jsonb) as rows(
       library_id bigint, album_key text, field text, disc_number integer, track_number integer,
       current_value text, proposed_value text, kind text, mode text, extra boolean, shown_only boolean,
-      pair_proven boolean, after_undo boolean, local_track_id bigint, search_text text, joined_kind text)
+      pair_proven boolean, after_undo boolean, local_track_id bigint, song_track_id bigint, search_text text, joined_kind text)
     left join applied using (library_id, album_key, field, disc_number, track_number, current_value, proposed_value);
 """
 
@@ -1532,23 +1497,29 @@ _DECIDED_SQL = """
 """
 _CHOSEN_COLUMNS_SQL = """
       select correction.library_id, correction.album_key, correction.field, correction.disc_number,
-             correction.track_number, correction.current_value, correction.proposed_value, correction.id, correction.mode
+             correction.track_number, correction.current_value, correction.proposed_value, correction.id, correction.mode,
+             correction.song_track_id
 """
 _RECORD_DECISION_SQL = """
     ), decided as (
       insert into library.local_album_musicbrainz_correction_decisions (
         library_id, album_key, field, disc_number, track_number, current_value, proposed_value, decision,
-        decided_by_account_id, decided_at, split_format, approved_starts, file_size_bytes, file_mtime_ns)
+        decided_by_account_id, decided_at, split_format, approved_starts, file_size_bytes, file_mtime_ns,
+        local_track_id)
       select library_id, album_key, field, disc_number, track_number, current_value, proposed_value,
              %(decision)s, %(account_id)s, %(now)s,
              -- An album in one file, approved alone from its dialog, keeps the plan it showed (0467); null otherwise.
-             %(split_format)s, %(approved_starts)s::integer[], %(file_size_bytes)s, %(file_mtime_ns)s
+             %(split_format)s, %(approved_starts)s::integer[], %(file_size_bytes)s, %(file_mtime_ns)s,
+             -- The song it is made for (0931); a change compared before that names none, and the next comparison does.
+             song_track_id
       from chosen
       on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
       do update set decision = excluded.decision, decided_by_account_id = excluded.decided_by_account_id,
                     decided_at = excluded.decided_at, split_format = excluded.split_format,
                     approved_starts = excluded.approved_starts, file_size_bytes = excluded.file_size_bytes,
-                    file_mtime_ns = excluded.file_mtime_ns
+                    file_mtime_ns = excluded.file_mtime_ns,
+                    local_track_id = coalesce(excluded.local_track_id,
+                                              local_album_musicbrainz_correction_decisions.local_track_id)
       returning album_key
     )
 """ + _DECIDED_SQL
@@ -2476,8 +2447,6 @@ class MusicBrainzCorrectionsPostgresRepository:
                     connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": params["now"]})
                 if decided and decision == "redo" and any(row["field"] == "bonus_disc" for row in rows):
                     connection.execute(_JOIN_BONUS_DISCS_AGAIN_SQL, {"rows": params["rows"]})
-                if decided:
-                    connection.execute(_NAME_DECISIONS_SQL, {"album_keys": decided_keys})
                 changed = self._store_derived(connection, decided_keys) if decided else ()
         self._changed(changed)
         return decided
@@ -2645,6 +2614,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             result = compare_stored_album(compared, exceptions.get(signed["album_key"]), {
                 change_of(decision) for decision in decided if decision["decision"] == "approved"})
             wait_after_undo(result["rows"], decided)
+            name_songs(result["rows"], _json(compared.get("tracks")) or ())
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")
             albums.append({"library_id": signed["library_id"], "album_key": signed["album_key"],
                            "signature": signed["signature"], "release_mbid": signed["release_mbid"],

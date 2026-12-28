@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from music_app.services.musicbrainz_decision_places import followed, wait_after_undo
+from music_app.services.musicbrainz_decision_places import followed, name_songs, wait_after_undo
 
 
 def decision(track, title, proposed, *, said="undone", field="title", track_id=None, disc=1):
@@ -53,6 +53,17 @@ def test_a_disc_tag_moves_the_decisions_of_an_album_that_had_none():
     now, _moved = followed([decision(1, "quiet water", "Quiet Water", track_id=1)], [song(1, 1, "quiet water", disc=2)])
 
     assert places(now) == [(2, 1, 1)]
+
+
+def test_a_compared_song_names_its_one_track_and_nothing_else_does():
+    tracks = [song(1, 1, "quiet water"), song(2, 2, "slow tide"), song(3, 2, "slow tide"), song(4, 3, "north pier")]
+    rows = [decision(1, "quiet water", "Quiet Water"), decision(3, "Harbor Lights", "Harbour Lights", field="artist"),
+            decision(2, "slow tide", "Slow Tide"), decision(3, "3", "4", field="track_number"),
+            decision(0, "ferry", "Ferry", field="album", disc=0)]
+
+    name_songs(rows, tracks)
+
+    assert [change.get("song_track_id") for change in rows] == [1, 4, None, None, None]
 
 
 def row(proposed, *, title="quiet water", mode="auto", field="title", track=1):

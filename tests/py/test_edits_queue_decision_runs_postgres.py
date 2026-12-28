@@ -8,6 +8,7 @@ from music_app.services import musicbrainz_correction_decision_runs as decision_
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decision_runs
 from tests.py.test_edits_queue_search_postgres import _searched
+from tests.py.test_musicbrainz_corrections_postgres import _credit, _decide, _medium, _store_release
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
 
 
@@ -83,8 +84,9 @@ def test_a_change_compared_after_the_request_was_not_on_the_page_and_waits(monke
 
 
 def test_a_run_over_a_kinds_rest_decides_what_follows_its_place_and_nothing_else(monkeypatch):
-    _url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
+    setup_url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
     runs.fail(observed_at=NOW)
+    _with_albums_alike(setup_url, service)
     queue = service.edits_queue_sections()
     pages = {(section, kind): page["albums"] for section, part in queue["sections"].items()
              for kind, page in part["pages"].items()}
@@ -112,6 +114,25 @@ def test_a_run_over_a_kinds_rest_decides_what_follows_its_place_and_nothing_else
     assert runs.latest()["checked_changes"] == len(rest)
 
 
+def _with_albums_alike(setup_url, service):
+    """Three more albums, each with the same one change waiting: a guest its release credits on the second song."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        for number, title in enumerate(("Birch Cove", "Copper Lane", "Dune Harbour"), start=1):
+            key, release = f"rel-alike-{number}", f"00000000-0000-4000-8000-0000000000d{number}"
+            connection.execute(
+                "with album as (insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
+                " select library_id, artist_id, %(key)s, %(title)s, release_year, metadata from library.local_albums"
+                " where album_key = 'rel-cedar' returning id, library_id, artist_id)"
+                " insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, duration_seconds, metadata) select library_id, id, artist_id, %(key)s || '-' || n,"
+                " 'Song ' || n, 1, n, 200, '{}'::jsonb from album cross join generate_series(1, 2) n",
+                {"key": key, "title": title})
+            _store_release(connection, release, title, _credit("Amberline"),
+                           [_medium(1, ("Song 1", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))])
+            _decide(connection, key, release=release)
+    assert service._repository.refresh(observed_at=NOW) == 3
+
+
 def _unread_rest(service):
     """The kind with the most albums waiting, read up to its first: its rest, its other albums, and the read's end."""
     queue = service.edits_queue_sections()
@@ -125,6 +146,7 @@ def _unread_rest(service):
 def test_a_change_that_came_after_the_page_was_read_is_not_decided_with_the_selection(monkeypatch):
     setup_url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
     runs.fail(observed_at=NOW)
+    _with_albums_alike(setup_url, service)
     rest, unread, seen = _unread_rest(service)
     late = unread[0]["album_key"]
     # Between the click and Approve the album is compared again: its changes are stored anew.
@@ -151,8 +173,9 @@ def test_a_change_that_came_after_the_page_was_read_is_not_decided_with_the_sele
 
 
 def test_what_another_tab_decided_after_the_page_was_read_stays_and_the_run_counts_what_is_left(monkeypatch):
-    _url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
+    setup_url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
     runs.fail(observed_at=NOW)
+    _with_albums_alike(setup_url, service)
     rest, unread, (row_id, _read_at) = _unread_rest(service)
     picked = lambda album: [{"album_key": album["album_key"], **{field: row[field] for field in (
         "field", "disc_number", "track_number", "current_value", "proposed_value")}} for row in album["rows"]]

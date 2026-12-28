@@ -1,0 +1,209 @@
+"""What MusicBrainz says of a folder whose songs have neither an artist nor an album tag (Delivery 2, 0952).
+
+Alone such a song names nothing to ask about; together the folder's songs are compared as an album without a known
+artist is (``resolve_album_releases``, ``artistless_decisions``). Their names, the disc folders and the folder's own
+name stand in for the tags. A name every song of the folder repeats ("01 - Quiet Opera - Disk 1 - Prelude") is the
+work's, not the song's. A folder's names are hints alone: the release found gives the album and the artist.
+
+Where no release fits a folder whole, it and the untagged folders beside it are compared as the discs of one box.
+Nothing is read from the database or written here.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import PurePosixPath
+
+from music_app.services.filename_evidence import (
+    comparable_title,
+    is_placeholder,
+    parse_album_folder,
+    parse_file_name,
+    title_missing,
+)
+from music_app.services.musicbrainz_album_credit_match import credit_names_artist
+from music_app.services.musicbrainz_release_identity import artistless_decisions, credit_text, resolve_album_releases
+
+# Fewer songs than this prove no release by themselves: a person approves it.
+CERTAIN_SONGS = 4
+# The folders and songs one box may have.
+MAX_BOX_FOLDERS, MAX_BOX_SONGS = 40, 800
+_VARIOUS = "Various Artists"
+_NOTHING = {"state": "none", "reason": "no_release", "release_group_mbid": None, "release_mbid": None, "album": None,
+            "album_artist": None, "songs": []}
+_ANSWERED = "complete"
+_DISC_NAME = re.compile(r"^(?:cd|disc|disk)[\s_]*(\d{1,2})\b", re.IGNORECASE)
+_PARTS = re.compile(r"\s+[-–—]\s+")
+
+
+def folder_album(folder: Mapping[str, object]) -> dict[str, object]:
+    """The folder as the matcher takes an album: ``tracks`` (``id`` the file's), the ``names`` it may go by, the
+    ``artist`` its own name gives and whether that name says so itself (``artist_named``), and its ``year``.
+    ``folder``: its ``path`` under the library root and its ``songs`` (``track_file_id``, ``name``, the file's path in
+    the folder, and the tags ``title``, ``track_number``, ``disc_number``, ``duration_seconds``)."""
+    tracks = [_track(song) for song in folder["songs"]]
+    shared = _shared_names(tracks)
+    hints = parse_album_folder(str(folder["path"]))
+    named = parse_album_folder(PurePosixPath(str(folder["path"])).name)["artist_hint"]
+    names = list(dict.fromkeys(name for name in (hints["album"], *reversed(shared)) if name))
+    artist = shared[0] if len(shared) > 1 else hints["artist_hint"]
+    return {"tracks": tracks, "names": names, "artist": artist, "artist_named": bool(named or len(shared) > 1),
+            "year": hints["year"]}
+
+
+def _track(song: Mapping[str, object]) -> dict[str, object]:
+    path = PurePosixPath(str(song["name"]))
+    parsed = parse_file_name(path.name) or {}
+    disc_folder = _DISC_NAME.match(path.parent.name)
+    title = str(song.get("title") or "")
+    tagged = not title_missing(title, path.name)
+    named = title if tagged else comparable_title(str(parsed.get("title") or ""))
+    return {"id": song["track_file_id"], "title": named, "tagged": tagged,
+            "track_number": song.get("track_number") or parsed.get("number"),
+            "disc_number": song.get("disc_number") or (int(disc_folder.group(1)) if disc_folder else None)
+            or parsed.get("disc"),
+            "duration_seconds": song.get("duration_seconds") or 0, "derived": [] if tagged else ["title"]}
+
+
+def _shared_names(tracks: list[dict[str, object]]) -> list[str]:
+    """Take what every untagged title of the folder starts with, up to its last " - ", out of the titles: the artist
+    and the work, or the work alone; "Disk 1" among it is the song's disc."""
+    read = [track for track in tracks if not track["tagged"] and track["title"]]
+    parts = {track["id"]: _PARTS.split(str(track["title"])) for track in read}
+    if len(read) < 2:
+        return []
+    shared = []
+    while all(len(held) > 1 for held in parts.values()):
+        first = [held[0] for held in parts.values()]
+        discs = [_DISC_NAME.fullmatch(name) for name in first]
+        if all(discs):
+            for track, disc in zip(read, discs):
+                track["disc_number"] = track["disc_number"] or int(disc.group(1))
+        elif len({name.casefold() for name in first}) == 1:
+            shared.append(first[0])
+        else:
+            break
+        parts = {track_id: held[1:] for track_id, held in parts.items()}
+    for track in read:
+        track["title"] = " - ".join(parts[track["id"]])
+    return shared[:2]
+
+
+def match_folder(folder: Mapping[str, object], client) -> tuple[str, dict[str, object]]:
+    """The provider's classification ("complete" also where nothing was found) and the decision: its ``state``
+    ("certain", "review" or "none"), a ``reason``, the release with the ``album`` and ``album_artist`` it gives, and
+    ``songs``, one entry a file with its ``disc``, ``number``, ``title`` and ``artist`` there."""
+    album = folder_album(folder)
+    if len(album["tracks"]) < 2:
+        return _ANSWERED, {**_NOTHING, "reason": "one_song"}
+    found = dict(_NOTHING)
+    for name, artist in _readings(album):
+        classification, decision = _ask(album, name, artist, client)
+        if classification != _ANSWERED or decision["state"] == "certain":
+            return classification, decision
+        if found["state"] == "none":
+            found = decision
+    return _ANSWERED, found
+
+
+def _readings(album: Mapping[str, object]) -> list[tuple[str, str]]:
+    """The album and artist names to ask with: the folder's own first, then those its songs repeat; any artist's
+    release of the first name last."""
+    names = album["names"] or [""]
+    artist = album["artist"] or _VARIOUS
+    readings = [(names[0], artist), *((name, artist) for name in names[1:2]), (names[0], _VARIOUS)]
+    return list(dict.fromkeys(readings))
+
+
+def match_box(folders: Sequence[Mapping[str, object]], parent: str, client) -> tuple[str, dict[object, dict[str, object]]]:
+    """The folders beside each other under ``parent`` as the discs of one release, in the order of their names: a
+    decision for each folder's ``id``, or none at all. Only a release they hold whole counts."""
+    ordered = sorted(folders, key=lambda folder: _natural(str(folder["path"])))
+    if not 2 <= len(ordered) <= MAX_BOX_FOLDERS or sum(len(folder["songs"]) for folder in ordered) > MAX_BOX_SONGS:
+        return _ANSWERED, {}
+    tracks, owner, disc = [], {}, 0
+    for folder in ordered:
+        own = folder_album(folder)["tracks"]
+        numbers = {number: disc + place for place, number in enumerate(
+            sorted({int(track["disc_number"] or 1) for track in own}), start=1)}
+        disc += len(numbers)
+        tracks.extend({**track, "disc_number": numbers[int(track["disc_number"] or 1)]} for track in own)
+        owner.update((track["id"], folder["id"]) for track in own)
+    hints = parse_album_folder(parent)
+    box = {"tracks": tracks, "artist": None, "artist_named": False, "year": hints["year"]}
+    classification, decision = _ask(box, hints["album"] or "", _VARIOUS, client)
+    if classification != _ANSWERED or decision["state"] != "certain":
+        return classification, {}
+    return _ANSWERED, {folder["id"]: {**decision, "reason": "box", "songs": [
+        song for song in decision["songs"] if owner[song["track_file_id"]] == folder["id"]]} for folder in ordered}
+
+
+def _natural(text: str) -> list[object]:
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part.casefold()) for part in re.split(r"(\d+)", text) if part]
+
+
+def _ask(album: Mapping[str, object], name: str, artist: str, client) -> tuple[str, dict[str, object]]:
+    # The matcher skips an album without a title; one no name is known of is found by its songs alone.
+    asked = {"id": 0, "title": name or "Unknown Album", "year": album["year"], "tracks": [
+        {key: value for key, value in track.items() if key != "tagged"} for track in album["tracks"]]}
+    context = {"local_name": artist, "albums": [asked]}
+    outcome = resolve_album_releases(context, client=client)
+    if outcome.get("classification") != _ANSWERED:
+        return str(outcome.get("classification")), dict(_NOTHING)
+    outcome = artistless_decisions(context, outcome)
+    result = next(iter(outcome.get("albums") or []), {})
+    release = (outcome.get("releases") or {}).get(result.get("release_mbid") or "")
+    if result.get("state") != "release" or not release:
+        return _ANSWERED, dict(_NOTHING)
+    group = (outcome.get("release_groups") or {}).get(result.get("release_group_mbid")) or {}
+    return _ANSWERED, _decision(album, result, release, group)
+
+
+def _decision(album: Mapping[str, object], result: Mapping[str, object], release: Mapping[str, object],
+              group: Mapping[str, object]) -> dict[str, object]:
+    credit = release.get("artist_credit") or []
+    title, artist = str(group.get("title") or release.get("title") or "").strip(), credit_text(credit).strip()
+    songs = list(_songs(result, release, artist))
+    if not title or not artist or len(songs) < 2 or len(songs) * 2 <= len(album["tracks"]):
+        return dict(_NOTHING)
+    reason = _short_of_certain(album, result, credit, len(songs))
+    return {"state": "review" if reason else "certain", "reason": reason or "whole_release",
+            "release_group_mbid": result.get("release_group_mbid"), "release_mbid": result["release_mbid"],
+            "album": title, "album_artist": artist, "songs": songs}
+
+
+def _songs(result: Mapping[str, object], release: Mapping[str, object], artist: str) -> Iterable[dict[str, object]]:
+    listed = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track
+              for medium in release.get("media") or [] for track in medium.get("tracks") or []}
+    for pair in (result.get("edition") or {}).get("track_pairing") or []:
+        place = (int(pair.get("release_disc") or 1), int(pair.get("release_position") or 0))
+        if pair.get("joined") or place not in listed:
+            continue
+        song = listed[place]
+        yield {"track_file_id": pair["local_track_id"], "disc": place[0], "number": place[1],
+               "title": " ".join(str(song.get("title") or "").split()),
+               "artist": credit_text(song.get("artist_credit") or []).strip() or artist}
+
+
+def _short_of_certain(album: Mapping[str, object], result: Mapping[str, object], credit: list[dict[str, object]],
+                      placed: int) -> str | None:
+    """Why the release found waits for a person, None where it is certain: every song has its place in a release the
+    folder holds whole, each length is known on both sides and agrees, the names are the songs' own, and an artist the
+    names give is the one credited."""
+    tracks, edition, signals = album["tracks"], result.get("edition") or {}, set(result.get("signals") or ())
+    if len(tracks) < CERTAIN_SONGS:
+        return "few_songs"
+    if placed != len(tracks):
+        return "song_without_place"
+    position = result.get("disc_position")
+    if edition.get("unpaired_release_positions") \
+            or position and {track["disc_number"] for track in tracks} != {position}:
+        return "songs_missing"
+    if "durations" not in signals or any(
+            pair.get("length_delta_s") is None for pair in edition.get("track_pairing") or []):
+        return "lengths_unknown"
+    if "track_list" not in signals or any(is_placeholder("title", track["title"]) for track in tracks):
+        return "names_unknown"
+    if album["artist_named"] and not credit_names_artist(str(album["artist"]), credit):
+        return "artist_differs"
+    return None

@@ -234,7 +234,7 @@ def test_a_view_without_the_shown_editions_source_shows_the_nearest_one_it_has(l
     north = library.north(source="hoard")
     library.south()
     third = library.album("third", "Harbour Lights (Demo)", SOUTH_SONGS[:2], edition="Demo", source="new_arrivals")
-    copy = library.album("copy", "Harbour Lights (Demo)", SOUTH_SONGS[:2], edition="Demo", source="new_arrivals")
+    copy = library.album("copy", "Harbour Lights - Demo", SOUTH_SONGS[:2], edition="Demo", source="new_arrivals")
     library.store_original()
     _expect_shown(library, "north")
     views = {("hoard",): "north", ("main_library",): "south", ("new_arrivals",): "third",

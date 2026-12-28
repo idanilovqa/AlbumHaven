@@ -155,6 +155,15 @@ def own_disc_name(title: object, main_title: object, edition: object = None) -> 
     return str(edition).strip() if len(parts) > 1 and fold(edition) and fold(edition) in parts else ""
 
 
+def joined_disc_name(disc: Mapping[str, object]) -> str:
+    """The name of its own a joined disc is headed by (``own_disc_name``), told from its main album's title now and
+    from the one it was joined under (``joined_under``): "Ember (Bonus Disc)" gets no name of its own when the album
+    is called "Embers" later."""
+    now, then = (own_disc_name(disc.get("bonus_title"), title, disc.get("edition"))
+                 for title in (disc.get("main_title"), disc.get("joined_under") or disc.get("main_title")))
+    return now if then else ""
+
+
 def _disc_number(album: Mapping[str, object]) -> int | None:
     """The disc number in the album's title, else the one its songs' folders all name."""
     number = _titled_disc(album.get("title"))[1]
@@ -338,11 +347,16 @@ def add_bonus_joins(albums: list[Mapping[str, object]], outcome: dict[str, objec
     for decision in bonus_join_decisions(albums, list(outcome.get("albums") or []), outcome.get("releases") or {}):
         bonus, main = by_id[decision["bonus_album_id"]], by_id.get(decision["main_album_id"])
         places = decision.pop("bonus_places")
+        # The main album's own songs: without those an earlier join put on it.
+        aside = {int(track_id) for record in (main or {}).get("bonus_joins") or [] if isinstance(record, Mapping)
+                 for track_id in record.get("track_ids") or []}
         rows.append({**decision, "bonus_track_ids": sorted(int(track["id"]) for track in bonus["tracks"]),
                      "bonus_places": places and [{"track_id": int(track["id"]), "disc": disc, "position": position}
                                                  for track, (disc, position) in zip(bonus["tracks"], places)],
                      "bonus_signature": songs_signature(bonus["tracks"]),
-                     "main_signature": None if main is None else songs_signature(main["tracks"])})
+                     "main_signature": None if main is None else songs_signature(main["tracks"]),
+                     "main_track_ids": None if main is None else sorted(
+                         int(track["id"]) for track in main["tracks"] if int(track["id"]) not in aside)})
     outcome["bonus_joins"] = rows
 
 

@@ -43,6 +43,16 @@ def test_a_bonus_disc_the_edition_does_not_name_bears_its_album_s_own_name_or_bo
                                ("GLASSWORK", "Bonus Disc"), (None, "Bonus Disc")):
         bonus, _main = _shown(_joined(4, bonus_disc=2, bonus_title=bonus_title, main_title="Glasswork"))
         assert [row["edition_disc"]["title"] for row in bonus] == [shown] * 4
+        assert [row.get("named_disc", False) for row in bonus] == [shown == "Bonus EP"] * 4
+
+
+def test_a_disc_without_a_name_of_its_own_gets_none_when_its_main_album_is_called_otherwise_later():
+    for bonus_title, title, shown in (("Glasswork Bonus Disc", "Glass Works", "Bonus Disc"),
+                                      ("Night Ferry", "Glass Works", "Night Ferry"),
+                                      ("Night Ferry", "Night Ferry", "Bonus Disc")):
+        bonus, _main = _shown(_joined(4, bonus_disc=2, bonus_title=bonus_title, main_title=title,
+                                      joined_under="Glasswork"))
+        assert [row["edition_disc"]["title"] for row in bonus] == [shown] * 4
 
 
 def test_a_disc_with_a_name_of_its_own_bears_that_name_and_never_bonus_disc_beside_it():

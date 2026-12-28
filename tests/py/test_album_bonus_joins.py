@@ -371,9 +371,14 @@ def test_the_matcher_s_outcome_carries_each_decision_with_both_sides_songs():
     assert outcome["bonus_joins"] == [{
         "bonus_album_id": 2, "main_album_id": 1, "state": "joined", "reason": None, "release_mbid": EXPANDED["id"],
         "bonus_track_ids": [13, 14, 15, 16], "bonus_signature": songs_signature(BONUS),
-        "main_signature": songs_signature(MAIN), "bonus_disc": 2,
+        "main_signature": songs_signature(MAIN), "main_track_ids": sorted(song["id"] for song in MAIN), "bonus_disc": 2,
         "bonus_places": [{"track_id": 13, "disc": 1, "position": 13}, {"track_id": 14, "disc": 1, "position": 14},
                          {"track_id": 15, "disc": 1, "position": 15}, {"track_id": 16, "disc": 1, "position": 16}]}]
+    # A song an earlier join put on the main album is not one of its own.
+    earlier = {**main, "bonus_joins": [{"track_ids": [MAIN[-1]["id"]]}]}
+    outcome.pop("bonus_joins")
+    add_bonus_joins([earlier, bonus], outcome)
+    assert outcome["bonus_joins"][0]["main_track_ids"] == sorted(song["id"] for song in MAIN[:-1])
     # Each side's songs in any order give one signature; a retagged song another.
     assert songs_signature(list(reversed(BONUS))) == songs_signature(BONUS)
     assert songs_signature([{**BONUS[0], "title": "Retitled"}, *BONUS[1:]]) != songs_signature(BONUS)

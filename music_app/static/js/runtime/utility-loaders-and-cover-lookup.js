@@ -2996,17 +2996,21 @@ function buildChangedTagEditorUpdates(album, tracks, valuesByPath) {
 
 // The bonus songs of a joined album (track_rows marked joined_bonus) are listed with the album's own, in files
 // tagged with the bonus album's title. A new Album typed over the album's own songs and the bonus songs together
-// renames the album: it is not written to the bonus files, which would make them plain songs of the album. An
-// Album given to bonus songs only is the user's own move and is written.
+// renames the album: it is not written to the bonus files, which would make them plain songs of the album. A new
+// Edition typed over them is not written to a disc with a name of its own (named_disc). An Album or Edition given
+// to bonus songs only is the user's own choice and is written.
 function keepJoinedBonusAlbumTags(album, updates) {
-  const bonus = new Set((Array.isArray(album?.track_rows) ? album.track_rows : [])
-    .filter((row) => row?.joined_bonus).map((row) => String(row.path || '')));
-  const renamesOwnSong = Object.entries(updates).some(([path, fields]) => (
-    !bonus.has(path) && Object.prototype.hasOwnProperty.call(fields, 'album')));
-  if (!bonus.size || !renamesOwnSong) return updates;
+  const bonus = new Map((Array.isArray(album?.track_rows) ? album.track_rows : [])
+    .filter((row) => row?.joined_bonus).map((row) => [String(row.path || ''), row]));
+  if (!bonus.size) return updates;
+  const [albumTyped, editionTyped] = ['album', 'edition'].map((field) => Object.entries(updates).some(
+    ([path, fields]) => !bonus.has(path) && Object.prototype.hasOwnProperty.call(fields, field)));
+  if (!albumTyped && !editionTyped) return updates;
   return Object.fromEntries(Object.entries(updates).flatMap(([path, fields]) => {
     if (!bonus.has(path)) return [[path, fields]];
-    const { album: _album, ...kept } = fields;
+    const kept = { ...fields };
+    if (albumTyped) delete kept.album;
+    if (editionTyped && bonus.get(path).named_disc) delete kept.edition;
     return Object.keys(kept).length ? [[path, kept]] : [];
   }));
 }

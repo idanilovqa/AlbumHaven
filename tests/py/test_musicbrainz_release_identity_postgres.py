@@ -2063,18 +2063,24 @@ def test_a_join_that_no_edition_confirms_and_an_unclear_one_are_stored(monkeypat
 
     row = {"bonus_album_id": albums["harbor"], "main_album_id": albums["cedar"], "state": "joined", "reason": None,
            "release_mbid": None, "bonus_track_ids": [1, 2], "bonus_signature": "bonus", "main_signature": "main",
-           "bonus_places": None, "bonus_disc": 2}
-    read = "select state, reason, main_album_key, release_mbid, bonus_places, bonus_disc from library.album_bonus_joins"
+           "bonus_places": None, "bonus_disc": 2, "main_track_ids": [3, 4]}
+    read = ("select state, reason, main_album_key, release_mbid, bonus_places, bonus_disc, main_track_ids"
+            " from library.album_bonus_joins")
     with isolatedPostgres._connect(setup_url) as connection:
         _store_bonus_joins(connection, [{"bonus_joins": [row]}], [albums["harbor"], albums["cedar"]], NOW)
         assert [tuple(stored.values()) for stored in connection.execute(read)] == [
-            ("joined", None, "rel-cedar", None, None, 2)]
+            ("joined", None, "rel-cedar", None, None, 2, [3, 4])]
+        # Decided again: the songs change with the signature, in its statement.
+        again = {**row, "main_signature": "main ii", "main_track_ids": [3, 4, 5]}
+        _store_bonus_joins(connection, [{"bonus_joins": [again]}], [albums["harbor"], albums["cedar"]], NOW)
+        assert [tuple(stored.values()) for stored in connection.execute(
+            "select main_signature, main_track_ids from library.album_bonus_joins")] == [("main ii", [3, 4, 5])]
         for reason in ("bonus_numbers_unclear", "main_disc"):
             apart = {**row, "main_album_id": None, "state": "apart", "reason": reason, "main_signature": None,
-                     "bonus_disc": None}
+                     "bonus_disc": None, "main_track_ids": None}
             _store_bonus_joins(connection, [{"bonus_joins": [apart]}], [albums["harbor"], albums["cedar"]], NOW)
             assert [tuple(stored.values()) for stored in connection.execute(read)] == [
-                ("apart", reason, None, None, None, None)]
+                ("apart", reason, None, None, None, None, None)]
 
 
 def test_a_bonus_only_join_decision_is_stored_by_album_key_and_outlives_the_bonus_album(monkeypatch):

@@ -25,7 +25,7 @@ class _Lane:
     def __init__(self, tmp_path, songs=1, *, album=True, **found):
         self.now, self.answers, self.asked, self.made, self.told, self.again, self.dropped = NOW, [], [], [], [], [], 0
         self.lookup = {"id": 1, "library_id": 1, "track_id": None if album else 1, "album_key": "a" if album else None,
-                       "created_at": NOW, "result": "waiting"}
+                       "created_at": NOW, "result": "waiting", "release_group_mbid": None}
         self.songs = []
         for number in range(1, songs + 1):
             path = tmp_path / f"{number}.flac"
@@ -38,8 +38,9 @@ class _Lane:
                       "compared_artist": "", "compared_album": "", "compared_year": "", **found}
         self.due, self.read = True, 0
         self.approved, self.saves, self.held, self.outcome = None, [], [], "saved"
+        self.compared = 0
         self.processor = SoundLookupProcessor(store=self, client=_Client(self), ffmpeg_executable="ffmpeg", asks_discogs=True,
-                                              save_release=self._save, make=self._make, now=lambda: self.now)
+                                              save_release=self._save, compare=self._compare, make=self._make, now=lambda: self.now)
 
     def step(self):
         return self.processor.process_next(worker_id="sound-test").get("classification")
@@ -58,6 +59,9 @@ class _Lane:
         self.saves.append(named)
         return self.outcome
 
+    def _compare(self):
+        self.compared += 1
+
     def find_due(self, **_):
         return self.read
 
@@ -73,7 +77,7 @@ class _Lane:
         self.again.append(due_at - self.now)
 
     def finish(self, _lookup, found, *, due_at, now, track=None, changes=()):
-        self.lookup["result"] = found["result"]
+        self.lookup.update(result=found["result"], release_group_mbid=found.get("release_group_mbid"))
         self.told.append((found["result"], due_at - now, [change["field"] for change in changes]))
 
     def drop(self, _lookup):
@@ -193,6 +197,33 @@ def test_an_approved_release_is_saved_before_anything_is_asked(tmp_path, outcome
     assert lane.step() == f"release_{outcome}"
     assert lane.saves == [{"library_id": 1, "album_key": "a", "actor_account_id": 7, "release_group_mbid": "group-album", "now": NOW}]
     assert (lane.dropped, lane.held, lane.told, lane.asked) == (dropped, held, told, [])
+    assert lane.compared == (outcome in ("saved", "refused"))  # Its row leaves the Edits Queue.
+
+
+def test_an_albums_suggestion_is_compared_when_it_comes_and_when_it_goes_not_while_it_stays(tmp_path):
+    lane = _Lane(tmp_path, 4)
+    lane.answers = [_named(f"Song {number}") for number in range(1, 5)]
+    steps = [(lane.step(), lane.compared) for _ in range(4)]
+    assert steps == [("asking", 0), ("suggested", 1), ("suggested", 1), ("suggested", 1)]
+    lane.found = None
+    assert (lane.step(), lane.compared) == ("not_open", 2)
+
+
+def test_an_album_without_a_suggestion_and_a_loose_song_ask_for_no_comparison(tmp_path):
+    unknown = _Lane(tmp_path)
+    unknown.answers = [{"classification": "complete", "recordings": []}]
+    song = _Lane(tmp_path, album=False)
+    song.answers = [_named()]
+    assert (unknown.step(), unknown.compared, song.step(), song.compared) == ("not_found", 0, "suggested", 0)
+
+
+def test_the_lane_asks_for_the_background_comparison_of_its_own_database(monkeypatch):
+    from music_app.services import library_browse_postgres
+
+    asked = []
+    monkeypatch.setattr(library_browse_postgres, "schedule_musicbrainz_correction_refresh", asked.append)
+    build_sound_lookup_worker(config={"ALBUM_HAVEN_APP_DATABASE_URL": "made-up"})._processor._compare()
+    assert asked == ["made-up"]
 
 
 def test_after_a_month_an_album_is_told_by_this_rounds_answers_alone(tmp_path):

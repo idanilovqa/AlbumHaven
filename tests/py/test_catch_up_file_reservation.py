@@ -253,6 +253,21 @@ def test_a_file_changed_between_the_reading_and_the_reservation_is_published_as_
     assert library.stored[path]["title"] == "Second"
 
 
+@pytest.mark.parametrize("folders", [3, 40])
+def test_a_catch_up_reserves_each_changed_folder_once_to_read_it_and_all_of_them_once_to_publish(library, folders):
+    paths = [library.add(f"Owner/More {number:02d}/{track}.flac") for number in range(folders) for track in ("01", "02")]
+    library.catch_up()
+    library.reserved.clear()
+    library.read_under.clear()
+    for path in paths:
+        library.change(path, "Changed Outside")
+
+    library.catch_up()
+
+    assert len(library.read_under) == folders
+    assert library.reserved == [_keys(*paths)]
+
+
 def test_a_cover_is_opened_only_under_a_reservation_of_its_album_folder(library, monkeypatch):
     library.reconciler._config["IMAGE_EXTENSIONS"] = {".png"}
     first, second = _album(library, "One")

@@ -165,9 +165,8 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
   page, freshBrowserSession, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions,
 }) => {
   const shell = await openProblems({ page, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions });
-  // MusicBrainz Delivery 2 adds Settings → Edits Queue after Problematic Files.
-  const keys = ['problematic-files', 'edits-queue', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
-  await expect(shell.tabs).toHaveCount(7);
+  const keys = ['problematic-files', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
+  await expect(shell.tabs).toHaveCount(6);
   await expect(shell.androidTab).toBeHidden();
   for (const key of keys) {
     await shell.tab(key).click();
@@ -230,7 +229,7 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
   expect(settings.pageTitle.x).toBeGreaterThan(settings.back.x);
   expect({ y: settings.pageTitle.y, height: settings.pageTitle.height, fontSize: settings.pageTitle.fontSize })
     .toEqual({ y: gallery.title.y, height: gallery.title.height, fontSize: gallery.title.fontSize });
-  // The picker is centred on the title line; the hamburger stands level with the title's letters, 2px lower.
+  // The picker is centred on the title's line; the hamburger stands 2px below that, level with the title's letters.
   expect(Math.abs((settings.picker.y + settings.picker.height / 2) - (gallery.hamburger.y + gallery.hamburger.height / 2 - 2))).toBeLessThanOrEqual(1);
   // The hamburger is bare; owner (2026-11-18): the section picker is the shared dropdown control.
   await expect(mobile.settingsSectionsButton).toHaveClass(/action-button--bare/);

@@ -15,8 +15,7 @@ export class MobileHeaderPage extends MobilePolishPage {
     const button = await this.libraryButton.boundingBox();
     const bar = await this.mainGalleryBar.boundingBox();
     const name = await this.galleryContextName.boundingBox();
-    // The 40px bare hit area stands level with the letters of the first text line, 2px under its middle, without
-    // stretching it.
+    // The 40px bare hit area stands 2px below the first text line's middle, level with its lowercase letters, without stretching it.
     // parity-check: allow-read-only-measurement-evaluate -- measure the actual title's first line height, including wrapped long names.
     const lineHeight = await this.galleryContextName.evaluate(node => parseFloat(getComputedStyle(node).lineHeight));
     expect(button.x).toBeCloseTo(bar.x, 0);

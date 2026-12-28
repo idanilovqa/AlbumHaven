@@ -64,6 +64,7 @@ async function measureProblematicFilesReadiness(action, actions, options) {
   if (!options.onFirstVisible) return measureActionTime(action, readyCheck);
   const startedAt = Date.now();
   await action();
+  options.onOpenReturned?.({ startedAt, elapsed: Date.now() - startedAt });
   const [visible, ready] = await Promise.allSettled([
     actions.waitForFirstVisible({ timeout: options.timeout, requirePopulated: true })
       .then(() => {
@@ -113,6 +114,49 @@ export async function readStartupViewPreemptionSnapshot(page) {
   });
 }
 
+// Diagnostics only, read once the clock has stopped: which part of an open the page took and which the test. The test
+// begins to look for the entry at openReturnedMs; the page had drawn it by pageFinishedMs. The long frames name the
+// scripts that held the page. All from the click boundary.
+async function readProblematicFilesOpenTimes(page, { startedAt, elapsed }) {
+  // parity-check: allow-read-only-measurement-evaluate -- the page's own load times and long frames, after the timing
+  const pageTimes = await page.evaluate(async (clickedAt) => {
+    const at = (time) => Math.round(performance.timeOrigin + time - clickedAt);
+    const load = (typeof state !== 'undefined' && state.utility?.problematicDiagnostics?.summaryLoad) || null;
+    const frames = await new Promise((resolve) => {
+      if (!PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+        resolve([]);
+        return;
+      }
+      const entries = [];
+      const observer = new PerformanceObserver((list) => entries.push(...list.getEntries()));
+      observer.observe({ type: 'long-animation-frame', buffered: true });
+      setTimeout(() => {
+        entries.push(...observer.takeRecords());
+        observer.disconnect();
+        resolve(entries);
+      }, 50);
+    });
+    return {
+      pageFinishedMs: load ? Date.parse(load.recordedAt) - clickedAt : null,
+      load: load && {
+        requestMs: load.requestMs, parseMs: load.parseMs, stateCommitMs: load.stateCommitMs, renderMs: load.renderMs, totalMs: load.totalMs,
+      },
+      longFrames: frames.filter((frame) => at(frame.startTime + frame.duration) > 0)
+        .sort((left, right) => right.duration - left.duration).slice(0, 5)
+        .map((frame) => ({
+          startMs: at(frame.startTime),
+          durationMs: Math.round(frame.duration),
+          renderStartMs: frame.renderStart ? at(frame.renderStart) : null,
+          scripts: [...(frame.scripts || [])].sort((left, right) => right.duration - left.duration).slice(0, 3)
+            .map((script) => `${Math.round(script.duration)} ms ${script.invokerType} ${script.sourceFunctionName || '(anonymous)'}`
+              + ` ${String(script.sourceURL || '').split(/[?#]/)[0].split('/').pop()}`
+              + ` forced layout ${Math.round(script.forcedStyleAndLayoutDuration || 0)} ms`),
+        })),
+    };
+  }, startedAt);
+  return { openReturnedMs: elapsed, ...pageTimes };
+}
+
 export async function measureProblematicFilesSettingsOpenWithNetworkEvidence(
   page,
   settingsModalAppBarActions,
@@ -143,10 +187,12 @@ export async function measureProblematicFilesSettingsOpenWithNetworkEvidence(
       return url.pathname === summaryPathname && url.searchParams.has('limit');
     }, { timeout });
     let firstVisibleMs;
+    let openReturned;
     const externalFirstVisible = options.onFirstVisible;
     const timingOptions = {
       ...options,
       timeout,
+      onOpenReturned: (returned) => { openReturned = returned; },
       onFirstVisible: (elapsed) => {
         firstVisibleMs = elapsed;
         externalFirstVisible?.(elapsed);
@@ -171,11 +217,13 @@ export async function measureProblematicFilesSettingsOpenWithNetworkEvidence(
     if (summaryResponseResult.status === 'rejected') {
       throw summaryResponseResult.reason;
     }
+    const openTimes = await readProblematicFilesOpenTimes(page, openReturned);
     const preemptionAfter = await readGalleryCoverPreemptionSnapshot(page);
     const viewPreemptionAfter = await readStartupViewPreemptionSnapshot(page);
     return {
       readyMs: readyResult.value,
       firstVisibleMs,
+      openTimes,
       summaryResponse: summaryResponseResult.value,
       detailRequestCount: detailRequests.length,
       summaryRequestCount: summaryRequests.length,

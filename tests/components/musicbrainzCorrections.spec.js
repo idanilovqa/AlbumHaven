@@ -1311,6 +1311,145 @@ for (const phone of [false, true]) {
   });
 }
 
+// A release found by sound is saved in the background: its row leaves the open queue by itself.
+for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, height: 900 } },
+  { name: 'a phone', viewport: { width: 390, height: 844, phone: true } }]) {
+  test(`EQ-SOUND: on ${name} a saved release leaves the open queue by itself: an open dialog, the loaded pages, the selection and what is on screen stay`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((markup) => document.body.insertAdjacentHTML('beforeend', markup),
+      read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, ''));
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/browser-dialog-helpers.js') });
+    await page.evaluate((onPhone) => {
+      if (onPhone) window.usesMobilePageLayout = () => true;
+      else {
+        document.querySelector('.utility-modal-dialog').style.height = '800px';
+        document.querySelector('.utility-modal-body').style.height = '100%';
+      }
+      window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move'].includes(action) };
+      const album = (key, row) => ({ album_key: key, album_title: key, artist_name: 'Glass Orchard', track_count: 5, rows: [row] });
+      const waiting = { disc_number: 0, track_number: 0, mode: 'review' };
+      const sound = (key) => album(key, { ...waiting, field: 'release', current_value: '', state: 'approved', kind: 'sound_release',
+        proposed_value: '33333333-3333-4333-8333-333333333333', sound: { title: 'Harbour Glass', agreeing: 4, songs: 5 } });
+      const song = (index) => album(`case ${index}`, { field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
+        current_value: `song ${index}`, proposed_value: `Song ${index}`, kind: 'case', mode: 'auto', state: 'applied' });
+      const songs = (from) => Array.from({ length: 50 }, (_, index) => song(from + index));
+      const convert = album('tide', { ...waiting, field: 'convert', current_value: 'WavPack', proposed_value: '1',
+        kind: 'files_convert', state: 'pending' });
+      window.sounds = ['sound one', 'sound two', 'sound three'];
+      window.pageReads = [];
+      window.fetch = async (url) => {
+        const address = String(url);
+        const collapsed = decodeURIComponent(address.match(/collapsed=([^&]*)/)?.[1] || '').split(',');
+        const shown = (pages) => Object.fromEntries(Object.entries(pages).filter(([kind]) => !collapsed.includes(kind)));
+        let body;
+        if (address.includes('/convert-plan')) {
+          body = { formats: 'WavPack', format: 'flac', dsd: false, files: [{ name: 'a.wv', new_name: 'a.flac', length_seconds: 60 }] };
+        } else if (address.includes('/edits/case?')) {
+          window.pageReads.push(address);
+          body = { albums: songs(50), next_after: null };
+        } else {
+          const count = window.sounds.length;
+          body = { write_count: 0, settings: { rare_lossless_format: 'flac' }, sections: {
+            review: { kinds: [...(count ? [{ kind: 'sound_release', albums: count, rows: count }] : []), { kind: 'files_convert', albums: 1, rows: 1 }],
+              pages: shown({ ...(count ? { sound_release: { albums: window.sounds.map(sound), next_after: null } } : {}),
+                files_convert: { albums: [convert], next_after: null } }) },
+            applied: { kinds: [{ kind: 'case', albums: 100, rows: 100 }], pages: shown({ case: { albums: songs(0), next_after: '["x","49"]' } }) } } };
+        }
+        return { ok: true, status: 200, json: async () => body };
+      };
+      window.save = (key) => {
+        window.sounds = window.sounds.filter((other) => other !== key);
+        return dropEditsQueueSoundReleases(new Set([key]));
+      };
+      Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+    }, Boolean(viewport.phone));
+    await page.evaluate(() => loadUtilityEditsQueue(true));
+    const soundRows = page.locator('#edits-queue-sound_release [data-edits-queue-row]');
+    await expect(soundRows).toHaveCount(3);
+
+    await page.getByRole('button', { name: 'Convert', exact: true }).click();
+    const dialog = page.locator('#app-form-modal');
+    await expect(dialog).toBeVisible();
+    await page.evaluate(() => window.save('sound one'));
+    await expect(soundRows).toHaveCount(2);
+    await expect(dialog.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    await page.evaluate(() => loadEditsQueueKindMore('case'));
+    await expect.poll(() => page.evaluate(() => editsQueue.pages['applied:case'].rows.length)).toBe(100);
+    await page.evaluate(async () => {
+      let scroller = document.querySelector('.edits-queue-controls').parentElement;
+      while (!/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+      const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      scroller.scrollTop = document.querySelector('#edits-queue-case [data-edits-queue-row]').getBoundingClientRect().height * 60;
+      await frames();
+      editsQueue.selected = new Set([editsQueue.pages['applied:case'].rows[70].id]);
+      renderUtilityEditsQueue();
+      await frames();
+    });
+    const seen = () => page.evaluate(() => {
+      const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((node) => node.getBoundingClientRect().bottom > editsQueueVisibleTop());
+      return { id: row.dataset.editsQueueRow, top: row.getBoundingClientRect().top };
+    });
+    const before = await seen();
+    expect(before.id, 'scrolled into the second loaded page').toMatch(/case [5-9]\d/);
+    const reads = await page.evaluate(() => window.pageReads.length);
+    for (const saved of ['sound two', 'sound three']) {
+      const strayed = await rowStrayed(page, before, () => page.evaluate((key) => window.save(key), saved));
+      expect(strayed, `${saved} left: the first row on screen never moves`).toBeLessThanOrEqual(1);
+    }
+    await expect(page.locator('[data-edits-queue-kind-group="sound_release"]')).toHaveCount(0);
+    expect((await seen()).id).toBe(before.id);
+    expect(await page.evaluate(() => [editsQueue.pages['applied:case'].rows.length, editsQueue.selected.size, window.pageReads.length]))
+      .toEqual([100, 1, reads]);
+  });
+
+  test(`EQ-SOUND: on ${name} the last kind closed at the page's end stays where it is when a release above it is saved`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((onPhone) => {
+      if (onPhone) window.usesMobilePageLayout = () => true;
+      else {
+        document.querySelector('.utility-modal-dialog').style.height = '800px';
+        document.querySelector('.utility-modal-body').style.height = '100%';
+      }
+      const row = (section, key, kind, field, proposed) => {
+        const listed = { section, album_key: key, album_title: key, artist_name: 'Glass Orchard', track_count: 5, field, kind,
+          disc_number: 0, track_number: 0, current_value: key, proposed_value: proposed, state: section === 'review' ? 'pending' : 'applied',
+          sound: { title: 'Harbour Glass', agreeing: 4, songs: 5 } };
+        return { ...listed, id: editsQueueRowId(listed) };
+      };
+      const many = (kind) => Array.from({ length: 30 }, (_, index) => row('applied', `${kind} ${index}`, kind, 'album', `Album ${index}`));
+      const review = [{ kind: 'sound_release', albums: 1, rows: 1 }];
+      const applied = [{ kind: 'accents', albums: 30, rows: 30 }, { kind: 'case', albums: 30, rows: 30 }];
+      window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ write_count: 0, settings: {},
+        sections: { review: { kinds: [], pages: {} }, applied: { kinds: applied, pages: {} } } }) });
+      Object.assign(editsQueue, { settings: {}, writeCount: 0, selected: new Set(), collapsed: new Set(),
+        sections: { review, applied }, kinds: [...review, ...applied].map((group) => ({ ...group, sections: [group === review[0] ? 'review' : 'applied'] })),
+        pages: { 'review:sound_release': { rows: [row('review', 'sound one', 'sound_release', 'release', '33333333-3333-4333-8333-333333333333')], nextAfter: null },
+          'applied:accents': { rows: many('accents'), nextAfter: null }, 'applied:case': { rows: many('case'), nextAfter: null } } });
+      renderUtilityEditsQueue();
+    }, Boolean(viewport.phone));
+    const frames = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const heading = page.locator('[data-edits-queue-kind-group="case"] > summary');
+    // The last kind's heading near the top of the screen: closed, the page is too short to keep it there by itself.
+    await heading.evaluate((node) => {
+      let scroller = node.parentElement;
+      while (!/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+      scroller.scrollTop += node.getBoundingClientRect().top - editsQueueVisibleTop() - 120;
+    });
+    await frames();
+    await heading.evaluate((node) => node.click());
+    await frames();
+    const place = () => heading.evaluate((node) => node.getBoundingClientRect().top);
+    const before = await place();
+    await page.evaluate(() => dropEditsQueueSoundReleases(new Set(['sound one'])));
+    await frames();
+    await expect(page.locator('[data-edits-queue-kind-group="sound_release"]')).toHaveCount(0);
+    expect(Math.abs(await place() - before)).toBeLessThanOrEqual(1);
+  });
+}
+
 // The end of a long kind and the headings of the kinds below it can be on screen together; the long kind reads on
 // there. Its next page arriving, and a kind below closing or opening (alone, or as a page arrives), leave the rows
 // above where they are: each is watched every frame, so the step that moves them is the one named.

@@ -18,12 +18,15 @@ const libraryLiveEvents = {
   pendingKinds: new Set(),
   pendingCollectionNames: new Set(),
   pendingAllCollections: false,
+  pendingAllSoundReleases: false,
   // The newest inventory revision the pending changes name, or Infinity when one names none.
   pendingInventoryRevision: 0,
   // Albums whose ratings changed (old and new keys of a re-keyed album): only their details are dropped.
   pendingRatedAlbumKeys: new Set(),
   // Albums whose cover was saved: with nothing else pending, only these are read again.
   pendingCoverAlbumKeys: new Set(),
+  // Albums whose release found by sound left the Edits Queue, saved or no longer suggested.
+  pendingSoundReleaseAlbumKeys: new Set(),
   // How many changes that may concern a cover arrived: a cover run's end compares it with the count before the run.
   coverChanges: 0,
   flushTimer: 0,
@@ -67,6 +70,10 @@ function noteLibraryLiveChange(message) {
         noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
       }
     }
+    for (const key of Array.isArray(refs.sound_release_album_keys) ? refs.sound_release_album_keys : []) {
+      libraryLiveEvents.pendingSoundReleaseAlbumKeys.add(String(key));
+    }
+    if (bulk.has('sound_releases')) libraryLiveEvents.pendingAllSoundReleases = true;
     if (bulk.has('collections')) libraryLiveEvents.pendingAllCollections = true;
     for (const name of Array.isArray(refs.collection_names) ? refs.collection_names : []) {
       libraryLiveEvents.pendingCollectionNames.add(String(name));
@@ -118,7 +125,7 @@ function scheduleLibraryLiveEventsFlush(delay) {
 // Kinds owned by one surface each; every other kind (inventory, covers, ratings, track
 // preferences, MusicBrainz matches, a resync or a kind this page does not know yet) reaches the
 // gallery, album pages and Problematic Files through the view refresh.
-const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings']);
+const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings', 'sound_releases']);
 // A watcher burst commits many small changes; the view follows them at most once a second.
 const LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS = 1000;
 
@@ -136,12 +143,16 @@ function flushLibraryLiveEvents() {
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
   const coverAlbumKeys = libraryLiveEvents.pendingCoverAlbumKeys;
+  const soundReleaseAlbumKeys = libraryLiveEvents.pendingSoundReleaseAlbumKeys;
+  const allSoundReleases = libraryLiveEvents.pendingAllSoundReleases || resync;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
+  libraryLiveEvents.pendingAllSoundReleases = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
   libraryLiveEvents.pendingRatedAlbumKeys = new Set();
   libraryLiveEvents.pendingCoverAlbumKeys = new Set();
+  libraryLiveEvents.pendingSoundReleaseAlbumKeys = new Set();
   const viewKinds = [...kinds].filter((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind));
   if (viewKinds.length) {
     // An unnamed change notes a revision: without one, every pending change is a cover save that names its albums.
@@ -150,6 +161,8 @@ function flushLibraryLiveEvents() {
     else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
+  if (allSoundReleases) void refreshEditsQueueAfterChange();
+  else if (soundReleaseAlbumKeys.size) void dropEditsQueueSoundReleases(soundReleaseAlbumKeys);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {
     const controller = window.AlbumHavenAppearance?.instance?.controller;

@@ -702,7 +702,11 @@ def test_a_written_change_cleared_from_the_queue_is_listed_again_as_undone_when_
 
 def test_a_written_change_is_listed_as_undone_as_soon_as_log_history_undid_it(monkeypatch):
     # The page reads the queue once the undo answers: the background comparison, a second after the save, is too late.
-    setup_url, repository, _ids = _corrections(monkeypatch)
+    # The app compares by its own role, which may do less than the tables' owner.
+    setup_url, _repository, _ids = _corrections(monkeypatch)
+    app_url = isolatedPostgres.resolve_isolated_database_urls()[1]
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": app_url}, connect=lambda _url: isolatedPostgres._connect(app_url))
     library_writes_tags(setup_url, True)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
 
@@ -778,8 +782,8 @@ def test_a_disc_takes_its_number_on_every_song_once_the_library_holds_another_di
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         # Song 2 is the album's own: the box set's second disc does not list it.
-        _store_release(connection, BOX, "Harbour Field", _credit("Amberline"),
-                       [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline")), _medium(2, ("Song 1", "Amberline"))])
+        connection.execute("update integration.musicbrainz_releases set media = %s where mbid = %s", (json.dumps(
+            [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline")), _medium(2, ("Song 1", "Amberline"))]), BOX))
     repository.refresh(observed_at=NOW)
     assert not _disc_rows(repository, "rel-harbor")
 
@@ -997,6 +1001,7 @@ def _queue(service, section, kind):
 
 def test_clear_applied_hides_applied_and_undone_rows_keeps_waiting_ones_and_still_writes_the_unwritten(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
+    _disc_beside_its_main_album(setup_url)
     library_writes_tags(setup_url, True)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
@@ -1040,6 +1045,7 @@ def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_appro
     # with the automatic rows ("Write in tags"); clicking Approve again clears the approval; Undo all of a section
     # undoes its rows.
     setup_url, repository, _ids = _corrections(monkeypatch)
+    _disc_beside_its_main_album(setup_url)
     library_writes_tags(setup_url, True)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
@@ -2233,6 +2239,7 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     from music_app.services.musicbrainz_corrections_write import album_updates
 
     setup_url, repository, _ids = _corrections(monkeypatch)
+    _disc_beside_its_main_album(setup_url)
     with isolatedPostgres._connect(setup_url) as connection:
         # Each track's current file: the rows are written into these.
         connection.execute("insert into library.local_track_files (track_id, private_path, metadata)"
@@ -2428,6 +2435,12 @@ def _keep_apart(setup_url):
             " musicbrainz_value, release_mbid, origin, created_at)"
             " select library_id, 'rel-harbor', 'bonus_disc', null, 'rel-cedar', %s, %s, 'removed_correction', %s"
             " from library.local_albums where album_key = 'rel-harbor'", (f"{BOX}:2", BOX, NOW))
+
+
+def _disc_beside_its_main_album(setup_url):
+    """rel-harbor takes its disc number on both songs: the library holds the album it is a further disc of, kept apart."""
+    _bonus_disc(setup_url)
+    _keep_apart(setup_url)
 
 
 def _disc_rows(repository, album_key):

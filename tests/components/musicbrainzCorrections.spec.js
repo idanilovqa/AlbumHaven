@@ -628,7 +628,7 @@ test('R4: one page lists every kind, waiting first, each row with its own state'
   await expect(detail.locator('.album-track-table__disc-heading')).toHaveText([
     'Edition or version suffix1 album, 1 change', 'Album artist: a different name3 albums, 3 changes',
     'Track title: substantial change1 album, 2 changes', 'Case only1 album, 2 changes', 'Accents1 album, 1 change']);
-  // A change applied automatically says so and can be undone; an undone one says so, with no button.
+  // A change applied automatically says so and can be undone; an undone one says so and can be redone.
   const quiet = queueRow(detail, 'quiet water');
   await expect(quiet.locator('[data-cdt-column="track"]')).toHaveText('1 · quiet water');
   await expect(quiet.locator('.ui-status-badge')).toHaveText('Applied');
@@ -642,8 +642,9 @@ test('R4: one page lists every kind, waiting first, each row with its own state'
   expect(Math.abs(badge.height - undo.height)).toBeLessThanOrEqual(1);
   expect(Math.abs(badge.middle - undo.middle)).toBeLessThanOrEqual(1);
   expect(badge.size).toBe(undo.size);
-  await expect(queueRow(detail, 'Café Lune').locator('.ui-status-badge')).toHaveText('Undone');
-  await expect(queueRow(detail, 'Café Lune').getByRole('button')).toHaveCount(0);
+  const undone = queueRow(detail, 'Café Lune');
+  await expect(undone.locator('.ui-status-badge')).toHaveText('Undone');
+  await expect(undone.getByRole('button')).toHaveText(['Redo']);
   // A change waiting for approval shows its Approve.
   await expect(queueRow(detail, 'Copper Hills').getByRole('button')).toHaveText(['Approve', 'Undo']);
   await expect(queueRow(detail, 'Copper Hills').locator('.ui-status-badge')).toHaveCount(0);

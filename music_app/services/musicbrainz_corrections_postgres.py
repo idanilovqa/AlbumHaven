@@ -25,7 +25,7 @@ from typing import Any
 
 from music_app.services import foreground_requests
 from music_app.services.artist_credit_parts import collapsed_release
-from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.musicbrainz_album_filing import filed_sql
@@ -104,7 +104,8 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # 18: each title and artist change names its song (0931). Nothing is marked for it: an album stored before is compared
 # again when next marked, for whatever reason, also where that changed nothing the signature covers.
 # 19: a track titled as its album keeps a spelling the release's album title shares, and a lone disc of a larger release
-# takes no disc number, while a disc that takes one takes it whole.
+# takes no disc number, while a disc that takes one takes it whole; and an album matched to one disc of a Discogs
+# release is compared with that disc.
 COMPARE_RULES_VERSION = 19
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
@@ -465,6 +466,19 @@ _OTHER_DISCS_LOCAL_SQL = """exists (select 1 from library.local_album_musicbrain
                    where sibling.release_mbid = decision.release_mbid and sibling.library_id = decision.library_id
                      and sibling.album_key <> decision.album_key and sibling.state = 'release'
                      and sibling.disc_position <> decision.disc_position)"""
+# The same of the Discogs release an album is compared with (0404's two release indexes). An album that is the whole
+# release has no disc position.
+_DISCOGS_DISC_SQL = discogs_edition_sql("albums", "disc_position")
+_OTHER_DISCOGS_DISCS_LOCAL_SQL = "(" + " or ".join(
+    f"""exists (select 1 from library.{table} sibling
+                   where sibling.discogs_release_id = discogs.id and sibling.library_id = albums.library_id
+                     and sibling.album_key <> albums.album_key{found}
+                     and sibling.disc_position is distinct from {_DISCOGS_DISC_SQL})"""
+    for table, found in (("local_album_discogs_releases", ""),
+                         ("local_album_discogs_lookups", " and sibling.state = 'found'"))) + ")"
+# How the files of an album matched to one disc of that release pair with it, as its lookup stored it.
+_DISCOGS_PAIRING_SQL = discogs_edition_sql("albums", "track_pairing")
+_DISCOGS_QUALITY_SQL = discogs_edition_sql("albums", "match_quality")
 # Bonus tracks found on another edition (0437): each one's local place and that edition's title.
 _EDITION_TITLES_SQL = """(select json_agg(json_build_object('disc_number', nullif(tracks.disc_number, 0),
                                               'track_number', tracks.track_number, 'proposed', placed ->> 'title'))
@@ -497,6 +511,10 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              -- Null when empty, so the signatures stored before them hold.
              'artist:' || {_ARTIST_MBID_SQL},
              case when decision.disc_position is not null and {_OTHER_DISCS_LOCAL_SQL} then 'other-discs' end,
+             case when discogs.id is not null and {_OTHER_DISCOGS_DISCS_LOCAL_SQL} then 'other-discogs-discs' end,
+             case when discogs.id is not null and {_DISCOGS_DISC_SQL} is not null
+                  then concat_ws(E'\\x1e', 'discogs-disc:' || {_DISCOGS_DISC_SQL}, {_DISCOGS_QUALITY_SQL},
+                                 {_DISCOGS_PAIRING_SQL}::text) end,
              {_EDITION_TITLES_SQL}::text,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
                                           track_artists.name, tracks.metadata ->> 'disc_subtitle',
@@ -608,6 +626,10 @@ _COMPARE_SQL = f"""
            discogs.artists as discogs_artists,
            richer.tracks as richer_discogs_tracks, richer.track_pairing as richer_discogs_pairing,
            {_OTHER_DISCS_LOCAL_SQL} as other_discs_local,
+           discogs.id is not null and {_OTHER_DISCOGS_DISCS_LOCAL_SQL} as other_discogs_discs_local,
+           case when discogs.id is not null then {_DISCOGS_DISC_SQL} end as discogs_disc_position,
+           case when discogs.id is not null then {_DISCOGS_QUALITY_SQL} end as discogs_match_quality,
+           case when discogs.id is not null then {_DISCOGS_PAIRING_SQL} end as discogs_track_pairing,
            {_EDITION_TITLES_SQL} as edition_titles,
            {_ONE_FILE_INPUT_SQL} as one_file, {_WRITTEN_CUE_INPUT_SQL} as written_cues,
            {_SEVERAL_FILES_INPUT_SQL} as file_runs,
@@ -2013,8 +2035,16 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         # A release group's original year still holds (the matcher's own year proposal).
         local = {"pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"]),
                  "group_known": row.get("state") == "release_group",
+                 "other_discs_local": bool(row.get("other_discogs_discs_local")),
                  "proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                if proposal.get("field") == "year"]}
+        disc, paired = row.get("discogs_disc_position"), _json(row.get("discogs_track_pairing")) or []
+        if disc and paired:
+            # One disc of a larger release, a box set say: compared with that disc by the pairing its lookup stored. The
+            # box set's title and artist are not certainly the disc's, so the album's own fields wait for approval.
+            local |= {"disc_position": disc, "pairing_entries": paired, "certain_match": False,
+                      "pairing": parse_track_pairing({"match_quality": row.get("discogs_match_quality"),
+                                                      "track_pairing": paired})}
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "release_group_title": row.get("release_group_title"), "media": _json(row.get("media"))}

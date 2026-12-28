@@ -135,6 +135,13 @@ def test_the_page_statement_answers_as_the_one_before_it_for_every_kind_disc_and
         assert all(album["rows"] == sorted(album["rows"], key=_row_place) for album in listed), "rows in their order"
         # The statement before knew no joined artist rows, and these albums, without a track artist change, have none.
         assert {row.pop("artists_joined") for album in listed for row in album["rows"]} == {False}
+        # Nor did it name its rows: a Shift-click covers no change stored after the list was read, told by their ids.
+        with isolatedPostgres._connect(setup_url) as connection:
+            stored = {row["id"]: (row["album_key"], *_row_place(row)) for row in map(dict, connection.execute(
+                "select * from library.local_album_musicbrainz_correction_rows").fetchall())}
+        named = [(row.pop("row_id"), (album["album_key"], *_row_place(row))) for album in listed for row in album["rows"]]
+        assert named and all(stored[row_id] == place for row_id, place in named), "each row names its own stored change"
+        assert len({row_id for row_id, _place in named}) == len(named)
         # Two rows of one place and field came in either order before; they are compared in one order.
         after, before = (sorted(json.dumps({**album, "rows": sorted(album["rows"], key=_row_place)}, sort_keys=True,
                                            default=str) for album in albums)

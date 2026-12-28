@@ -179,3 +179,64 @@ def test_g8_a_musicbrainz_album_also_matched_on_discogs_reads_that_releases_titl
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select signature from library.local_album_musicbrainz_corrections"
                                   " where album_key = 'rel-cedar'").fetchone()["signature"] != signature
+
+
+def test_a_disc_of_a_discogs_release_takes_its_number_only_beside_another_of_its_discs(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+
+    def compared(change):
+        with isolatedPostgres._connect(setup_url) as connection:
+            change(connection)
+            connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                               " select id from library.local_albums where album_key = 'rel-none'")
+        repository.refresh(observed_at=NOW)
+        return [(row["track_number"], row["proposed_value"]) for row in repository.album_rows(album_key="rel-none")
+                if row["field"] == "disc_number"]
+
+    def disc(connection, album_key, position):
+        connection.execute("update library.local_album_discogs_lookups set disc_position = %s where album_key = %s",
+                           (position, album_key))
+
+    def first_disc(connection):
+        _store_discogs(connection, DISCOGS, "Nothing At All", "Nobody", ["Song 1"])
+        connection.execute("update integration.discogs_releases set tracks = tracks || %s::jsonb where id = %s",
+                           (json.dumps([{"position": "2-1", "disc": 2, "title": "Song 3", "length": 200000,
+                                         "artists": [], "section": None}]), DISCOGS))
+        connection.execute("update library.local_tracks set disc_number = null where album_id ="
+                           " (select id from library.local_albums where album_key = 'rel-none')")
+        _lookup(connection, "rel-none", DISCOGS)
+        disc(connection, "rel-none", 1)
+
+    def second_copy(connection):
+        _lookup(connection, "rel-else", DISCOGS)
+        disc(connection, "rel-else", 1)
+
+    assert compared(first_disc) == []
+    assert compared(second_copy) == [], "another copy of the same disc is no other disc"
+    # Its other disc: every song takes the number, the album's own Song 2 too.
+    assert compared(lambda connection: disc(connection, "rel-else", 2)) == [(1, "1"), (2, "1")]
+
+
+def test_an_album_matched_to_a_later_disc_is_compared_with_it_and_again_once_its_pairing_changes(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+
+    def paired(position):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "update library.local_album_discogs_lookups set disc_position = %s, match_quality = 'order_exact',"
+                " track_pairing = %s::jsonb where album_key = 'rel-none'",
+                (position, json.dumps([{"disc_number": 1, "track_number": place, "release_disc": position,
+                                        "release_position": place} for place in (1, 2)])))
+        repository.refresh(observed_at=NOW)
+        return {(row["track_number"], row["proposed_value"]) for row in repository.album_rows(album_key="rel-none")
+                if row["field"] == "title"}
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_discogs(connection, DISCOGS, "Nothing At All", "Nobody", [])
+        connection.execute("update integration.discogs_releases set tracks = %s::jsonb where id = %s", (json.dumps([
+            {"position": f"{disc}-{place}", "disc": disc, "title": f"{name} {place}", "length": 200000, "artists": [],
+             "section": None} for disc, name in ((1, "Sogn"), (2, "Snog")) for place in (1, 2)]), DISCOGS))
+        _lookup(connection, "rel-none", DISCOGS)
+
+    assert paired(1) == {(1, "Sogn 1"), (2, "Sogn 2")}
+    assert paired(2) == {(1, "Snog 1"), (2, "Snog 2")}

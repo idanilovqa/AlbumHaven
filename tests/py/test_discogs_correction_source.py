@@ -2,6 +2,8 @@
 MusicBrainz one, and every proposal names Discogs as its source."""
 from __future__ import annotations
 
+import pytest
+
 from music_app.services.discogs_correction_source import discogs_remote
 from music_app.services.musicbrainz_correction_kinds import compare_album
 
@@ -163,3 +165,74 @@ def test_an_album_musicbrainz_decided_only_to_a_release_group_takes_its_found_di
         ("year", 0, "1998"), ("title", 1, "Sail Out")}
     # The compare query takes the Discogs release unless MusicBrainz has a release of its own.
     assert "musicbrainz.state = 'release'" in _DISCOGS_RELEASE and "'release_group'" not in _DISCOGS_RELEASE
+
+
+def test_a_lone_disc_of_a_discogs_release_takes_no_disc_number_unless_the_library_holds_another():
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    row = _stored_discogs_row(["Prologue", "Night", "Own Song"], ["Prologue", "Night"], [200, 200, 200])
+    row["discogs_tracks"].append({"disc": 2, "title": "Overture", "artists": [], "length": 200000})
+    for track in row["tracks"]:
+        track["disc_number"] = None
+
+    def numbers(**extra):
+        return [(change["track_number"], change["proposed_value"]) for change in compare_stored_album({**row, **extra})["rows"]
+                if change["field"] == "disc_number"]
+
+    assert numbers() == []
+    assert numbers(other_discogs_discs_local=True) == [(1, "1"), (2, "1"), (3, "1")]
+
+
+BOX_DISCS = {1: ["Prologue", "Night"], 2: ["Overture", "March"]}
+
+
+def _box_disc(position, tag, titles, *, title="Ballet Evenings", matched=True):
+    """An album of ``titles``, all tagged disc ``tag``, matched to disc ``position`` of a box set of two."""
+    row = {**_stored_discogs_row(titles, [], []), "title": title, "discogs_title": "The Fixture Box"}
+    row["discogs_tracks"] = [{"disc": disc, "title": song, "artists": [], "length": 200000 + place * 1000}
+                             for disc, songs in BOX_DISCS.items() for place, song in enumerate(songs, start=1)]
+    for track in row["tracks"]:
+        track["disc_number"] = tag
+    if matched:
+        row.update(discogs_disc_position=position, discogs_match_quality="order_exact", discogs_track_pairing=[
+            {"disc_number": tag or 1, "track_number": place, "release_disc": position, "release_position": place}
+            for place in (1, 2)])
+    return row
+
+
+def _box_changes(row):
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    return {(change["field"], change["track_number"], change["proposed_value"], change["mode"])
+            for change in compare_stored_album(row)["rows"]}
+
+
+@pytest.mark.parametrize("position, tag, titles", [
+    (2, None, ["overture", "Marhc"]),  # A later disc without disc tags.
+    (2, 1, ["overture", "Marhc"]),  # A later disc tagged disc 1.
+    (2, 2, ["overture", "Marhc"]),
+    (1, 2, ["prologue", "Nihgt"]),  # The first disc tagged disc 2.
+])
+def test_an_album_matched_to_one_disc_of_a_discogs_release_is_compared_with_that_disc(position, tag, titles):
+    first, second = BOX_DISCS[position]
+    # Its own title stays, though every song agrees with the box set's disc.
+    assert _box_changes(_box_disc(position, tag, titles)) == {("title", 1, first, "auto"), ("title", 2, second, "auto")}
+
+
+def test_a_box_sets_title_never_applies_to_one_of_its_discs_without_approval():
+    changes = _box_changes(_box_disc(2, 2, BOX_DISCS[2], title="The Fixtrue Box (Deluxe Edition)"))
+    assert {change[0] for change in changes} == {"album", "edition"} and {change[3] for change in changes} == {"review"}
+
+
+def test_an_album_that_is_the_whole_discogs_release_or_has_no_stored_pairing_is_compared_as_before():
+    whole = _box_disc(None, None, [*BOX_DISCS[1], *BOX_DISCS[2]], title="The Fixture Box", matched=False)
+    for place, track in enumerate(whole["tracks"]):
+        track.update(disc_number=place // 2 + 1, track_number=place % 2 + 1, title=track["title"].lower())
+    expected = {("title", place, song, "auto") for songs in BOX_DISCS.values() for place, song in enumerate(songs, start=1)}
+    assert _box_changes(whole) == expected
+    paired = [{"disc_number": disc, "track_number": place, "release_disc": disc, "release_position": place}
+              for disc in (1, 2) for place in (1, 2)]
+    assert _box_changes({**whole, "discogs_match_quality": "order_exact", "discogs_track_pairing": paired}) == expected
+    # A disc whose pairing was never stored pairs where the titles agree, by its own disc tag.
+    unpaired = {**_box_disc(2, 2, ["overture", "March"], matched=False), "discogs_disc_position": 2}
+    assert ("title", 1, "Overture", "auto") in _box_changes(unpaired)

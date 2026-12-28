@@ -1,7 +1,9 @@
 """The one-time pass behind "Damaged audio file" (migration 0954), on a dedicated isolated Postgres."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
+import time
 from uuid import uuid4
 
 import pytest
@@ -11,7 +13,10 @@ from psycopg.types.json import Jsonb
 
 from music_app.services import audio_read_check_backfill as pass_module
 from music_app.services.metadata import audio_read_problem_of
+from music_app.services.postgres_connections import pooled_connection
 from tests.e2e.support import isolatedPostgres
+from tests.py.bounded_interactions import (
+    CountingConnection, LeaseTracker, OperationCounts, _checked_in_entries, measure_scale_pair)
 
 DAMAGED = {"cause": "HeaderNotFoundError", "tags_read": False}
 FRAMES = (b"\xff\xfb\x90\x00" + bytes(413)) * 50
@@ -75,13 +80,24 @@ class _Library:
         backfill = pass_module.AudioReadCheckBackfill({"ALBUM_HAVEN_APP_DATABASE_URL": self.url}, read=counted)
         return backfill.run(), sorted(opened)
 
-    def remove(self):
+    def add_known(self, songs):
+        """Songs whose length is known: the pass walks them and opens none."""
+        self.query("""insert into library.local_tracks (library_id,artist_id,track_key,title,duration_seconds)
+            select %s,%s,%s::text || n::text,'Track',180 from generate_series(1,%s) n""",
+            self.library_id, self.artist_id, f"{self.token}::known-", songs)
+
+    def clear(self):
+        """No song, and a pass that has not begun."""
         with isolatedPostgres._connect(self.setup_url) as connection:
             connection.execute("delete from library.local_track_files where library_root_id=%s", (self.root_id,))
             connection.execute("delete from library.local_tracks where track_key like %s", (f"{self.token}::%",))
+            connection.execute("delete from library.audio_read_check_backfill where library_id=%s", (self.library_id,))
+
+    def remove(self):
+        self.clear()
+        with isolatedPostgres._connect(self.setup_url) as connection:
             connection.execute("delete from library.local_artists where id=%s", (self.artist_id,))
             connection.execute("delete from library.library_roots where id=%s", (self.root_id,))
-            connection.execute("delete from library.audio_read_check_backfill where library_id=%s", (self.library_id,))
 
 
 @pytest.fixture
@@ -170,6 +186,46 @@ def test_a_batch_reads_its_own_tracks_by_key_and_no_stored_entry_of_the_others(l
             "explain " + pass_module._BATCH_SQL, {"library_id": library.library_id, "after": 0, "limit": 10}))
         rows = connection.execute(
             pass_module._BATCH_SQL, {"library_id": library.library_id, "after": 0, "limit": 10}).fetchall()
-    assert "local_track_files_track_id_idx" in plan and "Seq Scan on local_tracks" not in plan \
+    # Either index on a file's song serves the read.
+    assert "Index Cond: (track_id = batch.id)" in plan and "Seq Scan on local_tracks" not in plan \
         and "Seq Scan on local_track_files" not in plan, plan
     assert rows[0]["tracks"] <= 10
+
+
+def test_audio_read_check_contract_opens_only_the_files_without_a_length_at_production_song_count(library, monkeypatch):
+    interaction_id = "py:services/audio_read_check_backfill.py#AudioReadCheckBackfill.run"
+    entry = _checked_in_entries()[interaction_id]
+
+    def run(songs):
+        library.clear()
+        library.add_known(songs)
+        damaged = {library.add(name, bytes(5_000)) for name in ("zeros-1.mp3", "zeros-2.mp3")}
+        counts = OperationCounts()
+        leases = LeaseTracker(counts, time.perf_counter)
+
+        class CountedPath(type(Path())):
+            def stat(self, **options):
+                counts.stat_calls += 1
+                leases.blocking_io()
+                return Path(str(self)).stat(**options)
+
+        def counted_read(path):
+            counts.media_parses += 1
+            leases.blocking_io()
+            return audio_read_problem_of(Path(str(path)))
+
+        @contextmanager
+        def counted_connection(url):
+            with leases.lease(), pooled_connection(url) as connection:
+                yield CountingConnection(connection, counts)
+
+        monkeypatch.setattr(pass_module, "Path", CountedPath)
+        assert pass_module.AudioReadCheckBackfill(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": library.url}, connect=counted_connection, read=counted_read).run() is True
+        assert set(library.recorded()) == damaged and library.state()["checked"] >= songs + 2
+        assert counts.stat_calls == counts.media_parses == 2
+        return counts
+
+    measure_scale_pair(
+        interaction_id=interaction_id, small=entry["cardinalities"]["small"], large=entry["cardinalities"]["production"],
+        run=run, budgets=entry["budgets"], growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]))

@@ -111,6 +111,43 @@ def test_the_queue_opens_while_background_work_holds_every_connection_of_its_poo
     assert "background" in leased
 
 
+def test_the_queue_opens_as_fast_beside_busy_matching_as_alone(monkeypatch):
+    """Twelve jobs take turns at the background pool's four connections, half a second each. An opening that read there
+    waited its turn anew for each of its five reads, seconds in all, however quick the reads are."""
+    _built, songs, database_url = _renamed_album(monkeypatch, certain=False)
+    built = app(corrections=build_musicbrainz_correction_service({"ALBUM_HAVEN_APP_DATABASE_URL": database_url}))
+    ended = threading.Event()
+
+    def match_albums():
+        while not ended.is_set():
+            with postgres_connections.pooled_connection(database_url, workload="background"):
+                ended.wait(0.5)
+
+    def openings():
+        times = []
+        for _ in range(3):
+            began = time.perf_counter()
+            assert len(_artists(built, "/edits?section=all")) == songs + 1
+            times.append(time.perf_counter() - began)
+        return times
+
+    openings()  # Connects.
+    alone = openings()
+    jobs = [threading.Thread(target=match_albums, daemon=True) for _ in range(12)]
+    for job in jobs:
+        job.start()
+    try:
+        time.sleep(1)  # Every connection lent, and jobs waiting.
+        beside = openings()
+    finally:
+        ended.set()
+        for job in jobs:
+            job.join(30)
+    print("[queue-opening] alone", [f"{seconds * 1000:.0f} ms" for seconds in alone],
+          "beside matching", [f"{seconds * 1000:.0f} ms" for seconds in beside])
+    assert max(beside) < max(alone) + 0.5, "less than one turn of the background pool"
+
+
 def test_a_slow_opening_of_the_queue_is_logged_with_the_time_of_each_of_its_reads(monkeypatch, caplog):
     built, _songs, _url = _renamed_album(monkeypatch, certain=False)
     monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", -1)

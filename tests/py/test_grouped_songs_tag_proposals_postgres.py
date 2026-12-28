@@ -1,0 +1,92 @@
+"""What the Edits Queue proposes and writes for songs the grouping put on an album, on real Postgres: a joined extra
+disc keeps the name its files' album tag gives it, and a song without an artist tag is proposed its artist."""
+from __future__ import annotations
+
+from uuid import uuid4
+
+from music_app.services.album_bonus_join_apply import apply_bonus_joins
+from music_app.services.album_bonus_joins import songs_signature
+from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from music_app.services.musicbrainz_corrections_write import album_updates
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+from tests.py.test_missing_artist_folder_album_postgres import _entries, _stored
+from tests.py.test_musicbrainz_corrections_postgres import _credit, _decide, _medium, _rows, _store_release
+from tests.py.test_musicbrainz_release_identity_postgres import NOW, RELEASE, _seed
+
+
+def _repository(setup_url):
+    return MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+
+def _harbor_with_a_joined_disc(monkeypatch):
+    """"Harbor Field", matched to the release "Harbour Field", holds the two songs of the joined disc "Amber Cedar"."""
+    setup_url, _identities, _artists, albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'Ferry Song ' || track_number where album_id = %s",
+                           (albums["cedar"],))
+        connection.execute("""insert into library.local_track_files (track_id, private_path, metadata)
+            select id, 'C:/Music/' || track_key || '.flac', '{"scan_cache": {"stale": false}}'::jsonb
+            from library.local_tracks""")
+        _store_release(connection, RELEASE, "Harbour Field", _credit("Amberline"),
+                       [_medium(1, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
+        _decide(connection, "rel-harbor")
+        songs = {name: [dict(row) for row in connection.execute(
+            "select id, title, disc_number, track_number, duration_seconds from library.local_tracks"
+            " where album_id = %s order by id", (albums[name],)).fetchall()] for name in ("harbor", "cedar")}
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["harbor"],)).fetchone()["library_id"]
+        connection.execute("""insert into library.album_bonus_joins (library_id, bonus_album_key, state, main_album_key,
+              release_mbid, bonus_track_ids, bonus_signature, main_signature, bonus_disc)
+            values (%s, 'rel-cedar', 'joined', 'rel-harbor', %s, %s, %s, %s, 2)""",
+            (library_id, str(uuid4()), [song["id"] for song in songs["cedar"]], songs_signature(songs["cedar"]),
+             songs_signature(songs["harbor"])))
+        assert "rel-harbor" in apply_bonus_joins(connection, library_id, [albums["cedar"]])
+    return setup_url, songs
+
+
+def test_live_a_joined_discs_own_title_is_no_change_the_queue_proposes(monkeypatch):
+    setup_url, songs = _harbor_with_a_joined_disc(monkeypatch)
+    repository = _repository(setup_url)
+    repository.refresh(observed_at=NOW)
+
+    assert repository.album_rows(album_key="rel-cedar") == []
+    rows = repository.album_rows(album_key="rel-harbor")
+    assert [(row["current_value"], row["proposed_value"]) for row in rows if row["field"] == "album"] == [
+        ("Harbor Field", "Harbour Field")], "the main album's own title, nothing about the disc's"
+    disc = {song["id"] for song in songs["cedar"]}
+    assert not [row for row in rows if row.get("local_track_id") in disc or "Ferry" in str(row["current_value"])]
+
+
+def test_live_a_title_change_of_the_main_album_is_not_written_to_the_files_of_its_joined_disc(monkeypatch):
+    """The extra disc keeps its own name, which only its files' album tag holds."""
+    setup_url, songs = _harbor_with_a_joined_disc(monkeypatch)
+    repository = _repository(setup_url)
+    repository.refresh(observed_at=NOW)
+
+    album = repository.album_write(album_key="rel-harbor", picked=True)
+    [title] = [row for row in album["rows"] if row["field"] == "album"]
+    updates, _count = album_updates(album, [title])
+
+    paths = {track["track_id"]: track["path"] for track in album["tracks"]}
+    assert {path for path, tags in updates.items() if tags.get("album") == "Harbour Field"} == {
+        paths[song["id"]] for song in songs["harbor"]}
+
+
+def test_live_songs_without_an_artist_tag_on_their_folders_album_are_proposed_its_artist(
+        watcher_repair_inventory, monkeypatch):  # noqa: F811
+    fixture = watcher_repair_inventory
+    monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres._utc_now", lambda: NOW)
+    fixture.seed(*_entries(fixture, (1, 2, 3, 6)), *_entries(fixture, (4, 5), artist="Unknown Artist"))
+    [key] = {album_key for album_key, _artist, _problem in _stored(fixture).values()}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        _store_release(connection, RELEASE, "Harbour Lights", _credit("Owner"),
+                       [_medium(1, *((f"Harbour song 1-{number}", "Owner") for number in range(1, 7)))])
+        _decide(connection, key)
+    repository = _repository(fixture.setup_url)
+    repository.refresh(observed_at=NOW)
+
+    assert sorted((row["track_number"], row["proposed_value"], row["kind"]) for row in repository.album_rows(album_key=key)
+                  if row["field"] == "artist") == [(4, "Owner", "placeholder"), (5, "Owner", "placeholder")]
+    assert {row[0] for row in _rows(repository, key)} == {"artist"}, "nothing else differs"

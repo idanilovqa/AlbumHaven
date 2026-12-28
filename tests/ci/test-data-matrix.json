@@ -125167,6 +125167,36 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-054 an extra disc with a name of its own stands on its album under that name, and its songs are listened to on the main album",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album",
+      "listen-history:worker-lastfm-connection"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "named-extra-disc-headed-by-its-own-name",
+      "joined-extra-disc-has-no-card",
+      "joined-disc-listen-names-main-album",
+      "song-without-artist-tag-stays-on-its-album"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-054",
+      "filesystemCopy": "media/cases/ftc-mbid-054"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
     "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then \"…\" opening the rest over the page",
     "profile": "functional-core",

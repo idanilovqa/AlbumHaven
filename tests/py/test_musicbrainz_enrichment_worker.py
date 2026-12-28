@@ -171,6 +171,36 @@ def test_worker_start_is_idempotent_and_stop_owns_the_loop_until_exit():
     asyncio.run(scenario())
 
 
+def test_a_woken_worker_starts_its_next_pass_at_once_also_when_woken_during_one():
+    api = worker_api()
+
+    async def scenario():
+        worker = api.MusicBrainzEnrichmentWorker(processor=Processor([]), worker_id="worker-a", poll_seconds=3600)
+        passes = []
+
+        async def run_once():
+            passes.append(1)
+            if len(passes) == 2:
+                worker.wake()
+            return {"processed": 0, "rate_limited": 0}
+
+        async def passed(count):
+            while len(passes) < count:
+                await asyncio.sleep(0.01)
+
+        worker.run_once = run_once
+        worker.start()
+        await asyncio.wait_for(passed(1), 5)
+        await asyncio.sleep(0.05)
+        assert len(passes) == 1
+        worker.wake()
+        await asyncio.wait_for(passed(3), 5)
+        await asyncio.wait_for(worker.stop(), 5)
+        assert len(passes) == 3
+
+    asyncio.run(scenario())
+
+
 def test_worker_failure_is_safely_logged_and_does_not_kill_owned_loop():
     api = worker_api()
     calls = []

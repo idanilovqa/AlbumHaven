@@ -65,12 +65,13 @@ async function openSearched(page, options, { query, key, text, filter = '' }) {
   const errors = await mountProblematicFiles(page, installLibrary, options);
   // The page's startup (bootstrap-init.js) hands typing in the search box to the list.
   await page.evaluate(() => attachUtilityModalEvents());
-  await page.evaluate((reason) => {
+  await page.evaluate(() => {
     state.utility.activeTab = 'problematic-files';
-    if (reason) state.utility.selectedProblemFilters = [reason];
     openUtilityModal({ forceLoad: true });
-  }, filter);
+  });
   await expect.poll(() => page.evaluate(() => state.utility.loaded)).toBe(true);
+  // Settings opens without a filter: it is chosen once the list is there.
+  if (filter) await page.evaluate((reason) => { state.utility.selectedProblemFilters = [normalizeProblemFilterReason(reason)]; }, filter);
   await page.locator('#utility-problematic-search').fill(query);
   const row = page.locator(`#utility-problematic-list [data-problematic-album-key="${key}"]`);
   await expect(row).toBeVisible();

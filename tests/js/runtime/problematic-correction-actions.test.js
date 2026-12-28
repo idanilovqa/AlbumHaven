@@ -74,6 +74,14 @@ test('no buttons without the review capability, or when nothing waits', () => {
   assert.equal(actionsOf(loadContext(settled).context.buildMusicBrainzCorrectionHtml(settled)), '');
 });
 
+test('an approved folder move reads Approved until it is written, an approved name Applied, and neither waits for approval', () => {
+  const item = albumItem([row({ state: 'approved', field: 'folder', label: 'Folder', kind: 'release_folder' }), row({ state: 'applied' }), row({ field: 'year' })]);
+  const words = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const html = words(loadContext(item).context.buildMusicBrainzCorrectionHtml(item));
+  assert.match(html, /1 change waits for your approval in Settings → Edits Queue\. 2 approved changes wait to be written to your files\./);
+  assert.match(html, /Folder Lanterns Lanterns Over Water Approved .* Lanterns Over Water Applied .* Waiting for approval/);
+});
+
 test('Approve sends exactly the waiting rows to Edits Queue\'s approve route, says so, and reloads the album', async () => {
   const item = albumItem([...albumItem().musicbrainz_correction.corrections, row({ state: 'approved', field: 'year' })]);
   const { context, events } = loadContext(item);

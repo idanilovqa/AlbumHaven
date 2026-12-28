@@ -2730,6 +2730,8 @@ def configure_isolated_environment(
         "MUSICBRAINZ_ENABLED": "1",
         "DISCOGS_CONSUMER_KEY": "",
         "DISCOGS_CONSUMER_SECRET": "",
+        "ACOUSTID_APP_KEY": "",
+        "ACOUSTID_USER_KEY": "",
         "SPOTIFY_CLIENT_ID": "",
         "SPOTIFY_CLIENT_SECRET": "",
         "LASTFM_API_KEY": LASTFM_FAKE_API_KEY,

@@ -31,6 +31,7 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
+from music_app.services.musicbrainz_correction_kinds import SOUND_FIELD
 from music_app.services.musicbrainz_corrections_search import QUERY_MAX_LENGTH, search_patterns
 from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
 from music_app.services.musicbrainz_loose_track_edits import KEY_PREFIX as LOOSE_KEY_PREFIX
@@ -39,6 +40,7 @@ from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
 from music_app.services.move_planner import safe_path_name
 from music_app.services.policy_asgi import allowed_actions_for_request
+from music_app.services.sound_lookups import wake_sound_lookup_worker
 
 router = APIRouter(prefix="/api/musicbrainz/corrections")
 
@@ -51,8 +53,9 @@ _QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent
 # Only on a finished split or conversion: the format it made and what became of its old files.
 _FINISHED_ROW_FIELDS = ("made", "old_file")
 # Only on some rows: a change stored since the queue was read; one change of the album artist and its tracks' artists;
-# why its last write left it as it was; the folder an album's outside files leave, and the path of the one they move to.
-_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "late", "artists_joined", "reason", "move_from", "move_home")
+# why its last write left it as it was; the folder an album's outside files leave, and the path of the one they move to;
+# what the songs' sound found: "sound" is an album's release and how many songs are on it, "found_by" a loose track's.
+_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "late", "artists_joined", "reason", "move_from", "move_home", "sound", "found_by")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
@@ -355,6 +358,8 @@ async def decide_rows(action: str, request: Request):
         writer.request_loose_put_backs(actor_account_id=actor.account_id)
     if action == "redo" and decided and sheets and writer is not None:
         writer.retry_sheets(list(sheets))
+    if action in ("approve", "redo") and decided and any(row["field"] == SOUND_FIELD for row in rows):
+        wake_sound_lookup_worker(request.app)
     return {"decided": decided}
 
 

@@ -65,7 +65,8 @@ function syncMusicBrainzCorrectionRows() {
   if (pages.query !== query) {
     Object.assign(pages, { query, items: [], nextOffset: 0, nextAfter: '', readRows: 0, keepsRows: false, failed: null });
   }
-  const token = Number(state.utility.problematicSummaryRequestToken || 0);
+  // The list last read, not one being read: that one's count of these albums is not known yet.
+  const token = Number(state.utility.problematicListToken || 0);
   if (pages.token !== token && !pages.loading) {
     // A background refresh (another album changed) reads the pages again only when the number of albums needing a
     // correction moved; else only the open one.
@@ -204,13 +205,16 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   one_file_cue: 'Album in one file: CUE sheet', one_file_split: 'Album in one file: split suggested',
   // An album whose songs are separate files in a rare lossless format, approved from its Convert dialog.
   files_convert: 'Album in a rare lossless format: conversion suggested',
+  // The release an album's songs are on by their sound.
+  sound_release: soundLookupText('sound_release'),
   whole_album: 'Whole albums to review',
   // A loose track's own change, listed by the track: it has no album to hang on.
   loose_track: 'Loose Tracks',
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
+  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', approved: 'Approved',
+  pending: 'Waiting for approval' });
 
 // Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
 function musicBrainzCorrectionSource(rows) {
@@ -220,6 +224,7 @@ function musicBrainzCorrectionSource(rows) {
 function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
   const auto = Number(correction.auto_count || 0);
   const review = Number(correction.review_count || 0);
+  const approved = Number(correction.approved_count || 0);
   if (correction.review_whole) {
     return `Many titles differ from ${source}, so nothing was applied automatically: review the whole album in Settings → Edits Queue.`;
   }
@@ -228,6 +233,7 @@ function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
       ? `and wait${auto === 1 ? 's' : ''} to be written to your files (Write in tags).`
       : '(display only; your files are unchanged).'}` : '',
     review ? `${review} change${review === 1 ? ' waits' : 's wait'} for your approval in Settings → Edits Queue.` : '',
+    approved ? `${approved} approved change${approved === 1 ? ' waits' : 's wait'} to be written to your files.` : '',
   ].filter(Boolean).join(' ');
 }
 
@@ -261,8 +267,11 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   if (!rows.length) return '';
   // An undone change is listed with its row Undone, and counts as neither applied nor waiting.
   const shown = rows.filter((row) => row.state !== 'undone');
+  // An approved name reads applied, as the app shows it; both wait for Write to files.
+  const approved = (row) => row.mode === 'review' && (row.state === 'approved' || row.state === 'applied');
   const summary = { ...correction, auto_count: shown.filter((row) => row.mode === 'auto').length,
-    review_count: shown.filter((row) => row.mode === 'review').length };
+    review_count: shown.filter((row) => row.mode === 'review' && !approved(row)).length,
+    approved_count: shown.filter(approved).length };
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary, musicBrainzCorrectionSource(rows)))}</p>
@@ -338,7 +347,7 @@ const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
-  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc' };
+  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc', release: 'Release' };
 // A field's name as rows show it; a field without a name of its own reads as words, never as its key.
 const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
   || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
@@ -567,8 +576,11 @@ function buildEditsQueueRowActionsHtml(row) {
 // The release each row comes from, as its service's icon linking to it, with no service name.
 function buildEditsQueueSourceHtml(row) {
   const links = [
-    row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
-      href: `https://musicbrainz.org/release/${row.release_mbid}` }),
+    // A release found by sound links to itself, not to the one the album has.
+    row.sound ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+      href: `https://musicbrainz.org/release-group/${row.proposed_value}` })
+      : row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+        href: `https://musicbrainz.org/release/${row.release_mbid}` }),
     row.discogs_release_id && ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this release',
       href: `https://www.discogs.com/release/${row.discogs_release_id}` }),
   ].filter(Boolean);
@@ -771,9 +783,11 @@ function editsQueueTableRow(row, { moves = false } = {}) {
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row, row.move_from || row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
+              : row.kind === 'sound_release' ? escapeHtml(row.sound?.title || '')
               : window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(row), to: row.proposed_value });
-  // The user's own Edit Tags save says so after its change.
-  const mark = row.save_id ? 'Manual edit' : '';
+  // The user's own Edit Tags save says so after its change, and so does a change found by the songs' sound.
+  const mark = row.save_id ? 'Manual edit' : row.sound ? soundLookupText('suggested', row.sound)
+    : row.found_by === 'sound' ? soundLookupText('loose_track') : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);

@@ -584,6 +584,8 @@ def create_asgi_app():
     )
     from music_app.services.one_file_levels_jobs import start_one_file_levels_worker, stop_one_file_levels_worker
     from music_app.services.one_file_sheet_requests import request_sheets
+    from music_app.services.sound_lookups import (
+        start_sound_lookup_worker, stop_sound_lookup_worker, wake_sound_lookup_worker)
 
     runtime = _create_asgi_runtime_state()
     _startup_timing(runtime.logger, "imports")
@@ -939,6 +941,7 @@ def create_asgi_app():
                     lambda: stop_musicbrainz_enrichment_worker(_app),
                 ),
                 ("one-file levels worker", lambda: stop_one_file_levels_worker(_app)),
+                ("sound look-up worker", lambda: stop_sound_lookup_worker(_app)),
                 (
                     "live library change broker",
                     lambda: getattr(_app.state, "library_change_broker", None)
@@ -991,6 +994,7 @@ def create_asgi_app():
             start_musicbrainz_enrichment_worker(_app)
             # A measured album's CUE sheet is written by the corrections writer (one_file_sheet_requests).
             start_one_file_levels_worker(_app, on_measured=lambda album_key: request_sheets([album_key]))
+            start_sound_lookup_worker(_app)
             if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
                 # Stored data corrections follow tag changes and a migration's marks from here on (S4): the
                 # refresh compares stored rows alone, so it runs with enrichment off too.
@@ -1041,7 +1045,8 @@ def create_asgi_app():
                 _app.state.edits_queue_decision_runner = EditsQueueDecisionRunner(
                     MusicBrainzCorrectionDecisionRuns(runtime.config),
                     after_undo=lambda account_id: _app.state.musicbrainz_corrections_writer.request_loose_put_backs(
-                        actor_account_id=account_id))
+                        actor_account_id=account_id),
+                    after_run=lambda: wake_sound_lookup_worker(_app))
                 _app.state.edits_queue_decision_runner.start()
             def after_targeted_reconciliation_commit(result) -> None:
                 invalidate_targeted_library_projections(

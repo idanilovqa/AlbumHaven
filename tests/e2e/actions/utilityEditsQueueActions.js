@@ -17,9 +17,10 @@ export class UtilityEditsQueueActions {
     await this.waitForUsable(kind, options);
   }
 
-  // The queue is usable: its kinds are listed and the given kind shows its first change, filled in.
+  // The queue is usable: its kinds are listed and the given kind shows its first change, filled in; ``shows`` is its
+  // text where it has no old and new value.
   async waitForUsable(kind, options = {}) {
-    await expect(this.utilityEditsQueueTab.kindRows(kind).first()).toContainText('→', { timeout: options.timeout || 60000 });
+    await expect(this.utilityEditsQueueTab.kindRows(kind).first()).toContainText(options.shows || '→', { timeout: options.timeout || 60000 });
   }
 
   // The queue's first change is on screen, filled in, whichever kind comes first.
@@ -112,6 +113,13 @@ export class UtilityEditsQueueActions {
     await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText(label);
   }
 
+  // Approve on a waiting row.
+  async approveChange(kind, album, value) {
+    const row = this.changeRow(kind, album, value);
+    await expect(row).toHaveCount(1);
+    await row.getByRole('button', { name: 'Approve', exact: true }).click();
+  }
+
   // Undo on that row: it stays listed, as Undone.
   async undoChange(kind, album, value) {
     const row = this.changeRow(kind, album, value);
@@ -202,10 +210,11 @@ export class UtilityEditsQueueActions {
     await this.utilityEditsQueueTab.clearAppliedButton.click();
   }
 
-  // No kind lists a change of `album`.
-  async expectNoChangesOf(album, { timeout = 30000 } = {}) {
+  // No kind, or not `kind`, lists a change of `album`.
+  async expectNoChangesOf(album, { kind = null, timeout = 30000 } = {}) {
     await this.expectLoaded();
-    await expect(this.utilityEditsQueueTab.rows.filter({ hasText: album })).toHaveCount(0, { timeout });
+    const tab = this.utilityEditsQueueTab;
+    await expect((kind ? tab.kindRows(kind) : tab.rows).filter({ hasText: album })).toHaveCount(0, { timeout });
   }
 
   // An Edit Tags save the server never took: listed in its field's kind (`kind`) like any applied change, marked as

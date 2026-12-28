@@ -81,15 +81,19 @@ class MusicBrainzAlbumInfoPostgresRepository:
             return bool(connection.execute(_KNOWN_ARTIST_SQL, {"artist_mbid": artist_mbid}).fetchone())
 
     def save(self, *, album_key: str, actor_account_id: int, revision: str, verified: dict[str, object] | None,
-             artist: dict[str, object] | None, observed_at: datetime, request_ref: str) -> str:
+             artist: dict[str, object] | None, observed_at: datetime, request_ref: str,
+             still_wanted: Callable[[Any], bool] | None = None) -> str:
         """``verified`` (``verify_reference``'s answer) becomes the album's manual release and identity;
         None clears both through the unlink service. "saved"; "unchanged" when the album already holds
-        it (nothing is written); "changed" when the album changed since ``revision``; "not_found"."""
+        it (nothing is written); "changed" when the album changed since ``revision``; "not_found".
+        ``still_wanted`` is asked first in the transaction; where it says no, nothing is written: "withdrawn"."""
         observed = _aware_utc(observed_at)
         params = {"album_key": album_key, "actor_account_id": _positive_id(actor_account_id),
                   "observed_at": observed, "request_ref": request_ref}
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
+                if still_wanted is not None and not still_wanted(connection):
+                    return "withdrawn"
                 album = _row_mapping(connection.execute(_LOCK_SQL, params).fetchone())
                 if not album:
                     return "not_found"
@@ -202,6 +206,8 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
                          "year": item["year"], "title_agrees": item["title_agrees"],
                          "tracks_agree": item["tracks_agree"], "track_count": item["track_count"]}
                         for item in suggestions],
+        # What the look-up by the songs' sound came to (0955); None where none was made or it is not finished.
+        "sound": row.get("sound_result") if row.get("sound_result") != "waiting" else None,
         "revision": _revision(row),
     }
 
@@ -242,6 +248,7 @@ _READ_SQL = _active_library_cte(owner=True) + """
                    where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key) as unlinked,
            discogs.discogs_release_id, discogs_release.title as discogs_title,
            discogs_release.release_year as discogs_year,
+           sound.result as sound_result,
 """ + _facts_sql(f"""(select {_RELEASE_FACTS} from library.local_album_musicbrainz_releases releases
        where releases.library_id = albums.library_id and releases.album_key = albums.album_key)""") + """
     from active_library
@@ -258,6 +265,8 @@ _READ_SQL = _active_library_cte(owner=True) + """
     left join integration.musicbrainz_releases editions on editions.mbid = releases.release_mbid
     -- The release whichever Discogs job found it, as Album Details shows it.
     cross join lateral (select """ + discogs_release_id_sql("albums") + """ as discogs_release_id) discogs
+    left join library.sound_lookups sound
+      on sound.library_id = albums.library_id and sound.album_key = albums.album_key
     left join integration.discogs_releases discogs_release on discogs_release.id = discogs.discogs_release_id
 """ + ALBUM_REVIEWER_SQL + ";"
 

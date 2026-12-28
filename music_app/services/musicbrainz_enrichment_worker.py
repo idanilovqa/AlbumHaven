@@ -73,7 +73,7 @@ class MusicBrainzEnrichmentWorker:
         self._after_busy_pass = after_busy_pass
         self._leases = leases
         self._renew_seconds = float(renew_seconds)
-        self._stopping = asyncio.Event()
+        self._stopping, self._woken = asyncio.Event(), asyncio.Event()
         self.task: asyncio.Task | None = None
 
     async def run_once(self) -> dict[str, int]:
@@ -126,8 +126,13 @@ class MusicBrainzEnrichmentWorker:
                 name="albumhaven-musicbrainz-enrichment",
             )
 
+    def wake(self) -> None:
+        """On the event loop: the next pass starts now, or right after the one going on."""
+        self._woken.set()
+
     async def stop(self) -> None:
         self._stopping.set()
+        self._woken.set()
         if self.task is None:
             return
         task = self.task
@@ -140,6 +145,7 @@ class MusicBrainzEnrichmentWorker:
     async def _run(self) -> None:
         while not self._stopping.is_set():
             busy = False
+            self._woken.clear()
             # A pass never starts beside a request in flight, a start's first pages included.
             await asyncio.to_thread(foreground_requests.wait_between_requests, self._stopping)
             if self._stopping.is_set():
@@ -159,7 +165,7 @@ class MusicBrainzEnrichmentWorker:
                 continue
             try:
                 await asyncio.wait_for(
-                    self._stopping.wait(),
+                    self._woken.wait(),
                     timeout=self._poll_seconds,
                 )
             except asyncio.TimeoutError:

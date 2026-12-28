@@ -20787,6 +20787,8 @@ function sendAndroidBridgeCommand(name, payload = {}) {
 
 function acknowledgeAndroidForeground(token) {
   if (!isAndroidShell() || !Number.isSafeInteger(token) || token <= 0) return false;
+
+  resyncAndroidNativePlayback();
   const deadline = Date.now() + 4000;
   const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => {
     if (document.visibilityState !== 'hidden') {
@@ -20981,6 +20983,9 @@ const androidNativePlayback = {
   ownerIntent: false,
 
   seekHold: null,
+
+  resyncPending: 0,
+  resyncSequence: 0,
   refs: new Map(),
   snapshot: { currentTime: 0, duration: 0, paused: true, ended: false, src: '', readyState: 0 },
 };
@@ -21361,7 +21366,10 @@ async function adoptAndroidNativePlayback(persistedState) {
 
 function sendAndroidNativeTransport(name, payload = {}) {
   if (!androidNativePlayback.appliedRevision) return Promise.resolve(false);
-  return sendAndroidBridgeCommand(name, payload).then(() => true);
+  const sent = sendAndroidBridgeCommand(name, payload).then(() => true);
+
+  if (androidNativePlayback.resyncPending) resyncAndroidNativePlayback();
+  return sent;
 }
 
 
@@ -21655,6 +21663,38 @@ function catchUpAndroidNativeItem(payload, cause) {
   return true;
 }
 
+
+
+
+
+
+
+
+const ANDROID_NATIVE_RESYNC_DROPPED_EVENTS = new Set([
+  'playback.state', 'playback.position', 'playback.currentItem', 'playback.loopWrapped',
+]);
+
+function resyncAndroidNativePlayback() {
+  const native = androidNativePlayback;
+  if (!isAndroidNativePlayback() || !native.appliedRevision) return false;
+  native.resyncSequence += 1;
+  const token = native.resyncSequence;
+  native.resyncPending = token;
+  sendAndroidBridgeCommand('playback.snapshot').then((payload) => {
+    if (native.resyncPending !== token) return;
+    native.resyncPending = 0;
+
+    if (payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision) return;
+    noteAndroidNativeSampleRate(payload);
+    catchUpAndroidNativeItem(payload, 'return');
+    handleAndroidNativeState({ ...payload, initiator: 'system' });
+  }, () => {
+
+    if (native.resyncPending === token) native.resyncPending = 0;
+  });
+  return true;
+}
+
 function handleAndroidNativeState(payload) {
   const native = androidNativePlayback;
   const snapshot = native.snapshot;
@@ -21707,6 +21747,10 @@ function handleAndroidNativePosition(payload) {
   catchUpAndroidNativeItem(payload, 'position');
   const trackPath = String(native.items[native.index]?.path || '');
   native.snapshot.currentTime = androidNativeReportedSeconds(payload);
+
+
+
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   if (typeof handleStreamingPlaybackPosition === 'function' && trackPath) {
     observeAndroidNativeFacade(handleStreamingPlaybackPosition({
       generation: native.generation, streamId: native.streamId, trackPath,
@@ -21846,6 +21890,14 @@ function registerAndroidNativePlaybackEvents() {
         }
         return;
       }
+
+      if (androidNativePlayback.resyncPending && ANDROID_NATIVE_RESYNC_DROPPED_EVENTS.has(name)) return;
+
+
+
+      if ((name === 'playback.state' || name === 'playback.currentItem')
+          && typeof document !== 'undefined' && document.visibilityState === 'hidden'
+          && resyncAndroidNativePlayback()) return;
       noteAndroidNativeSampleRate(payload);
       handler(payload);
     });
@@ -42055,6 +42107,12 @@ function syncProblemExclusionSelection() {
   if (action) ButtonComponent.setDisabled(action, !getIgnoredRepairRowKeys().length || !getSelectedProblematicAlbum()?.allowed_actions?.['library.rules.manage']);
 }
 
+
+function soundLookupText(kind, { agreeing = 0, songs = 0 } = {}) {
+  return { sound_release: 'Release found by sound', suggested: `Found by sound: ${agreeing} of ${songs} ${songs === 1 ? 'song is' : 'songs are'} on this release`,
+    loose_track: 'Found by sound', not_found: 'Not found by sound', several_releases: 'Several different songs found by sound' }[kind] || '';
+}
+
 // END js/runtime/utility-list-builders.js
 
 // BEGIN js/runtime/problem-exclusion-mutations.js
@@ -46993,6 +47051,11 @@ async function loadProblematicFiles(force = false, options = {}) {
       && pendingLoad.problematicSummaryRequestToken !== Number(state.utility.problematicSummaryRequestToken || 0)) {
       return loadProblematicFiles(force, options);
     }
+
+
+    if (force && options.keepUnchangedDetail !== true && pendingLoad?.keepsArtistRows) {
+      return loadProblematicFiles(force, options);
+    }
     return result;
   }
   const pendingCompleteLoad = state.utility.completeLoadPromise;
@@ -47175,6 +47238,7 @@ async function loadProblematicFiles(force = false, options = {}) {
         }).concat(pinnedAlbum ? [pinnedAlbum] : []);
         state.utility.libraryWatchHealthProblems = operationalItems;
         state.utility.musicBrainzCorrectionAlbumCount = Number(data.musicbrainz_correction_album_count || 0);
+        state.utility.problematicListToken = requestToken;
         state.utility.detailLoadPromises = selectedPendingDetail
           ? { [selectedKey]: selectedPendingDetail } : {};
         previousSummaryItems = summaryItems.map(item => ({ ...item }));
@@ -47302,6 +47366,7 @@ async function loadProblematicFiles(force = false, options = {}) {
     }
   })();
   requestPromise.problematicSummaryRequestToken = requestToken;
+  requestPromise.keepsArtistRows = keepsArtistRows;
   state.utility.loadPromise = requestPromise;
   state.utility.completeLoadPromise = requestPromise;
   return requestPromise;
@@ -60331,6 +60396,7 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
       </div></div></div>
     <div class="musicbrainz-manual-helper" role="status" aria-live="polite" data-musicbrainz-info-helper></div>
     <div class="musicbrainz-info__result" data-musicbrainz-info-result>${musicBrainzInfoStoredHtml(info)}</div>
+    ${['not_found', 'several_releases'].includes(info.sound) ? musicBrainzInfoLineHtml([soundLookupText(info.sound)]) : ''}
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}
     ${discogs ? `${buildUtilitySectionHeading('Discogs')}${musicBrainzInfoLineHtml(['Release:',
     ['discogs', 'release', discogs.id, musicBrainzInfoTitle(discogs.title, discogs.year)]])}` : ''}
@@ -60528,7 +60594,8 @@ function syncMusicBrainzCorrectionRows() {
   if (pages.query !== query) {
     Object.assign(pages, { query, items: [], nextOffset: 0, nextAfter: '', readRows: 0, keepsRows: false, failed: null });
   }
-  const token = Number(state.utility.problematicSummaryRequestToken || 0);
+
+  const token = Number(state.utility.problematicListToken || 0);
   if (pages.token !== token && !pages.loading) {
 
 
@@ -60667,13 +60734,16 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   one_file_cue: 'Album in one file: CUE sheet', one_file_split: 'Album in one file: split suggested',
 
   files_convert: 'Album in a rare lossless format: conversion suggested',
+
+  sound_release: soundLookupText('sound_release'),
   whole_album: 'Whole albums to review',
 
   loose_track: 'Loose Tracks',
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
+  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', approved: 'Approved',
+  pending: 'Waiting for approval' });
 
 
 function musicBrainzCorrectionSource(rows) {
@@ -60683,6 +60753,7 @@ function musicBrainzCorrectionSource(rows) {
 function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
   const auto = Number(correction.auto_count || 0);
   const review = Number(correction.review_count || 0);
+  const approved = Number(correction.approved_count || 0);
   if (correction.review_whole) {
     return `Many titles differ from ${source}, so nothing was applied automatically: review the whole album in Settings → Edits Queue.`;
   }
@@ -60691,6 +60762,7 @@ function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
       ? `and wait${auto === 1 ? 's' : ''} to be written to your files (Write in tags).`
       : '(display only; your files are unchanged).'}` : '',
     review ? `${review} change${review === 1 ? ' waits' : 's wait'} for your approval in Settings → Edits Queue.` : '',
+    approved ? `${approved} approved change${approved === 1 ? ' waits' : 's wait'} to be written to your files.` : '',
   ].filter(Boolean).join(' ');
 }
 
@@ -60724,8 +60796,11 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   if (!rows.length) return '';
 
   const shown = rows.filter((row) => row.state !== 'undone');
+
+  const approved = (row) => row.mode === 'review' && (row.state === 'approved' || row.state === 'applied');
   const summary = { ...correction, auto_count: shown.filter((row) => row.mode === 'auto').length,
-    review_count: shown.filter((row) => row.mode === 'review').length };
+    review_count: shown.filter((row) => row.mode === 'review' && !approved(row)).length,
+    approved_count: shown.filter(approved).length };
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary, musicBrainzCorrectionSource(rows)))}</p>
@@ -60801,7 +60876,7 @@ const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
-  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc' };
+  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc', release: 'Release' };
 
 const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
   || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
@@ -61030,8 +61105,11 @@ function buildEditsQueueRowActionsHtml(row) {
 
 function buildEditsQueueSourceHtml(row) {
   const links = [
-    row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
-      href: `https://musicbrainz.org/release/${row.release_mbid}` }),
+
+    row.sound ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+      href: `https://musicbrainz.org/release-group/${row.proposed_value}` })
+      : row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+        href: `https://musicbrainz.org/release/${row.release_mbid}` }),
     row.discogs_release_id && ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this release',
       href: `https://www.discogs.com/release/${row.discogs_release_id}` }),
   ].filter(Boolean);
@@ -61234,9 +61312,11 @@ function editsQueueTableRow(row, { moves = false } = {}) {
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row, row.move_from || row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
+              : row.kind === 'sound_release' ? escapeHtml(row.sound?.title || '')
               : window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(row), to: row.proposed_value });
 
-  const mark = row.save_id ? 'Manual edit' : '';
+  const mark = row.save_id ? 'Manual edit' : row.sound ? soundLookupText('suggested', row.sound)
+    : row.found_by === 'sound' ? soundLookupText('loose_track') : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);
@@ -85157,6 +85237,8 @@ window.addEventListener('focus', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+
+    if (typeof resyncAndroidNativePlayback === 'function') resyncAndroidNativePlayback();
     if (typeof reconcileBrowserPlaybackOnForeground === 'function') {
       void Promise.resolve(reconcileBrowserPlaybackOnForeground()).catch((error) => {
         console.warn('[AlbumHaven][Playback] Foreground recovery failed.', error);

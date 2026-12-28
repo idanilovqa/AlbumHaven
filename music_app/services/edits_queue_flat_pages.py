@@ -74,7 +74,7 @@ _LOOSE_SQL = _active_library_cte() + f"""
       select changes.queue_section, jsonb_agg(jsonb_build_object(
                'field', changes.field, 'current_value', changes.current_value,
                'proposed_value', changes.proposed_value, 'certain', changes.state = 'certain',
-               'state', {_STATE_SQL})) as changes
+               'found_by', changes.found_by, 'state', {_STATE_SQL})) as changes
       from {_CHANGES} changes
       where changes.library_id = page.library_id and changes.track_id = page.track_id and changes.leaves_at > %(now)s
       group by changes.queue_section

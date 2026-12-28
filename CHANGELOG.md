@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.233 - 2026-12-27
+
+- Android: when you come back to the app after music played in the background, the player shows the current song and time at once. Before, it ran through every song and position played in the meantime. If the album has ended, its last song stands there as finished.
+- If the app could not reach its database right after a start, it stopped looking for changes in your music folders until the next restart. It now goes on.
+- Android: coming back after a long time away no longer freezes the page or loads it again because of those old positions.
+
 ## 0.12.232 - 2026-12-27
 
 - Server: FastAPI 0.168.5 and Starlette 1.11.2, the current versions of the web framework.

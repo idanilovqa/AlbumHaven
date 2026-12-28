@@ -12,6 +12,7 @@ from music_app.routes.auth_asgi import _policy_config
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes, remote_cover_card_preview
 from music_app.services.policy_asgi import _library_scope, allowed_actions_for_request
 from music_app.services.release_catalog import GENRES, PostgresReleaseCatalog
+from music_app.services.release_sources import release_sources
 
 router = APIRouter()
 _LOGGER = logging.getLogger(__name__)
@@ -102,6 +103,15 @@ async def remove_release_from_library(request: Request, release_id: int) -> JSON
     if outcome == "forbidden":
         return JSONResponse({"ok": False, "error": "release_removal_not_allowed"}, status_code=403, headers=_NO_STORE)
     return JSONResponse({"ok": True, "added": False}, headers=_NO_STORE)
+
+
+@router.get("/home/release-sources")
+async def home_release_sources(request: Request) -> JSONResponse:
+    try:
+        states = await run_in_threadpool(_catalog(request).source_states)
+    except Exception as error:
+        return await _unavailable(error)
+    return JSONResponse({"ok": True, "sources": release_sources(states)}, headers=_NO_STORE)
 
 
 @router.get("/home/shop-editions")

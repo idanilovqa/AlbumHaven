@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+from datetime import date
 
 _FOLDS = str.maketrans({"æ": "ae", "Æ": "AE", "ø": "o", "Ø": "O", "ð": "d", "ß": "ss", "ł": "l", "œ": "oe"})
 _EDITION_WORDS = (
@@ -38,3 +39,18 @@ def artist_identity(artist: str) -> str:
 
 def release_identity_key(artist: str, title: str) -> str:
     return artist_identity(artist) + "|" + re.sub(r"^the ", "", core_title(title))
+
+
+def date_precision(value: str) -> tuple[date, str] | None:
+    parts = value.split("-")
+    try:
+        numbers = [int(part) for part in parts]
+        if len(numbers) == 3:
+            return date(*numbers), "day"
+        if len(numbers) == 2:
+            return date(numbers[0], numbers[1], 1), "month"
+        if len(numbers) == 1:
+            return date(numbers[0], 1, 1), "year"
+    except ValueError:
+        return None
+    return None

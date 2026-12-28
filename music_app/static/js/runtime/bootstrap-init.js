@@ -25,6 +25,7 @@ if (typeof initCompactPlayer === 'function') initCompactPlayer();
 if (typeof initPlaybackOwnershipCoordinator === 'function') {
   initPlaybackOwnershipCoordinator();
   if (typeof initAndroidSettings === 'function') initAndroidSettings();
+  if (typeof initReleaseSites === 'function') initReleaseSites();
 }
 let idlePlaybackPreparationCancelled = false;
 if (typeof prepareIdleStreamingPlayback === 'function'

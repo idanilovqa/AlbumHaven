@@ -1,21 +1,19 @@
 """The release feeds' reading rules: which albums are kept, their genre, one identity per album, shop editions."""
 from __future__ import annotations
 
-import base64
 import logging
-from datetime import date, timedelta
+from datetime import date
 from email.message import EmailMessage
-from urllib.parse import parse_qs
 
 import pytest
 
-from music_app.services import release_newsletters, release_refresh
+from music_app.services import release_refresh
 from music_app.services.release_catalog import GENRES
-from music_app.services.release_feeds import FEEDS, feed_posts
+from music_app.services.release_feeds import FEEDS, read_posts
+from music_app.services.release_announcements import announced_album
 from music_app.services.release_identity import release_identity_key
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import SENDERS, Mail, newsletter_mailbox, parse_mail, read_new_mail
-from scripts import connect_release_mailbox
 
 TODAY = date(2026, 12, 26)
 
@@ -133,10 +131,10 @@ def test_feed_posts_read_rss_and_atom_and_refuse_a_document_type():
     rss = ('<?xml version="1.0"?><rss xmlns:c="http://purl.org/rss/1.0/modules/content/"><channel><title>Site</title><item>'
            "<title>Band &amp; Co</title><c:encoded>&lt;p&gt;Album&lt;/p&gt;&lt;script&gt;x&lt;/script&gt;</c:encoded></item></channel></rss>")
     atom = '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>One</title><content>Two</content></entry></feed>'
-    assert [(post.text, post.genre) for post in feed_posts(feed, rss)] == [("Band & Co\nAlbum", "World")]
-    assert [post.text for post in feed_posts(feed, atom)] == ["One\nTwo"]
+    assert [(post.text, post.genre) for post in read_posts(feed, rss, TODAY)[0]] == [("Band & Co\nAlbum", "World")]
+    assert [post.text for post in read_posts(feed, atom, TODAY)[0]] == ["One\nTwo"]
     with pytest.raises(ValueError):
-        feed_posts(feed, '<!DOCTYPE x [<!ENTITY a "b">]><rss/>')
+        read_posts(feed, '<!DOCTYPE x [<!ENTITY a "b">]><rss/>')
 
 
 def _mail(sender: str, body: str, *, subject: str = "News", kind: str = "html", mailing_list: bool = False) -> bytes:
@@ -151,9 +149,6 @@ def _mail(sender: str, body: str, *, subject: str = "News", kind: str = "html", 
 
 def test_a_mail_that_is_no_newsletter_is_not_read_and_a_newsletter_names_its_titles():
     assert parse_mail(_mail("Shop <news@thebandwagonusa.com.evil.example>", "x"), "one") is None
-    # The host M-Theory Audio mails through serves other labels too.
-    assert parse_mail(_mail("Someone Else <noreply@sitezoogle.com>", "x"), "one") is None
-    assert parse_mail(_mail("M-Theory Audio <noreply@sitezoogle.com>", "x"), "one").sender == "M-Theory Audio"
     mail = parse_mail(_mail(
         "The Band Wagon USA <rita@thebandwagonusa.com>",
         "<style>b{}</style><p>Northlight - Harbour of Glass (CD, LP)</p><p>It follows \u2018Old Rope\u2019.</p><p>January 16 Release</p>"), "one")
@@ -205,6 +200,98 @@ def test_a_shop_that_quotes_titles_gives_the_artist_and_not_the_label():
         ("Northlight", "Harbour (Re)Done", "2LP", "US Exclusive 2LP", True), ("Hans Demo", "Long Road Home", "CD", "CD", False)]
 
 
+def test_a_pre_order_a_shop_listed_long_ago_stays_until_its_release():
+    def product(title, body): return {"title": title, "vendor": "", "product_type": "CD", "published_at": "2026-06-15T00:00:00Z",
+                                      "handle": "x", "tags": [], "images": [], "body_html": body}
+    links = release_refresh.shopify_links({"shop": "Shop", "base": "https://shop.example"}, {"products": [
+        product('Northlight "Harbour of Glass" CD (PRE-ORDER)', "Release date February 5, 2027"),
+        product('Northlight "Old Rope" CD (PRE-ORDER)', "Release date July 5, 2026"),
+        product('Northlight "Undated" CD (PRE-ORDER)', ""), product('Northlight "In Stock" CD', "Release date February 5, 2027"),
+    ]}, TODAY)
+    assert [(link["title"], link["release_date"]) for link in links] == [("Harbour of Glass", date(2027, 2, 5))]
+
+
+@pytest.mark.parametrize(("headline", "body", "expected"), [
+    ("Northlight announce new album ‘HARBOUR OF GLASS’", "<p>Northlight return with Harbour of Glass, released March 5th, 2027 via Example.</p>",
+     ("Northlight", "Harbour of Glass", date(2027, 3, 5), "Album")),
+    ("Mira Vale hasn’t thought about the old band", "<p>Mira Vale will release her new solo album, <em>Tidewater </em>, on January 15.</p>",
+     ("Mira Vale", "Tidewater", date(2027, 1, 15), "Album")),
+    ("Mira Vale remixes new Lanterns single", "<p>Mira Vale adds a verse. It comes as Lanterns' new album, <em>Elsewhere</em>, which is released on March 19.</p>",
+     ("Lanterns", "Elsewhere", date(2027, 3, 19), "Album")),
+    ("Northlight announce new EP \"Low Water\"", "<p>Northlight are back. Low Water will be released 5th March 2027</p>",
+     ("Northlight", "Low Water", date(2027, 3, 5), "EP")),
+    ("Northlight - ‘Low Water’ review: a calm return", "<p>Northlight sound rested.</p><p>Release date: November 6, 2026</p>",
+     ("Northlight", "Low Water", date(2026, 11, 6), "Album")),
+    ("Northlight announce new live album ‘Harbour Nights’", "<p>Northlight release Harbour Nights on March 5, 2027.</p>", None),
+    ("Northlight announce 2027 tour", "<p>Northlight play Leeds on March 5, 2027.</p>", None),
+    ("Northlight announce new album ‘Harbour of Glass’", "<p>Northlight give no day yet.</p>", None),
+    ("Northlight announce new album ‘Harbour of Glass’", "<p>The band returns on release day, March 5, 2027.</p>", None),
+])
+def test_a_news_post_announces_an_album_only_with_its_artist_title_and_release_date(headline, body, expected):
+    found = announced_album("Feed", "Prog", headline, body, date(2026, 12, 20))
+    assert (found and (found.artist, found.title, found.release_date, found.release_type)) == expected
+
+
+def _announced(genre="Prog"):
+    return announced_album("Feed", genre, "Northlight announce new album ‘Harbour of Glass’",
+                           "<p>Northlight release it on March 5, 2027.</p>", date(2026, 12, 20))
+
+
+def test_an_album_no_database_lists_yet_is_added_from_the_news_after_asking_both():
+    asked = []
+    release = release_refresh.announced_release(
+        _announced(), lambda entity, query: asked.append(entity), lambda artist, title: asked.append((artist, title)) or {}, TODAY)
+    assert asked == ["release-group", ("Northlight", "Harbour of Glass")]
+    assert (release["artist"], release["title"], release["release_date"], release["genre"], release["release_group_mbid"]) == (
+        "Northlight", "Harbour of Glass", date(2027, 3, 5), "Prog", None)
+
+
+@pytest.mark.parametrize(("changes", "kept"), [
+    ({}, True), ({"first-release-date": "1999"}, False), ({"secondary-types": ["Live"]}, False),
+])
+def test_musicbrainz_facts_win_and_a_reissue_or_a_concert_is_left_out(changes, kept):
+    group = {"id": "g1", "title": "Harbour of Glass", "primary-type": "Album", "first-release-date": "2027-03-12",
+             "artist-credit": [{"name": "Northlight"}], "releases": [{"id": "r1"}], **changes}
+    release = release_refresh.announced_release(_announced(), lambda *_a: {"release-groups": [group]}, None, TODAY)
+    assert (release and (release["release_group_mbid"], release["release_date"])) == (("g1", date(2027, 3, 12)) if kept else None)
+
+
+@pytest.mark.parametrize(("changes", "genre"), [
+    ({}, "Metal"), ({"year": "1999"}, None), ({"format": ["CD", "Compilation"]}, None), ({"title": "Other Band - Harbour of Glass", "year": "1999"}, "Jazz"),
+])
+def test_discogs_gives_the_genre_and_tells_an_old_album(changes, genre):
+    found = {"title": "Northlight (3) - Harbour Of Glass", "year": "2027", "format": ["CD", "Album"], "style": ["Doom Metal"], "genre": ["Rock"], **changes}
+    release = release_refresh.announced_release(_announced("Jazz"), lambda *_a: None, lambda *_a: {"results": [found]}, TODAY)
+    assert (release and release["genre"]) == genre
+
+
+def test_a_woocommerce_shop_gives_dated_editions_and_leaves_out_merchandise_and_old_stock():
+    def product(name, body="", formats=()): return {"name": name, "permalink": "https://shop.example/x", "images": [], "short_description": body,
+                                                    "attributes": [{"name": "Format", "terms": [{"name": one} for one in formats]}] if formats else []}
+    links = release_refresh.woocommerce_links({"shop": "Shop", "base": "https://shop.example"}, [
+        product("Northlight &#8211; Nojin (CD)"), product("Northlight – Nojin (LP)"), product("PREORDER: Northlight – Nojin", "RELEASE DATE: 26/02/2027"),
+        product("Mira Vale – Tidewater", "Release date is November 27, 2026.", ("2CD Digipak", "T-Shirt")),
+        product("Mira Vale – Old Stock (CD)"), product("Mira Vale – Tidewater T-Shirt", "Release date is November 27, 2026."),
+    ], TODAY)
+    assert [(link["title"], link["format"], link["release_date"], link["preorder"]) for link in links] == [
+        ("Nojin", "CD", date(2027, 2, 26), True), ("Nojin", "LP", date(2027, 2, 26), True), ("Tidewater", "2CD", date(2026, 11, 27), False)]
+
+
+def test_every_site_is_listed_and_one_that_cannot_be_read_says_why():
+    from datetime import datetime, timezone
+    from music_app.services.release_sources import UNREADABLE, release_sources
+    sites = release_sources({
+        "feed:Louder": {"last_status": "ok", "last_finished_at": datetime(2026, 12, 26, tzinfo=timezone.utc), "item_count": 50},
+        "shop:GEP": {"last_status": "refused", "last_finished_at": None, "item_count": 0},
+    })
+    by_name = {(site["kind"], site["name"]): site for site in sites}
+    assert len(by_name) == len(sites) and by_name["news", "Louder"]["status"] == "ok"
+    assert by_name["shop", "GEP"]["status"] == "unreadable" and by_name["shop", "GEP"]["reason"]
+    assert by_name["news", "Kscope"]["status"] == "waiting"
+    assert all(by_name["news", site["name"]]["reason"] for site in UNREADABLE)
+    assert not {feed["name"] for feed in FEEDS} & {site["name"] for site in UNREADABLE}
+
+
 def _group(title, artist, day, **changes):
     return {"id": f"group-{title}", "title": title, "primary-type": "Album", "first-release-date": day,
             "artist-credit": [{"name": artist}], "releases": [{"id": "release-1"}], "tags": [], **changes}
@@ -222,64 +309,57 @@ def test_a_newsletter_title_is_an_album_only_when_musicbrainz_dates_it_new_by_an
     assert answer(_group("Harbour of Glass", "Northlight", "2027-01-16", tags=[{"name": "hip hop", "count": 3}])) is None
 
 
-MAILBOX = {"client_id": "id", "client_secret": "secret", "refresh_token": "token"}
-MAIL_CONFIG = {f"ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_{name.upper()}": value for name, value in MAILBOX.items()}
+MAIL_CONFIG = {"ALBUM_HAVEN_RELEASE_MAIL_USER": "me", "ALBUM_HAVEN_RELEASE_MAIL_PASSWORD": "x"}
 
 
-def test_only_new_newsletters_are_opened_newest_first_and_no_other_mail():
-    asked = []
-    def read(url, access):
-        assert access == "short-lived"
-        path, _, query = url.removeprefix(release_newsletters.GMAIL_API + "/").partition("?")
-        query = parse_qs(query)
-        asked.append((path, query.get("format", [""])[0]))
-        if path == "messages":
-            assert query["q"] == [f"after:{TODAY - timedelta(days=45):%Y/%m/%d}"]
-            return {"messages": [{"id": "1"}]} if query.get("pageToken") else {
-                "messages": [{"id": n} for n in "432"], "nextPageToken": "next"}
-        if query["format"] == ["metadata"]:  # mail 3 is a person's letter
-            return {"payload": {"headers": [{"name": "From", "value": "a@b.example"}] + (
-                [] if path.endswith("3") else [{"name": "List-Unsubscribe", "value": "<https://list.example/leave>"}])}}
-        return {"raw": base64.urlsafe_b64encode(_mail("Label <a@b.example>", "New album", mailing_list=True)).decode()}
-    def token(**form):
-        assert form == {"grant_type": "refresh_token", **MAILBOX}
-        return {"access_token": "short-lived"}
-    mails = read_new_mail(MAILBOX, unread_of=lambda names: set(names) - {"gmail:1"}, today=TODAY, token=token, read=read)
-    assert [mail.message_id for mail in mails] == ["gmail:4", "gmail:2"]
-    assert [path for path, kind in asked if kind == "raw"] == ["messages/4", "messages/2"]
-    assert ("messages/1", "metadata") not in asked
-
-
-def test_no_mail_is_read_before_the_google_sign_in():
-    assert newsletter_mailbox(MAIL_CONFIG) == MAILBOX
-    assert newsletter_mailbox({**MAIL_CONFIG, "ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_REFRESH_TOKEN": ""}) is None
-
-
-def test_the_sign_in_adds_its_line_and_keeps_every_other_setting(tmp_path):
-    settings = tmp_path / "settings"
-    settings.write_text("# note\nA=1\nB = 'two'\n", encoding="utf-8")
-    for token in ("first", "second"):
-        connect_release_mailbox.save_setting(settings, "TOKEN", token)
-    assert settings.read_text(encoding="utf-8") == "# note\nA=1\nB = 'two'\nTOKEN=second\n"
-    assert connect_release_mailbox.read_settings(settings) == {"A": "1", "B": "two", "TOKEN": "second"}
+def test_the_mailbox_is_opened_read_only_and_only_new_newsletters_are_opened_newest_first():
+    calls = []
+    class Client:
+        def __init__(self, host, timeout):
+            calls.append(("connect", host))
+        def login(self, user, password):
+            calls.append(("login", user))
+        def select(self, box, readonly):
+            calls.append(("select", box, readonly))
+        def uid(self, command, *arguments):
+            calls.append((command, *arguments))
+            if command == "search":
+                return "OK", [b"1 2 3 4"]
+            uid, what = arguments
+            if "HEADER" in what:  # mail 3 is a person's letter: no list header
+                return "OK", [part for n in (b"1", b"2", b"3", b"4") for part in ((
+                    b"%b (UID %b BODY[HEADER.FIELDS (MESSAGE-ID)] {99}" % (n, n),
+                    b"Message-ID: <mail-%b@example.test>\r\nFrom: a@b.example\r\n%b\r\n" % (
+                        n, b"" if n == b"3" else b"List-Unsubscribe: <https://list.example/leave>\r\n")), b")")]
+            return "OK", [(b"", _mail("Label <a@b.example>", "New album", mailing_list=True)), b")"]
+        def logout(self):
+            calls.append(("logout",))
+    mails = read_new_mail(("imap.example", "me", "secret"), unread_of=lambda ids: set(ids) - {"<mail-1@example.test>"},
+                          today=TODAY, connect=Client)
+    assert [mail.message_id for mail in mails] == ["<mail-4@example.test>", "<mail-2@example.test>"]
+    assert ("select", "INBOX", True) in calls and calls[-1] == ("logout",)
+    assert [call[1] for call in calls if call[0] == "fetch" and "PEEK[]" in call[2]] == [b"4", b"2"]
+    assert not [call for call in calls if call[0] == "fetch" and "PEEK" not in call[2]]
+    assert newsletter_mailbox({**MAIL_CONFIG, "ALBUM_HAVEN_RELEASE_MAIL_PASSWORD": ""}) is None
 
 
 def _product(artist, name, released, handle="album-cd"):
-    return (f'<div class="card product-box box-standard"><img src="https://www.justforkicks.de/a.jpeg?ts=1" class="product-image">'
+    return (f'<a href="https://www.justforkicks.de/shop/prog/{handle}" class="product-link">\n<div class="card product-box box-standard"><img src="https://www.justforkicks.de/a.jpeg?ts=1" class="product-image">'
             f'<div class="jfk-card-album-interpret">\n{artist}\n</div><div class="product-name">\n{name}\n</div>'
-            f'<div class="jfk-coming-soon-release-date">V\u00d6-Datum: {released}</div>'
-            f'<a href="https://www.justforkicks.de/shop/prog/{handle}">Details</a></div>')
+            f'<div class="jfk-coming-soon-release-date">V\u00d6-Datum: {released}</div></div></a>')
 
 
 def test_just_for_kicks_pages_give_artist_edition_and_stated_date():
     links = release_refresh.just_for_kicks_links("".join((
-        _product("URE, MIDGE", "Chapters   3CD Expanded Edition", "22.12.2026"),
-        _product("RPWL", "Some Album   LP sea smoke blue", "07.01.2027"),
+        _product("URE, MIDGE", "Chapters   3CD Expanded Edition", "22.12.2026", "chapters-3cd"),
+        _product("RPWL", "Some Album   LP sea smoke blue", "07.01.2027", "some-album-lp"),
         _product("NORTHLIGHT", "Logo   T-Shirt", "07.01.2027"),
         _product("NORTHLIGHT", "Undated   CD", "demn\u00e4chst"),
     )), TODAY)
     assert [(link["artist"], link["title"], link["format"], link["release_date"], link["preorder"]) for link in links] == [
         ("Midge Ure", "Chapters", "3CD", date(2026, 12, 22), False), ("RPWL", "Some Album", "LP", date(2027, 1, 7), True)]
+    # Each album opens its own page, not the next one's.
+    assert [link["url"].rsplit("/", 1)[1] for link in links] == ["chapters-3cd", "some-album-lp"]
 
 
 def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(monkeypatch):

@@ -226,3 +226,27 @@ def test_recent_counts_a_listen_known_here_and_at_lastfm_once(owned, monkeypatch
     finally:
         connection.rollback()
         connection.close()
+
+
+def test_an_album_from_the_news_takes_musicbrainz_facts_later_and_never_replaces_them(catalog, owned):
+    artist, day = owned["artist"], TODAY + timedelta(days=60)
+    news = _release(artist, "First In The News", day, release_group_mbid=None, release_mbid=None, cover_url="")
+    assert catalog.upsert_releases([news]) == 1
+    assert catalog.listed_by_musicbrainz([news["identity_key"]]) == set()
+    assert catalog.upsert_releases([{**news, "release_date": day + timedelta(days=7)}]) == 1  # the news moved the date
+    listed = _release(artist, "First In The News", day + timedelta(days=14))
+    assert catalog.upsert_releases([listed]) == 1
+    assert catalog.listed_by_musicbrainz([news["identity_key"], "nobody|nothing"]) == {news["identity_key"]}
+    assert catalog.upsert_releases([news]) == 0
+    scope = {"library_id": owned["library"], "account_id": owned["adder"], "may_remove": False, "today": TODAY}
+    rows = _mine(catalog.list_releases(tab="upcoming", genres=[], **scope), artist)
+    assert [(row["title"], row["date"]) for row in rows] == [("First In The News", (day + timedelta(days=14)).isoformat())]
+
+
+def test_what_each_site_answered_last_is_read_back(catalog):
+    source = f"feed:Test {uuid.uuid4().hex}"
+    catalog.record_refresh(source, status="refused", error_class="SourceRefused")
+    state = catalog.source_states()[source]
+    assert state["last_status"] == "refused" and state["last_finished_at"] is not None
+    with catalog._connection() as connection:
+        connection.execute("delete from integration.release_refresh_state where source = %s", (source,))

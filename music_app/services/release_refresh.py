@@ -5,7 +5,6 @@ source for the day, and one failing source never stops the others. The job queue
 """
 from __future__ import annotations
 
-import html
 import json
 import re
 import time
@@ -14,13 +13,19 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 from music_app.services import musicbrainz_http
+from music_app.services.cover_provider_discogs import discogs_api_get_json
+from music_app.services.release_announcements import Announcement
 from music_app.services.release_catalog import PostgresReleaseCatalog
-from music_app.services.release_feeds import FEEDS, feed_posts
-from music_app.services.release_identity import core_title, normalize_text, release_identity_key
+from music_app.services.release_feeds import FEEDS, read_posts
+from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import Mail, newsletter_mailbox, read_new_mail
+from music_app.services.release_shops import (
+    JUST_FOR_KICKS, SHOPIFY_SHOPS, WOOCOMMERCE_SHOPS, just_for_kicks_links, shopify_links, woocommerce_links,
+)
 
 RELEASE_REFRESH_JOB_KIND = "releases.refresh"
 REFRESH_INTERVAL_SECONDS = 24 * 60 * 60
@@ -33,10 +38,12 @@ DETAILS_PER_RUN = 150
 # Titles from newsletters asked of MusicBrainz in one run; the mails left over wait for the next one.
 NEWSLETTER_TITLES_PER_RUN = 120
 NEWSLETTER_REFUSALS_PER_RUN = 3
+ANNOUNCED_ALBUMS_PER_RUN = 80
 NEW_ALBUM_DAYS = 365
 _RESPONSE_BYTES = 30_000_000
 _READ_ATTEMPTS = 3
 _SOURCE_PAUSE_SECONDS = 2.0
+_DISCOGS_PAUSE_SECONDS = 1.1  # its limit is 60 a minute
 
 # First match wins, in this order.
 _GENRE_RULES = tuple((name, re.compile(pattern, re.I)) for name, pattern in (
@@ -51,39 +58,6 @@ _GENRE_RULES = tuple((name, re.compile(pattern, re.I)) for name, pattern in (
 ))
 _EXCLUDED_TAGS = re.compile(r"hip.?hop|rap|trap|k-?pop|j-?pop|idol|vocaloid|classical|country|children|anime|visual kei|comedy", re.I)
 _LIVE_TITLE = re.compile(r"\blive\b|\bin concert\b|\bunplugged\b|\bbootleg\b", re.I)
-
-# Shopify shops serve their catalogue as JSON at /products.json. genre is the shop's default for an album the
-# catalogue does not know; world_tags limits a general shop to its world music.
-SHOPIFY_SHOPS = (
-    {"shop": "Band Wagon USA", "base": "https://www.thebandwagonusa.com"},
-    {"shop": "InsideOut", "base": "https://www.insideoutshop.de"},
-    {"shop": "GEP", "base": "https://gep.co.uk"},
-    {"shop": "Karisma Records", "base": "https://shop.karismarecords.no"},
-    {"shop": "Nuclear Blast", "base": "https://www.nuclearblast.com"},
-    {"shop": "Mascot", "base": "https://www.mascotlabelgroup.com"},
-    {"shop": "Mr Bongo", "base": "https://mrbongo.com", "artist_is_vendor": True,
-     "tags": {"Latin", "African", "Brazilian", "Afrobeat", "World", "Brazil", "Africa", "Cumbia", "Highlife", "Samba"}},
-)
-SHOP_LISTED_WITHIN_DAYS = 90
-JUST_FOR_KICKS = {"shop": "Just For Kicks", "base": "https://www.justforkicks.de",
-                  "pages": ("/neuerscheinungen/", "/coming-soon/")}
-_MUSIC_FORMAT = (
-    r"\b(?:\d*\s?x?\s?LPs?|\d*CDs?|vinyl|blu-?ray|dvd|digipa[ck]|mediabook|artbook|cassette|box ?set|digisleeve)\b"
-)
-_MUSIC = re.compile(_MUSIC_FORMAT, re.I)
-_NOT_MUSIC = re.compile(r"\bused (?:cds?|dvds?|lps?|vinyl)\b|shirt|hood|patch|mug|test ?pressing|funko|bundle|\b7\"|\b7 ?inch|\(7|reissue collection|digital", re.I)
-_MONTHS = {name: index + 1 for index, name in enumerate(
-    "january february march april may june july august september october november december".split()
-)}
-_MONTH_NAMES = "|".join(_MONTHS)
-_DATE_MONTH_FIRST = re.compile(
-    r"(?i)(?:out|release[ds]?(?: date)?|available|ships?|shipping|erscheint|on)[^.]{0,30}?\b(" + _MONTH_NAMES
-    + r")\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d\d)"
-)
-_DATE_DAY_FIRST = re.compile(
-    r"(?i)(?:out|release[ds]?|available|on)[^.]{0,30}?\b(\d{1,2})(?:st|nd|rd|th)?\s+(" + _MONTH_NAMES + r"),?\s+(20\d\d)"
-)
-
 
 class SourceRefused(Exception):
     """The source answered 429 or 403: leave it alone until the next daily run."""
@@ -127,21 +101,6 @@ def genre_for_tags(tags: Iterable[str]) -> str:
             if rule.search(name):
                 return genre
     return ""
-
-
-def _date_precision(value: str) -> tuple[date, str] | None:
-    parts = value.split("-")
-    try:
-        numbers = [int(part) for part in parts]
-        if len(numbers) == 3:
-            return date(*numbers), "day"
-        if len(numbers) == 2:
-            return date(numbers[0], numbers[1], 1), "month"
-        if len(numbers) == 1:
-            return date(numbers[0], 1, 1), "year"
-    except ValueError:
-        return None
-    return None
 
 
 def _is_excluded(tags: Iterable[str]) -> bool:
@@ -196,7 +155,7 @@ def listenbrainz_releases(
             artist_tags[row["artist_mbid"]] = [str(tag.get("tag") or "") for tag in ranked]
     result = []
     for release in kept:
-        dated = _date_precision(str(release.get("release_date") or ""))
+        dated = date_precision(str(release.get("release_date") or ""))
         tags = artist_tags.get(release["artist_mbids"][0]) or release.get("release_tags") or []
         genre = genre_for_tags(tags)
         if not genre and not _is_excluded(tags):
@@ -233,7 +192,7 @@ def newsletter_release(
         artist = "".join(
             f"{credit.get('name') or ''}{credit.get('joinphrase') or ''}" for credit in group.get("artist-credit") or []
         )
-        dated = _date_precision(str(group.get("first-release-date") or ""))
+        dated = date_precision(str(group.get("first-release-date") or ""))
         if (
             group.get("primary-type") not in {"Album", "EP"} or group.get("secondary-types")
             or dated is None or dated[0] < since or core_title(str(group.get("title") or "")) != wanted
@@ -255,6 +214,79 @@ def newsletter_release(
     return None
 
 
+# --- albums only the news knows ----------------------------------------------------------------------------------
+
+def _lucene(value: str) -> str:
+    return re.sub(r'(["\\\\])', " ", value)
+
+
+def _artist_name(credits: Iterable[Mapping[str, object]]) -> str:
+    return "".join(f"{credit.get('name') or ''}{credit.get('joinphrase') or ''}" for credit in credits)
+
+
+def _tag_names(item: Mapping[str, object]) -> list[str]:
+    ranked = sorted(item.get("tags") or [], key=lambda tag: int(tag.get("count") or 0), reverse=True)
+    return [str(tag.get("name") or "") for tag in ranked]
+
+
+def announced_release(
+    album: Announcement, musicbrainz: Callable[[str, str], Mapping[str, object] | None],
+    discogs: Callable[[str, str], Mapping[str, object]] | None, today: date,
+) -> dict[str, object] | None:
+    """A news post's album after asking MusicBrainz and then Discogs about it; None when it should not be shown.
+
+    Listed: their facts win. Listed years ago, or as a concert or a compilation: the post is about a reissue, so
+    nothing. Listed nowhere: the album stands on the post alone, which is how the news is ahead of the databases.
+    """
+    since, artist, title = today - timedelta(days=NEW_ALBUM_DAYS), artist_identity(album.artist), core_title(album.title)
+    release = {
+        "identity_key": album.identity_key, "release_group_mbid": None, "release_mbid": None, "artist": album.artist,
+        "title": album.title, "release_date": album.release_date, "date_precision": "day",
+        "release_type": album.release_type, "genre": "", "cover_url": "", "cover_thumbnail_url": "",
+    }
+    tags: list[str] = []
+    asked = musicbrainz("release-group", f'releasegroup:"{_lucene(album.title)}" AND artist:"{_lucene(album.artist)}"') or {}
+    for group in asked.get("release-groups") or []:
+        credited = _artist_name(group.get("artist-credit") or [])
+        if (
+            group.get("primary-type") not in {"Album", "EP"} or artist_identity(credited) != artist
+            or core_title(str(group.get("title") or "")) != title
+        ):
+            continue
+        dated = date_precision(str(group.get("first-release-date") or ""))
+        if group.get("secondary-types") or (dated is not None and dated[0] < since):
+            return None
+        editions = group.get("releases") or []
+        release.update(
+            identity_key=release_identity_key(credited, group["title"]), release_group_mbid=group["id"],
+            release_mbid=editions[0]["id"] if editions else None, artist=credited, title=group["title"],
+            release_type=group["primary-type"],
+        )
+        if dated is not None and dated[1] == "day":
+            release["release_date"] = dated[0]
+        tags = _tag_names(group)
+        break
+    if discogs is not None:
+        for found in discogs(album.artist, album.title).get("results") or []:
+            credited, _, name = str(found.get("title") or "").partition(" - ")
+            credited = re.sub(r"\*|\s\(\d+\)", "", credited)  # Discogs numbers namesakes: "Other (3)"
+            if artist_identity(credited) != artist or core_title(name) != title:
+                continue
+            year, formats = str(found.get("year") or ""), set(found.get("format") or ())
+            if release["release_group_mbid"] is None and (
+                (year.isdigit() and int(year) < since.year) or formats & {"Single", "Compilation"}
+            ):
+                return None
+            tags = tags or [str(tag) for tag in [*(found.get("style") or []), *(found.get("genre") or [])]]
+    if not tags and not album.genre:
+        for known in (musicbrainz("artist", f'artist:"{_lucene(album.artist)}"') or {}).get("artists") or []:
+            if artist_identity(str(known.get("name") or "")) == artist:
+                tags = _tag_names(known)
+                break
+    release["genre"] = genre_for_tags(tags) or ("" if _is_excluded(tags) else album.genre)
+    return release if release["genre"] and release["release_date"] >= since else None
+
+
 # --- MusicBrainz track lists ------------------------------------------------------------------------------------
 
 def release_details(payload: Mapping[str, object]) -> tuple[list[dict[str, object]], str]:
@@ -274,131 +306,6 @@ def is_live_release(tracks: list[dict[str, object]]) -> bool:
     """Live when at least half of the tracks say so: a studio album with a few live bonus tracks is not."""
     marked = sum(1 for track in tracks if _LIVE_TITLE.search(str(track.get("title") or "")))
     return bool(tracks) and marked * 2 >= len(tracks)
-
-
-# --- shops ------------------------------------------------------------------------------------------------------
-
-def _stated_release_date(body: str) -> date | None:
-    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(body or "")))
-    try:
-        match = _DATE_MONTH_FIRST.search(text)
-        if match:
-            return date(int(match[3]), _MONTHS[match[1].lower()], int(match[2]))
-        match = _DATE_DAY_FIRST.search(text)
-        if match:
-            return date(int(match[3]), _MONTHS[match[2].lower()], int(match[1]))
-    except ValueError:
-        return None
-    return None
-
-
-def _split_edition(rest: str, product_type: str) -> tuple[str, str]:
-    """('title', 'edition wording') from a product title's part after the artist."""
-    match = re.search(r"\s*\(((?:[^()]|\([^()]*\))*" + _MUSIC_FORMAT + r"(?:[^()]|\([^()]*\))*)\)?\s*$", rest, re.I)
-    match = match or re.search(r"\s+[-–]\s+([^–]*?" + _MUSIC_FORMAT + r".*)$", rest, re.I)
-    if match:
-        return rest[:match.start()], match[1]
-    return rest, product_type
-
-
-def _format_of(edition: str) -> str:
-    text = edition.lower()
-    count = re.search(r"\b(\d)\s?x?\s?(lp|cd)", text)
-    if re.search(r"\bblu-?ray", text) and not count:
-        return "Blu-ray"
-    for word, label in (("box", "Box set"), ("dvd", "DVD"), ("cassette", "Cassette"),
-                        ("lp", "LP"), ("vinyl", "LP"), ("cd", "CD"), ("digi", "CD"), ("mediabook", "CD")):
-        if word in text:
-            return f"{count[1]}{label}" if count and label in {"LP", "CD"} and count[2] == label.lower() else label
-    return ""
-
-
-def shopify_links(shop: Mapping[str, object], payload: Mapping[str, object], today: date) -> list[dict[str, object]]:
-    links = []
-    for product in payload.get("products") or []:
-        title, product_type = str(product.get("title") or ""), str(product.get("product_type") or "")
-        listed = _date_precision(str(product.get("published_at") or "")[:10])
-        tags = product.get("tags") or []
-        if (
-            listed is None or (today - listed[0]).days > SHOP_LISTED_WITHIN_DAYS
-            or not _MUSIC.search(f"{title} {product_type}") or _NOT_MUSIC.search(f"{title} {product_type}")
-            or (shop.get("tags") and not set(tags) & set(shop["tags"]))
-        ):
-            continue
-        title = re.sub(r"^SHOP\s+", "", html.unescape(title))
-        quoted = re.match(r"([^\"“”]+?)\s+[\"“]([^\"“”]+)[\"”]\s*(.*)$", title)  # Artist "Title" 2LP (PRE-ORDER)
-        split = re.match(r"(.+?)\s+[-–]\s+(.+)", title)
-        if quoted and not shop.get("artist_is_vendor"):
-            artist, rest = quoted[1], quoted[2]
-        elif shop.get("artist_is_vendor") or not split:
-            artist, rest = str(product.get("vendor") or ""), title
-        else:
-            artist, rest = split[1], split[2]
-        album, edition = _split_edition(rest, product_type)
-        if quoted and not shop.get("artist_is_vendor"):
-            album, edition = rest, re.sub(r"\([^()]*\b(?:NEW|STOCK)\b[^()]*\)", "", quoted[3]) or product_type
-        album = re.sub(r"\s+", " ", album).strip(" -,\"“”")
-        album = album + ")" if album.count("(") > album.count(")") else album
-        edition = re.sub(r"\(?pre-?order\)?", "", re.sub(r"\s+", " ", edition), flags=re.I).strip(" -,()")
-        if not artist.strip() or not album:
-            continue
-        identity = release_identity_key(artist, album)
-        images = product.get("images") or []
-        links.append({
-            "edition_key": f"{identity}|{normalize_text(edition)}", "shop": shop["shop"],
-            "url": f"{shop['base']}/products/{product.get('handle')}", "identity_key": identity,
-            "artist": artist.strip(), "title": album, "format": _format_of(f"{edition} {product_type}"),
-            "edition_name": edition, "release_date": _stated_release_date(str(product.get("body_html") or "")),
-            "listed_date": listed[0], "image_url": str(images[0].get("src") or "") if images else "",
-            "preorder": any("preorder" in str(tag).lower().replace("-", "") for tag in tags)
-                        or "pre-order" in str(product.get("title") or "").lower(),
-        })
-    return links
-
-
-_PERSON = re.compile(r"^([^,]+), ([^,]+)$")
-
-
-def _shop_artist(name: str) -> str:
-    """'URE, MIDGE' as 'Midge Ure'; short all-capital names (RPWL, UFO) stay as they are."""
-    person = _PERSON.match(name)
-    ordered = f"{person[2]} {person[1]}" if person else name
-    return " ".join(
-        word if len(name) <= 4 or not word.isupper() else word.capitalize() for word in ordered.split()
-    )
-
-
-def just_for_kicks_links(document: str, today: date) -> list[dict[str, object]]:
-    links = []
-    for box in re.split(r'<div class="card product-box', document)[1:]:
-        def field(name: str) -> str:
-            found = re.search(rf'class="{name}[^"]*"[^>]*>(.*?)</', box, re.S)
-            return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", found[1])).split()) if found else ""
-
-        name = re.search(r'class="product-name"[^>]*>(.*?)</', box, re.S)
-        # The shop sets the edition off with several spaces: "Title   3CD Expanded Edition".
-        parts = re.split(r"\s{2,}", html.unescape(name[1]).strip(), maxsplit=1) if name else []
-        stated = re.search(r"(\d\d)\.(\d\d)\.(20\d\d)", field("jfk-coming-soon-release-date"))
-        address = re.search(r'href="(https://www\.justforkicks\.de/shop/[^"?]+)"', box)
-        artist = _shop_artist(field("jfk-card-album-interpret"))
-        if not parts or not stated or not address or not artist:
-            continue
-        album, edition = (parts[0], parts[1]) if len(parts) == 2 else _split_edition(parts[0], "")
-        edition = " ".join(edition.split())
-        if not album or _NOT_MUSIC.search(f"{album} {edition}") or not _MUSIC.search(edition):
-            continue
-        try:
-            released = date(int(stated[3]), int(stated[2]), int(stated[1]))
-        except ValueError:
-            continue
-        identity, image = release_identity_key(artist, album), re.search(r'<img src="([^"]+)"', box)
-        links.append({
-            "edition_key": f"{identity}|{normalize_text(edition)}", "shop": JUST_FOR_KICKS["shop"], "url": address[1],
-            "identity_key": identity, "artist": artist, "title": album, "format": _format_of(edition),
-            "edition_name": edition, "release_date": released, "listed_date": None,
-            "image_url": html.unescape(image[1]) if image else "", "preorder": released > today,
-        })
-    return links
 
 
 # --- the job ----------------------------------------------------------------------------------------------------
@@ -435,11 +342,15 @@ def refresh_releases(
             summary[name] = count
 
     posts: list[Post] = []
+    announced: dict[str, Announcement] = {}
     mails: list[Mail] = []
 
     def read_feed(feed: Mapping[str, str]) -> int:
-        found = feed_posts(feed, fetch_text(feed["url"]))
+        found, albums = read_posts(feed, fetch_text(feed["url"]), today)
         posts.extend(found)
+        for album in albums:  # the newest post about an album has its latest date
+            if album.identity_key not in announced or announced[album.identity_key].posted < album.posted:
+                announced[album.identity_key] = album
         return len(found)
 
     for feed in FEEDS:
@@ -456,14 +367,41 @@ def refresh_releases(
 
     source("listenbrainz", lambda: catalog.upsert_releases(listenbrainz_releases(fetch, today, posts)) or 0)
 
-    def search_release_groups(query: str):
+    def search_musicbrainz(entity: str, query: str):
         payload, metadata = musicbrainz_http.get_json(
-            f"{musicbrainz}/release-group?{urllib.parse.urlencode({'query': query, 'limit': 10, 'fmt': 'json'})}",
+            f"{musicbrainz}/{entity}?{urllib.parse.urlencode({'query': query, 'limit': 10, 'fmt': 'json'})}",
             user_agent, context="release-catalog",
         )
         if payload is None and metadata.get("status") not in {"not_found", "cached_miss"}:
             raise SourceRefused("musicbrainz")
         return payload
+
+    def search_discogs(artist: str, title: str) -> Mapping[str, object]:
+        pause(_DISCOGS_PAUSE_SECONDS)
+        payload = discogs_api_get_json(
+            "/database/search", user_agent, params={"type": "release", "artist": artist, "release_title": title, "per_page": 25},
+            context="release-catalog", config=SimpleNamespace(**config),
+        )
+        if payload is None:
+            raise SourceRefused("discogs")
+        return payload
+
+    discogs = search_discogs if config.get("DISCOGS_AUTH_ENABLED") else None
+
+    def news_albums() -> int:
+        listed = catalog.listed_by_musicbrainz(announced)
+        waiting = sorted((album for key, album in announced.items() if key not in listed), key=lambda album: album.posted)
+        added = 0
+        for album in waiting[-ANNOUNCED_ALBUMS_PER_RUN:]:
+            checkpoint()
+            # A refusal ends the step: an album that could not be checked is not added until it was.
+            release = announced_release(album, search_musicbrainz, discogs, today)
+            if release is not None:
+                added += catalog.upsert_releases([release])
+        return added
+
+    if announced:
+        source("news-albums", news_albums)
 
     def newsletter_albums() -> int:
         asked = added = refused = 0
@@ -475,7 +413,7 @@ def refresh_releases(
             try:
                 for title in titles[:NEWSLETTER_TITLES_PER_RUN]:
                     checkpoint()
-                    release = newsletter_release(mail, title, search_release_groups, today)
+                    release = newsletter_release(mail, title, lambda query: search_musicbrainz("release-group", query), today)
                     if release is not None:
                         found.append(release)
             except SourceRefused:  # not recorded as read, so the next run asks for this mail again
@@ -497,6 +435,12 @@ def refresh_releases(
         source(f"shop:{shop['shop']}", lambda shop=shop: catalog.upsert_shop_links(
             shopify_links(shop, fetch(f"{shop['base']}/products.json?limit=250") or {}, today)
         ))
+
+    for shop in WOOCOMMERCE_SHOPS:
+        pause(_SOURCE_PAUSE_SECONDS)
+        source(f"shop:{shop['shop']}", lambda shop=shop: catalog.upsert_shop_links(woocommerce_links(
+            shop, fetch(f"{shop['base']}/wp-json/wc/store/v1/products?per_page=100&orderby=date") or [], today,
+        )))
 
     def just_for_kicks() -> int:
         links: dict[tuple[str, str], dict[str, object]] = {}

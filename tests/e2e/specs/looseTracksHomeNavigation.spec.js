@@ -185,6 +185,8 @@ test.describe('desktop library navigation inactivity', () => {
     const edge = navigation.libraryViewsEdge;
     const initialTreeLeft = await navigation.readSidebarListLeft();
     await expect(viewBar).toBeVisible();
+    // The rail stays while one of its rows has the focus; leaving Home clicked All Artists.
+    await galleryActions.galleryPage.allArtistsLink.blur();
     await page.mouse.move(700, 300);
     await page.clock.fastForward(30_001);
     await expect(viewBar).toBeHidden();
@@ -235,6 +237,8 @@ test.describe('desktop library navigation inactivity', () => {
     const rail = navigation.artistRail;
     const viewBar = navigation.libraryViewsBar;
     const albumDetails = trackModalActions.trackModal.dialog;
+    // The rail stays while one of its rows has the focus; leaving Home clicked All Artists.
+    await galleryActions.galleryPage.allArtistsLink.blur();
     await page.mouse.move(700, 300);
     await page.clock.fastForward(30_001);
     await expect(viewBar).toBeHidden();

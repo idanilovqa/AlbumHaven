@@ -87,6 +87,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/home/releases/{release_id:int}/cover"): "library.releases.read",
     ("POST", "/home/releases/{release_id:int}/library"): "library.releases.add",
     ("DELETE", "/home/releases/{release_id:int}/library"): "library.releases.add",
+    ("GET", "/home/release-sources"): "library.releases.read",
     ("GET", "/home/shop-editions"): "library.releases.read",
     ("GET", "/home/shop-editions/{link_id:int}/image"): "library.releases.read",
     ("GET", "/album-details"): "library.browse.read",

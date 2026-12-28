@@ -67,6 +67,8 @@ where (integration.release_catalog.release_date, integration.release_catalog.dat
       (excluded.release_date, excluded.date_precision,
        case when excluded.cover_url <> '' then excluded.cover_url else integration.release_catalog.cover_url end,
        coalesce(excluded.release_mbid, integration.release_catalog.release_mbid))
+  -- What a news post says never replaces what MusicBrainz lists.
+  and (excluded.release_group_mbid is not null or integration.release_catalog.release_group_mbid is null)
 """
 
 _SHOP_UPSERT_SQL = """
@@ -237,6 +239,17 @@ class PostgresReleaseCatalog:
                 changed += connection.execute(_UPSERT_SQL, dict(release)).rowcount
         return changed
 
+    def listed_by_musicbrainz(self, identity_keys: Iterable[str]) -> set[str]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                select identity_key from integration.release_catalog
+                where identity_key = any(%s) and release_group_mbid is not null
+                """,
+                (list(identity_keys),),
+            ).fetchall()
+        return {row["identity_key"] for row in rows}
+
     def releases_needing_details(self, limit: int) -> list[dict[str, object]]:
         with self._connection() as connection:
             rows = connection.execute(
@@ -315,6 +328,13 @@ class PostgresReleaseCatalog:
                 """,
                 (source, status, error_class, item_count),
             )
+
+    def source_states(self) -> dict[str, dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "select source, last_status, last_finished_at, item_count from integration.release_refresh_state"
+            ).fetchall()
+        return {row["source"]: dict(row) for row in rows}
 
     def last_refresh(self) -> Any:
         with self._connection() as connection:

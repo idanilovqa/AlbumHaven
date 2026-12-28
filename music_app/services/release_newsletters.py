@@ -4,20 +4,16 @@ Owner (2026-12-27): the app looks through the mailbox and finds the music newsle
 sent to a mailing list says so in its headers; any other mail (account mail, a person's letter) is never opened. An
 opened mail that is not about music asks nothing of MusicBrainz.
 
-The mailbox is a Gmail one the operator signed in to once with Google (scripts/connect_release_mailbox.py), for
-reading only. Without that sign-in the refresh runs as before.
+The mailbox is the operator's setting (address and app password, both from the environment). Without it the
+refresh runs as before.
 """
 from __future__ import annotations
 
-import base64
 import email
-import email.message
 import email.policy
 import email.utils
-import json
+import imaplib
 import re
-import urllib.parse
-import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -25,20 +21,19 @@ from datetime import date, datetime, timedelta
 from music_app.services.release_mentions import Post, plain_text
 
 # What the app knows about some senders beforehand; every other newsletter is read as well.
-# sender address or domain -> (name, genre for an album whose artist has no tags, artist when it is one artist's own)
+# sender domain -> (name, genre for an album whose artist has no tags, artist when it is one artist's own)
 SENDERS = {
     "thebandwagonusa.com": ("The Band Wagon USA", "Prog", ""),
     "justforkicks.de": ("Just For Kicks", "Prog", ""),
     "mascotlabelgroup.com": ("Mascot Label Group", "Rock", ""),
     "radiantrecords.com": ("Radiant Records", "Prog", "Neal Morse"),
-    # M-Theory Audio mails through its shop host, so only this exact address and name.
-    "noreply@sitezoogle.com": ("M-Theory Audio", "Metal", ""),
 }
 MAIL_DAYS = 45
 MAILS_PER_RUN = 60
-GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me"
-_LIST_HEADERS = ("From", "List-Unsubscribe", "List-Id")
-_RESPONSE_BYTES = 40_000_000  # Gmail's largest mail, encoded
+_MAIL_BYTES = 2_000_000
+_HEADERS_PER_FETCH = 200
+_HEADERS = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM LIST-UNSUBSCRIBE LIST-ID)])"
+_UID = re.compile(rb"\bUID (\d+)")
 _ABOUT_MUSIC = re.compile(r"\b(?:albums?|vinyl|LPs?|EPs?|discograph\w+|track ?list\w*|(?:new|debut) (?:single|record))\b", re.I)
 # The word a newsletter uses most is the genre of its albums that MusicBrainz has no tags for.
 _GENRE_WORDS = tuple((name, re.compile(rf"\b(?:{words})\b", re.I)) for name, words in (
@@ -58,13 +53,8 @@ class Mail:
 
 
 def registered_sender(from_header: str) -> tuple[str, str, str] | None:
-    name, address = email.utils.parseaddr(str(from_header or ""))
-    address = address.lower()
-    if address in SENDERS:
-        return SENDERS[address] if SENDERS[address][0].lower() == name.strip().lower() else None
-    domain = address.rpartition("@")[2]
-    return next((SENDERS[known] for known in SENDERS if "@" not in known
-                 and (domain == known or domain.endswith("." + known))), None)
+    domain = email.utils.parseaddr(str(from_header or ""))[1].lower().rpartition("@")[2]
+    return next((SENDERS[known] for known in SENDERS if domain == known or domain.endswith("." + known)), None)
 
 
 def _is_newsletter(message) -> bool:
@@ -98,62 +88,44 @@ def parse_mail(raw: bytes, message_id: str) -> Mail | None:
     return Mail(message_id, source[0], received, Post(source[0], text, *source[1:]))
 
 
-def google_json(url: str, access_token: str = "", *, form: Mapping[str, str] | None = None) -> dict[str, object]:
-    request = urllib.request.Request(
-        url, data=urllib.parse.urlencode(form).encode() if form else None,
-        headers={"Authorization": f"Bearer {access_token}"} if access_token else {},
+def newsletter_mailbox(config: Mapping[str, object]) -> tuple[str, str, str] | None:
+    host, user, password = (
+        str(config.get(f"ALBUM_HAVEN_RELEASE_MAIL_{field}") or "").strip() for field in ("HOST", "USER", "PASSWORD")
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read(_RESPONSE_BYTES))
-
-
-def google_token(**form: str) -> dict[str, object]:
-    return google_json("https://oauth2.googleapis.com/token", form=form)
-
-
-def newsletter_mailbox(config: Mapping[str, object]) -> dict[str, str] | None:
-    """What the one-time Google sign-in left in the settings (scripts/connect_release_mailbox.py); None before it."""
-    access = {
-        field: str(config.get(f"ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_{field.upper()}") or "").strip()
-        for field in ("client_id", "client_secret", "refresh_token")
-    }
-    return access if all(access.values()) else None
+    return (host or "imap.gmail.com", user, password) if user and password else None
 
 
 def read_new_mail(
-    mailbox: Mapping[str, str], *, unread_of: Callable[[Iterable[str]], set[str]], today: date,
-    token: Callable[..., Mapping[str, object]] = google_token, read: Callable[..., Mapping[str, object]] = google_json,
+    mailbox: tuple[str, str, str], *, unread_of: Callable[[Iterable[str]], set[str]], today: date,
+    connect: Callable[..., imaplib.IMAP4] = imaplib.IMAP4_SSL,
 ) -> list[Mail]:
-    """The mailbox's newsletters not processed before, newest first (``unread_of`` keeps the new mails' names)."""
-    access = str(token(grant_type="refresh_token", **mailbox)["access_token"])
-
-    def gmail(path: str, **query: object) -> Mapping[str, object]:
-        return read(f"{GMAIL_API}/{path}?{urllib.parse.urlencode(query, doseq=True)}", access)
-
-    names: list[str] = []
-    page = ""
-    while True:
-        # Gmail lists the newest first and leaves out spam and the bin.
-        listed = gmail("messages", q=f"after:{today - timedelta(days=MAIL_DAYS):%Y/%m/%d}", maxResults=500,
-                       **({"pageToken": page} if page else {}))
-        names += [f"gmail:{message['id']}" for message in listed.get("messages") or []]
-        page = str(listed.get("nextPageToken") or "")
-        if not page:
-            break
-    new = unread_of(names)
-    mails: list[Mail] = []
-    for name in names:
-        if len(mails) == MAILS_PER_RUN:
-            break
-        if name not in new:
-            continue
-        path = f"messages/{name.removeprefix('gmail:')}"
-        header = email.message.EmailMessage()
-        for item in (gmail(path, format="metadata", metadataHeaders=_LIST_HEADERS).get("payload") or {}).get("headers") or []:
-            header[item["name"]] = " ".join(str(item["value"]).split())
-        if not _is_newsletter(header):
-            continue
-        mail = parse_mail(base64.urlsafe_b64decode(str(gmail(path, format="raw")["raw"]) + "=="), name)
-        if mail is not None:
-            mails.append(mail)
-    return mails
+    """The mailbox's newsletters not processed before, newest first (``unread_of`` keeps the new Message-IDs)."""
+    host, user, password = mailbox
+    client = connect(host, timeout=30)
+    try:
+        client.login(user, password)
+        client.select("INBOX", readonly=True)
+        _status, found = client.uid("search", None, "SINCE", f"{today - timedelta(days=MAIL_DAYS):%d-%b-%Y}")
+        uids = (found[0] or b"").split()[::-1]
+        newsletters: dict[str, bytes] = {}
+        for start in range(0, len(uids), _HEADERS_PER_FETCH):
+            _status, data = client.uid("fetch", b",".join(uids[start:start + _HEADERS_PER_FETCH]), _HEADERS)
+            for answer in data or []:
+                uid = _UID.search(answer[0]) if isinstance(answer, tuple) else None
+                header = email.message_from_bytes(answer[1], policy=email.policy.default) if uid else None
+                if header is not None and header.get("Message-ID") and _is_newsletter(header):
+                    newsletters[str(header["Message-ID"]).strip()] = uid[1]
+        new = unread_of(newsletters)
+        mails = []
+        for message_id in sorted(new, key=lambda known: int(newsletters[known]), reverse=True)[:MAILS_PER_RUN]:
+            _status, data = client.uid("fetch", newsletters[message_id], f"(BODY.PEEK[]<0.{_MAIL_BYTES}>)")
+            raw = next((answer[1] for answer in data or [] if isinstance(answer, tuple)), b"")
+            mail = parse_mail(raw, message_id)
+            if mail is not None:
+                mails.append(mail)
+        return mails
+    finally:
+        try:
+            client.logout()
+        except (OSError, imaplib.IMAP4.error):
+            pass

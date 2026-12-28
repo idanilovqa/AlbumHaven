@@ -261,11 +261,10 @@ class Config:
     ALBUM_HAVEN_RELEASE_REFRESH_ENABLED = (
         os.environ.get("ALBUM_HAVEN_RELEASE_REFRESH_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
     )
-    # The Gmail mailbox music newsletters arrive in, read only. scripts/connect_release_mailbox.py signs in once and
-    # saves the refresh token; without all three, no mail is read.
-    ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_CLIENT_ID = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_CLIENT_ID", "").strip()
-    ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_CLIENT_SECRET = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_CLIENT_SECRET", "").strip()
-    ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_REFRESH_TOKEN = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_REFRESH_TOKEN", "").strip()
+    # The mailbox music newsletters arrive in, read only. Without an address and an app password none is read.
+    ALBUM_HAVEN_RELEASE_MAIL_HOST = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_HOST", "imap.gmail.com").strip()
+    ALBUM_HAVEN_RELEASE_MAIL_USER = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_USER", "").strip()
+    ALBUM_HAVEN_RELEASE_MAIL_PASSWORD = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_PASSWORD", "").strip()
     MUSICBRAINZ_ENRICHMENT_ENABLED = (
         os.environ.get("MUSICBRAINZ_ENRICHMENT_ENABLED", "0").strip().lower()
         not in {"0", "false", "no"}

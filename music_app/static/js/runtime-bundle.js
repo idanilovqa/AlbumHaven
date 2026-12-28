@@ -42710,6 +42710,8 @@ function renderUtilityModalContent(options = {}) {
     renderUtilityIntegrations();
   } else if (activeTab === 'appearance') {
     renderUtilityAppearance();
+  } else if (activeTab === 'release-sites') {
+    renderUtilityReleaseSites();
   } else if (activeTab === 'android') {
     renderUtilityAndroid();
   } else {
@@ -45991,6 +45993,10 @@ function loadActiveUtilityTab(force = false) {
     if (state.utility.selectedIntegrationKey === 'library') {
       loadUtilityLibrarySettings(force);
     }
+    return null;
+  }
+  if (state.utility.activeTab === 'release-sites') {
+    loadUtilityReleaseSites();
     return null;
   }
   if (['appearance', 'android'].includes(state.utility.activeTab)) {
@@ -70557,6 +70563,8 @@ async function handleUtilityBootstrapClick(event) {
       if (!state.utility.selectedIntegrationKey || state.utility.selectedIntegrationKey === 'library') {
         loadUtilityLibrarySettings(!state.utility.librarySettings?.loaded);
       }
+    } else if (state.utility.activeTab === 'release-sites') {
+      loadUtilityReleaseSites();
     } else if (!['appearance', 'android'].includes(state.utility.activeTab)) {
       const navigationToken = {};
       state.utility.problematicNavigationActiveToken = navigationToken;
@@ -76267,6 +76275,7 @@ const MOBILE_UTILITY_SECTIONS = Object.freeze({
   'log-history': { label: 'Log History', action: 'library.logs.read' },
   integrations: { label: 'Integrations', action: 'integration.settings.read' },
   appearance: { label: 'Appearance', action: null },
+  'release-sites': { label: 'New releases', action: 'library.releases.read' },
   android: { label: 'Android app', action: null },
 });
 function mobileUtilityTabAllowed(tab, actions = window.__ALBUM_HAVEN_UTILITY_ALLOWED_ACTIONS__ || {}) {
@@ -76275,7 +76284,7 @@ function mobileUtilityTabAllowed(tab, actions = window.__ALBUM_HAVEN_UTILITY_ALL
   return Boolean(section && (!section.action || actions[section.action] === true));
 }
 function mobileUtilitySubsectionAttribute(tab = state.utility.activeTab) {
-  return ({ android: 'data-utility-android-key', appearance: 'data-utility-appearance-key', integrations: 'data-utility-integration-key', rules: 'data-utility-rule-key' })[tab] || '';
+  return ({ android: 'data-utility-android-key', appearance: 'data-utility-appearance-key', integrations: 'data-utility-integration-key', 'release-sites': 'data-utility-release-sites-key', rules: 'data-utility-rule-key' })[tab] || '';
 }
 function mobileUtilitySubsections() {
   const list = getUtilityModalElements().list;
@@ -76283,6 +76292,7 @@ function mobileUtilitySubsections() {
   if (!attribute) return [];
   const selected = state.utility.activeTab === 'android' ? 'updates'
     : state.utility.activeTab === 'appearance' ? state.utility.appearanceKey
+    : state.utility.activeTab === 'release-sites' ? releaseSitesState.view
     : state.utility.activeTab === 'rules' ? state.utility.selectedRuleKey : state.utility.selectedIntegrationKey;
   return [...(list?.querySelectorAll(`[${attribute}]`) || [])].map(node => ({
     key: node.getAttribute(attribute),
@@ -78002,6 +78012,76 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 // END js/runtime/home-releases.js
 
+// BEGIN js/runtime/release-sites.js
+
+
+const releaseSitesState = { sites: null, status: 'idle', view: 'news', request: 0 };
+const RELEASE_SITE_VIEWS = Object.freeze([['news', 'News and reviews'], ['shop', 'Shops']]);
+
+function buildReleaseSiteHtml(site) {
+  const unreadable = site.status === 'unreadable';
+  const checked = site.status === 'ok' ? `Read ${new Date(site.checked_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}` : 'Not read yet';
+  const badge = unreadable ? buildStatusBadgeHtml({ label: "Can't be read", variant: 'warning' }) : '';
+  return `<li class="release-site${unreadable ? ' is-unreadable' : ''}" data-release-site="${escapeHtml(site.name)}">`
+    + `<a href="${escapeHtml(site.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(site.name)}</a>`
+    + `<span class="release-site__note">${escapeHtml(unreadable ? site.reason : checked)}</span>${badge}</li>`;
+}
+
+function buildReleaseSitesHtml() {
+  const { sites, status, view } = releaseSitesState;
+  if (!sites) return buildHomeStatusHtml(status === 'failed' ? 'failed' : 'loading', '');
+  const shown = sites.filter(site => site.kind === view);
+  const section = (title, rows) => (rows.length
+    ? `${buildUtilitySectionHeading(`${title} (${rows.length})`)}<ul class="release-sites">${rows.map(buildReleaseSiteHtml).join('')}</ul>` : '');
+  return section('Read every day', shown.filter(site => site.status !== 'unreadable'))
+    + section("Can't be read", shown.filter(site => site.status === 'unreadable'));
+}
+
+function renderUtilityReleaseSites() {
+  const els = getUtilityModalElements();
+  if (!els.overlay || !els.list || !els.detail || state.utility.activeTab !== 'release-sites') return;
+  if (els.sidebarLabel) els.sidebarLabel.textContent = 'New releases';
+  if (els.count) els.count.textContent = String(releaseSitesState.sites?.length || '');
+  if (els.problemFilterButton) {
+    els.problemFilterButton.disabled = true;
+    els.problemFilterButton.hidden = true;
+  }
+  if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
+  els.list.innerHTML = RELEASE_SITE_VIEWS.map(([key, label]) => window.NavigationTree.renderItem({
+    key, label, variant: 'panel', action: true, selected: key === releaseSitesState.view,
+    attributes: { 'data-utility-release-sites-key': key },
+  })).join('');
+  els.detail.innerHTML = buildReleaseSitesHtml();
+}
+
+async function loadUtilityReleaseSites() {
+  const request = ++releaseSitesState.request;
+  releaseSitesState.status = 'loading';
+  renderUtilityModalContent();
+  try {
+    const payload = await fetchHomeJson('/home/release-sources');
+    if (request !== releaseSitesState.request) return;
+    releaseSitesState.sites = Array.isArray(payload.sources) ? payload.sources : [];
+    releaseSitesState.status = 'ready';
+  } catch (_error) {
+    if (request !== releaseSitesState.request) return;
+    releaseSitesState.sites = null;
+    releaseSitesState.status = 'failed';
+  }
+  if (state.utility.activeTab === 'release-sites') renderUtilityModalContent();
+}
+
+function initReleaseSites() {
+  document.addEventListener('click', (event) => {
+    const key = event.target.closest?.('[data-utility-release-sites-key]')?.getAttribute('data-utility-release-sites-key');
+    if (!key || key === releaseSitesState.view) return;
+    releaseSitesState.view = key;
+    renderUtilityModalContent();
+  });
+}
+
+// END js/runtime/release-sites.js
+
 // BEGIN js/runtime/mobile-home.js
 
 
@@ -78265,6 +78345,7 @@ if (typeof initCompactPlayer === 'function') initCompactPlayer();
 if (typeof initPlaybackOwnershipCoordinator === 'function') {
   initPlaybackOwnershipCoordinator();
   if (typeof initAndroidSettings === 'function') initAndroidSettings();
+  if (typeof initReleaseSites === 'function') initReleaseSites();
 }
 let idlePlaybackPreparationCancelled = false;
 if (typeof prepareIdleStreamingPlayback === 'function'

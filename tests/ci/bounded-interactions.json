@@ -1876,6 +1876,21 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/release-sites.js#initReleaseSites",
+      "action": "click listeners installed by initReleaseSites",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/release-sites.js#initReleaseSites:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/release-sites.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/appearance-backgrounds-bridge.js#<top-level>",
       "action": "album-haven-appearance-change listeners installed by <top-level>",
       "entrypoints": [
@@ -16131,6 +16146,22 @@
         "BI-13"
       ],
       "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/home_releases_asgi.py#home_release_sources",
+      "action": "Serve GET /home/release-sources",
+      "entrypoints": [
+        "py:music_app/routes/home_releases_asgi.py#home_release_sources:route:GET /home/release-sources"
+      ],
+      "owners": [
+        "music_app/routes/home_releases_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
       "proof": "static"
     },
     {

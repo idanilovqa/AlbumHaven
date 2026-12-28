@@ -134,6 +134,7 @@ const expectedRuntimeOrder = [
   'in-page-tabs.js',
   'release-countdown.js',
   'home-releases.js',
+  'release-sites.js',
   'mobile-home.js',
   'bootstrap-event-handlers.js',
   'bootstrap-init.js',

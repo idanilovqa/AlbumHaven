@@ -4042,6 +4042,8 @@ class VirtualArtistGrid {
 }
 
 const virtualGrid = new VirtualArtistGrid();
+// The settled layout after a side bar move waits while the gallery is still being scrolled.
+function isGallerySettlementPostponed() { return Boolean(virtualGrid._deferredArtistTreeSettlement); }
 
 function buildArtistSectionRowsHtml(
   albums,

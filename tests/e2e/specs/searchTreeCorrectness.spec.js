@@ -1108,7 +1108,10 @@ test('FTC-MBID-060 the open search suggestions stay at the search box while the 
   });
 });
 
-test('FTC-MBID-070 an album\'s right-click menu stays where it is while its album is still under it after the side bar moves the page, and closes when it is not', { tag: '@area:gallery-search' }, async ({
+// Album cards only. A track's right-click menu opens inside the album window or the loose-songs window; while one of
+// those is open the side bar neither hides its view buttons nor can be folded, so the page does not move under such a
+// menu. That is read from the code and has no case of its own.
+test('FTC-MBID-073 an album\'s right-click menu stays where it is while its album is still under it after the side bar moves the page, and closes when it is not', { tag: '@area:gallery-search' }, async ({
   galleryActions,
   navigationPanelActions,
   page,

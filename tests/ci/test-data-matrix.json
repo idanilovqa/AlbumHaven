@@ -39628,7 +39628,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
-    "case": "FTC-MBID-070 an album's right-click menu stays where it is while its album is still under it after the side bar moves the page, and closes when it is not",
+    "case": "FTC-MBID-073 an album's right-click menu stays where it is while its album is still under it after the side bar moves the page, and closes when it is not",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",

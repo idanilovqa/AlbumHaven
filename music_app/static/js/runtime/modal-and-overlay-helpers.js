@@ -76,7 +76,9 @@ function albumCardContextMenuAwaitsShift(menu) {
 
 // A menu opened at the pointer has no trigger to follow. After a page shift it stays exactly where it is while its
 // card is still under the point it was opened at, and closes otherwise: one look, on the frame after the gallery
-// has drawn its settled layout, and none with no menu open.
+// has drawn its settled layout, and none with no menu open. It also closes when that layout was put off (the look
+// would judge a gallery that moves again later) and when the move left the menu outside the window or over the
+// side bar.
 function settleAlbumCardContextMenuAfterShift() {
   const menu = document.getElementById('album-card-context-menu');
   if (!menu || menu.hidden || !menu.pointerOrigin || menu.shiftCheck) return;
@@ -85,10 +87,15 @@ function settleAlbumCardContextMenuAfterShift() {
     if (menu.hidden || !menu.pointerOrigin) return;
     const [x, y] = menu.pointerOrigin;
     const key = menu.dataset.originCardKey;
-    const card = key && (document.elementsFromPoint?.(x, y) || [])
+    const postponed = typeof isGallerySettlementPostponed === 'function' && isGallerySettlementPostponed();
+    const card = !postponed && key && (document.elementsFromPoint?.(x, y) || [])
       .map((element) => element.closest?.('.album-card'))
       .find((owner) => owner?.getAttribute('data-gallery-card-key') === key);
-    if (card) recordPointerMenuScrollOrigin(menu, x, y, card);
+    const box = card && menu.getBoundingClientRect();
+    const sideBarRight = card ? document.getElementById('shell-navigation-rail')?.getBoundingClientRect().right || 0 : 0;
+    const clear = box && box.left >= sideBarRight && box.top >= 0
+      && box.right <= window.innerWidth && box.bottom <= window.innerHeight;
+    if (clear) recordPointerMenuScrollOrigin(menu, x, y, card);
     else hideAlbumCardContextMenu();
   });
 }

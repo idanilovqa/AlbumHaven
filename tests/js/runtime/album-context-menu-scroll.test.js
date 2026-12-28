@@ -49,7 +49,7 @@ test('the album menu closes once the gallery, the page or any other scroller rea
 });
 
 // A page shift: the side bar's edge moves, the gallery refits and scrolls to keep its place, then announces.
-function shiftUnderOpenMenu({ cardStillUnder }) {
+function shiftUnderOpenMenu({ cardStillUnder, postponed = false, menuBox = { left: 420, top: 340, right: 640, bottom: 600 } }) {
   const opened = openMenuOverScrolledGallery();
   const { context, menu, gallery } = opened;
   const card = { parentElement: gallery, scrollTop: 0, scrollLeft: 0, getAttribute: () => 'card-7', closest: () => card };
@@ -59,7 +59,14 @@ function shiftUnderOpenMenu({ cardStillUnder }) {
   Object.assign(context, {
     requestAnimationFrame: (run) => frames.push(run),
     isArtistTreeShiftUnsettled: () => unsettled,
+    isGallerySettlementPostponed: () => postponed,
+    window: { innerWidth: 1400, innerHeight: 760 },
   });
+  // The side bar ends at 320 px.
+  context.document.getElementById = (id) => (id === menu.id ? menu
+    : id === 'shell-navigation-rail' ? { getBoundingClientRect: () => ({ right: 320 }) } : null);
+  menu.getBoundingClientRect = () => menuBox;
+  menu.style = { left: '420px', top: '340px' };
   context.document.elementsFromPoint = () => { looks += 1; return cardStillUnder ? [menu, card] : [menu]; };
   menu.closest = () => null;
   menu.pointerOrigin = [120, 340];
@@ -80,6 +87,7 @@ test('a page shift leaves the album menu open while its card is still under the 
   frames[0]();
   assert.equal(looks(), 1);
   assert.equal(menu.hidden, false);
+  assert.deepEqual(menu.style, { left: '420px', top: '340px' }, 'the menu was not moved');
   context.hideAlbumCardContextMenuOnScroll({ target: gallery });
   assert.equal(menu.hidden, false, 'the place the gallery settled at is the menu\'s new starting place');
   gallery.scrollTop = 500;
@@ -102,4 +110,26 @@ test('with no album menu open, a settled shift asks for no frame and reads nothi
   settle();
   assert.equal(frames.length, 0);
   assert.equal(looks(), 0);
+});
+
+test('a menu that the move left over the side bar or outside the window closes, though its card is still under the point', () => {
+  for (const menuBox of [
+    { left: 300, top: 340, right: 520, bottom: 600 },
+    { left: 1200, top: 340, right: 1420, bottom: 600 },
+    { left: 420, top: 600, right: 640, bottom: 860 },
+    { left: 420, top: -4, right: 640, bottom: 256 },
+  ]) {
+    const { menu, frames, settle } = shiftUnderOpenMenu({ cardStillUnder: true, menuBox });
+    settle();
+    frames[0]();
+    assert.equal(menu.hidden, true, JSON.stringify(menuBox));
+  }
+});
+
+test('when the gallery put its settled layout off, the menu closes without a look: it would be judged too early', () => {
+  const { menu, frames, looks, settle } = shiftUnderOpenMenu({ cardStillUnder: true, postponed: true });
+  settle();
+  frames[0]();
+  assert.equal(looks(), 0);
+  assert.equal(menu.hidden, true);
 });

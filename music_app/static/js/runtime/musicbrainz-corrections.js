@@ -560,12 +560,16 @@ function buildEditsQueueSourceHtml(row) {
   return links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '';
 }
 
+// What a row's tag holds now: an empty disc number and a loose track's empty tag read "none".
+const editsQueueCurrentText = (row) => ((row.kind === 'loose_track' && !row.current_value)
+  || (row.field === 'disc_number' && !Number(row.current_value || 0)) ? 'none' : row.current_value);
+
 // An album's proposed order: how many tracks move, opening to each move from old to new (collapsed at first).
 function buildEditsQueueOrderHtml(row) {
   const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
   const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
     + `${escapeHtml(editsQueueFieldLabel(member.field))} `
-    + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: member.current_value, to: member.proposed_value })}</li>`).join('');
+    + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(member), to: member.proposed_value })}</li>`).join('');
   return buildCompactDataTableDisclosure({ className: 'edits-queue-order', open: editsQueue.openOrders.has(row.album_key),
     attributes: { 'data-edits-queue-order': row.album_key },
     summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
@@ -741,9 +745,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
         : row.kind === 'album_folder' ? window.AlertComponent.buildAlertLabelChangeHtml({ from: row.move_from || row.current_value, to: row.move_to || row.proposed_value })
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
-              // A loose track's tag that holds nothing reads "none".
-              : window.AlertComponent.buildAlertLabelChangeHtml({
-                from: row.kind === 'loose_track' ? row.current_value || 'none' : row.current_value, to: row.proposed_value });
+              : window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(row), to: row.proposed_value });
   // The user's own Edit Tags save says so after its change.
   const mark = row.save_id ? 'Manual edit' : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`

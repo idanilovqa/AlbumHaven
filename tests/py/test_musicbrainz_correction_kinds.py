@@ -8,6 +8,7 @@ from music_app.services.musicbrainz_correction_kinds import (
     AUTO_KINDS,
     classify,
     compare_album,
+    completes_cut_off,
     is_drastic,
     mark_foreign_folders,
 )
@@ -278,6 +279,38 @@ def test_a_track_order_proposal_applies_automatically():
         ("track_number", 1, "2", "track_order", "auto"),
         ("track_number", 2, "1", "track_order", "auto")], "never a tag field"
     assert "track_order" in AUTO_KINDS
+
+
+def test_empty_disc_numbers_filled_in_are_their_own_change_and_no_track_order():
+    fills = [_proposal("disc_number", "0", "2", "track_order", track=number) for number in (1, 2)]
+    album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, proposals=fills)
+    assert _rows(album) == [("disc_number", 1, "2", "disc_split", "auto"), ("disc_number", 2, "2", "disc_split", "auto")]
+    # Beside a song that moves it is part of that album's one order.
+    album["proposals"] = [*fills, _proposal("track_number", "1", "2", "track_order", track=1)]
+    assert {row[3] for row in _rows(album)} == {"track_order"}
+
+
+@pytest.mark.parametrize("current,proposed,completes", [
+    ("Lanterns for the Lower Harbour", "Lanterns for the Lower Harbour Bell and Other Night Songs", True),
+    ("A Lantern for Marta - A Harbou", "A Lantern for Marta: A Harbour Evening and Other Songs", True),
+    ("Lanterns for the…", "Lanterns for the Lower Harbour", True),
+    ("Lantern", "Lantern Songs of the Lower Harbour", False),
+    ("Lanterns for the Harbour Part 1", "Lanterns for the Harbour Part 12", False),
+    ("Lanterns of the Harbour Part 1", "Lanterns of the Harbour Part 12", False),
+    ("Lanterns for the Lower Harbour", "Lanterns for the Lower Harbour", False),
+    ("Lanterns for the Lower Harbour", "Only at First Light, Lanterns for the Lower Harbour", False),
+])
+def test_a_name_that_completes_a_tag_cut_off_for_its_length_is_told_from_another_name(current, proposed, completes):
+    assert completes_cut_off(current, proposed) is completes
+
+
+def test_a_name_that_completes_a_cut_off_tag_shows_while_it_waits_on_an_uncertain_match():
+    cut, whole = "A Lantern for Marta - A Harbou", "A Lantern for Marta: A Harbour Evening and Other Songs"
+    for release_title, shown in ((whole, True), ("Only at First Light", False)):
+        album = {**_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT), "title": cut, "release_title": release_title,
+                 "certain_match": False}
+        [row] = [row for row in compare_album(album)["rows"] if row["field"] == "album"]
+        assert (row["mode"], bool(row.get("pair_proven"))) == ("review", shown), "it is written only once approved"
 
 
 def test_a_track_order_of_an_album_sent_to_review_whole_waits():

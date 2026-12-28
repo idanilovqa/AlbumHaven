@@ -885,6 +885,21 @@ test('undoing one applied field of an album undoes its other applied album field
     { section: 'applied', rows: [picked(year), picked(title)] }]));
 });
 
+test('empty disc numbers filled in are one row of the album, from none', async () => {
+  const fill = (track) => ({ id: `d${track}`, field: 'disc_number', disc_number: 0, track_number: track, current_value: '0',
+    proposed_value: '2', kind: 'disc_split', mode: 'review', state: 'pending', track_title: `Song ${track}`, track_count: 9 });
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'disc_split', albums: 1, rows: 3 }] } },
+    'GET /api/musicbrainz/corrections/edits/disc_split?section=review&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, rows: [1, 2, 3].map(fill) }], next_after: null } } });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-disc_split"')).split('</details>')[0];
+  assert.equal(html.match(/data-edits-queue-row="/g).length, 1);
+  assert.match(text(html), /tracks 1–3 Disc number none → 2/);
+  assert.doesNotMatch(text(html), /move/);
+});
+
 test('an album track order is one row with one Approve, its summary and an expandable old-to-new list', async () => {
   // The whole order is the one change, so one row per album;
   // its moves open from the row. Title and credit fixes of those tracks stay their own rows.

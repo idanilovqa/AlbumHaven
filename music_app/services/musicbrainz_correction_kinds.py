@@ -258,6 +258,22 @@ def _is_small_fix(row: Mapping[str, object]) -> bool:
     return row["kind"] != "small_edit" or bool(near_title(current, proposed))
 
 
+# What a tag of a fixed length holds of a longer name (ID3v1: 30 characters, spaces at its end lost), or one that says
+# so with an ellipsis.
+_CUT_OFF_LENGTHS = range(28, 31)
+_ELLIPSIS = re.compile(r"\s*(?:…|\.{3})$")
+
+
+def completes_cut_off(current: object, proposed: object) -> bool:
+    """Whether the proposed name is the tag's own, which stops where the tag had no room for the rest. A tag that ends
+    in a number inside a longer one ("Part 1" of "Part 12") tells nothing."""
+    current = str(current or "").strip()
+    start, whole = plain_letters(_ELLIPSIS.sub("", current)), plain_letters(proposed)
+    if not (len(current) in _CUT_OFF_LENGTHS or _ELLIPSIS.search(current) and len(start) >= 8):
+        return False
+    return len(whole) > len(start) and whole.startswith(start) and not (start[-1:] + whole[len(start)]).isdigit()
+
+
 def _joined_credit(current: str, proposed: str) -> bool:
     """A credit that adds or drops artists, or orders or joins the same ones otherwise: one side's
     artists all stand on the other side. A collaboration given an unrelated name is renamed."""
@@ -831,6 +847,16 @@ _TAG_FIELDS = frozenset({"album", "album_artist", "title", "artist"})
 _SONG_FIELDS = frozenset({"title", "artist", "track_number"})
 
 
+def _own_proposals(album: Mapping[str, object]) -> list[tuple[Mapping[str, object], str]]:
+    """The matcher's proposals with their kinds. A track order that moves nothing and only fills the empty disc number
+    of songs already in place is the disc they are on, not an order."""
+    proposals = [(proposal, kind) for proposal in album.get("proposals") or () if (kind := _proposal_kind(proposal))]
+    order = [proposal for proposal, kind in proposals if kind == "track_order"]
+    if not all(proposal["field"] == "disc_number" and str(proposal.get("current_value") or "0") == "0" for proposal in order):
+        return proposals
+    return [(proposal, "disc_split" if kind == "track_order" else kind) for proposal, kind in proposals]
+
+
 def _proposal_kind(proposal: Mapping[str, object]) -> str | None:
     """The kind of one matcher proposal, or None to leave it out. A tag value is classified as
     any compared one; the sent kind names it only where that is no change for approval, so a
@@ -976,8 +1002,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     approved = album.get("approved") or frozenset()
     seen_changes: set[tuple[object, ...]] = set()
 
-    proposals = [(proposal, kind) for proposal in album.get("proposals") or ()
-                 if (kind := _proposal_kind(proposal))]
+    proposals = _own_proposals(album)
     proposed_places = {(proposal["field"], int(proposal.get("disc_number") or 0),
                         int(proposal.get("track_number") or 0)) for proposal, _kind in proposals}
 
@@ -1271,6 +1296,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             # An ambiguous pairing does not tell which song a song's change is for.
             row["mode"] = "auto" if not kept and (row["kind"] in automatic and not review_whole or _is_small_fix(row)
                                                   and quality != "ambiguous") else "review"
+        # A name that only completes a tag cut off for its length waits for approval and shows meanwhile.
+        if row["mode"] == "review" and row["field"] in _TAG_FIELDS and completes_cut_off(row["current_value"],
+                                                                                          row["proposed_value"]):
+            row["pair_proven"] = True
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
     # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.
     review_whole = review_whole and any(row["mode"] == "review" and row["kind"] != "original_year" for row in rows)

@@ -167,7 +167,7 @@ for (const order of ORDERS) {
 // later moved the rows above the repaired album.
 for (const accepted of ['while the refresh still loads', 'before the refresh answers']) {
   test(`a repaired album leaves a list at its end without moving it, its save accepted ${accepted}`, async ({ page }) => {
-    const errors = await mountProblematicFiles(page);
+    const errors = await mountProblematicFiles(page, installServer);
     await page.evaluate(() => {
       window.pf.listOnly(24);
       state.utility.activeTab = 'problematic-files';

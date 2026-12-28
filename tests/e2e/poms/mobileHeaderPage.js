@@ -15,12 +15,13 @@ export class MobileHeaderPage extends MobilePolishPage {
     const button = await this.libraryButton.boundingBox();
     const bar = await this.mainGalleryBar.boundingBox();
     const name = await this.galleryContextName.boundingBox();
-    // The 40px bare hit area centers on the first text line, without stretching it.
+    // The 40px bare hit area stands level with the letters of the first text line, 2px under its middle, without
+    // stretching it.
     // parity-check: allow-read-only-measurement-evaluate -- measure the actual title's first line height, including wrapped long names.
     const lineHeight = await this.galleryContextName.evaluate(node => parseFloat(getComputedStyle(node).lineHeight));
     expect(button.x).toBeCloseTo(bar.x, 0);
     expect(name.x).toBeCloseTo(button.x + button.width + 6, 0);
-    expect(button.y + button.height / 2).toBeCloseTo(name.y + lineHeight / 2, 0);
+    expect(button.y + button.height / 2).toBeCloseTo(name.y + lineHeight / 2 + 2, 0);
     expect(button.width).toBeGreaterThanOrEqual(40);
     expect(button.height).toBeGreaterThanOrEqual(40);
   }

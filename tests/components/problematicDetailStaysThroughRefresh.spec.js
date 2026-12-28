@@ -62,8 +62,8 @@ function installLibrary({ changedRow = false } = {}) {
 
 async function openSearched(page, options, { query, key, text, filter = '' }) {
   const errors = await mountProblematicFiles(page, installLibrary, options);
-  // The registration seam (bootstrap-event-handlers.js) hands typing in Settings to this handler.
-  await page.evaluate(() => document.addEventListener('input', (event) => handleUtilityBootstrapInput(event)));
+  // The page's startup (bootstrap-init.js) hands typing in the search box to the list.
+  await page.evaluate(() => attachUtilityModalEvents());
   await page.evaluate((reason) => {
     state.utility.activeTab = 'problematic-files';
     if (reason) state.utility.selectedProblemFilters = [reason];

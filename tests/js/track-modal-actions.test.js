@@ -706,6 +706,7 @@ test('TrackModal constructs the shared AlbumTrackTable in the real modal scope',
       locator: selector => locator(`${description} ${selector}`),
       getByRole: role => locator(`${description} role:${role}`),
       nth: index => locator(`${description} nth:${index}`),
+      and: other => locator(`${description} and ${other.description}`),
     };
   }
   const modal = new TrackModal(locator('page'));

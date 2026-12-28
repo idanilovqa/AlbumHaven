@@ -177,6 +177,7 @@ test('Album Details keeps the legacy modal footer distinct from the shared table
   const locator = description => ({
     description, locator: selector => locator(`${description} ${selector}`),
     getByRole: role => locator(`${description} role:${role}`), nth: index => locator(`${description} nth:${index}`),
+    and: other => locator(`${description} and ${other.description}`),
   });
   const modal = new TrackModal(locator('page'));
   assert.notEqual(modal.footer, modal.albumTrackTable.total);

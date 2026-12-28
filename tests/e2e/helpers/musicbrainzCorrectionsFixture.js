@@ -177,7 +177,8 @@ print(json.dumps({"albums": stored["needing"], "fixtureAlbums": stored["listed"]
 
 /** Store a full library's data corrections in the isolated performance database; `albums` is those waiting. */
 export async function seedMusicBrainzCorrections({ listedAlbums = 300, syntheticAlbums = 14200 } = {}) {
-  const databaseUrl = String(process.env.DATABASE_MIGRATOR_URL || '').trim();
+  const databaseUrl = String(process.env.DATABASE_MIGRATOR_URL
+    || process.env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL || '').trim();
   resolveIsolatedE2ESetupConnection(databaseUrl);
   const { stdout } = await execFileAsync(
     resolvePlaywrightPython(process.env),

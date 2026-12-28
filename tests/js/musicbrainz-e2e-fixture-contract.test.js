@@ -307,6 +307,18 @@ test('MusicBrainz Info pastes the provider fixture release: ids, band and tracks
     'saving looks the band up when the library has not stored it');
 });
 
+test('albums still waiting for their search are asked now, also while their job waits for its albums\' copies', () => {
+  const fixture = read('tests/e2e/helpers/musicbrainzIdentityFixture.js');
+  const askNow = fixture.slice(fixture.indexOf('async askWaitingAlbumsNow('), fixture.indexOf('async releaseSuggestions('));
+  const [, putBack] = read('music_app/services/album_copies_wait.py').match(/state="retry_wait", classification="([a-z_]+)"/);
+
+  // Brought forward before the changed albums' copies are told apart again, the job is put back for two minutes.
+  // A provider's own refusal keeps its wait.
+  assert.match(askNow, new RegExp(
+    `and \\(state = 'queued'\\s+or \\(state = 'retry_wait' and provider_classification = '${putBack}'\\)\\)`));
+  assert.match(askNow, /and reason = 'album_release_continues' and next_attempt_at > now\(\)/);
+});
+
 // The shard runner seeds a "musicbrainz:" case before its app starts and turns the MusicBrainz workers on for it;
 // a case the fixture lacks stops its whole lane. A case that seeds its own rows takes another scenario prefix.
 test('exactly the cases with a "musicbrainz:" scenario have a pre-start MusicBrainz fixture', async () => {

@@ -138,12 +138,12 @@ def test_an_album_renamed_between_two_pages_is_neither_lost_nor_met_twice(monkey
 
     def rename():
         with isolatedPostgres._connect(setup_url) as connection:
-            # Not read yet, and moved into the first page (an album without an artist stands first), its change stored
-            # under another kind than the renamed album's will be: its new group is one no name was changed in.
+            # Not read yet, and moved into the first page (an album without an artist stands first), its changes stored
+            # under other kinds than the renamed album's will be: its new groups are ones no name was changed in.
             connection.execute(
                 f"with old as (delete from {GROUPS} where album_key = %s and section in ('applied', 'review') returning *)"
                 f" insert into {GROUPS} select (jsonb_populate_record(null::{GROUPS},"
-                " to_jsonb(old) || '{\"grouping\": \"spacing\"}'::jsonb)).* from old", (unread_up,))
+                " to_jsonb(old) || jsonb_build_object('grouping', old.grouping || ' before'))).* from old", (unread_up,))
             connection.execute("update library.local_albums set artist_id = null, title = '!First' where album_key = %s",
                                (unread_up,))
             # Read already, and moved to the end; not read, and moved to another place still ahead.

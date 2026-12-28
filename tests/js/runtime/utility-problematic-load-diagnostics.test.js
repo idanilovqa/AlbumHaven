@@ -986,6 +986,58 @@ test('the Settings-intent prefetch skips other tabs and an already open modal', 
   assert.deepEqual(requested, []);
 });
 
+// The real preload queue beside the real list load: what the two share is the server that answers them.
+function loadHelperWithAlbumPreloads(answers) {
+  const queueSource = fs.readFileSync(path.join(path.dirname(helperPath), 'track-modal-lightbox-helpers.js'), 'utf8');
+  const albumRequests = [];
+  const loaded = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: true } }; },
+    async fetch() { return answers.shift()(); },
+    TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT: 2,
+    TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT: 24,
+    trackModalQueuedPrewarmKeys: [],
+    trackModalActiveSpeculativePrewarms: 0,
+    trackModalSpeculativePrewarmControllers: new Set(),
+    trackModalAlbumDetailsLoads: new Map(),
+    getCachedHydratedTrackModalAlbum() { return null; },
+    getIndexedAlbum(key) { return { key }; },
+    albumRequiresHydration() { return true; },
+    getTrackModalAlbumKeyAliases(key) { return [key]; },
+    async loadTrackModalAlbumDetails(key) { albumRequests.push(key); },
+  });
+  const queueStart = queueSource.search(/(?:let trackModalPrewarmsHeldBy|function queueTrackModalAlbumDetailsPrewarm\()/);
+  vm.runInContext(queueSource.slice(queueStart, queueSource.indexOf('function cancelTrackModalAlbumDetailsPrewarms(')), loaded.context);
+  return { ...loaded, albumRequests };
+}
+
+for (const [outcome, answer] of [
+  ['answered', () => ({ ok: true, status: 200, async json() { return { complete: true, items: [] }; } })],
+  ['failed', () => { throw new Error('offline'); }],
+]) {
+  test(`opening the account menu holds album preloads back until the list has ${outcome}`, async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    // Later Artist pages of the list hold nothing back: they stay unanswered here.
+    const { context, albumRequests } = loadHelperWithAlbumPreloads([
+      () => gate.then(answer), () => new Promise(() => {}),
+    ]);
+
+    context.prefetchProblematicFilesForSettingsIntent();
+    const list = context.state.utility.loadPromise;
+    ['alpha', 'beta', 'gamma'].forEach((key) => context.queueTrackModalAlbumDetailsPrewarm(key));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(albumRequests, [], 'no preload competes with the list');
+
+    release();
+    await list;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(albumRequests, ['gamma', 'beta', 'alpha'], 'the held preloads leave once, the latest first');
+
+    context.queueTrackModalAlbumDetailsPrewarm('delta');
+    assert.equal(albumRequests.at(-1), 'delta', 'and later ones leave at once');
+  });
+}
+
 test('optimistic problematic-file mutations wait through a paint before rollback', async () => {
   const scheduledFrames = [];
   const { context } = loadHelper({
@@ -3101,6 +3153,70 @@ test('status summary refresh removes deleted selected albums without fetching ob
   assert.equal(context.state.utility.problematicFiles.length, 0);
   assert.deepEqual(requested, ['/utilities/problematic-files?limit=50']);
 });
+
+for (const answers of ['before', 'after']) {
+  test(`a refresh answered ${answers} the save of its selected album is accepted asks nothing of that album (FTC-UTIL-PROBLEMS-007)`, async () => {
+    const list = createDeferred();
+    const requested = [];
+    const errors = [];
+    const { context, calls } = loadHelper({
+      console: { ...console, info() {}, error: (...args) => errors.push(args.join(' ')) },
+      async fetch(url) {
+        requested.push(String(url));
+        // The save has already changed the album on the server.
+        if (String(url).includes('/detail?')) return { ok: false, status: 404, async json() { return { error: 'Problematic album not found.' }; } };
+        return list.promise;
+      },
+    });
+    const paths = ['Owner/Saved/01.flac'];
+    Object.assign(context.state.utility, { loaded: true, activeTab: 'problematic-files', selectedProblematicKey: 'saved',
+      problematicFiles: [{ key: 'kept', detail_loaded: false },
+        { key: 'saved', track_paths: paths, problem_reasons: ['Missing cover art'], detail_loaded: true }],
+      problematicMutation: { taskId: 'save', albumKey: 'saved' } });
+    const acceptSave = () => {
+      Object.assign(context.state.utility, { problematicMutation: null, selectedProblematicKey: '', problematicSelectionCleared: true,
+        problematicFiles: context.state.utility.problematicFiles.filter((item) => item.key !== 'saved') });
+      context.rememberSettledProblematicSave('saved', new Set(paths), null);
+    };
+    const refresh = context.loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+    if (answers === 'after') acceptSave();
+    list.resolve({ ok: true, status: 200, async json() { return { items: [{ key: 'kept', detail_loaded: false },
+      { key: 'saved', track_paths: paths, problem_reasons: ['Missing cover art'], year: 1988, pending: true, detail_loaded: false }] }; } });
+    await refresh;
+    if (answers === 'before') {
+      const listed = context.state.utility.problematicFiles.find((item) => item.key === 'saved');
+      assert.equal(listed.detail_loaded, false, 'a save that fails leaves the changed row to be read again');
+      assert.notEqual(listed.detail_load_failed, true);
+      acceptSave();
+    }
+    assert.deepEqual(requested, ['/utilities/problematic-files?limit=50']);
+    assert.deepEqual(Array.from(context.state.utility.problematicFiles, (item) => item.key), ['kept']);
+    assert.deepEqual([errors, calls.toasts], [[], []]);
+  });
+}
+
+for (const moment of ['is being saved', 'has just been saved']) {
+test(`a detail read answered 404 while its album ${moment} reports no failure (FTC-UTIL-PROBLEMS-007)`, async () => {
+  const detail = createDeferred();
+  const errors = [];
+  const { context, calls } = loadHelper({
+    console: { ...console, info() {}, error: (...args) => errors.push(args.join(' ')) },
+    fetch: async () => detail.promise,
+  });
+  Object.assign(context.state.utility, { loaded: true, selectedProblematicKey: 'saved',
+    problematicFiles: [{ key: 'saved', detail_loaded: false }] });
+  const read = context.loadProblematicAlbumDetail('saved', true);
+  if (moment === 'is being saved') context.state.utility.problematicMutation = { taskId: 'save', albumKey: 'saved' };
+  else {
+    context.state.utility.problematicFiles = [];
+    context.rememberSettledProblematicSave('saved', new Set(['Owner/Saved/01.flac']), null);
+  }
+  detail.resolve({ ok: false, status: 404, async json() { return { error: 'Problematic album not found.' }; } });
+  assert.equal(await read, null);
+  assert.notEqual(context.state.utility.problematicFiles[0]?.detail_load_failed, true);
+  assert.deepEqual([errors, calls.toasts], [[], []]);
+});
+}
 
 test('a refresh reads the kept detail of a selected album pinned past the page again (FTC-NON-ALBUM-014)', async () => {
   const requested = [];

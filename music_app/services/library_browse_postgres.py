@@ -502,6 +502,7 @@ def _log_search_payload_timing(
     payload: Mapping[str, object],
     exact_artist_match: bool,
     omit_sidebar: bool,
+    matched_album_count: int | None = None,
 ) -> None:
     artist_groups = payload.get("artist_groups") or []
     if not isinstance(artist_groups, list):
@@ -523,11 +524,15 @@ def _log_search_payload_timing(
                 ),
                 "elapsed_ms": round(float(elapsed_ms), 2),
                 "exact_artist_match": bool(exact_artist_match),
+                # Every album the search matched, shown or not; none when this answer did not read them.
+                "matched_album_count": matched_album_count,
                 "omit_sidebar": bool(omit_sidebar),
                 "phase_ms": {
                     str(key): round(float(value), 2)
                     for key, value in sorted(phase_ms.items())
                 },
+                # The length alone: this line never holds what was searched.
+                "query_length": len(str(payload.get("query") or "")),
                 "sidebar_artist_count": len(artists_sidebar),
                 "thread_cpu_ms": round(float(thread_cpu_ms), 2),
             },
@@ -2867,6 +2872,31 @@ class PostgresLibraryBrowseRepository:
                 connection=connection,
             )
 
+    def load_album_covers(self, album_ids: Iterable[int], *, library_id: object) -> list[dict[str, object]]:
+        """The cover of each of these albums as a whole view shows it, in one read by primary key. An id that is
+        unknown or another library's has no row, and nothing says which it was."""
+        with self._search_connection_context() as connection:
+            rows = connection.execute(
+                """
+                /* album_covers_by_id */
+                select id as album_id, cover_path, metadata
+                from library.local_albums
+                where id = any(%(album_ids)s::bigint[]) and library_id = %(library_id)s
+                order by id
+                """,
+                {"album_ids": list(album_ids), "library_id": library_id},
+            ).fetchall()
+        return [
+            {
+                "album_id": row["album_id"],
+                **_browse_album_cover_fields(
+                    _row_json_mapping(row.get("metadata")), row.get("cover_path"),
+                    album_id=row["album_id"], library_id=library_id,
+                ),
+            }
+            for row in map(_row_mapping, rows)
+        ]
+
     def _build_album_detail_payload_with_connection(
         self,
         normalized_album_key: str,
@@ -3240,6 +3270,7 @@ class PostgresLibraryBrowseRepository:
                 payload=payload,
                 exact_artist_match=True,
                 omit_sidebar=omit_sidebar,
+                matched_album_count=None if search_rows is None else len(search_rows),
             )
             return payload
         support_state_started_at = perf_counter()
@@ -3616,6 +3647,7 @@ class PostgresLibraryBrowseRepository:
             payload=payload,
             exact_artist_match=False,
             omit_sidebar=omit_sidebar,
+            matched_album_count=len(search_rows),
         )
         return payload
 
@@ -10795,6 +10827,33 @@ def _query_param_list(query_params: Mapping[str, object] | None, key: str) -> li
     return [text] if text else []
 
 
+def _browse_album_cover_fields(
+    metadata: Mapping[str, object], cover_path: object, *, album_id: object, library_id: object,
+) -> dict[str, object]:
+    """Every field a browse card shows its cover from, for a whole view and for the covers read alone."""
+    return {
+        **project_ordered_covers_for_browse(metadata, album_id=album_id, library_id=library_id),
+        "cover_path": cover_path,
+        "cover_revision": metadata.get("cover_revision"),
+        **_cover_file_sha256_field(metadata, cover_path),
+        "cover_selection_origin": (
+            str(metadata.get("cover_selection_origin") or "").strip().casefold()
+            if str(metadata.get("cover_selection_origin") or "").strip().casefold()
+            in {"user", "automatic"}
+            else None
+        ),
+        "local_cover_width": _nullable_int(metadata.get("local_cover_width")),
+        "local_cover_height": _nullable_int(metadata.get("local_cover_height")),
+        "remote_cover_url": metadata.get("remote_cover_url"),
+        "remote_cover_thumbnail_url": metadata.get("remote_cover_thumbnail_url"),
+        "remote_cover_source": metadata.get("remote_cover_source"),
+        "remote_cover_source_label": metadata.get("remote_cover_source_label"),
+        "remote_cover_album_url": metadata.get("remote_cover_album_url"),
+        "remote_cover_width": _nullable_int(metadata.get("remote_cover_width")),
+        "remote_cover_height": _nullable_int(metadata.get("remote_cover_height")),
+    }
+
+
 def _cover_file_sha256_field(metadata: Mapping[str, object], cover_path: object) -> dict[str, str]:
     """{"cover_file_sha256": hash} when a cover URL needs it, else {}.
 
@@ -10882,9 +10941,9 @@ def _selected_artist_album_payloads(
                 artists = [artist_display] if artist_display else []
             album = {
                 "album_id": persisted_album_id,
-                **project_ordered_covers_for_browse(
-                    metadata, album_id=persisted_album_id,
-                    library_id=row_payload.get("album_library_id"),
+                **_browse_album_cover_fields(
+                    metadata, row_payload.get("album_cover_path"),
+                    album_id=persisted_album_id, library_id=row_payload.get("album_library_id"),
                 ),
                 "key": album_key,
                 "album_ref": album_key,
@@ -10894,24 +10953,6 @@ def _selected_artist_album_payloads(
                 "name": str(row_payload.get("album_title") or "").strip(),
                 "album_artist": album_artist,
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],
-                "cover_path": row_payload.get("album_cover_path"),
-                "cover_revision": metadata.get("cover_revision"),
-                **_cover_file_sha256_field(metadata, row_payload.get("album_cover_path")),
-                "cover_selection_origin": (
-                    str(metadata.get("cover_selection_origin") or "").strip().casefold()
-                    if str(metadata.get("cover_selection_origin") or "").strip().casefold()
-                    in {"user", "automatic"}
-                    else None
-                ),
-                "local_cover_width": _nullable_int(metadata.get("local_cover_width")),
-                "local_cover_height": _nullable_int(metadata.get("local_cover_height")),
-                "remote_cover_url": metadata.get("remote_cover_url"),
-                "remote_cover_thumbnail_url": metadata.get("remote_cover_thumbnail_url"),
-                "remote_cover_source": metadata.get("remote_cover_source"),
-                "remote_cover_source_label": metadata.get("remote_cover_source_label"),
-                "remote_cover_album_url": metadata.get("remote_cover_album_url"),
-                "remote_cover_width": _nullable_int(metadata.get("remote_cover_width")),
-                "remote_cover_height": _nullable_int(metadata.get("remote_cover_height")),
                 "year": album_year,
                 "release_date": metadata.get("release_date"),
                 "edition": metadata.get("edition"),

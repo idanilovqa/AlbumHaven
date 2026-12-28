@@ -12,6 +12,7 @@ from typing import Any
 
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
 from music_app.services.album_identity_lineage_postgres import album_path_ownership_sql
+from music_app.services.edit_tag_timings import persistence_lap
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
@@ -348,11 +349,15 @@ class CoverLookupTasksPostgresAdapter:
         ]
         if not rows:
             return
+        lap = persistence_lap()
         with self._connect_to_database() as connection:
+            lap("connection_wait")
             with _transaction(connection):
                 _ensure_bootstrap_context(connection)
                 for row in rows:
                     _execute_notification_upsert(connection, row)
+                lap("statements")
+            lap("commit")
 
     def delete_notifications(self, task_ids: set[str]) -> set[str]:
         normalized_ids = sorted({_text(task_id) for task_id in task_ids if _text(task_id)})

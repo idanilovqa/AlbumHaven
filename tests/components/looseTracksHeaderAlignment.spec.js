@@ -72,5 +72,6 @@ test('mobile Back occupies the Gallery hamburger slot and aligns to the title li
   expect(loose.titleLeft).toBe(gallery.titleLeft);
   expect(loose.summaryLeft).toBe(gallery.summaryLeft);
   expect(loose.bottomSpace).toBe(gallery.bottomSpace);
-  expect(loose.leadingCenter).toBe(loose.titleCenter);
+  // The button's icon stands level with the title's lowercase letters, 2px below the line's middle.
+  expect(loose.leadingCenter).toBe(loose.titleCenter + 2);
 });

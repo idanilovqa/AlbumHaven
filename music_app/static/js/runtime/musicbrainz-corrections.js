@@ -1253,6 +1253,18 @@ function updateEditsQueueAfterRelease() {
 
 // The drawn queue takes in what changed: a row that did not change keeps its node, its buttons and its place. False
 // when there is no drawn queue to update.
+// The kinds drawn again: the first row on screen that is still listed stays where it is, also when a kind above it left.
+function updateEditsQueueKindsInPlace(tables) {
+  const rows = () => new Map([...tables.querySelectorAll('[data-edits-queue-row]')]
+    .map((row) => [row.getAttribute('data-edits-queue-row'), row]));
+  editsQueueVirtualList().keepRowsPlace(tables, () => updateEditsQueueKinds(tables), { rows, visibleTop: editsQueueVisibleTop(),
+    mount: (id) => {
+      const list = editsQueue.lists.get(editsQueueListedRows().find((row) => row.id === id)?.kind);
+      list?.reveal(id);
+      return Boolean(list);
+    } });
+}
+
 function updateEditsQueueInPlace() {
   const tables = editsQueueDrawnTables();
   if (!tables) return false;
@@ -1267,7 +1279,7 @@ function updateEditsQueueInPlace() {
   pruneEditsQueueSelection();
   updateEditsQueueNotices(tables);
   if (flat) renderEditsQueueKind('flat');
-  else updateEditsQueueKinds(tables);
+  else updateEditsQueueKindsInPlace(tables);
   tables.querySelectorAll('[data-edits-queue-unreadable]').forEach((slot) => {
     if (slot.firstElementChild && !editsQueueUnreadableKeys(slot.getAttribute('data-edits-queue-unreadable')).length) slot.replaceChildren();
   });
@@ -1696,6 +1708,13 @@ function refreshEditsQueueAfterChange() {
   if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(true);
   editsQueue.kinds = null;
   return null;
+}
+
+// The releases found by sound of these albums were saved, or are no longer suggested: their rows leave the open queue in
+// place, with every loaded page kept.
+function dropEditsQueueSoundReleases(albumKeys) {
+  if (editsQueue.loading || !editsQueue.kinds || state.utility.activeTab !== 'edits-queue') return refreshEditsQueueAfterChange();
+  return changeEditsQueueRows((row) => (row.kind === 'sound_release' && albumKeys.has(row.album_key) ? [] : [row]));
 }
 
 function applyEditsQueueCounts(payload) {

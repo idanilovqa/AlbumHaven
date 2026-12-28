@@ -367,6 +367,84 @@ def test_an_album_with_a_file_that_stays_unreadable_is_left_out_and_the_root_sta
     assert len(tries) == 2 and not library.held
 
 
+@pytest.mark.parametrize("found", ["while it is listed", "while it is read"])
+def test_the_old_name_of_a_file_stays_while_its_new_name_cannot_be_read(library, found):
+    """Published as missing alone, the song was gone from the library until a later pass could read the new file."""
+    old, beside = _album(library, "One")
+    new, changed = str(Path(old).with_name("01 New Name.flac")), _album(library, "Two")[0]
+    before = dict(library.stored)
+    Path(old).rename(new)
+    library.titles[new] = "01"
+    library.change(changed, "Changed Outside")
+    read, stat_path = library.reconciler._metadata_reader, library.reconciler._stat_path
+
+    def busy(path):
+        if str(path) == new:
+            raise PermissionError("in use")
+        return read(path)
+
+    def growing(path):
+        if str(path) == new:
+            library.change(new, "01")
+        return stat_path(path)
+
+    if found == "while it is listed":
+        library.reconciler._stat_path = growing
+    else:
+        library.reconciler._metadata_reader = busy
+
+    assert library.catch_up().health == "stable_write_unavailable"
+    assert library.published[-1]["entries"] == {changed}
+    assert {path: library.stored.get(path) for path in (old, beside)} == {path: before[path] for path in (old, beside)}
+
+    library.reconciler._stat_path, library.reconciler._metadata_reader = stat_path, read
+    assert library.catch_up().health == "healthy"
+    assert old not in library.stored and library.stored[new]["title"] == "01"
+
+
+def test_a_catch_up_with_only_a_left_out_album_publishes_nothing_and_the_root_stays_due(library):
+    path = _album(library, "One")[0]
+    library.change(path, "Changed Outside")
+    library.reconciler._metadata_reader = lambda _path: (_ for _ in ()).throw(PermissionError("in use"))
+
+    assert library.catch_up().health == "stable_write_unavailable"
+    assert library.published == []
+
+
+@pytest.mark.parametrize("place", ["loose in the root", "a root named like a disc", "two discs", "behind a junction"])
+def test_a_folder_is_reserved_whole_wherever_it_lies(tmp_path, place):
+    library = Library(tmp_path / ("Disc 1" if place == "a root named like a disc" else "Music"))
+    if place == "behind a junction":
+        if sys.platform != "win32":
+            pytest.skip("junctions are a Windows feature")
+        import _winapi
+
+        (tmp_path / "Other Drive").mkdir()
+        library.root.mkdir()
+        _winapi.CreateJunction(str(tmp_path / "Other Drive"), str(library.root / "Linked"))
+    first, second = {
+        "loose in the root": ("01.flac", "02.flac"),
+        "a root named like a disc": ("01.flac", "02.flac"),
+        "two discs": ("Owner/Album/CD 1/01.flac", "Owner/Album/CD 2/01.flac"),
+        "behind a junction": ("Linked/Album/01.flac", "Linked/Album/02.flac"),
+    }[place]
+    first, second = library.add(first), library.add(second)
+    library.catch_up()
+    library.reserved.clear()
+    library.read_under.clear()
+    library.change(first, "Changed Outside")
+
+    library.catch_up()
+
+    assert library.read_under == library.reserved == [_keys(first, second)]
+    library.reserved.clear()
+    Path(first).unlink()
+
+    library.catch_up()
+
+    assert library.reserved == [_keys(first, second)]
+
+
 @pytest.mark.parametrize("starts", ["before the listing", "after the reading"])
 def test_an_album_a_download_is_still_written_to_is_left_out_and_the_root_stays_due(library, starts):
     """The pass gave up for such a file, so nothing of the root was published while a download ran."""

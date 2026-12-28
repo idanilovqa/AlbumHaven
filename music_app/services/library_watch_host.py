@@ -630,8 +630,8 @@ class LibraryWatchHost:
                 self._wait_for_scan(stopping)
             if getattr(result, "health", None) != "healthy":
                 runtime.logger.warning(
-                    "Library watcher catch-up failed for root %s (%s).",
-                    root_id, getattr(result, "health", None),
+                    "Library watcher catch-up failed for root %s (%s) files=%s.",
+                    root_id, getattr(result, "health", None), dict(getattr(result, "files", ()) or ()),
                 )
                 failed.add(root_id)
                 continue

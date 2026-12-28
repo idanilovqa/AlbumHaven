@@ -29,6 +29,7 @@ from music_app.services.library_watch_host import LibraryWatchHost
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter, shared_scan_cache_connection
 from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
 from tests.e2e.support import isolatedPostgres
 from tests.py import test_edits_always_save_postgres as tests_of_saves
 from tests.py.test_catch_up_file_reservation import reserving_to_read
@@ -314,8 +315,6 @@ def test_a_deleted_arrival_the_warning_kept_is_removed_by_the_next_catch_up(arri
 
 
 def test_an_unreachable_root_removes_nothing(arrivals):
-    from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
-
     paths = {arrivals.add_arrival(f"Owner/Album {number}/01.flac", album=f"Album {number}") for number in range(2)}
     arrivals.scan()
     away = arrivals.root.with_name("Unplugged")
@@ -547,6 +546,38 @@ def _covers(library, album, track):
     entries = PostgresLibraryBrowseRepository(library.fixture.config).build_track_file_entries_by_paths({track})
     return [(row["cover_path"], row["cover_revision"]) for row in (
         *(row for row in library.rows()["albums"] if row["title"] == album), entries[track])]
+
+
+def test_a_renamed_song_that_is_still_locked_stays_with_its_albums_rating(library):
+    """Its old name was published as missing while its new file could not be read."""
+    old = library.add("Owner/Renamed/01.flac", album="Renamed")
+    library.scan()
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute("""insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+            select owner.account_id, album.library_id, album.album_key, 8, 'explicit_import'
+            from app.bootstrap_owners owner, library.local_albums album where album.album_key = 'owner::renamed'""")
+    before = library.rows()
+    new = str(Path(old).with_name("01 New Name.flac"))
+    Path(old).rename(new)
+    library.tags[new] = {**library.tags.pop(old), "path": new}
+    read = library.reconciler._metadata_reader
+
+    def locked(_path):
+        raise PermissionError("in use")
+
+    library.reconciler._metadata_reader = locked
+    with pytest.raises(LibraryCatchUpRootsFailedError):
+        library.catch_up()
+    assert library.rows() == before
+
+    library.reconciler._metadata_reader = read
+    library.catch_up()
+
+    assert [(row["private_path"], row["scan_cache_stale"], row["album_key"]) for row in library.rows()["files"]] == sorted(
+        [(old, True, "owner::renamed"), (new, False, "owner::renamed")])
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        assert [tuple(row.values()) for row in connection.execute("select album_key, rating from app.album_ratings")] == [
+            ("owner::renamed", 8)]
 
 
 def test_a_catch_up_with_nothing_changed_publishes_nothing(library):

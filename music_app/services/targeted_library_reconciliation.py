@@ -390,10 +390,23 @@ class TargetedLibraryReconciler:
 
         active_by_path: dict[str, tuple[Path, dict[str, object]]] = {}
         files_by_album_folder: dict[Path, set[str]] = {}
+        album_folder_of_file: dict[str, Path] = {}
         for candidate, matched_root in active_targets:
             resolved = _library_path(candidate, root_path(matched_root))
             active_by_path[str(resolved)] = (resolved, matched_root)
+            album_folder_of_file[str(resolved)] = album_folder_by_target[str(candidate)]
             files_by_album_folder.setdefault(album_folder_by_target[str(candidate)], set()).add(str(resolved))
+        resolved_primary_root = root_path(primary_root)
+
+        def album_folder(path: str) -> Path:
+            """The album folder a file was listed for; for one that is not on disk, the folder it would be listed for."""
+            folder = album_folder_of_file.get(path)
+            if folder is None:
+                folder = Path(_track_album_container(path))
+                if not folder.is_relative_to(resolved_primary_root):
+                    folder = resolved_primary_root
+            return folder
+
         if yields():
             return TargetedReconciliationResult(0, (), "deferred")
         prepared_ms = (perf_counter() - pass_started) * 1000
@@ -406,7 +419,7 @@ class TargetedLibraryReconciler:
         def album_files(paths: Iterable[str]) -> set[str]:
             """``paths`` and every file of their album folders: a folder's cover and albums come from all its files."""
             files = set(paths)
-            for folder in {Path(_track_album_container(path)) for path in files}:
+            for folder in {album_folder(path) for path in files}:
                 files |= files_by_album_folder.get(folder, set())
             return files
 
@@ -419,9 +432,12 @@ class TargetedLibraryReconciler:
             else:
                 disposition, stable_signatures = ("cancelled" if self._stop_event.is_set() else "ready"), {}
             left_out: set[str] = set()
+            left_out_folders: set[Path] = set()
 
             def leave_out(unsettled: set[str]) -> None:
-                """The albums of these files stay as they are stored; what is known of the other albums is published."""
+                """The albums of these files stay as they are stored, with their files that are gone: one of these can
+                be such a file under its new name. What is known of the other albums is published."""
+                left_out_folders.update(album_folder(path) for path in unsettled)
                 left_out.update(album_files(unsettled) & active_by_path.keys())
                 for path in left_out & active_by_path.keys():
                     del active_by_path[path]
@@ -433,7 +449,10 @@ class TargetedLibraryReconciler:
                     path for path in (*active_by_path, *cue_paths) if Path(path) not in stable_signatures}
                 for path in unsettled & cue_paths.keys():
                     del cue_paths[path]
-                leave_out(unsettled)
+                removed = {path for path in unsettled if not os.path.lexists(path)}
+                for path in removed & active_by_path.keys():
+                    del active_by_path[path]
+                leave_out(unsettled - removed)
                 disposition = "ready"
             if disposition != "ready":
                 return TargetedReconciliationResult(0, (), disposition)
@@ -559,6 +578,7 @@ class TargetedLibraryReconciler:
             if publish_only_changes:
                 gone.update(self._repository.load_subtree_files_to_mark_missing(
                     source_subtrees, active_by_path.keys() | left_out))
+                gone = {path for path in gone if album_folder(path) not in left_out_folders}
                 reserved_paths = album_files({
                     *gone, *read_only, *unread,
                     *(path for path, entry in active_entries.items() if entry != stored_entries.get(path)),
@@ -603,6 +623,8 @@ class TargetedLibraryReconciler:
                     if (ended := read(again - left_out, reserved=True)) is not None:
                         return ended
                     leave_out(unread)
+                    if left_out_folders:
+                        gone = {path for path in gone if album_folder(path) not in left_out_folders}
                 if only_unchanged_files():
                     return TargetedReconciliationResult(0, (), "unchanged")
             effective_publication_guard = (
@@ -730,6 +752,7 @@ class TargetedLibraryReconciler:
                 self._after_commit(result)
             return replace(result, health="stable_write_unavailable" if left_out else result.health, files=(
                 ("listed", len(active_by_path)), ("read", len(read_paths)), ("reserved", len(reserved_paths)),
+                ("left_out", len(left_out)),
             ), timings=(
                 ("list_ms", round(prepared_ms, 1)), ("read_ms", round(read_ms - prepared_ms, 1)),
                 ("reserve_wait_ms", round((reserved_at - pass_started) * 1000 - read_ms, 1)),

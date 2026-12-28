@@ -41398,17 +41398,31 @@ function problematicPendingCorrectionRows(album) {
 }
 
 
+
+function problematicUndoneCorrectionRows(album) {
+  const rows = album?.musicbrainz_correction?.corrections;
+  const writes = window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') === true;
+  return Array.isArray(rows) ? rows.filter((row) => row.state === 'undone' && (writes || row.kind !== 'one_file_cue')) : [];
+}
+
+
 function buildProblematicCorrectionActionsHtml(album) {
-  if (!problematicPendingCorrectionRows(album).length || !canReviewMusicBrainzCorrections()) return '';
-  return `<div class="utility-detected-actions">${ButtonComponent.renderButton({
-    label: 'Go to Edits Queue', variant: 'secondary', attributes: { 'data-problematic-edits-queue-open': '1' } })}${
-    ButtonComponent.renderButton({ label: 'Approve', variant: 'primary', attributes: { 'data-problematic-edits-queue-approve': '1' } })}</div>`;
+  if (!canReviewMusicBrainzCorrections()) return '';
+  const waiting = problematicPendingCorrectionRows(album).length > 0;
+  const buttons = [
+    waiting && { label: 'Go to Edits Queue', variant: 'secondary', attributes: { 'data-problematic-edits-queue-open': '1' } },
+    problematicUndoneCorrectionRows(album).length > 0
+      && { label: 'Redo', variant: waiting ? 'secondary' : 'primary', attributes: { 'data-problematic-edits-queue-redo': '1' } },
+    waiting && { label: 'Approve', variant: 'primary', attributes: { 'data-problematic-edits-queue-approve': '1' } },
+  ].filter(Boolean);
+  return buttons.length ? `<div class="utility-detected-actions">${buttons.map(ButtonComponent.renderButton).join('')}</div>` : '';
 }
 
 function selectedProblematicItem() {
   const key = String(state.utility.selectedProblematicKey || '');
   return [...(state.utility.problematicFiles || []), ...(state.utility.problematicArtistItems || []),
-    ...(state.utility.problematicServerSearchItems || [])].find((item) => String(item?.key || '') === key) || null;
+    ...(state.utility.problematicServerSearchItems || []), ...musicBrainzCorrectionListItems()]
+    .find((item) => String(item?.key || '') === key) || null;
 }
 
 
@@ -41416,50 +41430,72 @@ function problematicCorrectionRowKey(album, row) {
   return Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, key === 'album_key' ? album.musicbrainz_correction.album_key : row[key]]));
 }
 
+
 async function reloadProblematicCorrectionAlbum(album) {
   if (isMusicBrainzCorrectionProblem(album)) {
     album.musicbrainz_correction = { ...album.musicbrainz_correction, corrections: undefined };
     await loadMusicBrainzCorrectionDetail(album);
+    const rows = album.musicbrainz_correction.corrections;
+    if (rows && !rows.some((row) => row.mode === 'review' || row.state === 'undone')) removeMusicBrainzCorrectionListItem(album.key);
   } else {
-    await loadProblematicAlbumDetail(album.key, true);
+    const named = album.musicbrainz_correction;
+    const loaded = await loadProblematicAlbumDetail(album.key, true);
+
+    if (loaded && loaded.musicbrainz_correction === named) {
+      const { musicbrainz_correction: _settled, ...rest } = loaded;
+      const settled = { ...rest, problem_reasons: (loaded.problem_reasons || []).filter((reason) => loaded.musicbrainz_unlinked
+        || reason !== MUSICBRAINZ_DATA_CORRECTION_LABEL) };
+      ['problematicFiles', 'problematicServerSearchItems'].forEach((owner) => {
+        state.utility[owner] = (state.utility[owner] || []).flatMap((item) => (item?.key !== album.key ? [item]
+          : settled.problem_reasons.length ? [settled] : []));
+      });
+    }
   }
   renderProblematicFiles();
 }
 
-async function approveProblematicCorrection(album) {
-  const rows = problematicPendingCorrectionRows(album).map((row) => problematicCorrectionRowKey(album, row));
-  if (!rows.length || album.musicbrainz_correction_approving) return;
-  album.musicbrainz_correction_approving = true;
+const PROBLEMATIC_CORRECTION_ACTIONS = {
+  approve: { section: 'review', rows: problematicPendingCorrectionRows, done: 'approved' },
+  redo: { section: 'applied', rows: problematicUndoneCorrectionRows, done: 'redone' },
+};
+
+async function decideProblematicCorrection(album, action) {
+  const { section, rows: chosen, done } = PROBLEMATIC_CORRECTION_ACTIONS[action];
+  const failed = `The changes could not be ${done}.`;
+  const rows = chosen(album).map((row) => problematicCorrectionRowKey(album, row));
+  if (!rows.length || album.musicbrainz_correction_deciding) return;
+  album.musicbrainz_correction_deciding = true;
   let decided = 0;
   try {
     for (let start = 0; start < rows.length; start += EDITS_QUEUE_PICK_LIMIT) {
-      const response = await fetch('/api/musicbrainz/corrections/rows/approve', { method: 'POST',
+      const response = await fetch(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ section: 'review', rows: rows.slice(start, start + EDITS_QUEUE_PICK_LIMIT) }) });
+        body: JSON.stringify({ section, rows: rows.slice(start, start + EDITS_QUEUE_PICK_LIMIT) }) });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload?.detail || 'The changes could not be approved.');
+      if (!response.ok) throw new Error(payload?.detail || failed);
       decided += Number(payload?.decided || 0);
     }
-    showToast(`${decided} change${decided === 1 ? '' : 's'} approved.`, 'success', 2200);
+    if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
+    else showToast(`${decided} change${decided === 1 ? '' : 's'} ${done}.`, 'success', 2200);
   } catch (error) {
-    showToast(error?.message || 'The changes could not be approved.', 'error', 3200);
+    showToast(error?.message || failed, 'error', 3200);
 
     if (!decided) return;
   } finally {
-    album.musicbrainz_correction_approving = false;
+    album.musicbrainz_correction_deciding = false;
   }
   await reloadProblematicCorrectionAlbum(album);
 }
 
 function handleMusicBrainzArtistProblemEvent(event) {
   const target = event.target;
-  const queueAction = event.type === 'click' && (target?.closest?.('[data-problematic-edits-queue-approve]') ? 'approve'
-    : target?.closest?.('[data-problematic-edits-queue-open]') ? 'open' : '');
+  const queueAction = event.type === 'click'
+    && ['approve', 'redo', 'open'].find((action) => target?.closest?.(`[data-problematic-edits-queue-${action}]`));
   const queued = queueAction && selectedProblematicItem();
   if (queued) {
     event.preventDefault();
     const [first] = problematicPendingCorrectionRows(queued);
-    if (queueAction === 'approve') void approveProblematicCorrection(queued);
+    if (queueAction !== 'open') void decideProblematicCorrection(queued, queueAction);
     else if (first) openEditsQueueRow({ ...problematicCorrectionRowKey(queued, first), kind: first.kind });
     return true;
   }
@@ -60078,6 +60114,15 @@ function musicBrainzCorrectionListItems() {
   return rows;
 }
 
+
+function removeMusicBrainzCorrectionListItem(key) {
+  const pages = musicBrainzCorrectionPages;
+  const items = pages.items.filter((item) => item.key !== key);
+  if (items.length === pages.items.length) return;
+  pages.items = items;
+  state.utility.musicBrainzCorrectionAlbumCount = Math.max(0, Number(state.utility.musicBrainzCorrectionAlbumCount || 0) - 1);
+}
+
 function loadNextMusicBrainzCorrectionPage() {
   const pages = musicBrainzCorrectionPages;
 
@@ -60339,6 +60384,31 @@ function editsQueueSelectedRows() {
 
 
 
+const editsQueueRestKey = (section, kind) => `rest:${section}:${kind}`;
+
+function editsQueueRest(section, kind) {
+  const page = editsQueue.pages[`${section}:${kind}`];
+  if (!EDITS_QUEUE_SECTIONS.includes(section) || (page && !page.outdated && page.nextAfter === null)) return null;
+  const listed = (editsQueue.sections[section] || []).find((group) => group.kind === kind);
+
+  const before = (page?.rows || []).filter((row) => !row.late).length;
+  return { key: editsQueueRestKey(section, kind), section, kind, after: page?.nextAfter ?? null, before,
+    changes: Math.max(0, Number(listed?.rows || 0) - before) };
+}
+
+function editsQueueSelectedRests() {
+  return (editsQueue.kinds || []).flatMap((group) => group.sections.map((section) => (
+    editsQueue.selected.has(editsQueueRestKey(section, group.kind)) ? editsQueueRest(section, group.kind) : null))).filter(Boolean);
+}
+
+
+const editsQueueApprovable = (row) => row.section === 'review'
+  && !(row.changes !== undefined && ['one_file_cue', 'one_file_split', 'files_convert'].includes(row.kind));
+
+const editsQueueRestChanges = (rests) => rests.reduce((sum, rest) => sum + rest.changes, 0);
+
+
+
 function editsQueueAllApproved() {
   const pages = (editsQueue.sections.review || []).map((group) => [group, editsQueue.pages[`review:${group.kind}`]]);
   if (!pages.every(([group, page]) => page && !page.outdated && page.nextAfter === null && page.rows.length === group.rows)) return false;
@@ -60375,15 +60445,18 @@ function buildEditsQueueTopActionsHtml() {
 
   const searching = Boolean(editsQueue.query);
   if (!(editsQueue.kinds || []).length && !searching) return '';
-  const picked = editsQueueSelectedRows();
+  const rests = editsQueueSelectedRests();
+
+  const picked = [...editsQueueSelectedRows(), ...rests];
   const whole = searching && !picked.length;
-  const scope = picked.length ? `selected (${picked.length})` : 'all';
-  const waiting = picked.length ? picked.filter((row) => row.section === 'review') : null;
+  const scope = (rows) => (picked.length ? `selected (${rows.reduce((sum, row) => sum + (row.changes ?? 1), 0)})` : 'all');
+
+  const waiting = picked.length ? picked.filter(editsQueueApprovable) : null;
   const approvable = waiting ? waiting.length > 0 : editsQueueHasApprovable();
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
   return `${
-    approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }, { disabled: whole }) : ''}${
-    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: whole || editsQueueBusy() || !canReviewMusicBrainzCorrections(),
+    approvable ? buildEditsQueueApproveHtml(`Approve ${scope(waiting)}`, approved, { 'data-edits-queue-top-action': 'approve' }, { disabled: whole }) : ''}${
+    ButtonComponent.renderButton({ label: `Undo ${scope(picked)}`, size: 'small', disabled: whole || editsQueueBusy() || !canReviewMusicBrainzCorrections(),
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
 
     ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
@@ -60396,7 +60469,14 @@ function buildEditsQueueTopActionsHtml() {
 
 
 function buildEditsQueueRowActionsHtml(row) {
-  if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
+
+  const filesAllowed = window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') === true;
+  if (row.state === 'undone') {
+    return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}${
+      ButtonComponent.renderButton({ label: 'Redo', size: 'small',
+        disabled: editsQueueBusy() || !canReviewMusicBrainzCorrections() || (row.kind === 'one_file_cue' && !filesAllowed),
+        attributes: { 'data-edits-queue-row-action': 'redo', 'data-edits-queue-row-id': row.id } })}</span>`;
+  }
 
   if (row.state === 'finished') {
     return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Applied', size: 'small' })}</span>`;
@@ -60411,8 +60491,7 @@ function buildEditsQueueRowActionsHtml(row) {
     : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
       { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id });
   const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
-
-  const removesFile = row.state === 'written' && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true;
+  const removesFile = row.state === 'written' && !filesAllowed;
   return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
     disabled: editsQueueBusy() || !canReviewMusicBrainzCorrections() || removesFile,
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
@@ -61019,9 +61098,28 @@ function editsQueueListRows(key) {
 }
 
 
+
 function editsQueueRowOrder() {
-  const keys = editsQueue.view === 'flat' ? ['flat'] : (editsQueue.kinds || []).map((group) => group.kind).filter(editsQueueKindOpen);
-  return keys.flatMap((key) => editsQueueListRows(key).map((row) => row.id));
+  if (editsQueue.view === 'flat') return editsQueueListRows('flat').map((row) => row.id);
+  return (editsQueue.kinds || []).filter((group) => editsQueueKindOpen(group.kind)).flatMap((group) => {
+    const rows = editsQueueListRows(group.kind);
+    return group.sections.flatMap((section) => [...rows.filter((row) => row.section === section).map((row) => row.id),
+      ...[editsQueueRest(section, group.kind)].filter(Boolean).map((rest) => rest.key)]);
+  });
+}
+
+
+
+function selectEditsQueueArrivedRows(section, kind, arrived) {
+  const key = editsQueueRestKey(section, kind);
+  if (!editsQueue.selected.has(key)) return;
+  const ids = new Set(arrived.filter((row) => !row.late).map((row) => row.id));
+  const selected = new Set(editsQueue.selected);
+  editsQueueShownRows(editsQueueKindRows(editsQueueGroup(kind) || {}))
+    .filter((row) => row.members.some((member) => ids.has(member.id))).forEach((row) => selected.add(row.id));
+  if (!editsQueueRest(section, kind)) selected.delete(key);
+  editsQueue.selected = selected;
+  editsQueue.selection?.sync(selected);
 }
 
 
@@ -61188,6 +61286,7 @@ function applyEditsQueueSections(payload) {
     editsQueue.sections[section] = Array.isArray(payload.sections?.[section]?.kinds) ? payload.sections[section].kinds : [];
   });
   editsQueue.writeCount = Number(payload.write_count || 0);
+  editsQueue.seen = payload.seen || '';
   editsQueue.refreshing = payload.refreshing || null;
   setEditsQueueDeciding(payload.deciding);
   editsQueue.measuring = payload.measuring || null;
@@ -61334,8 +61433,28 @@ function buildEditsQueueWriteButtonHtml(reviewer) {
   return `<span data-edits-queue-write-slot${reason ? ` title="${escapeHtml(reason)}"` : ''}>${button}</span>`;
 }
 
+const showEditsQueuePickLimit = () => showToast(
+  `Select at most ${EDITS_QUEUE_PICK_LIMIT} changes to write, or clear the selection to write them all.`, 'warning', 3200);
+
+
+async function readEditsQueueSelectedRests() {
+  for (let [rest] = editsQueueSelectedRests(); rest; [rest] = editsQueueSelectedRests()) {
+    const key = `${rest.section}:${rest.kind}`;
+    const before = editsQueue.pages[key];
+    await loadEditsQueueKindPage(rest.section, rest.kind, { more: Boolean(before && !before.outdated) });
+    if (editsQueue.pages[key] === before) return false;
+  }
+  return true;
+}
+
 
 async function startEditsQueueWrite() {
+  const unread = editsQueueRestChanges(editsQueueSelectedRests());
+  if (unread && unread + editsQueueSelectedRows().length > EDITS_QUEUE_PICK_LIMIT) {
+    showEditsQueuePickLimit();
+    return;
+  }
+  if (!await readEditsQueueSelectedRests()) return;
   const chosen = editsQueueSelectedRows();
 
   const unsaved = chosen.length ? chosen.filter((row) => row.save_id) : editsQueueUnsavedRows(editsQueueUnsavedSaves());
@@ -61348,7 +61467,7 @@ async function startEditsQueueWrite() {
   }
   const picked = stored.filter((row) => row.state === 'applied' || row.state === 'approved');
   if (picked.length > EDITS_QUEUE_PICK_LIMIT) {
-    showToast(`Select at most ${EDITS_QUEUE_PICK_LIMIT} changes to write, or clear the selection to write them all.`, 'warning', 3200);
+    showEditsQueuePickLimit();
     return;
   }
   const body = stored.length
@@ -61516,12 +61635,14 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
   const after = more ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
 
   const read = readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}${
-    through ? `&through=${encodeURIComponent(through)}` : ''}`)
+    through ? `&through=${encodeURIComponent(through)}` : ''}${editsQueue.seen ? `&seen=${encodeURIComponent(editsQueue.seen)}` : ''}`)
     .then((payload) => {
 
       if ((editsQueue.pages[key] || null) !== previous) return;
-      editsQueue.pages[key] = { rows: [...(more ? previous.rows : []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null,
+      const arrived = editsQueuePageRows(payload, section);
+      editsQueue.pages[key] = { rows: [...(more ? previous.rows : []), ...arrived], nextAfter: payload.next_after ?? null,
         reached: through && payload.reached === true ? through : null };
+      selectEditsQueueArrivedRows(section, kind, arrived);
       renderEditsQueueKind(kind, { ahead });
     }, (error) => showToast(error?.message || 'Unable to load these changes.', 'error', 3200))
     .finally(() => editsQueue.pageReads.delete(key));
@@ -61561,20 +61682,24 @@ const EDITS_QUEUE_PICK_LIMIT = 500;
 
 
 const EDITS_QUEUE_ALBUM_FIELDS = ['album', 'year', 'album_artist'];
-const editsQueueAlbumSetRow = (row) => row.mode === 'auto' && row.state === 'applied'
-  && EDITS_QUEUE_ALBUM_FIELDS.includes(row.field);
+const EDITS_QUEUE_ALBUM_SET_STATES = { undo: 'applied', redo: 'undone' };
+
+
+const EDITS_QUEUE_NOT_SUGGESTED = 'This change is no longer suggested, nothing to redo.';
 
 
 
 function editsQueueWithWholeSets(rows, action) {
   const keys = (own) => new Set(rows.filter(own).map((row) => row.album_key));
   const orders = keys((row) => row.kind === 'track_order');
-  const albums = action === 'undo' ? keys(editsQueueAlbumSetRow) : new Set();
+  const albumSetRow = (row) => row.mode === 'auto' && row.state === EDITS_QUEUE_ALBUM_SET_STATES[action]
+    && EDITS_QUEUE_ALBUM_FIELDS.includes(row.field);
+  const albums = keys(albumSetRow);
   if (!orders.size && !albums.size) return rows;
   const ids = new Set(rows.map((row) => row.id));
   return [...rows, ...editsQueueListedRows().filter((row) => !ids.has(row.id)
     && ((row.kind === 'track_order' && orders.has(row.album_key))
-      || (editsQueueAlbumSetRow(row) && albums.has(row.album_key))))];
+      || (albumSetRow(row) && albums.has(row.album_key))))];
 }
 
 
@@ -61588,7 +61713,8 @@ function editsQueueArtistsRegroup(rows, ids) {
 }
 
 
-async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
+
+async function decideEditsQueueRows(action, picked = null, { splitFormat = null, rests = [] } = {}) {
   const rows = picked && editsQueueWithWholeSets(picked, action);
 
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
@@ -61624,28 +61750,49 @@ async function decideEditsQueueRows(action, picked = null, { splitFormat = null 
         ...(splitFormat ? { split_format: splitFormat } : {}) });
     }
   });
-  if (!bodies.length) {
+  if (!bodies.length && !rests.length) {
     showDiscarded();
     return;
   }
   let sent = 0;
+  let decided = 0;
   for (const body of bodies) {
-    if (!await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
-      body: JSON.stringify(body) }, 'The change could not be saved.')) {
+    const answer = await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
+      body: JSON.stringify(body) }, 'The change could not be saved.');
+    if (!answer) {
 
       if (sent) await loadUtilityEditsQueue(true);
       else renderUtilityEditsQueue();
       return;
     }
     sent += 1;
+    decided += Number(answer.decided || 0);
+  }
+  if (rests.length) {
+    const undoneIds = new Set(rows.map((row) => row.id));
+    const started = await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
+      body: JSON.stringify({ seen: editsQueue.seen, rests: rests.map(({ section, kind, after, before, changes }) => ({ section, kind, after,
+
+        before: before - (action === 'undo' && section === 'review'
+          ? editsQueue.pages[`${section}:${kind}`]?.rows.filter((row) => !row.late && undoneIds.has(row.id)).length || 0 : 0), changes })) }) }, 'The change could not be saved.');
+    if (started) editsQueue.selected = new Set();
+    if (started?.run) {
+
+      setEditsQueueDeciding(started.run);
+      renderUtilityEditsQueue();
+    } else await loadUtilityEditsQueue(true);
+    return;
   }
   editsQueue.selected = new Set();
   const ids = new Set(rows.map((row) => row.id));
-  if (editsQueueArtistsRegroup(rows, ids)) {
+  if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
+
+  const moved = action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto'));
+  if (moved || editsQueueArtistsRegroup(rows, ids)) {
     await loadUtilityEditsQueue(true);
     return;
   }
-  const next = { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
+  const next = { approve: 'approved', unapprove: 'pending', undo: 'undone', redo: 'applied' }[action];
   Object.values(editsQueue.pages).forEach((page) => {
     page.rows = page.rows.flatMap((row) => {
       if (!ids.has(row.id)) return [row];
@@ -61822,13 +61969,15 @@ function decideEditsQueueTop(action) {
 
   const selected = editsQueueSelectedRows();
   const chosen = selected.filter((row) => row.state !== 'finished');
-  if (selected.length && !chosen.length) return Promise.resolve();
+  const unread = editsQueueSelectedRests().filter((rest) => rest.changes);
+  if (selected.length && !chosen.length && !unread.length) return Promise.resolve();
 
-  const picked = chosen.filter((row) => action !== 'approve' || row.section === 'review');
-  if (chosen.length && !picked.length) return Promise.resolve();
-  const approved = picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved();
+  const decidable = (row) => action !== 'approve' || editsQueueApprovable(row);
+  const picked = chosen.filter(decidable), rests = unread.filter(decidable);
+  if (chosen.length + unread.length && !picked.length && !rests.length) return Promise.resolve();
+  const approved = !rests.length && (picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved());
   const decided = action === 'approve' && approved ? 'unapprove' : action;
-  return decideEditsQueueRows(decided, picked.length ? picked : null);
+  return decideEditsQueueRows(decided, picked.length || rests.length ? picked : null, { rests });
 }
 
 

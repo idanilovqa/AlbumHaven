@@ -72,6 +72,17 @@ function observeArtistFamilyPanelBounds({ panel, player } = {}) {
 
 function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
   if (!surface || !anchor?.getBoundingClientRect) return;
+  // A phone shows the artist's information as a sheet of its own, not at the "i".
+  if (surface.matches?.('.artist-info-overlay') && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
+    placeGalleryAnchoredSurface(surface, anchor, align);
+    return;
+  }
+  const place = () => placeGalleryAnchoredSurface(surface, anchor, align);
+  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor, { place });
+  else place();
+}
+
+function placeGalleryAnchoredSurface(surface, anchor, align) {
   if (surface.matches?.('.artist-info-overlay') && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
     ['top', 'left', 'right', 'max-width', '--artist-info-panel-max-height', '--artist-info-body-max-height']
       .forEach(name => surface.style.removeProperty(name));
@@ -90,7 +101,6 @@ function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
     surface.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
     surface.style.left = 'auto';
   }
-  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor);
 }
 
 function resolveCurrentGalleryAnchor(anchor, sectionKey = '') {
@@ -243,14 +253,19 @@ function revealGalleryArtistInfoSurface(surface, anchor) {
 
 function positionArtistFamilyPanelEnvelope(panel, anchor) {
   if (!panel || !anchor?.getBoundingClientRect) return;
+  const place = () => placeArtistFamilyPanelEnvelope(panel, anchor);
+  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(panel, anchor, { place });
+  else place();
+  galleryFamilyPanelObserver?.refresh?.();
+}
+
+function placeArtistFamilyPanelEnvelope(panel, anchor) {
   const rect = anchor.getBoundingClientRect();
   const bar = anchor.closest?.('.gallery-bar');
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   const panelTop = mobile ? rect.bottom - 1 : bar?.getBoundingClientRect?.().bottom;
   if (Number.isFinite(panelTop)) panel.style.top = `${Math.round(panelTop)}px`;
   panel.dataset.anchorEnvelope = 'right';
-  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(panel, anchor);
-  galleryFamilyPanelObserver?.refresh?.();
 }
 
 function positionSearchSuggestionsSurface(surface) {
@@ -258,13 +273,19 @@ function positionSearchSuggestionsSurface(surface) {
   const input = document.getElementById('search-input');
   if (!input?.getBoundingClientRect) return;
   const control = input.closest?.('.search-field-control') || input;
+  if (surface.parentElement !== document.body) document.body.appendChild(surface);
+  const place = () => placeSearchSuggestionsSurface(surface, control);
+  if (typeof followTrigger === 'function') followTrigger(surface, control, place);
+  else place();
+}
+
+function placeSearchSuggestionsSurface(surface, control) {
   const rect = control.getBoundingClientRect();
   if (typeof getComputedStyle === 'function') {
     const style = getComputedStyle(control);
     surface.style.setProperty('--search-joined-focus', style.getPropertyValue('--search-field-focus').trim() || style.borderColor);
     surface.style.setProperty('--search-joined-background', style.backgroundColor);
   }
-  if (surface.parentElement !== document.body) document.body.appendChild(surface);
   surface.style.position = 'fixed';
   surface.style.top = `${Math.round(rect.bottom - 1)}px`;
   surface.style.left = `${Math.round(rect.left)}px`;
@@ -1797,10 +1818,10 @@ function initGalleryMain() {
       }
       moveGalleryArtistInfoAnchor(active, anchor);
     }
-    if (active?.surface?.matches?.('.gallery-anchored-menu, .artist-info-overlay')) positionGalleryAnchoredSurface(active.surface, active.anchor, active.key.startsWith('artist:') ? 'left' : 'right');
-    if (active?.surface?.matches?.('.artist-info-overlay')) revealGalleryArtistInfoSurface(active.surface, active.anchor);
-    if (active?.surface?.matches?.('.artist-family-panel')) positionArtistFamilyPanelEnvelope(active.surface, active.anchor);
-    if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);
+    if (active?.surface?.matches?.('.artist-info-overlay')) {
+      positionGalleryAnchoredSurface(active.surface, active.anchor, 'left');
+      revealGalleryArtistInfoSurface(active.surface, active.anchor);
+    }
   });
   if (!galleryFamilyDragHandlersBound) {
     galleryFamilyDragHandlersBound = true;

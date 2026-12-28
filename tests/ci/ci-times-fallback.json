@@ -2191,6 +2191,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzLookup.functional.spec.js|FTC-MBID-053 a look up of an album of loose tracks shows the release its songs are copies of": [
       16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/searchTreeCorrectness.spec.js|FTC-MBID-060 the open search suggestions stay at the search box while the side bar folds and unfolds": [
+      4.5
     ]
   },
   "setups": {

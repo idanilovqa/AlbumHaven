@@ -3311,17 +3311,10 @@ function openTagEditorExceptionMenu() {
   menu.innerHTML = buildTagEditorExceptionOptionsHtml(getLibraryExceptionTypeChoices(), input.value);
   menu.hidden = false;
   input.setAttribute('aria-expanded', 'true');
-  positionTagEditorExceptionMenu(input, menu);
+  followTrigger(menu, input, () => positionTagEditorExceptionMenu(input, menu));
   const closeOnScroll = () => closeTagEditorExceptionMenu();
-  const reposition = () => positionTagEditorExceptionMenu(input, menu);
   form.addEventListener('scroll', closeOnScroll, { once: true });
-  window.addEventListener('resize', reposition);
-  window.visualViewport?.addEventListener('resize', reposition);
-  tagEditorExceptionMenuCleanup = () => {
-    form.removeEventListener('scroll', closeOnScroll);
-    window.removeEventListener('resize', reposition);
-    window.visualViewport?.removeEventListener('resize', reposition);
-  };
+  tagEditorExceptionMenuCleanup = () => form.removeEventListener('scroll', closeOnScroll);
   return true;
 }
 

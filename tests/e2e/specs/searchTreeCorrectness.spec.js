@@ -1060,6 +1060,44 @@ test('FTC-SEARCH-NAV-003 accepts a new search from direct-loaded state and clear
   });
 });
 
+test('FTC-MBID-060 the open search suggestions stay at the search box while the side bar folds and unfolds', { tag: '@area:gallery-search' }, async ({
+  galleryActions,
+  navigationPanelActions,
+  page,
+  searchToolbarActions,
+  stepLogger,
+}) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await stepLogger.step('Search once and open the suggestions beside the open side bar', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await navigationPanelActions.setArtistTreeFolded(false);
+    await searchToolbarActions.search(ONE_FAMILY_QUERY, { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery(ONE_FAMILY_QUERY);
+    await galleryActions.waitForGalleryReady();
+    await searchToolbarActions.openRecentSearches();
+    expect(await searchToolbarActions.readRecentSearchQueries()).toEqual([ONE_FAMILY_QUERY]);
+  });
+
+  for (const [name, folded] of [['Fold', true], ['Unfold', false]]) {
+    await stepLogger.step(`${name} the side bar: the suggestions move with the search box in every frame`, async () => {
+      const { frames, travel } = await searchToolbarActions.expectRecentSearchesStayAtTheBox(
+        () => navigationPanelActions.setArtistTreeFolded(folded),
+      );
+      expect(travel, 'the search box moved').toBeGreaterThan(50);
+      expect(frames, 'the move was watched frame by frame').toBeGreaterThan(5);
+    });
+  }
+
+  await stepLogger.step('A suggestion still answers a click where it is shown now', async () => {
+    await searchToolbarActions.selectRecentSearchWithMouse(ONE_FAMILY_QUERY);
+    await searchToolbarActions.waitForQuery(ONE_FAMILY_QUERY);
+    expect(errors).toEqual([]);
+  });
+});
+
 test('FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover', { tag: '@area:gallery-search' }, async ({
   galleryActions,
   searchToolbarActions,

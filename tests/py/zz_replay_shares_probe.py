@@ -314,3 +314,83 @@ def test_join_saves(monkeypatch):
         homes = db.execute("select count(distinct album_id) as n from library.local_tracks where id = any(%s)", (main["track_ids"] + bonus["track_ids"],)).fetchone()["n"]
     say(f"{TREE} round {ROUND}: statements a save " + "; ".join(f"{label}: {sorted(set(found))}" for label, found in counts.items())
         + f"; after the new title the join stands: {stands['applied']}, the songs are on {homes} album(s)")
+
+
+def older_read(sql):
+    """The opening's statement as it read the matches before: the album's own alone, and the joined albums' per join."""
+    import re
+    older, cut = re.subn(r"read_decisions as materialized \(.*?applied_at is not null\)\)\s*\), ", "", sql, count=1, flags=re.S)
+    assert cut == 1
+    for new, name in (("join read_decisions decision", "decision"), ("from read_decisions own", "own")):
+        assert older.count(new) == 1, new
+        older = older.replace(new, f"{new.split()[0]} library.local_album_musicbrainz_releases {name}")
+    return older
+
+
+def test_album_opening():
+    """Opening an album without a joined disc: the whole read of the page, and its MusicBrainz statement before and
+    after the joined albums' matches came into the album's own read, in turns on one connection."""
+    import statistics
+    from music_app.services import library_browse_postgres as browse
+    out = open(OUT, "a", encoding="utf-8")
+    say = lambda text: (print(text, flush=True), out.write(text + "\n"), out.flush())
+
+    def keep(label, values):
+        out.write("JSON " + json.dumps({"tree": TREE, "round": ROUND, "label": label, "ms": statistics.median(values), "statements": {}, "python": {}}) + "\n")
+
+    with isolatedPostgres._connect(SETUP) as db:
+        ids = [row["id"] for row in db.execute("select albums.id from library.local_albums albums join library.local_tracks tracks on tracks.album_id = albums.id"
+                                               " group by albums.id having count(*) between 3 and 30 order by md5(albums.id::text) limit 200").fetchall()]
+        # Half of them are matched, as most albums of a library are.
+        db.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) select distinct md5('opened ' || id)::uuid, 'Opened', now() from unnest(%s::bigint[]) id", (ids[::2],))
+        db.execute("insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid, decision_source, matcher_version, observed_at)"
+                   " select library_id, album_key, 'release_group', md5('opened ' || id)::uuid, 'automatic', 2, now() from library.local_albums where id = any(%s) on conflict do nothing", (ids[::2],))
+        assert db.execute("select count(*) as n from library.album_bonus_joins").fetchone()["n"] == 0
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": RUNTIME})
+    whole = []
+    for turn in range(4):
+        for album_id in ids:
+            began = time.perf_counter()
+            assert repository.build_album_detail_payload_by_id(album_id)
+            if turn:
+                whole.append((time.perf_counter() - began) * 1000)
+    keep("opening an album without a joined disc, the whole read", whole)
+    if "read_decisions" not in browse._ALBUM_DECISION_CTE:
+        return
+    sent = []
+
+    class Recording:
+        def execute(self, sql, params=None, **_options):
+            sent.append(sql)
+            return self
+
+        def fetchall(self):
+            return []
+
+    browse._album_musicbrainz_detail(Recording(), 1)
+    [after] = sent
+    statements = {"before": older_read(after), "after": after}
+    found, apart, buffers = {name: [] for name in statements}, [], {name: set() for name in statements}
+    with psycopg.connect(RUNTIME, row_factory=dict_row) as connection:
+        connection.execute("set local plan_cache_mode = force_generic_plan")
+        for turn in range(12):
+            for place, album_id in enumerate(ids):
+                params, ms, rows = {"album_id": album_id, "credit_keys": []}, {}, {}
+                for name in list(statements)[::1 if (turn + place) % 2 else -1]:
+                    began = time.perf_counter()
+                    rows[name] = connection.execute(statements[name], params, prepare=True).fetchall()
+                    ms[name] = (time.perf_counter() - began) * 1000
+                assert rows["before"] == rows["after"]
+                if turn > 1:
+                    apart.append(ms["after"] - ms["before"])
+                    for name in statements:
+                        found[name].append(ms[name])
+        for name, sql in statements.items():
+            for album_id in ids[:40]:
+                plan = connection.execute("explain (analyze, buffers, format json) " + sql, {"album_id": album_id, "credit_keys": []}).fetchone()["QUERY PLAN"][0]["Plan"]
+                buffers[name].add(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+    for name in statements:
+        keep(f"opening's MusicBrainz statement, {name}", found[name])
+    say(f"round {ROUND}: the statement takes {statistics.median(apart):+.3f} ms (median of {len(apart)} pairs, middle half"
+        f" {statistics.quantiles(apart, n=4)[0]:+.3f} to {statistics.quantiles(apart, n=4)[2]:+.3f}); before {statistics.median(found['before']):.3f} ms,"
+        f" after {statistics.median(found['after']):.3f} ms; pages read before {sorted(buffers['before'])}, after {sorted(buffers['after'])}")

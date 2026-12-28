@@ -11,7 +11,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 TREES = {}
-JOINS = {"names_before": "fe527adbabe0314878e41f985a7716723e4d74a8", "names": "d3dcda0097754ee3e2f3d286791434339a1fe3f3"}
+JOINS = {"names_before": "fe527adbabe0314878e41f985a7716723e4d74a8", "names": "d3dcda0097754ee3e2f3d286791434339a1fe3f3",
+         # The pull request's commit with one read of an album's matches: its opening alone.
+         "opening": "8f954d21ce193903c01131bd83941fa292dfdff6"}
 SHAPES = ("one shape", "spread titles")
 PORT, ROUNDS = 56611, 3
 OUT = REPO / "test-results/regression-gates/replay-shares"
@@ -119,7 +121,9 @@ def test_shares_of_a_replay_batch(capfd):
             turn = round_ % max(len(TREES), 1)
             order = list(TREES)[turn:] + list(TREES)[:turn]
             for tree in list(JOINS)[::1 if round_ % 2 else -1]:
-                measure(tree, round_, SHAPES[0], test="test_join_saves")
+                if tree != "opening":
+                    measure(tree, round_, SHAPES[0], test="test_join_saves")
+                measure(tree, round_, SHAPES[0], test="test_album_opening")
             for shape in SHAPES[:1 if round_ == ROUNDS - 1 else 2]:
                 for tree in order:
                     measure(tree, round_, shape)
@@ -145,7 +149,7 @@ def test_shares_of_a_replay_batch(capfd):
                     parts[row["label"], tree, "python " + name].append(ms)
     say("\n######## milliseconds a batch: median (least to most) of the rounds")
     for (label, tree), found in values.items():
-        say(f"{label:62} {tree:10} {statistics.median(found):8.0f} ({min(found):.0f} to {max(found):.0f}) of {len(found)}")
+        say(f"{label:62} {tree:10} {statistics.median(found):10.2f} ({min(found):.2f} to {max(found):.2f}) of {len(found)}")
         shares = [(statistics.median(ms), name) for (of_label, of_tree, name), ms in parts.items() if (of_label, of_tree) == (label, tree)]
         for ms, name in sorted(shares, reverse=True)[:12]:
             say(f"{'':64}{ms:8.1f}  {name}")

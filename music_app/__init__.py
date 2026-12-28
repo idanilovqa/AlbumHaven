@@ -1129,7 +1129,8 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT,
                 apply_inventory_revision_announcement,
             )
-            from music_app.services import library_scan_job, ordered_cover_sources, problematic_index, worker_library
+            from music_app.services import (
+                library_scan_job, musicbrainz_corrections_postgres, ordered_cover_sources, problematic_index, worker_library)
             from music_app.services.library_watch_worker import web_watch_announcements
             from music_app.services.state import _CACHE_LOCK as state_cache_lock
             from music_app.worker import ROLES, build_runner
@@ -1140,6 +1141,7 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT: apply_inventory_revision_announcement(
                     runtime.library_state, runtime.config),
                 **problematic_index.web_announcements(runtime.config),
+                **musicbrainz_corrections_postgres.web_announcements(runtime.config),
                 **library_scan_job.web_announcements(runtime.library_state, runtime.config, state_cache_lock,
                                                      runtime.logger),
                 **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths,

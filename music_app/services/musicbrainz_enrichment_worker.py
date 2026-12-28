@@ -356,8 +356,12 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
 
 def _publish_after_pass(config):
     """A match can label a split name ("Twin Name (Poland)"): the albums it relabels are journaled (0424) and
-    published by key; a source that still invalidates the whole gallery republishes the tree for open pages."""
+    published by key; a source that still invalidates the whole gallery republishes the tree for open pages.
+    A Discogs release or a repaired year only marks its album: the Edits Queue compares the marked ones here."""
+    from music_app.services.musicbrainz_corrections_postgres import request_correction_refresh
+
     queue_journaled_relation_drain(config)
+    request_correction_refresh(config)
     refresh_gallery_projection_if_out_of_date(config)
 
 

@@ -474,3 +474,36 @@ def test_a_title_the_user_set_or_refused_stays_after_a_matching_save(owned, orig
 def test_an_unknown_actor_writes_nothing(album):
     assert album["save"](_verified(), actor=987654, revision="x") == "not_found"
     assert album["rows"]("select 1 from library.local_album_musicbrainz_releases") == []
+
+
+def test_a_release_saved_through_the_route_lists_its_changes_without_another_save(album, monkeypatch):
+    import time
+    from dataclasses import replace
+
+    from music_app.services import musicbrainz_corrections_postgres as corrections
+    from tests.py.asgi_testing import run_asgi_request
+    from tests.py.test_musicbrainz_album_info_asgi import PATH, REVIEW, _app
+    from tests.py.test_musicbrainz_enrichment_asgi import actor_with
+
+    album["rows"]("update library.local_tracks set title = 'cold front' where album_id = %d and title = 'Cold Front'"
+                  " returning id" % album["album_id"])
+    url = album["setup_url"]
+    monkeypatch.setattr(corrections, "_REFRESH_ENABLED", {url})
+    monkeypatch.setattr(corrections, "_REFRESH_RUNNING", {})
+    monkeypatch.setattr("music_app.services.gallery_projection_postgres.queue_journaled_relation_drain", lambda _config: None)
+
+    def listed():
+        return [(row["field"], row["current_value"], row["proposed_value"])
+                for row in _corrections(album).album_rows(album_key="info-album") if row["field"] == "title"]
+
+    revision = album["repository"].read(album_key="info-album", actor_account_id=album["account"])["revision"]
+    app = _app(album["repository"], actor=replace(actor_with(REVIEW), account_id=album["account"]))
+    app.state.config = {**app.state.config, "ALBUM_HAVEN_APP_DATABASE_URL": url}
+    assert listed() == []
+    status, _headers, _body = run_asgi_request(app, "PUT", PATH, json_body={
+        "album_key": "info-album", "revision": revision, "reference": RELEASE})
+    assert status == 200
+    deadline = time.monotonic() + 30
+    while corrections._REFRESH_RUNNING and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert listed() == [("title", "cold front", "Cold Front")]

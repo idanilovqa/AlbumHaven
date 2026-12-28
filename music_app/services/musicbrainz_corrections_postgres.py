@@ -190,8 +190,8 @@ _MATCH_VALUE_FIELDS_SQL = f"{_ALBUM_OWN_FIELDS_SQL}, 'title', 'artist', 'track_n
 # of the album's own fields (the artist's new name on its songs too) or of a song only on a certain match (a release the
 # matcher does not hold back on; an album with a release group, a Discogs release or no match has none) or where the
 # comparison marked it (``pair_proven``: its own pair proves the song on a partial match, or the value is no name of
-# something else, shows_waiting), any other at once; none where the user undid another value
-# (``after_undo``). Approval is for writing to files alone. The decision is read by its key, for such a value alone.
+# something else, shows_waiting), any other at once; none where the user undid another value or, on a certain match,
+# for a completely different album title or artist (``after_undo``). Approval is for writing to files alone. The decision is read by its key, for such a value alone.
 _SHOWN_SQL = f"""
     case ({_STATE_SQL})
       when 'applied' then true
@@ -3185,6 +3185,8 @@ _REFRESH_EXECUTOR = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="
 # A refresh a save asks for waits this long first: started at once, it competes for the interpreter and the
 # database with the save's last steps. The requests made meanwhile share its run.
 AFTER_SAVE_SECONDS = 1.0
+# What a background worker's process sends web once it has marked albums.
+COMPARE_ANNOUNCEMENT = "musicbrainz_corrections_due"
 # Databases whose corrections refresh in the background, and whether a refresh is due again.
 _REFRESH_ENABLED: set[str] = set()
 _REFRESH_RUNNING: dict[str, bool] = {}
@@ -3248,6 +3250,28 @@ def schedule_correction_refresh(database_url: object, *, after_seconds: float = 
             return
         _REFRESH_RUNNING[url] = False
     _REFRESH_EXECUTOR.submit(_refresh_until_settled, url, after_seconds, between_requests)
+
+
+def request_correction_refresh(config: Mapping[str, object]) -> None:
+    """After background work that marked albums: compare them, here or, from a background worker's process, by asking
+    web, the one process that compares. Never raises: web compares every marked album when it starts."""
+    from music_app.worker import announce_to_web, connection_factory, web_runs_background
+
+    url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    if not url or url in _REFRESH_ENABLED or web_runs_background(config):
+        schedule_correction_refresh(url, after_seconds=AFTER_SAVE_SECONDS)
+        return
+    try:
+        with connection_factory(config)() as connection:
+            announce_to_web(connection, COMPARE_ANNOUNCEMENT)
+    except Exception as exc:
+        _logger.warning("The Edits Queue's comparison could not be asked for: %s.", _cause(exc))
+
+
+def web_announcements(config: Mapping[str, object]) -> dict[str, Callable[[Mapping[str, object]], None]]:
+    """Worker mode: web compares the albums a worker marked (``request_correction_refresh``)."""
+    url = config.get("ALBUM_HAVEN_APP_DATABASE_URL")
+    return {COMPARE_ANNOUNCEMENT: lambda _payload: schedule_correction_refresh(url, after_seconds=AFTER_SAVE_SECONDS)}
 
 
 def _refresh_until_settled(url: str, after_seconds: float = 0, between_requests: bool = False) -> None:

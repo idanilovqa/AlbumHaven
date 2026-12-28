@@ -23409,6 +23409,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_corrections_postgres.py#request_correction_refresh",
+      "action": "Run refresh request_correction_refresh",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_corrections_postgres.py#request_correction_refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_corrections_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_corrections_postgres.py#schedule_correction_refresh",
       "action": "Run scheduler schedule_correction_refresh",
       "entrypoints": [

@@ -400,3 +400,16 @@ def test_concurrency_must_be_positive():
     api = worker_api()
     with pytest.raises(ValueError):
         api.MusicBrainzEnrichmentWorker(processor=Processor([]), worker_id="w", concurrency=0)
+
+
+def test_a_pass_that_processed_work_compares_the_albums_it_marked(monkeypatch):
+    """A Discogs release or a repaired year only marks its album; nothing else would read the mark until a save."""
+    from music_app.services import musicbrainz_corrections_postgres
+
+    api, started = worker_api(), []
+    monkeypatch.setattr(api, "queue_journaled_relation_drain", lambda _config: None)
+    monkeypatch.setattr(api, "refresh_gallery_projection_if_out_of_date", lambda _config: None)
+    monkeypatch.setattr(musicbrainz_corrections_postgres, "request_correction_refresh",
+                        lambda config: started.append(config["ALBUM_HAVEN_APP_DATABASE_URL"]))
+    api._publish_after_pass({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://library"})
+    assert started == ["postgresql://library"]

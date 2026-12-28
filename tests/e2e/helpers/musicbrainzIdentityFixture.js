@@ -616,7 +616,9 @@ const CASES = {
     await fixture.releaseSuggestions(artist, artist.keys[scenes.suggested], MUSICBRAINZ_INFO.suggestions);
     await fixture.discogsRelease(discogs.only.id, discogs.only);
     await fixture.discogsFallbackRelease(band.name, scenes.discogs, discogs.only.id);
-    await fixture.albumTracks(artist, artist.keys[scenes.pasted], MUSICBRAINZ_INFO.pasted.tracks);
+    const { tracks, misspelt } = MUSICBRAINZ_INFO.pasted;
+    await fixture.albumTracks(artist, artist.keys[scenes.pasted],
+      tracks.map(([title, seconds]) => [title === misspelt.shown ? misspelt.tag : title, seconds]));
     await fixture.albumsDecided(artist, band.mbid);
   },
   // Look-ups by sound (soundLookups.spec.js): of three undecided albums of one band, one's songs are on a release, one's
@@ -761,6 +763,8 @@ export const MUSICBRAINZ_INFO = {
       ["Netmender's Waltz", 223], ['Starboard Lamp', 199], ['The Long Jetty', 274],
       ['Brine and Cedar', 215], ['Harbourmaster', 236], ['Lanterns on the Quay', 331],
     ],
+    // One song's tag as the files have it: the Edits Queue lists it once the release is saved.
+    misspelt: { tag: 'Last ferry Out', shown: 'Last Ferry Out' },
   },
 };
 

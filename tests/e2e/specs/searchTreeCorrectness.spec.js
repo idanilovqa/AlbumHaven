@@ -1144,8 +1144,12 @@ test('FTC-MBID-069 the open artist panel stays open at its "i", unscrolled and u
     await sideBar.sidebarList.hover();
     heading = await galleryActions.openFirstArtistHeadingInfoPanel();
     expect(heading).not.toBe('');
-    await galleryActions.wheelArtistInfoText(60);
+    // Read into the text only as far as it scrolls: a wheel turned past its end would move the gallery behind it.
+    const { readable } = await galleryActions.readArtistInfoPlace();
+    if (readable > 0) await galleryActions.wheelArtistInfoText(Math.min(60, readable));
     ({ place: opened } = await galleryActions.watchArtistInfoWhile(async () => {}, heading));
+    expect(opened.read, 'the text is read as far as the wheel was turned').toBe(Math.min(60, readable));
+    expect(opened.gallery, 'the gallery is at its start').toBe(0);
     expect(hangs(opened), 'the panel opens at its "i"').toBe(true);
     expectUntouched(opened, 'opened');
   });

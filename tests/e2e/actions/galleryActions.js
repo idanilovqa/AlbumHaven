@@ -416,6 +416,10 @@ export class GalleryActions {
     return String(await this.galleryPage.artistInfoHeading.textContent() || '').trim();
   }
 
+  async readArtistInfoPlace() {
+    return this.galleryPage.readArtistInfoPlace();
+  }
+
   // Turns the wheel over the open artist panel's text, as a reader does.
   async wheelArtistInfoText(deltaY) {
     await this.galleryPage.artistInfoBody.hover();

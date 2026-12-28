@@ -295,7 +295,10 @@ test('the workflow validator accepts what the helper dispatches and rejects the 
   assert.notEqual(validate('["search"]', 'FTC-TAGS-015'), 0);
   assert.equal(validate('["focused"]', 'FTC-TAGS-015', '', '5'), 0);
   assert.equal(validate('["android-update"]', '', '', String(MAX_REPEAT), 'abc'), 0);
-  assert.notEqual(validate('["search"]', '', '', '2'), 0, 'only focused and android-update repeat');
+  assert.equal(validate('["android-return"]', '', '', String(MAX_REPEAT)), 0);
+  assert.equal(validate('["android-update","android-return"]', '', '', '3'), 0);
+  assert.notEqual(validate('["search"]', '', '', '2'), 0, 'only focused and the Android gates repeat');
+  assert.notEqual(validate('["android-return"]', '', '', '1', 'abc'), 0, 'installed goes with android-update');
   assert.notEqual(validate('["focused"]', 'FTC-TAGS-015', '', '0'), 0);
   assert.notEqual(validate('["focused"]', 'FTC-TAGS-015', '', String(MAX_REPEAT + 1)), 0);
   assert.notEqual(validate('["search"]', '', '', '1', 'abc'), 0, 'installed goes with android-update');
@@ -319,7 +322,7 @@ test('the workflow validator accepts what the helper dispatches and rejects the 
 
 test('android-update runs in its own emulator job, validated first, and starts no Windows job alone', () => {
   // Every Windows job needs the plan job, which a run of android-update alone skips, and no matrix holds that gate.
-  assert.match(workflow, /^ {4}if: \$\{\{ inputs\.gates != '\["android-update"\]' \}\}\n {4}runs-on: ubuntu-latest/m);
+  assert.match(workflow, /^ {4}if: \$\{\{ inputs\.gates != '\["android-update"\]' && inputs\.gates != '\["android-return"\]' && inputs\.gates != '\["android-update","android-return"\]' \}\}\n {4}runs-on: ubuntu-latest/m);
   const windows = workflow.match(/^ {4}needs: .+\n {4}if: .+\n {4}runs-on: windows-2025$/gm);
   assert.equal(workflow.match(/^ {4}runs-on: windows-2025$/gm).length, windows.length);
   for (const head of windows) {
@@ -332,6 +335,79 @@ test('android-update runs in its own emulator job, validated first, and starts n
   assert.ok(job.includes('    steps:\n      - *validate-selection\n'), 'the shared validator is its first step');
   assert.ok(workflow.includes('      - &validate-selection\n        name: Validate gate selection'));
   assert.match(job, /python3 \.\.\/\.\.\/scripts\/ci\/android-update-e2e\.py/);
+});
+
+test('android-return repeats the real-server return leg in its own emulator job, and starts no Windows job alone', () => {
+  const { gateMatrix } = require('../../scripts/ci/heavy-gate-parts.cjs');
+  assert.deepEqual(gateMatrix(['android-return'], 'plans').whole, []);
+  assert.deepEqual(gateMatrix(['android-update', 'android-return', 'html-reload'], 'plans').whole, [{ gate: 'html-reload' }]);
+  const selection = buildSelection({ ref: SHA, gates: ['android-return'], repeat: MAX_REPEAT });
+  assert.deepEqual(selection.gates, ['android-return']);
+  assert.equal(runName(selection), `Heavy gates ["android-return"] on ${SHA} repeat ${MAX_REPEAT}`);
+  // The plan job's condition compares the gates as the helper sends them: in GATES' order, without spaces.
+  assert.equal(workflowInputs(buildSelection({ ref: SHA, gates: ['android-return', 'android-update'] })).gates,
+    '["android-update","android-return"]');
+  assert.throws(() => buildSelection({ ref: SHA, gates: ['android-return'], installed: SHA }), /--installed goes with android-update/);
+  const normalized = workflow.replace(/\r\n/g, '\n');
+  const job = normalized.split('\n  android-return:\n')[1];
+  assert.ok(job, 'the workflow has the job');
+  assert.match(job, /^ {4}if: \$\{\{ contains\(fromJSON\(inputs\.gates\), 'android-return'\) \}\}$/m);
+  assert.ok(job.includes('    steps:\n      - *validate-selection\n'), 'the shared validator is its first step');
+  // No workflow starts on a push: the gate exists only behind the dispatch helper.
+  assert.match(normalized, /^on:\n  workflow_dispatch:\n/m);
+  // The same leg, script, server and guard as PR Gates' "API 36 real server return".
+  const prGates = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const legs = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../ci/android-connected-jobs.json'), 'utf8')).jobs;
+  assert.ok(legs.some((leg) => leg.id === 'api36-real-server-return' && leg.title === 'API 36 real server return'));
+  const repeat = job.split(/\n(?= {6}- )/).find((step) => step.includes('name: Repeat the real-server return cases on an API 36 emulator'));
+  assert.match(repeat, /for i in \$\(seq 1 "\$REPEAT"\); do /);
+  assert.match(repeat, /bash \.\.\/\.\.\/scripts\/ci\/android-real-server-e2e\.sh 18765 "\$RETURN_REPORTS\/\$i" "\$RUNNER_TEMP\/test-server-tls\/ca\.pem" api36-real-server-return \|\| status=\$\?/);
+  assert.match(repeat, /python3 \.\.\/\.\.\/scripts\/ci\/android_connected_job\.py verify --job api36-real-server-return --results "app=\$RETURN_REPORTS\/\$i" \|\| status=1/);
+  // A failed repetition names its failed tests in the log; naming them never changes the repetition's result.
+  assert.match(repeat, /else echo "\$i failed" >> "\$RETURN_RESULTS"; node \.\.\/\.\.\/scripts\/ci\/android-failed-tests\.cjs "\$RETURN_REPORTS\/\$i" "repetition \$i of \$REPEAT" \|\| true; fi; done/);
+  for (const shared of [
+    'nohup python tests/e2e/support/phase7AuthApp.py --port 18765 --smtp-port 18767 --control-port 18768 --android-handover-media --tls-cert "$tls/server.pem" --tls-key "$tls/server.key" > "$RUNNER_TEMP/real-server.log" 2>&1 &',
+    'emulator-options: -no-window -gpu guest -no-snapshot -noaudio -no-boot-anim',
+    'bash scripts/ci/make-test-server-certificate.sh "$tls"',
+    "CREATE DATABASE album_haven_fake_e2e OWNER album_haven_migrator;",
+    'image: postgres:18',
+  ]) {
+    assert.ok(prGates.includes(shared), `PR Gates: ${shared}`);
+    assert.ok(job.includes(shared), `android-return: ${shared}`);
+  }
+});
+
+test('the android-return report fails on a failed or missing repetition, and its reports are kept either way', (t) => {
+  const normalized = workflow.replace(/\r\n/g, '\n');
+  const steps = normalized.split('\n  android-return:\n')[1].split(/\n(?= {6}- )/);
+  const upload = steps.find((step) => step.includes("name: Upload the return cases' reports"));
+  assert.ok(upload, 'the job uploads the reports');
+  assert.ok(steps.indexOf(upload) > steps.findIndex((step) => step.includes('name: Report each return repetition')));
+  assert.match(upload, /\n {8}if: \$\{\{ always\(\) \}\}\n/);
+  assert.match(upload, /\n {12}\$\{\{ runner\.temp \}\}\/return-e2e\/\n {12}\$\{\{ runner\.temp \}\}\/real-server\.log\n/);
+  const bash = spawnSync('bash', ['-c', 'command -v awk']).status === 0 ? 'bash' : null;
+  if (!bash) return t.skip('needs bash and awk');
+  const script = stepScript('Report each return repetition');
+  const report = (lines) => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'android-return-repeat-'));
+    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(temp, 'return-e2e'));
+    fs.writeFileSync(path.join(temp, 'return-e2e', 'repetitions.txt'), lines.map((line) => `${line}\n`).join(''));
+    const summary = path.join(temp, 'summary.md');
+    const toBash = (file) => file.replace(/\\/g, '/');
+    const status = spawnSync(bash, ['-c', script], {
+      env: { ...process.env, REPEAT: '3', RUNNER_TEMP: toBash(temp), GITHUB_STEP_SUMMARY: toBash(summary) }, encoding: 'utf8',
+    }).status;
+    return { status, summary: fs.readFileSync(summary, 'utf8') };
+  };
+  assert.equal(report(['1 passed', '2 passed', '3 passed']).status, 0);
+  const failed = report(['1 passed', '2 failed', '3 passed']);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.summary, /## android-return: 3 repetitions/);
+  assert.match(failed.summary, /\| 1 \| passed \|\n\| 2 \| failed \|\n\| 3 \| passed \|/);
+  const missing = report(['1 passed', '2 passed']);
+  assert.notEqual(missing.status, 0, 'an emulator that ends mid-run fails the job');
+  assert.match(missing.summary, /\| 3 \| missing \|/);
 });
 
 function stepScript(name, indent = 10) {

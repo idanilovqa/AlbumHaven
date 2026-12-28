@@ -27,7 +27,8 @@
 // Diagnosis repeats: --repeat N runs the focused case set, and the android-update gate's in-app
 // update E2E, N times in one job, reporting each repetition and failing on any failed one.
 // --installed <ref> makes the android-update gate install that build first (default: the tested
-// commit), e.g. --installed android/stable/13 for the owner's update path.
+// commit), e.g. --installed android/stable/13 for the owner's update path. The android-return gate
+// repeats PR Gates' "API 36 real server return" leg the same way, against one real server.
 //
 // Plan replay: --plan <run-id> --job <shard> runs one performance job of that PR Gates run's plan
 // (its ci-plan artifact, scripts/ci/plan-ci.cjs) as focused targets: the same units, a split
@@ -51,8 +52,8 @@ const { PROOF_GATES } = require('./heavy-gate-proof.cjs');
 const MAX_ACTIVE_HEAVY_JOBS = 30;
 
 // The workflow's gate order; the run-name and the dispatched array always use it.
-const GATES = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused', 'android-update'];
-const REPEATABLE_GATES = ['focused', 'android-update'];
+const GATES = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused', 'android-update', 'android-return'];
+const REPEATABLE_GATES = ['focused', 'android-update', 'android-return'];
 const MAX_REPEAT = 10;
 const WORKFLOW = 'heavy-gates.yml';
 // The newest page of runs; queued and running runs are always among the newest.

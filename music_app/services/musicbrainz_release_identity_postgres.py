@@ -852,6 +852,22 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         return {"checked": int(progress["checked_groups"]), "total": int(progress["total_groups"]),
                 "completed": progress["completed_at"] is not None}
 
+    def backfill_genre_missing_flags(self, *, limit: int, observed_at: datetime) -> dict[str, object] | None:
+        """One keyed batch of the one-time pass of 0964: the albums decided to the next release groups after the
+        cursor are flagged when their group has no genre. One transaction; its progress, or None once completed."""
+        params = {"limit": max(1, min(int(limit), 500)), "observed_at": _aware_utc(observed_at)}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(_START_GENRE_MISSING_BACKFILL, params)
+                state = _row_mapping(connection.execute(_CLAIM_GENRE_MISSING_BACKFILL).fetchone())
+                if not state or state.get("completed_at") is not None:
+                    return None
+                progress = _row_mapping(connection.execute(_GENRE_MISSING_BATCH, {
+                    **params, "library_id": state["library_id"],
+                    "after": state.get("after_release_group_mbid")}).fetchone())
+        return {"checked": int(progress["checked_groups"]), "total": int(progress["total_groups"]),
+                "completed": progress["completed_at"] is not None}
+
     def stale_release_groups(self, *, limit: int, now: datetime) -> list[dict[str, object]]:
         """The release groups looked up longest ago, more than 30 days, in that order (0938), each with whether an
         album is matched to it."""
@@ -1297,6 +1313,57 @@ _ADVANCE_GROUP_TAGS_BACKFILL = """
         completed_at = case when %(completed)s then %(observed_at)s end
     where library_id = %(library_id)s
     returning total_groups, checked_groups, completed_at
+"""
+
+# The one-time pass flagging albums decided before 0964 whose release group has no genre, on the tags pass's pattern:
+# its row is started once, counting the library's decided groups.
+_START_GENRE_MISSING_BACKFILL = _active_library_cte() + """
+    insert into library.musicbrainz_genre_missing_backfill (library_id, total_groups, started_at)
+    select active_library.library_id,
+           (select count(distinct decision.release_group_mbid)
+            from library.local_album_musicbrainz_releases decision
+            where decision.library_id = active_library.library_id and decision.release_group_mbid is not null),
+           %(observed_at)s
+    from active_library
+    where not exists (select 1 from library.musicbrainz_genre_missing_backfill backfill
+                      where backfill.library_id = active_library.library_id)
+    on conflict (library_id) do nothing
+"""
+
+_CLAIM_GENRE_MISSING_BACKFILL = _active_library_cte() + """
+    select backfill.library_id, backfill.after_release_group_mbid::text, backfill.completed_at
+    from library.musicbrainz_genre_missing_backfill backfill
+    join active_library on active_library.library_id = backfill.library_id
+    for update of backfill
+"""
+
+# The next decided groups after the cursor, walked in index order (0411); 0964's function sets the flag of each
+# album decided to one of them, by key, and the cursor moves in the same statement.
+_GENRE_MISSING_BATCH = """
+    with batch as (
+      select decision.release_group_mbid
+      from library.local_album_musicbrainz_releases decision
+      where decision.library_id = %(library_id)s and decision.release_group_mbid is not null
+        and (%(after)s::uuid is null or decision.release_group_mbid > %(after)s::uuid)
+      group by decision.release_group_mbid
+      order by decision.release_group_mbid
+      limit %(limit)s
+    ), flagged as (
+      select library.refresh_genre_missing_flags(array_agg(decision.library_id), array_agg(decision.album_key))
+      from library.local_album_musicbrainz_releases decision
+      join batch on batch.release_group_mbid = decision.release_group_mbid
+      where decision.library_id = %(library_id)s
+      having count(*) > 0
+    ), walked as (
+      select count(*) as checked, max(batch.release_group_mbid::text)::uuid as last from batch
+    )
+    update library.musicbrainz_genre_missing_backfill backfill
+    set checked_groups = backfill.checked_groups + walked.checked,
+        after_release_group_mbid = coalesce(walked.last, backfill.after_release_group_mbid),
+        completed_at = case when walked.checked < %(limit)s then %(observed_at)s end
+    from walked left join flagged on true
+    where backfill.library_id = %(library_id)s
+    returning backfill.total_groups, backfill.checked_groups, backfill.completed_at
 """
 
 

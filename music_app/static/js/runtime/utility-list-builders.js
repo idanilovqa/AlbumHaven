@@ -4649,10 +4649,9 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
     album?.musicbrainz_unlinked ? buildMusicBrainzUnlinkedBodyHtml(album.musicbrainz_unlinked) : '',
     album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
-    album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : '',
+    buildMusicBrainzRemoteInfoHtml(album),
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
-    album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : '',
     album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
@@ -4876,6 +4875,23 @@ function buildMusicBrainzRemoteLengthsHtml(remote) {
   });
   return `<p class="utility-detail-meta">MusicBrainz has no ${escapeHtml(remote.field || 'track length')} for ${escapeHtml(remote.missing)} of this release's ${escapeHtml(remote.total)} tracks. Missing on MusicBrainz: ${escapeHtml(remote.field || 'track length')}. Adding them on MusicBrainz clears this; the app's own MusicBrainz editor will offer it later.</p>
     <div class="utility-detected-table">${table}</div>`;
+}
+
+// "MBID: Remote info update needed": what MusicBrainz lacks for the album, sorted by kind, each kind under its own
+// section heading (the server stores the genre reason as musicbrainz_remote_reasons, the lengths as their rows).
+const MUSICBRAINZ_REMOTE_KINDS = { genre: 'Genre', lengths: 'Missing track lengths', copied: 'Repeated track lengths' };
+const MUSICBRAINZ_REMOTE_GENRE_TEXT = 'MusicBrainz has no genre for this album.';
+function buildMusicBrainzRemoteInfoHtml(album) {
+  const reasons = Array.isArray(album?.musicbrainz_remote_reasons) ? album.musicbrainz_remote_reasons : [];
+  const kinds = [
+    ['genre', reasons.includes('genre')
+      ? `<p class="utility-detail-meta" data-musicbrainz-remote-genre>${escapeHtml(MUSICBRAINZ_REMOTE_GENRE_TEXT)}</p>` : ''],
+    ['lengths', album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : ''],
+    ['copied', album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : ''],
+  ];
+  return kinds.filter(([, html]) => html)
+    .map(([kind, html]) => `<div data-musicbrainz-remote-kind="${kind}">${buildUtilitySectionHeading(MUSICBRAINZ_REMOTE_KINDS[kind])}${html}</div>`)
+    .join('');
 }
 
 function buildMusicBrainzAlbumLookupHtml(album) {

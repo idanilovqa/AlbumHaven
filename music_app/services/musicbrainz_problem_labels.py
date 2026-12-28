@@ -26,6 +26,9 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 
 # MusicBrainz's own gap, not the local copy's: its decided release lacks track lengths.
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
+# Its reason an item stores for the album's detail (musicbrainz_remote_reasons): the release group carries no genre.
+REMOTE_GENRE_REASON = "genre"
+GENRE_MISSING_FLAG = "musicbrainz_genre_missing"
 # The exact edition's tracks no file holds, on a disc that holds files; and an edition the matcher found the files to
 # hold only part of, in order (its partial-copy flag).
 MISSING_TRACKS_LABEL = "MBID: Missing tracks"
@@ -307,11 +310,11 @@ _COPIED_LENGTHS_SQL = f"""
 """
 
 # The automatic album flags a label lists: "album not found", "no matching edition", and "remote info update needed"
-# for every other reason (MusicBrainz's own data needs the update: missing track lengths, and the Edits Queue's
-# credit naming one artist twice or suite parts numbered in another style).
+# for every other reason (MusicBrainz's own data needs the update: missing track lengths, a release group without a
+# genre (0964), and the Edits Queue's credit naming one artist twice or suite parts numbered in another style).
 _LABEL_REASONS = ", ".join(f"'{reason}'" for reason in (
     "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_incomplete",
-    "musicbrainz_track_length_missing", "credit_repeats_artist", "part_number_style"))
+    "musicbrainz_track_length_missing", "credit_repeats_artist", "part_number_style", GENRE_MISSING_FLAG))
 
 # A split name's album left undecided with some evidence (0259's suggestions), by key: its tracks and candidates,
 # or null for an album with none, an artist no longer split, or an artist chosen (0177). 0425 and 0424 mark it.
@@ -545,7 +548,11 @@ _ALBUM_LABELS_ROW_SQL = f"""
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole,
-           remote_lengths.rows as remote_length_rows, remote_lengths.total as remote_length_total
+           remote_lengths.rows as remote_length_rows, remote_lengths.total as remote_length_total,
+           exists (select 1 from library.musicbrainz_contribution_flags flags
+                   where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+                     and flags.target_kind = 'album' and flags.source = 'automatic'
+                     and flags.reason = '{GENRE_MISSING_FLAG}') as remote_genre_missing
     from library.local_albums albums
     -- Looked up per album (offset 0): a plain join lets the planner read and sort the whole table for one album.
     left join lateral (
@@ -651,6 +658,7 @@ def label_item(item: dict[str, object], album: Mapping[str, object]) -> dict[str
         labelled["musicbrainz_album_key"] = str(album["album_key"])
     if remote := remote_lengths(album):
         labelled["musicbrainz_remote_lengths"] = remote
+    labelled.update(remote_reasons(album))
     if album.get("needs_correction"):
         labelled["musicbrainz_correction"] = correction_payload(album)
     if album.get("artist_undecided"):
@@ -670,12 +678,20 @@ def remote_lengths(album: Mapping[str, object]) -> dict[str, object] | None:
             "rows": rows}
 
 
+def remote_reasons(album: Mapping[str, object]) -> dict[str, object]:
+    """The label's reason an item stores for its detail: the album's release group carries no genre."""
+    if REMOTE_INFO_LABEL not in (album.get("labels") or ()) or not album.get("remote_genre_missing"):
+        return {}
+    return {"musicbrainz_remote_reasons": [REMOTE_GENRE_REASON]}
+
+
 def album_item(album: Mapping[str, object]) -> dict[str, object]:
     """An album listed by its flags alone, as a summary row; its detail is the row itself."""
     album_key = str(album["album_key"])
     remote = remote_lengths(album)
     return {
         **({"musicbrainz_remote_lengths": remote} if remote else {}),
+        **remote_reasons(album),
         "key": f"{ALBUM_ITEM_KEY_PREFIX}{album_key}",
         "entity_kind": ALBUM_ENTITY_KIND,
         "musicbrainz_album_key": album_key,

@@ -44,6 +44,8 @@ _PASSES = (
      "Release-group editions: {checked} of {total} groups checked, {requeued} artists requeued"),
     ("backfill_release_group_tags", "release_group_tags_backfill",
      "Release-group tags: {checked} of {total} groups checked"),
+    ("backfill_genre_missing_flags", "genre_missing_backfill",
+     "Albums of release groups without a genre: {checked} of {total} groups checked"),
 )
 
 

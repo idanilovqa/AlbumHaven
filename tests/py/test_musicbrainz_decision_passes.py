@@ -25,6 +25,10 @@ class Repository:
         self.calls.append("track_order")
         return self.backfill.pop(0)
 
+    def backfill_genre_missing_flags(self, *, limit, observed_at):
+        self.calls.append("genre_missing")
+        return self.genre_missing.pop(0) if getattr(self, "genre_missing", None) else None
+
     def due_group_originals(self, *, limit):
         return []
 
@@ -162,6 +166,19 @@ def test_the_originals_of_albums_listed_in_several_editions_are_read_after_the_w
     assert order == ["editions", "originals"] * 2
     assert OneTimeDecisionPasses(Repository([None]), now=lambda: NOW).process_next(worker_id="w") == {
         "processed": False}, "without a client nothing is read"
+
+
+def test_the_genre_missing_pass_runs_after_the_tags_pass_until_completed_and_needs_no_client():
+    repository = Repository([None])
+    repository.genre_missing = [{"checked": 500, "total": 700, "completed": False},
+                                {"checked": 700, "total": 700, "completed": True}]
+    step = OneTimeDecisionPasses(repository, now=lambda: NOW)
+
+    results = [step.process_next(worker_id="w") for _ in range(3)]
+
+    assert [result["processed"] for result in results] == [True, True, False]
+    assert results[1]["genre_missing_backfill"] == {"checked": 700, "total": 700, "completed": True}
+    assert repository.calls == ["years", "track_order", "genre_missing", "genre_missing"], "once completed, never again"
 
 
 def test_the_release_group_refresh_never_runs_at_start_up_then_once_a_minute_at_most_and_only_with_a_client(monkeypatch):

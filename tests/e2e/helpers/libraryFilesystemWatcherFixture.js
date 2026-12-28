@@ -31,6 +31,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'watcher-saved-covers',
   'watcher-viewer-arrows',
   'watcher-viewer-steps',
+  'files-missing',
   'watcher-release-save',
   'cue-sheet-without-album',
   'lossless-formats-playback',

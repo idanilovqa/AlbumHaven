@@ -598,9 +598,14 @@ export class UtilityProblematicFilesTab extends BasePage {
     return this.page.locator(`[data-problematic-album-key="${key}"]`).first();
   }
 
+  // Every label of the selected album, MusicBrainz's too (``albumProblemPills`` are only those with an exception).
+  get detailAlbumLabels() {
+    return this.page.locator(['.utility-album-problem-labels', '.utility-album-problem-content']
+      .map((place) => `#utility-problematic-detail ${place} .alert-label`).join(', '));
+  }
+
   // The selected album's "MBID: Album not found" label (S5); list rows carry no issue line.
   get detailMusicBrainzHasNoInfoLabel() {
-    return this.page.locator('#utility-problematic-detail .utility-album-problem-labels .alert-label')
-      .filter({ hasText: 'MBID: Album not found' });
+    return this.detailAlbumLabels.filter({ hasText: 'MBID: Album not found' });
   }
 }

@@ -22,8 +22,7 @@ test('FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line un
   const expectMusicBrainzTags = async (album, tags) => {
     await utilityProblematicFilesActions.selectAlbumByTitle(album);
     await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
-    await expect.poll(async () => (await utilityProblematicFilesActions.readAlbumProblemReasons())
-      .filter((reason) => /^(MBID|MusicBrainz)/.test(reason)), { timeout: 60000 }).toEqual(tags);
+    await expect(tab.detailAlbumLabels.filter({ hasText: /MBID|MusicBrainz/ })).toHaveText(tags, { timeout: 60000 });
   };
 
   await stepLogger.step('Problematic Files offers the short names as filters and none of the earlier ones', async () => {

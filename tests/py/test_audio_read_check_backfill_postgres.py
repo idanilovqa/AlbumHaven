@@ -1,6 +1,7 @@
-"""The "Damaged audio file" record and its one-time pass (migration 0954), on a dedicated isolated Postgres."""
+"""The one-time pass behind "Damaged audio file" (migration 0954), on a dedicated isolated Postgres."""
 
 import os
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -32,23 +33,22 @@ class _Library:
                 values(%s,%s,%s) returning id""", (self.library_id, self.token, self.token)).fetchone()["id"]
             connection.execute("delete from library.audio_read_check_backfill where library_id=%s", (self.library_id,))
 
-    def add(self, name, content, *, length=None, size=None, on_disk=True, **entry):
-        """One album with one file; returns the file's id."""
+    def add(self, name, content, *, length=None, size=None, on_disk=True, problem="Missing artist and album", **entry):
+        """One loose file; returns its id."""
         path = self.folder / name
+        path.parent.mkdir(exist_ok=True)
         if on_disk:
             path.write_bytes(content)
         with isolatedPostgres._connect(self.setup_url) as connection:
             key = f"{self.token}::{name}"
-            album_id = connection.execute("""insert into library.local_albums
-                (library_id,artist_id,album_key,title,metadata) values(%s,%s,%s,%s,'{}') returning id""",
-                (self.library_id, self.artist_id, key, name)).fetchone()["id"]
             track_id = connection.execute("""insert into library.local_tracks
-                (library_id,album_id,artist_id,track_key,title,duration_seconds) values(%s,%s,%s,%s,'Track',%s)
-                returning id""", (self.library_id, album_id, self.artist_id, key, length)).fetchone()["id"]
+                (library_id,artist_id,track_key,title,duration_seconds) values(%s,%s,%s,'Track',%s)
+                returning id""", (self.library_id, self.artist_id, key, length)).fetchone()["id"]
             return connection.execute("""insert into library.local_track_files
                 (track_id,library_root_id,private_path,file_size_bytes,metadata) values(%s,%s,%s,%s,%s) returning id""",
                 (track_id, self.root_id, str(path), len(content) if size is None else size,
-                 Jsonb({"scan_cache": {"stale": False, "file_entry": {"title": "Track", **entry}}}))).fetchone()["id"]
+                 Jsonb({"scan_cache": {"stale": False, "file_entry": {
+                     "title": "Track", "local_album_membership_problem": problem, **entry}}}))).fetchone()["id"]
 
     def query(self, sql, *params):
         with isolatedPostgres._connect(self.setup_url) as connection:
@@ -56,10 +56,10 @@ class _Library:
             return [dict(row) for row in cursor.fetchall()] if cursor.description else []
 
     def recorded(self):
-        return {row["track_file_id"]: row["audio_read_problem"] for row in self.query(
-            """select problems.* from library.local_track_file_read_problems problems
-               join library.local_track_files files on files.id=problems.track_file_id
-               where files.library_root_id=%s""", self.root_id)}
+        return {row["id"]: row["problem"] for row in self.query(
+            """select id, metadata #> '{scan_cache,file_entry,audio_read_problem}' as problem
+               from library.local_track_files where library_root_id=%s
+                 and jsonb_typeof(metadata #> '{scan_cache,file_entry,audio_read_problem}')='object'""", self.root_id)}
 
     def state(self):
         [state] = self.query("select * from library.audio_read_check_backfill where library_id=%s", self.library_id)
@@ -79,7 +79,6 @@ class _Library:
         with isolatedPostgres._connect(self.setup_url) as connection:
             connection.execute("delete from library.local_track_files where library_root_id=%s", (self.root_id,))
             connection.execute("delete from library.local_tracks where track_key like %s", (f"{self.token}::%",))
-            connection.execute("delete from library.local_albums where album_key like %s", (f"{self.token}::%",))
             connection.execute("delete from library.local_artists where id=%s", (self.artist_id,))
             connection.execute("delete from library.library_roots where id=%s", (self.root_id,))
             connection.execute("delete from library.audio_read_check_backfill where library_id=%s", (self.library_id,))
@@ -98,30 +97,20 @@ def library(tmp_path):
         made.remove()
 
 
-def test_the_record_follows_every_write_of_the_files_entry(library):
-    file_id = library.add("song.mp3", b"x", audio_read_problem=DAMAGED)
-    clean = library.add("clean.mp3", b"x", audio_read_problem=None)
-    assert library.recorded() == {file_id: DAMAGED}
-    write = """update library.local_track_files set metadata=jsonb_set(metadata,
-               '{scan_cache,file_entry,audio_read_problem}',%s) where id=%s"""
-    library.query(write, Jsonb(None), file_id)
-    library.query(write, Jsonb(DAMAGED), clean)
-    assert library.recorded() == {clean: DAMAGED}
-
-
 def test_the_pass_reads_only_files_without_a_length_and_lists_the_damaged_ones(library):
-    damaged = library.add("zeros.mp3", bytes(60_000))
+    damaged = library.add("damaged/zeros.mp3", bytes(60_000))
     library.add("plays.mp3", FRAMES)
     library.add("empty.mp3", b"")
     library.add("known.mp3", bytes(60_000), length=180)
     library.add("changed.mp3", bytes(60_000), size=1)  # changed since it was indexed: the watcher's
-    library.query("delete from library.problematic_index_dirty_albums where library_id=%s", library.library_id)
+    library.add("tagged.mp3", bytes(60_000), problem=None)  # in an album: not among the loose files
+    library.query("update library.problematic_loose_groups set marked_xid=null where library_id=%s", library.library_id)
 
     assert library.run() == (True, ["plays.mp3", "zeros.mp3"])
     assert library.recorded() == {damaged: DAMAGED}
-    marked = library.query("""select albums.title from library.problematic_index_dirty_albums dirty
-        join library.local_albums albums on albums.id=dirty.album_id where dirty.library_id=%s""", library.library_id)
-    assert marked == [{"title": "zeros.mp3"}], "Problematic Files writes that album's item again"
+    marked = library.query("""select folder from library.problematic_loose_groups
+        where root_id=%s and marked_xid is not null""", library.root_id)
+    assert [Path(row["folder"].replace("\\", "/")).name for row in marked] == ["damaged"], "only that folder's item"
     state = library.state()
     assert state["completed_at"] is not None and state["damaged"] == 1
 
@@ -158,10 +147,10 @@ def test_the_pass_walks_in_batches_and_goes_on_where_it_stopped(library, monkeyp
     assert len(library.recorded()) == 5
 
 
-def test_the_files_without_a_length_are_found_through_their_index(library):
+def test_the_files_to_read_are_found_through_the_loose_files_index(library):
     library.add("zeros.mp3", bytes(5_000))
     with isolatedPostgres._connect(library.setup_url) as connection:
         connection.execute("set enable_seqscan = off")
         plan = "\n".join(row["QUERY PLAN"] for row in connection.execute(
             "explain " + pass_module._BATCH_SQL, {"library_id": library.library_id, "after": 0, "limit": 50}))
-    assert "local_tracks_without_length_idx" in plan and "Seq Scan" not in plan, plan
+    assert "local_track_files_loose_group_idx" in plan and "Seq Scan" not in plan, plan

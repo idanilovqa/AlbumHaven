@@ -3,8 +3,10 @@ from collections.abc import Iterator, Mapping, Set as AbstractSet
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+import os
 from typing import TYPE_CHECKING
 import re
+import time
 try:
     from mutagen import File as MutagenFile, MutagenError
 except ImportError:
@@ -331,9 +333,14 @@ _READ_PROBLEM = "AUDIO_READ_PROBLEM"
 _TAG_ERROR_MODULES = ("mutagen.apev2", "mutagen.id3")
 
 
-def _audio_read_problem(handle, path: Path, error: Exception | None) -> dict[str, object] | None:
+# The watcher's pause between the two looks that must agree before it reads a file.
+_SETTLED_AFTER_SECONDS = 0.1
+
+
+def _audio_read_problem(handle, path: Path, opened: os.stat_result, error: Exception | None) -> dict[str, object] | None:
     """What a failed read says about the file; None when it says nothing: an empty file, a tag no reader
-    understands before audio nobody looked at, or a drive or share that went away during the read."""
+    understands before audio nobody looked at, a drive or share that went away during the read, or a file still
+    being written, whose size or time differs from ``opened`` or moves on (its next change has it read again)."""
     if error is not None:
         cause: BaseException | None = error
         while cause is not None:
@@ -344,10 +351,14 @@ def _audio_read_problem(handle, path: Path, error: Exception | None) -> dict[str
             return None
     try:
         # The drive still answers: a read that failed with it proves nothing.
-        if path.stat().st_size == 0:
+        if opened.st_size == 0:
             return None
         handle.seek(0)
         if not handle.read(1):
+            return None
+        time.sleep(_SETTLED_AFTER_SECONDS)
+        settled = path.stat()
+        if (opened.st_size, opened.st_mtime_ns) != (settled.st_size, settled.st_mtime_ns):
             return None
     except (OSError, ValueError):
         return None
@@ -368,19 +379,21 @@ def read_tags(path: Path) -> dict[str, object]:
     except OSError:
         handle = None
     view = None
+    opened = None
     read_problem = None
     try:
         data: dict[str, object] = {}
         if handle is None:
             source = path  # mutagen reports the unreadable file as it always has
         else:
+            opened = os.fstat(handle.fileno())
             view = art_free_view(handle, path)
             if view is None:
                 handle.seek(0)
             source = view if view is not None else handle
         audio_full = MutagenFile(source)
-        if audio_full is None and handle is not None:
-            read_problem = _audio_read_problem(handle, path, None)
+        if audio_full is None and opened is not None:
+            read_problem = _audio_read_problem(handle, path, opened, None)
         if audio_full is not None and getattr(audio_full, "tags", None):
             for key, value in audio_full.tags.items():
                 data[str(key).lower()] = value
@@ -403,8 +416,8 @@ def read_tags(path: Path) -> dict[str, object]:
             data.setdefault(key, value)
     except Exception as error:
         data = _apev2_tags(handle, path)
-        if handle is not None:
-            read_problem = _audio_read_problem(handle, path, error)
+        if opened is not None:
+            read_problem = _audio_read_problem(handle, path, opened, error)
     finally:
         if view is not None:
             view.close()  # non-owning: the handle stays open until the line below

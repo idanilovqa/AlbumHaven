@@ -969,14 +969,6 @@
         ]
       ]
     },
-    "library.local_track_file_read_problems": {
-      "owner": [
-        [
-          "track_file_id",
-          "track_file"
-        ]
-      ]
-    },
     "library.local_track_file_text_corrections": {
       "owner": [
         [

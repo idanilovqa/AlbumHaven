@@ -1,10 +1,12 @@
 """The one-time read of the stored files without a length, for the "Damaged audio file" label (migration 0954).
 
 A read records why it found no audio (``metadata.read_tags``). Files indexed before it did are unchanged, so no scan
-reads them again; this pass reads those whose track has no length, through ``local_tracks_without_length_idx``, and
-stores the record in the file's scan entry, whose triggers list it in Problematic Files. It walks them in keyed batches
-from the cursor in ``library.audio_read_check_backfill`` and shows its counts on /status. A file it cannot reach proves
-nothing: the pass then stays open and the next start tries again. Once ``completed_at`` is set it never runs again.
+reads them again. Such a file gave no artist or album tag either, so this pass finds it among the files Problematic
+Files lists as loose, through their index (0294), and reads those whose track has no length. The record goes into the
+file's scan entry; that write marks the file's own Problematic Files item and no other. The pass walks in keyed
+batches from the cursor in ``library.audio_read_check_backfill`` and shows its counts on /status. A file it cannot
+reach proves nothing: the pass then stays open and the next start tries again. Once ``completed_at`` is set it never
+runs again.
 """
 
 from __future__ import annotations
@@ -30,29 +32,28 @@ BATCH_SIZE = 50
 ENABLED_KEY = "ALBUM_HAVEN_AUDIO_READ_CHECK_ENABLED"
 
 _STATE_SQL = f"select * from library.audio_read_check_backfill where library_id = ({_LIBRARY_SQL})"
+# The predicate of 0294's local_track_files_loose_group_idx, then the few of those files without a length.
+_UNREAD_FILES_SQL = """
+    library.library_roots roots
+    join library.local_track_files files
+      on files.library_root_id = roots.id and files.scan_cache_stale is false
+     and nullif(files.metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') is not null
+    join library.local_tracks tracks on tracks.id = files.track_id and tracks.duration_seconds is null
+    where roots.is_active and files.file_size_bytes > 0
+      and jsonb_typeof(files.metadata #> '{scan_cache,file_entry,audio_read_problem}') is distinct from 'object'
+"""
 _START_SQL = f"""
     insert into library.audio_read_check_backfill (library_id, total)
-    select selected.id, (select count(*) from library.local_tracks tracks
-                         where tracks.library_id = selected.id and tracks.duration_seconds is null)
+    select selected.id, (select count(*) from {_UNREAD_FILES_SQL} and roots.library_id = selected.id)
     from ({_LIBRARY_SQL}) as selected(id)
     on conflict (library_id) do update
-      set after_track_id = 0, total = excluded.total, checked = 0, unreachable = 0
+      set after_file_id = 0, total = excluded.total, checked = 0, unreachable = 0
       where library.audio_read_check_backfill.completed_at is null
 """
-# A track's own files; a CUE track has none, its image file belongs to another track.
-_BATCH_SQL = """
-    with batch as materialized (
-      select tracks.id from library.local_tracks tracks
-      where tracks.library_id = %(library_id)s and tracks.duration_seconds is null and tracks.id > %(after)s
-      order by tracks.id limit %(limit)s
-    )
-    select batch.id as track_id, files.id as file_id, files.private_path, files.file_size_bytes
-    from batch left join library.local_track_files files
-      on files.track_id = batch.id and files.scan_cache_stale is false and files.file_size_bytes > 0
-     and jsonb_typeof(files.metadata #> '{scan_cache,file_entry}') = 'object'
-     and not exists (select 1 from library.local_track_file_read_problems recorded
-                     where recorded.track_file_id = files.id)
-    order by batch.id
+_BATCH_SQL = f"""
+    select files.id as file_id, files.private_path, files.file_size_bytes
+    from {_UNREAD_FILES_SQL} and roots.library_id = %(library_id)s and files.id > %(after)s
+    order by files.id limit %(limit)s
 """
 # Only the file that was read: one changed since is the watcher's.
 _RECORD_SQL = """
@@ -64,7 +65,7 @@ _RECORD_SQL = """
 """
 _ADVANCE_SQL = """
     update library.audio_read_check_backfill
-    set after_track_id = greatest(after_track_id, %(after)s), checked = checked + %(checked)s,
+    set after_file_id = greatest(after_file_id, %(after)s), checked = checked + %(checked)s,
         damaged = damaged + %(damaged)s, unreachable = unreachable + %(unreachable)s,
         completed_at = case when %(last)s and unreachable + %(unreachable)s = 0 then now() end
     where library_id = %(library_id)s
@@ -145,19 +146,17 @@ class AudioReadCheckBackfill:
                 _PROGRESS.pop(identity, None)
 
     def _batch(self, identity: str, state: Mapping[str, Any]) -> tuple[Mapping[str, Any], bool]:
-        """The next tracks: their files are read with no connection held, then recorded in one transaction."""
+        """The next files are read with no connection held, then recorded in one transaction."""
         with _PROGRESS_LOCK:
             _PROGRESS[identity] = {key: int(state[key]) for key in ("checked", "total", "damaged")}
         with self._connect(identity) as connection:
             rows = connection.execute(_BATCH_SQL, {
-                "library_id": state["library_id"], "after": state["after_track_id"], "limit": BATCH_SIZE}).fetchall()
+                "library_id": state["library_id"], "after": state["after_file_id"], "limit": BATCH_SIZE}).fetchall()
         found: list[dict[str, object]] = []
         unreachable = 0
         for row in rows:
             if self._stop.is_set():
                 return state, False  # this batch is read again at the next start
-            if row["file_id"] is None:
-                continue
             path = Path(str(row["private_path"]))
             try:
                 if path.stat().st_size != row["file_size_bytes"]:
@@ -169,8 +168,7 @@ class AudioReadCheckBackfill:
             if problem:
                 found.append({"file_id": row["file_id"], "path": row["private_path"],
                               "size": row["file_size_bytes"], "problem": json.dumps(problem)})
-        tracks = {row["track_id"] for row in rows}
-        last = len(tracks) < BATCH_SIZE
+        last = len(rows) < BATCH_SIZE
         with self._connect(identity) as connection, connection.transaction():
             damaged = 0
             if found:
@@ -179,6 +177,6 @@ class AudioReadCheckBackfill:
             if damaged:
                 connection.execute(_BUMP_INVENTORY_REVISION_SQL, {"library_id": state["library_id"]})
             advanced = connection.execute(_ADVANCE_SQL, {
-                "library_id": state["library_id"], "after": max(tracks, default=0), "checked": len(tracks),
+                "library_id": state["library_id"], "after": rows[-1]["file_id"] if rows else 0, "checked": len(rows),
                 "damaged": damaged, "unreachable": unreachable, "last": last}).fetchone()
         return advanced, last

@@ -2,6 +2,7 @@
 what a suggestion stores beside the matching by names. Names invented."""
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
@@ -172,3 +173,61 @@ def test_live_albums_are_read_batch_by_batch_and_again_only_after_a_pause(watche
     [stored] = _run(fixture, "select result, songs, asked, agreeing from library.sound_lookups where id = %s",
                     (lookup["id"],))
     assert tuple(stored.values()) == ("suggested", 4, 3, 2)
+
+
+def _approved_read(fixture):
+    """The rows, blocks and milliseconds of one look for an approved release."""
+    from music_app.services.sound_lookups_postgres import _CLAIM_APPROVED_SQL
+
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", ()):
+            yield from nodes(child)
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("analyze library.sound_lookups")
+        document = next(iter(connection.execute(
+            "explain (analyze, buffers, format json) " + _CLAIM_APPROVED_SQL,
+            {"now": LATER, "leased_until": LATER + LEASE}).fetchone().values()))
+        connection.rollback()
+    [answer] = json.loads(document) if isinstance(document, str) else document
+    read = sum((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
+               for node in nodes(answer["Plan"]) if node.get("Relation Name") == "sound_lookups"
+               and node["Node Type"] != "ModifyTable")
+    return read, answer["Plan"]["Shared Hit Blocks"] + answer["Plan"]["Shared Read Blocks"], answer["Execution Time"]
+
+
+def test_live_looking_for_an_approval_reads_nothing_while_suggestions_wait(
+        watcher_repair_inventory, record_property):  # noqa: F811
+    fixture = watcher_repair_inventory
+    _seed(fixture, "certain")
+    group = "33333333-3333-4333-8333-333333333333"
+    for total in (20, 2000):
+        _run(fixture, "with added as (insert into library.local_albums (library_id, album_key, title)"
+                      " select libraries.id, 'open-' || number, 'Album ' || number"
+                      " from (select library_id as id from library.local_tracks limit 1) libraries,"
+                      " generate_series(1, %s) number on conflict do nothing returning library_id, album_key)"
+                      " insert into library.sound_lookups (library_id, album_key, result, release_group_mbid, due_at)"
+                      " select library_id, album_key, 'suggested', %s, %s from added", (total, group, LATER))
+        read, blocks, milliseconds = _approved_read(fixture)
+        record_property(f"open_{total}", f"rows {read}, blocks {blocks}, {milliseconds} ms")
+        assert read == 0
+    decide = ("insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+              " current_value, proposed_value, decision, decided_at) select library_id, album_key, 'release', '',"
+              " %s, %s, %s from library.sound_lookups where album_key = 'open-7'"
+              " on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)"
+              " do update set decision = excluded.decision, decided_at = excluded.decided_at")
+    store = _store(fixture)
+    _run(fixture, decide, (group, "approved", LATER))
+    read, blocks, milliseconds = _approved_read(fixture)
+    record_property("one_approved", f"rows {read}, blocks {blocks}, {milliseconds} ms")
+    _run(fixture, decide, (group, "undone", LATER))
+    assert store.claim_approved(now=LATER, lease=LEASE) is None and _approved_read(fixture)[0] == 0
+    _run(fixture, decide, (group, "approved", LATER))
+    approved = store.claim_approved(now=LATER, lease=LEASE)
+    assert approved["album_key"] == "open-7"
+    # Found again a month later, it is still approved; another release group is not.
+    for found, waits in ((group, True), ("44444444-4444-4444-8444-444444444444", False)):
+        store.finish(approved, {"result": "suggested", "release_group_mbid": found, "release_group_title": "Harbour Glass"},
+                     due_at=LATER, now=LATER)
+        assert (store.claim_approved(now=LATER, lease=LEASE) is not None) is waits

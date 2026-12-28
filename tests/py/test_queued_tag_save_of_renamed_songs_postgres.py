@@ -20,7 +20,11 @@ from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live 
     ALBUM, _file_title, _persisted_title, _post_edit, _rows, _write_mp3, edit_route,
 )
 
+# The queue the saves wait in and the check at the write are part of what is tested, so nothing stands in for them.
+pytestmark = pytest.mark.real_media_write_reservations
+
 NEW_TITLE = "Written By The Save"
+BROKEN_ARTIST = "\u00cf\u00e5\u00f1\u00ed\u00ff \u00ee \u00e4\u00ee\u00ec\u00e5"  # Cyrillic read as Western
 
 
 def _entry(path):
@@ -109,13 +113,13 @@ def _save_while_held(route, path, page, meanwhile):
     held, answer = _hold(path), []
     save = threading.Thread(
         target=lambda: answer.append(_post_edit(route, {path: {"title": NEW_TITLE}}, tracks=page)), daemon=True)
+    save.start()
     try:
-        save.start()
         _wait_until_queued(route)
         meanwhile()
     finally:
         held.release()
-    save.join(60)
+        save.join(60)
     assert answer, "The save gave no answer."
     status, payload, _elapsed = answer[0]
     return status, payload
@@ -252,19 +256,18 @@ def test_live_repair_album_never_writes_into_another_song(songs):
     from tests.py.asgi_testing import decode_json, run_asgi_request
 
     route, first, second, page = songs
-    broken = "\u00cf\u00e5\u00f1\u00ed\u00ff \u00ee \u00e4\u00ee\u00ec\u00e5"  # Cyrillic read as Western
-    apply_text_repairs_to_file(Path(first), {"title": broken})
-    assert "title" in build_text_repairs_for_entry(_entry(first)), "the library must offer a repair of this title"
+    apply_text_repairs_to_file(Path(first), {"artist": BROKEN_ARTIST})
+    assert "artist" in build_text_repairs_for_entry(_entry(first)), "the library must offer a repair of this artist"
     _publish(route, first)
     _exchange(first, second)
 
     status, _headers, body = run_asgi_request(route.app, "POST", "/utilities/repair-album", json_body={
-        "confirmed": True, "selected_rows": [f"{first}::title"],
+        "confirmed": True, "selected_rows": [f"{first}::artist"],
         "album": {"album_id": route.album["id"], "key": route.album["album_key"], "name": ALBUM, "tracks": page}})
 
-    titles = {path: _file_title(path) for path in (first, second)}
-    assert titles == {first: route.entries[second]["title"], second: broken}, (
-        f"The repair of one song was written into another: {titles}")
+    artists = {path: _entry(path)["artist"] for path in (first, second)}
+    assert artists == {first: route.entries[second]["artist"], second: BROKEN_ARTIST}, (
+        f"The repair of one song was written into another: {artists}")
     payload = decode_json(body)
     assert payload.get("ok") is False and "replaced on disk" in str(payload.get("error")), (status, payload)
 
@@ -294,8 +297,7 @@ def test_live_repair_album_releases_its_songs_however_it_ends(songs, monkeypatch
 
     route, first, second, page = songs
     if end != "nothing-to-write":
-        broken = "\u00cf\u00e5\u00f1\u00ed\u00ff \u00ee \u00e4\u00ee\u00ec\u00e5"  # Cyrillic read as Western
-        apply_text_repairs_to_file(Path(first), {"title": broken})
+        apply_text_repairs_to_file(Path(first), {"artist": BROKEN_ARTIST})
         _publish(route, first)
     if end == "refused":
         _exchange(first, second)
@@ -316,7 +318,7 @@ def test_live_repair_album_releases_its_songs_however_it_ends(songs, monkeypatch
 
     try:
         status, _headers, body = run_asgi_request(route.app, "POST", "/utilities/repair-album", json_body={
-            "confirmed": True, "selected_rows": [f"{first}::title"],
+            "confirmed": True, "selected_rows": [f"{first}::artist"],
             "album": {"album_id": route.album["id"], "key": route.album["album_key"], "name": ALBUM, "tracks": page}})
     except RuntimeError as error:
         assert end == "failed-before-its-save-task" and "no save task" in str(error)

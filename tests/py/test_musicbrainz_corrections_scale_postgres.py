@@ -325,7 +325,7 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
     assert ([album["album_key"] for album in last["case"]["albums"]], last["case"]["more"]) == (["scale::9"], False)
 
 
-def test_new_compare_rules_reach_a_large_librarys_waiting_albums_once_in_small_batches(monkeypatch):
+def test_new_compare_rules_reach_a_large_librarys_waiting_albums_once_in_small_batches(monkeypatch, capsys):
     """The one-time comparison under new rules, on 15,000 albums of which 1,000 wait: what it takes and its batches."""
     from time import perf_counter
 
@@ -359,8 +359,9 @@ def test_new_compare_rules_reach_a_large_librarys_waiting_albums_once_in_small_b
     assert repository.refresh(observed_at=NOW) == 1000, "the waiting albums alone are compared again"
     assert repository.refresh(observed_at=NOW) == 0
     [(seconds, marked)] = marking
-    print(f"[rules-refresh] marking {seconds * 1000:.1f} ms; {len(batches)} batches of {REFRESH_BATCH_MARKS},"
-          f" longest {max(batches)[0] * 1000:.1f} ms, all {sum(batch[0] for batch in batches):.2f} s")
+    with capsys.disabled():  # A passing test's numbers are read in the run's log.
+        print(f"[rules-refresh] marking {seconds * 1000:.1f} ms; {len(batches)} batches of {REFRESH_BATCH_MARKS},"
+              f" longest {max(batches)[0] * 1000:.1f} ms, all {sum(batch[0] for batch in batches):.2f} s")
     assert marked == 1000 and max(batch[1] for batch in batches) <= REFRESH_BATCH_MARKS
     with isolatedPostgres._connect(setup_url) as connection:
         run = connection.execute("select total_albums, checked_albums, completed_at"

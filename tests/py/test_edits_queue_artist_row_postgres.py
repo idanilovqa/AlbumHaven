@@ -115,7 +115,7 @@ def test_the_queue_opens_while_background_work_holds_every_connection_of_its_poo
     assert "background" in leased
 
 
-def test_the_queue_opens_as_fast_beside_busy_matching_as_alone(monkeypatch):
+def test_the_queue_opens_as_fast_beside_busy_matching_as_alone(monkeypatch, capsys):
     """Twelve jobs take turns at the background pool's four connections, half a second each. An opening that read there
     waited its turn anew for each of its five reads, seconds in all, however quick the reads are."""
     _built, songs, database_url = _renamed_album(monkeypatch, certain=False)
@@ -147,8 +147,9 @@ def test_the_queue_opens_as_fast_beside_busy_matching_as_alone(monkeypatch):
         ended.set()
         for job in jobs:
             job.join(30)
-    print("[queue-opening] alone", [f"{seconds * 1000:.0f} ms" for seconds in alone],
-          "beside matching", [f"{seconds * 1000:.0f} ms" for seconds in beside])
+    with capsys.disabled():  # A passing test's numbers are read in the run's log.
+        print("[queue-opening] alone", [f"{seconds * 1000:.0f} ms" for seconds in alone],
+              "beside matching", [f"{seconds * 1000:.0f} ms" for seconds in beside])
     assert max(beside) < max(alone) + 0.5, "less than one turn of the background pool"
 
 

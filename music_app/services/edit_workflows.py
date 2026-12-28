@@ -413,6 +413,29 @@ def _refuse_replaced_songs(
     return checked, {**refusal, "code": "file_replaced"}
 
 
+def _corrected_since_read(repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], workers: int) -> set[str]:
+    """The files whose text another program changed since the library read them, to something else than the repair
+    would write: that correction stays. Only a file with another size or time than the library's is read."""
+    from music_app.services.metadata import read_metadata_for_file
+
+    def corrected(job: tuple[str, JsonDict, dict[str, str]]) -> bool:
+        path, entry, repairs = job
+        known, found = known_stamp(entry), file_stamp(path)
+        if known is None or found is None or same_file_stamp(known, found):
+            return False
+        try:
+            current = read_metadata_for_file(Path(path))
+        except OSError:
+            return False  # its write reports it
+        return any(
+            str(current.get(field) or "").strip() not in (str(entry.get(field) or "").strip(), repairs[field].strip())
+            for field in repairs.keys() & {"album", "album_artist", "artist", "title"}
+        )
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        return {job[0] for job, changed in zip(repair_jobs, pool.map(corrected, repair_jobs)) if changed}
+
+
 def _write_media_tags(
     apply_repairs_worker, verified_media_write, raw_path, entry, repairs, file_stages=None, patience=None,
 ):
@@ -766,6 +789,13 @@ def handle_repair_album_request(
     )
     if refusal is not None:
         return refusal, 409
+    corrected = _corrected_since_read(repair_jobs, edit_write_workers)
+    repair_jobs = [job for job in repair_jobs if job[0] not in corrected]
+    read_again = getattr(structural_tag_edit_reservation, "read_again", None)
+    for path in sorted(corrected):
+        skipped_files.append(path)
+        if read_again is not None:
+            read_again(path)
 
     changed_files, job_skipped_files, job_error = _run_edit_jobs(
         album=album,

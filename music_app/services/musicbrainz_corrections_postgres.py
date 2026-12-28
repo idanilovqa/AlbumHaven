@@ -101,7 +101,9 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # albums with such a row). 14: an edition leaves the album title for the edition tag (0760 marks the albums). 15: an
 # album titled as its release, or by a name of its disc's own, keeps that title, a disc's label ("bonus disc") is never
 # an album title (disc_album_title.py), and edition words only the release adds go to the edition tag (0771 marks them).
-COMPARE_RULES_VERSION = 17
+# 18: each title and artist change names its song (0931). Nothing is marked for it: an album stored before is compared
+# again when next marked, for whatever reason, also where that changed nothing the signature covers.
+COMPARE_RULES_VERSION = 18
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a

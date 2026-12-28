@@ -543,23 +543,28 @@ def test_two_undone_songs_that_change_places_keep_each_its_own_undo_and_its_own_
         connection.execute("update library.local_tracks set title = 'song 2' where track_key = 'rel-cedar-2'")
     repository.refresh(observed_at=NOW)
 
-    def undo(track):
+    def change(track):
         row = next(row for row in repository.album_rows(album_key="rel-cedar")
                    if row["field"] == "title" and row["track_number"] == track)
-        assert service.decide_rows(rows=[{"album_key": "rel-cedar", **{field: row[field] for field in (
-            "field", "disc_number", "track_number", "current_value", "proposed_value")}}],
-            action="undo", section="applied", actor_account_id=None) == 1
+        return {"album_key": "rel-cedar", **{field: row[field] for field in (
+            "field", "disc_number", "track_number", "current_value", "proposed_value")}}
 
     def listed():
         page = _kind_page(repository, section="applied", kind="case", after=None, limit=50)
         return [(row["track_number"], row["proposed_value"], row["state"])
                 for album in page if album["album_key"] == "rel-cedar" for row in album["rows"]]
 
-    # The first song is undone and cleared from the queue; the second, cleared with it, is undone after that and so
-    # listed again.
-    undo(1)
+    # The first song is undone and cleared from the queue; the second, cleared with it, is undone from Log History after
+    # that, which lists it again.
+    assert service.decide_rows(rows=[change(1)], action="undo", section="applied", actor_account_id=None) == 1
     service.clear_applied(actor_account_id=None)
-    undo(2)
+    assert listed() == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums"
+                                        " where album_key = 'rel-cedar'").fetchone()["library_id"]
+        # The put-back file is indexed: its album is compared with the undo.
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'put back'")
+    assert repository.undo_written(library_id=library_id, rows=[change(2)], actor_account_id=None, observed_at=NOW) == 1
     assert listed() == [(2, "Song 2", "undone")]
 
     with isolatedPostgres._connect(setup_url) as connection:

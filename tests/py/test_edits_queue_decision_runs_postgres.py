@@ -21,7 +21,8 @@ def _states(service):
 def _begun(monkeypatch, action, sections):
     setup_url, service = _searched(monkeypatch)
     monkeypatch.setattr(decision_runs_module, "RUN_ALBUMS", 1)
-    runs = decision_runs(service._repository)
+    # The app's service holds the repository with the background run.
+    service._repository = runs = decision_runs(service._repository)
     before = _states(service)
     started = runs.start(action=action, sections=sections, actor_account_id=None, observed_at=NOW)
     return setup_url, service, runs, before, started

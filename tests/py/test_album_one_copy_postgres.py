@@ -236,3 +236,72 @@ def test_a_worker_with_no_app_open_runs_the_pass_a_waiting_job_asked_for(library
         worker.stop(timeout_seconds=30)
     _mark_copies(library, job, albums)
     assert {track["copy"] for track in albums[0]["tracks"]} == {1, 2}, "each file names its copy again"
+
+
+def test_a_job_put_back_for_the_changes_of_the_one_before_is_brought_forward_by_the_browser_cases_statement(library):
+    """An artist's next job, claimed before the pass has read what the job before it decided, compares nothing and is put
+    back. ``askWaitingAlbumsNow`` (FTC-MBID-003) moves it as it moves the queued one, and it then asks the last album."""
+    import re
+    from pathlib import Path
+
+    from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
+    from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
+
+    class Empty:
+        """MusicBrainz answers every search with nothing."""
+        def __getattr__(self, _name):
+            return lambda *_args, **_options: {"classification": "complete", "releases": [], "release_groups": [],
+                                               "artists": [], "recordings": [], "relations": []}
+
+    helper = (Path(__file__).parents[1] / "e2e/helpers/musicbrainzIdentityFixture.js").read_text(encoding="utf-8")
+    ask_now = re.search(r"async askWaitingAlbumsNow\(.*?sql\(`(.*?)`\)", helper, re.S).group(1)
+    titles = ("Harbour", "Low Water", "Glass Weir", "Moth and Lamp")  # One more than a job searches for by the songs.
+    library.seed(*(entry for title in titles for entry in _copy(library, title, title=title)))
+    _evaluate(library)
+    with _connect(library, setup=True) as connection:
+        artist = connection.execute("select id, library_id from library.local_artists where name = 'Fen Arbour'").fetchone()
+        mbid = "00000000-0000-4000-8000-0000000000e1"
+        connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                           " values (%s, 'Fen Arbour', now())", (mbid,))
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
+            " decision_source, confidence, evidence_summary, matcher_version, first_observed_at, last_observed_at,"
+            " created_at, updated_at, selected_at, last_verified_at) values (%s, %s, %s, 'matched', 'automatic', 1, 'ok', 5,"
+            " now(), now(), now(), now(), now(), now())", (artist["library_id"], artist["id"], mbid))
+    ask_now = ask_now.replace("${artist.library}", str(artist["library_id"])).replace("${artist.artist}", str(artist["id"]))
+    assert "${" not in ask_now
+    _evaluate(library)
+    repository = MusicBrainzReleaseIdentityPostgresRepository(library.config)
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=Empty(), sweep_interval=timedelta(days=1))
+
+    def bring_forward():
+        with _connect(library, setup=True) as connection:
+            return connection.execute(ask_now).rowcount
+
+    def compared():
+        with _connect(library, setup=True) as connection:
+            return connection.execute("select count(*) as albums from library.local_album_musicbrainz_releases"
+                                      " where diagnostic = 'no_title_match'").fetchone()["albums"]
+
+    def waiting_job():
+        with _connect(library, setup=True) as connection:
+            return connection.execute(
+                "select id, reason, state, provider_classification, next_attempt_at > now() + interval '1 minute' as later"
+                " from ops.metadata_enrichment_jobs where local_artist_id = %s and state in ('queued', 'retry_wait')",
+                (artist["id"],)).fetchone()
+
+    repository.enqueue(reason="artist_identity_changed", observed_at=datetime.now(timezone.utc),
+                       local_artist_id=artist["id"], force=True)
+    assert processor.process_next(worker_id="worker")["state"] == "succeeded" and compared() == 3
+    queued = waiting_job()
+    assert (queued["reason"], queued["state"], queued["later"]) == ("album_release_continues", "queued", True)
+
+    assert bring_forward() == 1  # Before the pass: the first job's own decisions have marked its albums as changed.
+    assert processor.process_next(worker_id="worker")["classification"] == "copies_out_of_date" and compared() == 3
+    put_back = waiting_job()
+    assert put_back == {**queued, "state": "retry_wait", "provider_classification": "copies_out_of_date"}
+
+    _evaluate(library)
+    assert bring_forward() == 1 and not waiting_job()["later"]
+    assert processor.process_next(worker_id="worker")["state"] == "succeeded" and compared() == 4
+    assert waiting_job() is None and bring_forward() == 0

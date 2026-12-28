@@ -81,6 +81,10 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.album_keep_together",
         # The join album separation remembers for the family (0464), remade by the pass.
         "library.album_separation_joins",
+        # The album's look-up by sound (0955): what its songs are together, remade for the album the songs went
+        # to while that one has no certain match. Each song's own sound (library.track_sounds) hangs on its track
+        # and moves with it, so no song is asked again.
+        "library.sound_lookups",
     }
 )
 

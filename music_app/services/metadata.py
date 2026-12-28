@@ -1167,8 +1167,10 @@ CD_IMAGE_FIELDS = ("musicbrainz_disc_id", "cd_image_frames", "cd_image_problem")
 
 
 def _read_metadata_for_file(path: Path) -> dict[str, object]:
-    tags = _with_cue_album_tags(path, read_tags(path))
+    # The time before the read: a file written meanwhile keeps the older one, so the write's own publication wins
+    # and the next scan reads it again. Taken afterwards, old tags would pass for the written file's (FTC-TAGS-061).
     stat = path.stat()
+    tags = _with_cue_album_tags(path, read_tags(path))
     album_name = first_tag(tags, ["album", "talb"]) or ""
     credits = derive_readable_artist_credits({
         "album_artist": first_tag(tags, ["albumartist", "album artist", "album_artist", "albumartistsort", "wm/albumartist", "tpe2", "tpe1", "artist"]),

@@ -9,6 +9,9 @@
 //   on from the album's last song as a headed subsection (048, four or more) or closing the track list without a
 //   heading (047, one to three). No bonus song sits inside the main list.
 //   046 is an album of eleven songs with a card of four "Bonus EP": one card after the join, both back after Undo.
+// - 054: an extra disc with a name of its own, which says nothing of a bonus, is headed by that name ("CD 2 • Night
+//   Ferry Tapes") and has no card of its own; a song played from it is listened to on the main album. The main
+//   album's song without an artist tag stands on the album, not on a card under Unknown Artist.
 // No file is moved by a join: the fixture's files stay in their two folders throughout.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -16,9 +19,10 @@ import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import {
-  BONUS_JOIN_BONUS, BONUS_JOIN_CONTINUED, BONUS_JOIN_DISC, BONUS_JOIN_ELEVEN, BONUS_JOIN_EP, BONUS_JOIN_MAIN, createBonusJoinFixture,
-  recordBonusJoin, removeBonusJoinFixture,
+  BONUS_JOIN_BONUS, BONUS_JOIN_CONTINUED, BONUS_JOIN_DISC, BONUS_JOIN_ELEVEN, BONUS_JOIN_EP, BONUS_JOIN_MAIN,
+  BONUS_JOIN_NAMED, BONUS_JOIN_UNTAGGED, createBonusJoinFixture, recordBonusJoin, removeBonusJoinFixture,
 } from '../helpers/bonusJoinFixture.js';
+import { disconnectLastfmAfterTest, readLastfmProviderRequests } from '../helpers/lastfmProviderHelpers.js';
 import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
 
 const tag = { tag: '@area:album-details' };
@@ -29,6 +33,7 @@ const FIXTURE_ALBUMS = [
   ['FTC-MBID-045', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_DISC }],
   ['FTC-MBID-046', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_EP }],
   ['FTC-MBID-048', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_CONTINUED }],
+  ['FTC-MBID-054', { main: BONUS_JOIN_UNTAGGED, bonus: BONUS_JOIN_NAMED }],
 ];
 
 async function rescan(galleryActions, appBarActions) {
@@ -306,5 +311,69 @@ test('FTC-MBID-048 four joined songs numbered on from 12 stand under a heading a
         expect(list.filter(item => /^disc: .*Bonus/iu.test(item)), width).toEqual([]);
         expect(list.filter(item => /^length: Total Length\b.*\d/u.test(item)), width).toHaveLength(1);
       });
+    }
+  });
+
+test('FTC-MBID-054 an extra disc with a name of its own stands on its album under that name, and its songs are listened to on the main album', tag,
+  async ({
+    page, galleryActions, appBarActions, globalPlayerActions, playbackEvidence, settingsModalAppBarActions, stepLogger,
+    trackModalActions, utilityIntegrationsActions, utilityTabBarActions,
+  }, testInfo) => {
+    test.setTimeout(600000);
+    const albums = artistAlbums({ page, galleryActions });
+    const mobile = new MobileLayoutPage(page);
+    const { main, bonus } = fixture;
+    const heading = `CD 2 • ${bonus.title}`;
+    await stepLogger.step('Before the join the artist has both cards, and the song without an artist tag is on its album', () => (
+      albums.expectAlbums([main, bonus])));
+    await stepLogger.step('The join is decided and applied: one card is left, none for the extra disc', async () => {
+      await recordBonusJoin(fixture);
+      await rescan(galleryActions, appBarActions);
+      await albums.expectAlbums([{ title: main.title, songs: [...main.songs, ...bonus.songs] }], { timeout: 180000 });
+    });
+    const lists = await stepLogger.step('Album Details is read at both widths', () => (
+      trackListsAtBothWidths({ page, galleryActions }, main.title, `disc: ${heading}`)));
+    for (const [width, list] of Object.entries(lists)) {
+      await stepLogger.step(`At ${width}: the album's songs, then "${heading}" with the disc's own, and never "Bonus Disc"`, async () => {
+        const shown = `${width}: ${JSON.stringify(list)}`;
+        expect(list.filter(item => item.startsWith('disc: ')), shown).toEqual(['disc: CD 1', `disc: ${heading}`]);
+        const at = list.indexOf(`disc: ${heading}`);
+        expect(songsOf(list.slice(0, at)), shown).toEqual(numbered(main.songs));
+        expect(songsOf(list.slice(at)), shown).toEqual(numbered(bonus.songs));
+        expect(list.filter(item => item.startsWith('section: ')), shown).toEqual([]);
+        expect(list.filter(item => /bonus/iu.test(item)), shown).toEqual([]);
+        // The three lengths: the main album's, the disc's under its name, and the total.
+        const lengths = list.filter(item => item.startsWith('length: '));
+        expect(lengths, shown).toHaveLength(3);
+        expect(lengths[0], shown).toMatch(/^length: Total Main Album Length\b.*\d/u);
+        expect(lengths[1], shown).toMatch(new RegExp(`^length: ${heading} Length\\b.*\\d`, 'u'));
+        expect(lengths[2], shown).toMatch(/^length: Total Length\b.*\d/u);
+      });
+    }
+    try {
+      await stepLogger.step('A song of the disc is played to its end with a connected Last.fm account', async () => {
+        await settingsModalAppBarActions.openSettings();
+        await utilityTabBarActions.openTab('integrations');
+        await utilityIntegrationsActions.waitForReady();
+        await utilityIntegrationsActions.ensureLastfmConnected({ username: 'fixture_listener', password: 'fixture-password' });
+        await settingsModalAppBarActions.closeSettings();
+        await albums.open();
+        await mobile.galleryCards.getByRole('button', { name: main.title, exact: true }).click();
+        await trackModalActions.waitForInteractiveSummary();
+        // The album's last song, so nothing plays after it.
+        const mark = await playbackEvidence.playbackMark();
+        const { path: songPath } = await trackModalActions.playTrackByTitle(bonus.songs.at(-1));
+        await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: songPath }, { timeout: 30000 });
+        await expect(globalPlayerActions.globalPlayer.title).toContainText(bonus.songs.at(-1));
+      });
+      await stepLogger.step('Last.fm is told the main album, both while the song plays and in the scrobble', async () => {
+        const told = async method => (await readLastfmProviderRequests(testInfo))
+          .filter(request => request.method === method && request.track === bonus.songs.at(-1) && request.artist === fixture.artist)
+          .map(request => request.album);
+        await expect.poll(() => told('track.updateNowPlaying'), { timeout: 30000 }).toEqual([main.title]);
+        await expect.poll(() => told('track.scrobble'), { timeout: 60000 }).toEqual([main.title]);
+      });
+    } finally {
+      await disconnectLastfmAfterTest(page).catch(error => console.error(`[lastfm-teardown] ${error.message}`));
     }
   });

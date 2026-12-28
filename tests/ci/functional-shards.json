@@ -3967,6 +3967,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-054 an extra disc with a name of its own stands on its album under that name, and its songs are listened to on the main album",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
       "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
       "area": "tag-edit",

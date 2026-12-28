@@ -5,6 +5,7 @@ nothing to do. The real app and its repair route, tagged MP3 files, a throwaway 
 """
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -56,6 +57,27 @@ def _repair(route, field, paths):
     return status, payload
 
 
+def _corrected_by_another_program(path, title):
+    """In place, as a tag editor does: the file keeps its number."""
+    from mutagen.id3 import TIT2, ID3
+
+    tags = ID3(path)
+    tags.add(TIT2(encoding=3, text=[title]))
+    tags.save(path)
+    now = Path(path).stat()
+    os.utime(path, (now.st_atime, now.st_mtime + 5))
+
+
+@pytest.fixture
+def read_again(edit_route, monkeypatch):  # noqa: F811
+    """The paths a request has the library read again; the watcher does that in the running app."""
+    from music_app.services import save_tasks
+
+    paths = []
+    monkeypatch.setattr(save_tasks, "_media_write_reconcile", paths.append)
+    return paths
+
+
 def _scanned(route, path, field):
     return _rows(route.setup_url, "select metadata #>> array['scan_cache', 'file_entry', %s] as value "
                  "from library.local_track_files where private_path = %s", (field, path))[0]["value"]
@@ -97,3 +119,34 @@ def test_live_a_repair_that_changes_no_file_does_not_answer_as_if_it_had(edit_ro
 
     assert Path(first).read_bytes() == before
     assert status == 409 and payload["ok"] is False and payload["error"], (status, payload)
+
+
+def test_live_a_title_another_program_already_corrected_is_taken_over(edit_route):  # noqa: F811
+    first = next(iter(edit_route.entries))
+    _misread(edit_route, "title", [first])
+    _corrected_by_another_program(first, READABLE)
+    before = Path(first).read_bytes()
+
+    status, payload = _repair(edit_route, "title", [first])
+
+    assert status == 200 and payload["changed_count"] == 1, (status, payload)
+    assert Path(first).read_bytes() == before
+    assert _scanned(edit_route, first, "title") == READABLE, "the repair is no longer offered"
+
+
+def test_live_a_title_corrected_otherwise_is_kept_and_read_again(edit_route, read_again):  # noqa: F811
+    from music_app.services.metadata import build_text_repairs_for_entry
+
+    first = next(iter(edit_route.entries))
+    _misread(edit_route, "title", [first])
+    _corrected_by_another_program(first, "Corrected Elsewhere")
+    before = Path(first).read_bytes()
+
+    status, payload = _repair(edit_route, "title", [first])
+
+    assert Path(first).read_bytes() == before, "the repair wrote over the title the user had corrected"
+    assert (status, payload["ok"]) == (409, False), (status, payload)
+    assert read_again == [first]
+    _publish(edit_route, first)
+    assert _scanned(edit_route, first, "title") == _persisted_title(edit_route, first) == "Corrected Elsewhere"
+    assert build_text_repairs_for_entry({"title": _scanned(edit_route, first, "title")}) == {}

@@ -43,6 +43,16 @@ def test_a_bonus_disc_the_edition_does_not_name_bears_its_album_s_own_name_or_bo
                                ("GLASSWORK", "Bonus Disc"), (None, "Bonus Disc")):
         bonus, _main = _shown(_joined(4, bonus_disc=2, bonus_title=bonus_title, main_title="Glasswork"))
         assert [row["edition_disc"]["title"] for row in bonus] == [shown] * 4
+        assert [row.get("named_disc", False) for row in bonus] == [shown == "Bonus EP"] * 4
+
+
+def test_a_disc_without_a_name_of_its_own_gets_none_when_its_main_album_is_called_otherwise_later():
+    for bonus_title, title, shown in (("Glasswork Bonus Disc", "Glass Works", "Bonus Disc"),
+                                      ("Night Ferry", "Glass Works", "Night Ferry"),
+                                      ("Night Ferry", "Night Ferry", "Bonus Disc")):
+        bonus, _main = _shown(_joined(4, bonus_disc=2, bonus_title=bonus_title, main_title=title,
+                                      joined_under="Glasswork"))
+        assert [row["edition_disc"]["title"] for row in bonus] == [shown] * 4
 
 
 def test_a_disc_with_a_name_of_its_own_bears_that_name_and_never_bonus_disc_beside_it():
@@ -66,6 +76,51 @@ def test_a_disc_is_named_by_what_follows_its_number_or_by_its_part_of_a_common_t
             ("Glasswork", "Glasswork", "Remastered", "Bonus Disc")):
         bonus, _main = _shown(_joined(4, bonus_disc=2, bonus_title=own, main_title=main, edition=tag))
         assert [row["edition_disc"] for row in bonus] == [{"number": 2, "title": shown}] * 4, own
+
+
+def test_a_disc_no_edition_names_bears_the_disc_name_of_its_files_unless_that_only_labels_it():
+    for tag, shown in (("Harbour Sessions", "Harbour Sessions"), ("Bonus CD", "Bonus Disc"), (None, "Bonus Disc")):
+        songs = _joined(4, bonus_disc=2, bonus_title="Glasswork (Bonus CD)", main_title="Glasswork")
+        songs[2]["disc_subtitle"] = tag
+        bonus, _main = _shown(songs)
+        assert [row["edition_disc"]["title"] for row in bonus] == [shown] * 4, tag
+    named, _main = _shown(_joined(4, bonus_disc=2, disc_title="Ash", disc_subtitle="Harbour Sessions"))
+    assert {row["edition_disc"]["title"] for row in named} == {"Ash"}, "MusicBrainz' name comes first"
+
+
+def _first_disc(joined, own_disc_name=None, disc_numbers=(None,)):
+    """The names Album Details gives the album's own discs beside its joined ones."""
+    album = _album(joined, main=4)
+    for index, row in enumerate(album["track_rows"][:4]):
+        row["disc_number"] = disc_numbers[index * len(disc_numbers) // 4]
+    album = browse._apply_track_sections(album, browse.joined_bonus_placements(joined))
+    rows = browse._apply_disc_names(album, [], [], [], browse._main_disc_names(joined, own_disc_name))["track_rows"]
+    assert not any(row.get("disc_name") for row in rows if "Bonus" in row["path"])
+    return [(row.get("release_disc"), row.get("disc_name")) for row in rows[:4]]
+
+
+def test_the_first_disc_beside_a_joined_disc_bears_its_name_by_the_tags_or_musicbrainz():
+    ember = {"bonus_disc": 2, "bonus_title": "Ember/Ash", "main_title": "Ember/Ash", "edition": "Ash"}
+    named = [(1, "Ember")] * 4
+    assert _first_disc(_joined(2, **ember, main_edition="Ember")) == named, "its part of the common title"
+    assert _first_disc(_joined(2, **ember), "Ember") == named, "the album's own release"
+    assert _first_disc(_joined(2, **ember, discs_before=["Ember"])) == named, "the joined disc's release"
+    assert _first_disc(_joined(2, **ember, discs_before=["Ember"]), disc_numbers=(1,)) == named
+
+
+def test_a_first_disc_nothing_names_and_an_album_without_a_joined_disc_get_no_name():
+    plain = {"bonus_title": "Glasswork Bonus Disc", "main_title": "Glasswork", "main_edition": "Remastered"}
+    nameless = [(None, None)] * 4
+    assert _first_disc(_joined(2, **plain, bonus_disc=2, discs_before=[None])) == nameless
+    assert _first_disc(_joined(2, **plain, bonus_disc=2, discs_before=["CD 1"])) == nameless
+    assert _first_disc(_joined(2, **plain, discs_before=["Ember"]), "Ember") == nameless, "loose bonus songs"
+
+
+def test_the_edition_s_discs_before_the_joined_one_name_the_album_s_discs_only_one_for_one():
+    third = {"bonus_disc": 3, "bonus_title": "Glasswork Bonus Disc", "main_title": "Glasswork",
+             "discs_before": ["Ember", "Ash"]}
+    assert _first_disc(_joined(2, **third), disc_numbers=(1, 2)) == [(1, "Ember")] * 2 + [(2, "Ash")] * 2
+    assert _first_disc(_joined(2, **third)) == [(None, None)] * 4, "two discs as one: neither name is the whole's"
 
 
 def test_without_an_edition_the_songs_stand_in_the_order_of_their_own_numbers():

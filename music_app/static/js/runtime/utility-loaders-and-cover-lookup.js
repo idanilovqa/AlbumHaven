@@ -129,7 +129,10 @@ async function loadProblematicFiles(force = false, options = {}) {
         const freshSelectedSummary = summaryItems.find(item => item.key === selectedKey);
         const sameProblems = (left, right) => JSON.stringify([...(left?.problem_reasons || [])].sort())
           === JSON.stringify([...(right?.problem_reasons || [])].sort());
+        // While a save of the album runs, its detail is not read: the save may be taking the album off the list.
+        // The fresh row waits for the save's end, which brings the album's own entry or reads the detail.
         const selectedDetail = selectedAlbum
+          && !problematicSaveOwnsAlbum(selectedKey)
           && (selectedAlbum.detail_loaded === true || selectedAlbum.musicbrainz_detail)
           && (!freshSelectedSummary || sameProblems(selectedAlbum, freshSelectedSummary))
           ? selectedAlbum : null;
@@ -667,6 +670,16 @@ async function loadNextProblematicServerSearchPage() {
   return request;
 }
 
+// The album a tag save still running was started from; the save decides whether it stays listed.
+function problematicSaveOwnsAlbum(albumKey) {
+  return Boolean(albumKey) && String(state.utility.problematicMutation?.albumKey || '') === albumKey;
+}
+
+// The album a settled save has just taken off the list, until a list read shows it evaluated.
+function problematicSaveTookAlbumOff(albumKey) {
+  return (state.utility.problematicSettledSaves || []).some((save) => save.originalKey === albumKey && !save.answer);
+}
+
 async function loadProblematicAlbumDetail(albumKey, force = false, options = {}) {
   const normalizedKey = String(albumKey || '').trim();
   if (!normalizedKey) return null;
@@ -724,7 +737,8 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
       } finally {
         parseMs = roundProblematicUtilityMs(getProblematicUtilityNow() - parseStartedAt);
       }
-      if (!response.ok && options.allowMissing === true && responseStatus === 404) {
+      if (responseStatus === 404 && (options.allowMissing === true || problematicSaveOwnsAlbum(normalizedKey)
+        || problematicSaveTookAlbumOff(normalizedKey))) {
         return null;
       }
       if (!response.ok) {
@@ -2996,17 +3010,21 @@ function buildChangedTagEditorUpdates(album, tracks, valuesByPath) {
 
 // The bonus songs of a joined album (track_rows marked joined_bonus) are listed with the album's own, in files
 // tagged with the bonus album's title. A new Album typed over the album's own songs and the bonus songs together
-// renames the album: it is not written to the bonus files, which would make them plain songs of the album. An
-// Album given to bonus songs only is the user's own move and is written.
+// renames the album: it is not written to the bonus files, which would make them plain songs of the album. A new
+// Edition typed over them is not written to a disc with a name of its own (named_disc). An Album or Edition given
+// to bonus songs only is the user's own choice and is written.
 function keepJoinedBonusAlbumTags(album, updates) {
-  const bonus = new Set((Array.isArray(album?.track_rows) ? album.track_rows : [])
-    .filter((row) => row?.joined_bonus).map((row) => String(row.path || '')));
-  const renamesOwnSong = Object.entries(updates).some(([path, fields]) => (
-    !bonus.has(path) && Object.prototype.hasOwnProperty.call(fields, 'album')));
-  if (!bonus.size || !renamesOwnSong) return updates;
+  const bonus = new Map((Array.isArray(album?.track_rows) ? album.track_rows : [])
+    .filter((row) => row?.joined_bonus).map((row) => [String(row.path || ''), row]));
+  if (!bonus.size) return updates;
+  const [albumTyped, editionTyped] = ['album', 'edition'].map((field) => Object.entries(updates).some(
+    ([path, fields]) => !bonus.has(path) && Object.prototype.hasOwnProperty.call(fields, field)));
+  if (!albumTyped && !editionTyped) return updates;
   return Object.fromEntries(Object.entries(updates).flatMap(([path, fields]) => {
     if (!bonus.has(path)) return [[path, fields]];
-    const { album: _album, ...kept } = fields;
+    const kept = { ...fields };
+    if (albumTyped) delete kept.album;
+    if (editionTyped && bonus.get(path).named_disc) delete kept.edition;
     return Object.keys(kept).length ? [[path, kept]] : [];
   }));
 }
@@ -3293,17 +3311,10 @@ function openTagEditorExceptionMenu() {
   menu.innerHTML = buildTagEditorExceptionOptionsHtml(getLibraryExceptionTypeChoices(), input.value);
   menu.hidden = false;
   input.setAttribute('aria-expanded', 'true');
-  positionTagEditorExceptionMenu(input, menu);
+  followTrigger(menu, input, () => positionTagEditorExceptionMenu(input, menu));
   const closeOnScroll = () => closeTagEditorExceptionMenu();
-  const reposition = () => positionTagEditorExceptionMenu(input, menu);
   form.addEventListener('scroll', closeOnScroll, { once: true });
-  window.addEventListener('resize', reposition);
-  window.visualViewport?.addEventListener('resize', reposition);
-  tagEditorExceptionMenuCleanup = () => {
-    form.removeEventListener('scroll', closeOnScroll);
-    window.removeEventListener('resize', reposition);
-    window.visualViewport?.removeEventListener('resize', reposition);
-  };
+  tagEditorExceptionMenuCleanup = () => form.removeEventListener('scroll', closeOnScroll);
   return true;
 }
 

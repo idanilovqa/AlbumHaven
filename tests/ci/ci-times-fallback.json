@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-MBID-049, FTC-MBID-053, FTC-IAR-W31, FTC-MB-SPLIT-001, FTC-MB-SPLIT-002, FTC-MBID-021, FTC-MBID-022, FTC-MBID-023, FTC-MBID-024, FTC-MBID-025, FTC-MBID-031, FTC-COVERS-075, FTC-MBID-036, FTC-GALLERY-PUBLICATION-003"
+    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-MBID-049, FTC-MBID-053, FTC-MBID-054, FTC-IAR-W31, FTC-MB-SPLIT-001, FTC-MB-SPLIT-002, FTC-MBID-021, FTC-MBID-022, FTC-MBID-023, FTC-MBID-024, FTC-MBID-025, FTC-MBID-031, FTC-COVERS-075, FTC-MBID-036, FTC-GALLERY-PUBLICATION-003, FTC-MBID-060, FTC-MBID-064"
   },
   "units": {
     "performance:album-title-search": [
@@ -832,6 +832,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumSourceOwnership.spec.js|FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search": [
       122.5
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumSourceOwnership.spec.js|FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again": [
+      102.0
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumTagRename.spec.js|FTC-TAGS-008 completes an album rename before reporting the save task complete": [
       22.2
@@ -2147,6 +2150,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-050 a series larger than one page shows its full count at once, scrolls through to its last album with no card missing or twice, and a return from an album keeps the place": [
       60
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesOneEdition.functional.spec.js|FTC-MBID-062 a list shows one edition of a listed album, the one nearest to the original, and the other after its files left": [
+      150
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan": [
       127.7
     ],
@@ -2157,6 +2163,12 @@
       127.7
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-046 a card of four songs numbered from 1 joins its album of eleven as its bonus disc: one card, the four under the card's own name, and Undo brings both cards back": [
+      127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-054 an extra disc with a name of its own stands on its album under that name, and its songs are listened to on the main album": [
+      127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-064 the album's first disc and its joined disc are headed by their MusicBrainz names in Album Details, at PC width and at 390 px": [
       127.7
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-048 four joined songs numbered on from 12 stand under a heading after the album's eleven songs, at PC width and at 390 px": [
@@ -2185,6 +2197,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzLookup.functional.spec.js|FTC-MBID-053 a look up of an album of loose tracks shows the release its songs are copies of": [
       16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/searchTreeCorrectness.spec.js|FTC-MBID-060 the open search suggestions stay at the search box while the side bar folds and unfolds": [
+      4.5
     ]
   },
   "setups": {

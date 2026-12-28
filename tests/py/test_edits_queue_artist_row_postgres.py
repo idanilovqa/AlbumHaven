@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import pytest
 
 from music_app.services import foreground_requests, postgres_connections
+from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService, build_musicbrainz_correction_service
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
@@ -46,7 +47,10 @@ def _renamed_album(monkeypatch, *, certain):
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
     repository.refresh(observed_at=NOW)
-    return app(corrections=MusicBrainzCorrectionService(repository, now=lambda: NOW)), len(titles), setup_url
+    flat_pages = EditsQueueFlatPages(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    return (app(corrections=MusicBrainzCorrectionService(repository, now=lambda: NOW, flat_pages=flat_pages)),
+            len(titles), setup_url)
 
 
 def _artists(built, path):
@@ -258,19 +262,28 @@ def test_thirty_kind_pages_at_once_on_cold_pools_are_all_answered_beside_waiting
 def test_a_pool_refuses_the_caller_after_its_thirty_second_waiting_one_at_once(monkeypatch, cold_pools):
     """What the queue's reads met: every connection lent and 32 callers waiting, the next one is refused without a wait."""
     _built, _songs, database_url = _renamed_album(monkeypatch, certain=False)
-    callers = postgres_connections._MAX_SIZE + 32 + 1
-    release, refused_after = threading.Event(), []
+    refused, refused_after = threading.Event(), []
 
     def lease(_number):
         started = time.monotonic()
         try:
             with postgres_connections.pooled_connection(database_url, workload="background"):
-                release.wait(30)
+                pass
         except Exception:
             refused_after.append(time.monotonic() - started)
-            release.set()
+            refused.set()
             raise
 
-    errors = _at_once(callers, lease)
+    def give_back_once_refused():
+        with _busy_background_pool(database_url):
+            lent.set()
+            refused.wait(30)
+
+    lent = threading.Event()
+    holder = threading.Thread(target=give_back_once_refused, daemon=True)
+    holder.start()
+    assert lent.wait(30)
+    errors = _at_once(32 + 1, lease)
+    holder.join(60)
     assert [type(error).__name__ for error in errors.values()] == ["TooManyRequests"]
     assert refused_after[0] < 5, "refused, not timed out"

@@ -582,6 +582,20 @@ test('a broken file that stayed shows why on its waiting row, as a warning', asy
   assert.match(row, /class="small-alert small-alert--warning[^"]*"[^>]*aria-label="08 - Prelude Fragment\.flac plays now/);
 });
 
+test('a folder whose files were not moved shows why on its row, as a warning', async () => {
+  const reason = 'This folder holds another disc of the album, so nothing was moved.';
+  const folder = { field: 'folder', disc_number: 0, track_number: 0, current_value: 'Harbour extra', proposed_value: 'Harbour',
+    kind: 'album_folder', mode: 'review', state: 'pending', local_track_id: 4 };
+  for (const [row, shown] of [[{ ...folder, reason }, true], [folder, false]]) {
+    const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+      ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
+      pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...ALBUM, rows: [row] }], next_after: null } } } } });
+    await context.loadUtilityEditsQueue(true);
+    assert.match(text(detail.innerHTML), /Harbour extra/);
+    assert.equal(detail.innerHTML.includes(`aria-label="${reason}`), shown);
+  }
+});
+
 test('an artist rename is one Artist renamed section: each album\'s album artist and its tracks under the old name', async () => {
   const rename = { field: 'album_artist', disc_number: 0, track_number: 0, current_value: 'LMN', proposed_value: 'Lund Moor Nash',
     kind: 'artist_rename', mode: 'review', state: 'pending' };
@@ -1192,8 +1206,8 @@ test('the next page is read by key, after the last album of the page before', as
   assert.equal(pagedKeys(context).length, 199);
 });
 
-const pagedKeys = (context) => context.getAllProblematicItems()
-  .filter((item) => item.entity_kind === 'musicbrainz_correction').map((item) => item.key);
+const pagedKeys = (context) => Array.from(context.getAllProblematicItems()
+  .filter((item) => item.entity_kind === 'musicbrainz_correction'), (item) => item.key);
 
 test('choosing the filter fetches page 1 only, and an already listed album keeps its own row', async () => {
   const { context, requests } = pagingContext();
@@ -1780,6 +1794,57 @@ test('its "Move to" line sits under its row: the folder to hold the album folder
   assert.ok(detail.innerHTML.indexOf('Lantern Song') < detail.innerHTML.indexOf('Move to'), 'right under its row');
 });
 
+const approveButton = (html) => html.match(/<button[^>]*data-edits-queue-row-action="approve"[^>]*>/)[0];
+
+test('a found track\'s row has no Approve to press, and says why, until its folder is named', async () => {
+  const { context, detail } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const rowId = context.editsQueueShownListedRows().find((row) => row.field === 'folder').id;
+
+  assert.match(approveButton(shownRow(detail.innerHTML, 'Lantern Song')), /\sdisabled/);
+  assert.match(text(shownRow(detail.innerHTML, 'Lantern Song')), /New folder Choose a folder first/);
+
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Library/Scores'));
+  assert.doesNotMatch(approveButton(shownRow(detail.innerHTML, 'Lantern Song')), /\sdisabled/, 'named: it can be approved');
+  assert.doesNotMatch(detail.innerHTML, /Choose a folder first/);
+  assert.match(shownRow(detail.innerHTML, 'Move to'), /value="X:\/Library\/Scores"/);
+
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, ''));
+  assert.match(approveButton(shownRow(detail.innerHTML, 'Lantern Song')), /\sdisabled/, 'emptied: not any more');
+});
+
+test('Approve selected passes by a row without a folder', async () => {
+  const { context } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder');
+
+  assert.equal(vm.runInContext('editsQueueApprovable', context)(row), false);
+  assert.equal(vm.runInContext('editsQueueApprovable', context)({ ...row, move_parent: 'X:/Library/Scores' }), true);
+});
+
+test('an album\'s files outside its folder show the whole path they move to, and an emptied box shows it again', async () => {
+  const row = { ...FOLDER_ROW, disc_number: 0, track_number: 0, current_value: 'Ember extra', proposed_value: 'Ember',
+    kind: 'album_folder', local_track_id: 44, move_home: 'X:/Library/Fixture Avenue/Ember' };
+  const { context, detail, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...FOUND_ALBUM, rows: [row] }], next_after: null } } } },
+  'PUT /api/musicbrainz/corrections/move-target': { status: 200, body: { saved: true, folder_name: 'Ember' } } },
+  { allowed: [MOVE_ACTION] });
+  await context.loadUtilityEditsQueue(true);
+  const line = () => shownRow(detail.innerHTML, 'Move to');
+
+  assert.match(line(), /value="X:\/Library\/Fixture Avenue\/Ember"/);
+  assert.doesNotMatch(line(), /data-path-input-suffix/, 'nothing is added to the path');
+  assert.doesNotMatch(approveButton(shownRow(detail.innerHTML, 'Ember extra')), /\sdisabled/);
+  assert.doesNotMatch(detail.innerHTML, /Choose a folder first/);
+
+  const rowId = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder').id;
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Library/Elsewhere'));
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, ''));
+  assert.match(line(), /value="X:\/Library\/Fixture Avenue\/Ember"/, 'the album\'s own folder again');
+  assert.deepEqual(requests.filter(([method]) => method === 'PUT').map(([, , body]) => body.parent_path), ['X:/Library/Elsewhere', '']);
+});
+
 test('a saved folder shows as typed, with the user\'s own album folder name', async () => {
   const { context, detail } = foundTrackQueue({ ...FOLDER_ROW, move_parent: 'X:/Library/Soundtracks',
     move_folder: 'Northern Tales (Score)', move_folder_custom: true });
@@ -1885,9 +1950,9 @@ test('a found track with no folder named cannot be approved, and its box says so
   assert.equal(requests.filter(([method]) => method === 'POST').length, 1);
 });
 
-test('an album\'s files outside its folder are listed as moving from that folder into the album folder', async () => {
+test('an album\'s files outside its folder are listed as moving from that folder, named so that two of one name are told apart', async () => {
   const row = { field: 'folder', disc_number: 0, track_number: 0, current_value: 'Ember extra', proposed_value: 'Ember',
-    kind: 'album_folder', mode: 'review', state: 'pending', local_track_id: 44, move_from: 'Inbox/Ember', move_to: 'Music/Ember' };
+    kind: 'album_folder', mode: 'review', state: 'pending', local_track_id: 44, move_from: 'Inbox/Ember', move_home: 'X:/Music/Ember' };
   const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
     ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
     pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...ALBUM, album_title: 'Ember', rows: [row] }],
@@ -1898,9 +1963,29 @@ test('an album\'s files outside its folder are listed as moving from that folder
   assert.match(text(html), /Album in multiple folders 1 album, 1 change/);
   const shown = shownRow(html, 'Inbox/Ember');
   assert.match(shown, /data-cdt-column="field"[^>]*>Folder</);
-  // The folder its files leave and the one they go to: nothing to type.
-  assert.match(text(shown), /Inbox\/Ember → Music\/Ember/);
-  assert.doesNotMatch(html, /data-edits-queue-move=|New folder/);
+  assert.match(text(shown), /Inbox\/Ember → New folder/);
+  assert.match(shownRow(html, 'Move to'), /value="X:\/Music\/Ember"/, 'the folder they go to');
+});
+
+test('a refused folder for an album\'s outside files moves nothing: no Approve until it is put right or emptied', async () => {
+  const row = { ...FOLDER_ROW, disc_number: 0, track_number: 0, current_value: 'Ember extra', proposed_value: 'Ember',
+    kind: 'album_folder', local_track_id: 44, move_home: 'X:/Library/Ember' };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...FOUND_ALBUM, rows: [row] }], next_after: null } } } },
+  'PUT /api/musicbrainz/corrections/move-target': { status: 200, body: { saved: true, folder_name: '.' } } },
+  { allowed: [MOVE_ACTION] });
+  await context.loadUtilityEditsQueue(true);
+  const real = context.fetch;
+  context.fetch = async (address, options) => (JSON.parse(options?.body || '{}').parent_path === 'X:/Nope'
+    ? { ok: false, status: 400, json: async () => ({ detail: "That folder doesn't exist" }) } : real(address, options));
+  const rowId = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder').id;
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Nope'));
+  assert.match(approveButton(shownRow(detail.innerHTML, 'Ember extra')), /\sdisabled/);
+  assert.match(shownRow(detail.innerHTML, 'Move to'), /value="X:\/Nope"[\s\S]*doesn(&#39;|')t exist/);
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, ''));
+  assert.doesNotMatch(approveButton(shownRow(detail.innerHTML, 'Ember extra')), /\sdisabled/);
+  assert.match(shownRow(detail.innerHTML, 'Move to'), /value="X:\/Library\/Ember"/);
 });
 
 test('while suggestions are being updated the queue says how many albums of how many are done, under its controls', async () => {

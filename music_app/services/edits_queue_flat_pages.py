@@ -121,6 +121,7 @@ class EditsQueueFlatPages(MusicBrainzCorrectionsPostgresRepository):
                     "sections": list(SECTIONS), "kinds": None, "patterns": None, "now": now,
                     "album_keys": keys}).fetchall() if keys else ()):
                 stored[str(row["album_key"])] = [_page_album(album, "") for album in _kind_albums(row)]
+            self._add_move_homes(connection, [album for listed in stored.values() for album in listed])
             last = kept[-1] if kept else place
             more = len(kept) < len(ordered) or len(moved) > limit
             passed = moved[limit - 1:limit] if len(moved) > limit else [row for row in read if row["origin"] == "newest"]

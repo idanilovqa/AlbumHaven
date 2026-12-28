@@ -1,4 +1,5 @@
-"""The one-time queueing of stored bonus-only joins (migration 0484).
+"""The one-time queueing of stored bonus-only joins (migration 0484), and since version 2 the naming of the songs their
+main albums had when they were decided (0951).
 
 A join is applied by the separation pass, which a stored join queues itself for (0484's triggers). A join stored
 before those triggers existed waits in no queue until the matcher decides its artist again. This pass queues them
@@ -9,13 +10,16 @@ albums of those joined and not applied queued in the same statement), and its ro
 (library.one_time_grouping_passes, 'bonus_joins') moves its resume point in each batch's commit. A stopped run
 resumes after its last committed batch; a row of the current version with status 'ready' is the completion marker.
 Once ready, it wakes the separation pass if it queued anything.
+
+Version 2: each batch also names the main album's own songs of the joins applied before 0951, where they are still the
+songs decided (album_bonus_join_apply.name_main_songs), in the batch's commit. The others stay without.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
 # A new version runs the pass once more.
-VERSION = 1
+VERSION = 2
 PASS = "bonus_joins"
 BATCH_JOINS = 500
 
@@ -32,6 +36,7 @@ def apply(connection, config: Mapping[str, object], *, report: Callable[[str], N
     run ends after its last committed batch."""
     from music_app.services import album_separation_drain
     from music_app.services import one_time_grouping_passes as passes
+    from music_app.services.album_bonus_join_apply import name_main_songs
 
     while True:
         library = connection.execute(passes._LIBRARY_SQL).fetchone()
@@ -56,6 +61,7 @@ def apply(connection, config: Mapping[str, object], *, report: Callable[[str], N
                 album_separation_drain.queue_drain(config)
             report(f"Done: {result['queued']} stored bonus joins are queued; the pass is marked ready.")
             return {**result, "ready": True}
+        name_main_songs(connection, library_id, int(state["resume_after"]), int(batch["last_id"]))
         progress = passes.advance(connection, library_id, PASS, resume_after=int(batch["last_id"]),
                                   done=int(batch["seen"]), changed=int(batch["queued"]))
         connection.commit()

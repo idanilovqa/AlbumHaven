@@ -10,9 +10,11 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
+from music_app.services.album_bonus_joins import discs_of_one_album, proposed_disc_name
 from music_app.services.album_disc_titles import clean_album_disc_marker
+from music_app.services.album_separation import is_disc_folder_name
 from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.artist_credits import alternative_names
 from music_app.services.disc_album_title import is_disc_label, keeps_own_title, takes_disc_title
@@ -29,6 +31,7 @@ from music_app.services.musicbrainz_track_order import same_track_title, track_l
 from music_app.services.musicbrainz_waiting_values import shows_waiting
 from music_app.services.release_versions import (
     album_loses_part, is_instrumental, song_loses_part, with_version_words, without_added_marker)
+from music_app.services.shared_songs import duplicate_card_text
 from music_app.services.suite_titles import (
     SuitePart, album_suites, headed_suite_title, parse_suite_title, richer_title, roman_numeral, song_separator,
     suite_heads, suite_key, suite_name_in, suite_title)
@@ -888,9 +891,10 @@ def album_folder_rows(tracks: list[Mapping[str, object]], *, source: str,
                       exceptions: Mapping[tuple, str]) -> list[dict[str, object]]:
     """One row per folder of the album outside its own album folder: the album folders the folder rule keeps one
     album (album_separation; disc and part folders belong to theirs), the one holding most of its tracks its own (of two holding as many, the one in the main library).
-    The row names both folders by name and its outside folder's first track. A folder of found tracks (another
+    The row names both folders by name and its outside folder's first track. A folder of copies, of another disc, or
+    with a song at a place that is taken there or by a folder proposed before it, is never proposed (``why_folder_stays``). A folder of found tracks (another
     album's folder) is the found tracks' own rows' to move; one the user removed from the queue stays."""
-    from music_app.services.album_separation import album_folder_groups
+    from music_app.services.album_separation import album_folder_groups, why_folder_stays
 
     groups = album_folder_groups(tracks)
     if len(groups) < 2:
@@ -900,14 +904,15 @@ def album_folder_rows(tracks: list[Mapping[str, object]], *, source: str,
         len(members[index]), all(track.get("root_kind") == _MAIN_ROOT for track in members[index]), -index))
     home_name = folder_base_name(min(groups[home], key=len))
     home_roots = {track.get("root_kind") for track in members[home]}
-    rows = []
+    rows, together = [], members[home]
     for index, group in enumerate(groups):
         outside = members[index]
         if index == home or not outside or all(track.get("foreign_folder") for track in outside):
             continue
         change = ("folder", 0, 0, folder_base_name(min(group, key=len)), home_name)
-        if change in exceptions:
+        if change in exceptions or why_folder_stays(together, outside):
             continue
+        together = [*together, *outside]
         automatic = home_roots == {_MAIN_ROOT} and all(track.get("root_kind") not in (None, _MAIN_ROOT)
                                                        for track in outside)
         rows.append({"field": "folder", "disc_number": 0, "track_number": 0, "current_value": change[3],
@@ -926,6 +931,36 @@ def mark_foreign_folders(tracks: list[dict[str, object]]) -> None:
         folder, count = track.get("folder_key"), track.get("folder_audio_files")
         if folder and count is not None:
             track["foreign_folder"] = int(count) - own[folder] > own[folder]
+
+
+# A folder with more audio files than this is no album's folder, and is not read for the album it belongs to.
+ALBUM_FOLDER_FILES = 500
+_BRACKETS = re.compile(r"\s*[(\[{].*$")
+
+
+def _folder_words(name: str) -> str:
+    """A title's or folder's words, a number written against a word apart from it: "1973Harbour"."""
+    return duplicate_card_text(re.sub(r"(?<=\d)(?=[^\W\d_])|(?<=[^\W\d_])(?=\d)", " ", name))
+
+
+def mark_other_albums_folders(tracks: list[dict[str, object]], folders: Iterable[Mapping[str, object]],
+                              titles: Iterable[object], *, title: object) -> None:
+    """Mark each track in a folder that is another album's (``other_albums_folder``), the only place a track is
+    proposed to leave: one other album (``folders``: each shared folder's largest) has more than half of its files, and
+    is no other disc or edition of this album, by its release or its title; and the folder is not named after this album
+    (its ``title`` or its release's ``titles``). An artist's general folder, with many albums' files, is no album's."""
+    named = {words for name in (title, *titles) for text in (comparable(name), _BRACKETS.sub("", comparable(name)))
+             if (words := _folder_words(text))}
+    others = {str(folder["folder_key"]) for folder in folders if (owner := folder.get("owner"))
+              and 2 * int(owner["files"]) > int(folder["audio"]) and not owner["same_release"]
+              and not discs_of_one_album(title, owner["title"])}
+    for track in tracks:
+        path = str(track.get("folder") or "")
+        name = folder_base_name(path)
+        if is_disc_folder_name(name):
+            name = f"{folder_base_name(path[:-len(name) - 1])} {name}"
+        track["other_albums_folder"] = track.get("folder_key") in others and not any(
+            f" {words} " in f" {_folder_words(name)} " for words in named)
 
 
 _HEADING_END = re.compile(r"[:\-\u2013\u2014,/|.]\s*$")
@@ -1261,6 +1296,15 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         for disc, number, local, _remote in pairs:
             if str(local.get("total_discs") or "").strip() not in {"", "0", "1"}:
                 add("disc_total", disc, number, str(local["total_discs"]), "1", "disc_split", track_id=own(local))
+    # The songs of a bonus disc joined to the album (album_bonus_joins) take the name MusicBrainz gives that disc.
+    named = {(row["disc_number"], row["track_number"], row.get("local_track_id")) for row in rows
+             if row["field"] == "disc_subtitle"}
+    for joined in album.get("joined_discs") or ():
+        name, songs = proposed_disc_name(joined), {int(track_id) for track_id in joined.get("track_ids") or ()}
+        for local in local_tracks if name else ():
+            place = (local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
+            if int(local.get("track_id") or 0) in songs and (*place, own(local)) not in named:
+                add("disc_subtitle", *place, local.get("disc_subtitle") or "", name, "disc_split", track_id=own(local))
     # The album's own songs (on no release) numbered past a gap after the release's last song follow it: 7, then
     # 12, is 7, then 8. Only with a certain pairing, and never where a release song is missing (it holds no file).
     if quality in ("order_exact", "reordered"):
@@ -1338,12 +1382,12 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     rows.extend(one_file_rows(album, source=source, exceptions=exceptions))
     # An album whose songs are separate files in a rare lossless format: its conversion, waiting for approval.
     rows.extend(conversion_rows(album, source=source, exceptions=exceptions))
-    # A paired track whose file sits in another album's folder (or a library root) is proposed its release's own
+    # A paired track whose file sits in another album's folder is proposed its release's own
     # folder, as the release's track: always waiting, and moved only once the user names where.
     if quality != "ambiguous":
         for disc, number, local, remote in pairs:
             change = ("folder", disc, number, FOREIGN_FOLDER_VALUE, group_keys[id(remote)])
-            if local.get("foreign_folder") and change not in exceptions:
+            if local.get("other_albums_folder") and change not in exceptions:
                 rows.append({"field": "folder", "disc_number": disc, "track_number": number,
                              "current_value": change[3], "proposed_value": change[4], "kind": RELEASE_FOLDER_KIND,
                              "source": source, "extra": False, "mode": "review",

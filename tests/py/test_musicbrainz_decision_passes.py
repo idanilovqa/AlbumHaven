@@ -25,6 +25,9 @@ class Repository:
         self.calls.append("track_order")
         return self.backfill.pop(0)
 
+    def due_group_originals(self, *, limit):
+        return []
+
 
 def test_the_repair_step_runs_until_completed_then_never_reads_again():
     repository = Repository([{"checked": 500, "total": 700, "repaired": 3, "completed": False},
@@ -136,6 +139,27 @@ def test_waiting_editions_are_read_after_the_one_time_passes_as_they_come_and_on
     assert [result["processed"] for result in results] == [True, False, True]
     assert order == ["editions", "tags", "read", "read", "read"]
     assert results[0]["edition_placement"] == {"groups": 20, "left": 3}
+    assert OneTimeDecisionPasses(Repository([None]), now=lambda: NOW).process_next(worker_id="w") == {
+        "processed": False}, "without a client nothing is read"
+
+
+def test_the_originals_of_albums_listed_in_several_editions_are_read_after_the_waiting_editions(monkeypatch):
+    from music_app.services import musicbrainz_decision_passes as passes
+
+    order, reads = [], [{"groups": 20}, None]
+    for name in ("editions", "tags"):
+        monkeypatch.setattr(passes, f"backfill_release_group_{name}",
+                            lambda repository, client, *, observed_at, limit: None)
+    monkeypatch.setattr(passes, "read_due_editions", lambda repository, client: order.append("editions"))
+    monkeypatch.setattr(passes, "read_due_originals", lambda repository, client, *, observed_at:
+                        order.append("originals") or reads.pop(0))
+    step = OneTimeDecisionPasses(Repository([None]), now=lambda: NOW, client=object())
+
+    results = [step.process_next(worker_id="w") for _ in range(2)]
+
+    assert results == [{"processed": True, "state": "succeeded", "group_originals": {"groups": 20}},
+                       {"processed": False}]
+    assert order == ["editions", "originals"] * 2
     assert OneTimeDecisionPasses(Repository([None]), now=lambda: NOW).process_next(worker_id="w") == {
         "processed": False}, "without a client nothing is read"
 

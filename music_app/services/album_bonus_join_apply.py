@@ -31,8 +31,13 @@ keeps its id when its key changes in place).
 - ``again``: bonus songs of a standing join found on the bonus album go back onto the main album, in the same
   transaction as the write that put them there. A scan writes from the file entries it read at its start: a join
   applied while it runs is not in them, and its next save groups the songs by their tags. No Log History line.
-- ``end`` (``album_changed``): an applied join that no longer stands (the main album renamed, re-keyed or
-  removed, without a song of its own, or without a bonus song). The songs the rule allows go back.
+- ``follow``: an applied join whose main album holds no song of its own any more, all of them (``main_track_ids``,
+  those that still exist) being on one other album, or on the same row under another key: the main album was given
+  another title, edition or artist. The join names that album from then on and the bonus songs go there, in the same
+  transaction as the rename. It stays the same record, so its Log History entry still takes it apart. It does not
+  follow onto an album whose other songs or joins contradict the bonus songs (``_contradicts``).
+- ``end`` (``album_changed``): an applied join that no longer stands (the main album's songs split over several
+  albums, or gone, or no bonus song left). The songs the rule allows go back.
 - ``apart`` (``album_changed``): a join never applied whose main album is gone.
 - ``back``: a join the user took apart (Undo) is no longer applied; the songs the rule allows go back, none when
   the bonus album's row is gone.
@@ -47,26 +52,31 @@ Undo writes its own (musicbrainz_history_undo).
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from music_app.services.album_bonus_joins import songs_signature
+from music_app.services.musicbrainz_evidence import fold
 
 
 @dataclass(frozen=True)
 class Step:
-    """What the pass does with one record: ``kind`` (join, again, end, apart or back), the record's bonus album, the
-    songs that move (to the main album for a join or again, else back to the bonus album) and the reason a join ends."""
+    """What the pass does with one record: ``kind`` (join, again, follow, end, apart or back), the record's bonus
+    album, the songs that move (to the main album for a join or again, to ``target_key`` for a follow, else back to
+    the bonus album) and the reason a join ends."""
 
     kind: str
     bonus_key: str
     track_ids: tuple[int, ...] = ()
     reason: str | None = None
+    target_key: str | None = None
 
 
 def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
     steps: list[Step] = []
+    followed: set[tuple[str, int]] = set()  # The discs these steps put on an album.
     for record in records:
         bonus_key, main_key = str(record["bonus_album_key"]), str(record.get("main_album_key") or "")
         songs = list(record.get("bonus_songs") or [])
@@ -85,6 +95,16 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
                     continue
                 if on_row:
                     continue
+            elif (target := record.get("renamed_to")) and not _contradicts(record, target, followed):
+                target_key = str(target["album_key"])
+                standing = [song for song in songs
+                            if song in on_row or song.get("current_key") in (bonus_key, target_key)]
+                if standing:
+                    steps.append(Step("follow", bonus_key, _ids(
+                        song for song in standing if song.get("current_key") != target_key), target_key=target_key))
+                    if record.get("bonus_disc"):
+                        followed.add((target_key, int(record["bonus_disc"])))
+                    continue
             back = _ids(song for song in on_row if not song.get("tag_names_album"))
             steps.append(Step("end", bonus_key, back if record.get("bonus_exists") else (), "album_changed"))
         elif not record.get("main_exists"):
@@ -92,6 +112,22 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
         elif _as_decided(record, songs) and not away and not record.get("choices_differ"):
             steps.append(Step("join", bonus_key, tuple(sorted(int(song["track_id"]) for song in songs))))
     return steps
+
+
+def _contradicts(record: Mapping[str, object], target: Mapping[str, object], followed: set[tuple[str, int]]) -> bool:
+    """Whether the album that now holds the main album's songs has no place for the bonus songs: it has that disc
+    already (a join's, or songs of its own), one of its other songs is one of them, or, for loose bonus songs, one
+    stands at their place."""
+    disc = int(record.get("bonus_disc") or 0)
+    if disc and (disc in (target.get("joined_discs") or []) or (str(target["album_key"]), disc) in followed):
+        return True
+    songs = record.get("bonus_songs") or []
+    titles = {fold(song.get("title")) for song in songs}
+    places = {(song.get("disc_number") or 1, song["track_number"]) for song in songs if song.get("track_number")}
+    return any(fold(other.get("title")) in titles
+               or (other.get("disc_number") == disc if disc
+                   else (other.get("disc_number") or 1, other.get("track_number")) in places)
+               for other in target.get("other_songs") or [])
 
 
 def _ids(songs: Iterable[Mapping[str, object]]) -> tuple[int, ...]:
@@ -107,7 +143,8 @@ def _as_decided(record: Mapping[str, object], songs: list[Mapping[str, object]])
 
 # The records naming the given albums, as bonus or main album, locked for the transaction (a concurrent Undo's
 # record is read as it committed), each with both sides' songs as they are now, the main album's shown title,
-# whether it holds a song of its own with a file, and whether the two albums hold user choices that differ.
+# its own songs (without those of any join applied to it), whether one has a file, and whether the two albums hold
+# user choices that differ.
 # Keyed: the given albums by id, their records by the primary key and by album_bonus_joins_main_album_idx (one arm
 # each), then each record's albums and their tracks.
 def _records_sql() -> str:
@@ -118,16 +155,18 @@ def _records_sql() -> str:
 with given as materialized (
   select album_key from library.local_albums where library_id = %(library_id)s and id = any(%(album_ids)s::bigint[])
 ), named as materialized (
-  select joins.bonus_album_key from given
-  join library.album_bonus_joins joins
-    on joins.library_id = %(library_id)s and joins.bonus_album_key = given.album_key
+  -- One lookup for each album: a join over a batch of them read every record.
+  select found.bonus_album_key from given cross join lateral (
+    select joins.bonus_album_key from library.album_bonus_joins joins
+    where joins.library_id = %(library_id)s and joins.bonus_album_key = given.album_key offset 0) found
   union
-  select joins.bonus_album_key from given
-  join library.album_bonus_joins joins
-    on joins.library_id = %(library_id)s and joins.main_album_key = given.album_key
+  select found.bonus_album_key from given cross join lateral (
+    select joins.bonus_album_key from library.album_bonus_joins joins
+    where joins.library_id = %(library_id)s and joins.main_album_key = given.album_key offset 0) found
 )
 select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins.reason, joins.bonus_track_ids,
   joins.bonus_signature, joins.main_signature, joins.applied_at is not null as applied,
+  joins.bonus_disc, joins.main_track_ids,
   main.id as main_album_id, main.id is not null as main_exists, main.title as main_title,
   coalesce(joins.main_album_id, main.id) as joined_row_id,
   {shown_rows_column_sql("main")} as main_shown,
@@ -137,7 +176,7 @@ select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins
   exists (select 1 from library.local_tracks own
           cross join lateral (select count(*) as files, coalesce(bool_or(files.scan_cache_stale is false), false) as live
                               from library.local_track_files files where files.track_id = own.id) held
-          where own.album_id = main.id and own.id <> all(joins.bonus_track_ids)
+          where own.album_id = main.id and own.id <> all(joins.bonus_track_ids) and own.id <> all(aside.track_ids)
             and (held.files = 0 or held.live)) as main_own_live,
   (select coalesce(jsonb_agg(jsonb_build_object(
             'track_id', tracks.id, 'title', tracks.title, 'disc_number', tracks.disc_number,
@@ -156,10 +195,11 @@ select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins
             'track_number', tracks.track_number, 'duration_seconds', tracks.duration_seconds)), '[]'::jsonb)
    from (select tracks.* from library.local_tracks tracks where tracks.album_id = main.id offset 0) tracks
    where tracks.id <> all(joins.bonus_track_ids)) as main_songs,
+  array(select own.id
+        from (select tracks.id from library.local_tracks tracks where tracks.album_id = main.id offset 0) own
+        where own.id <> all(joins.bonus_track_ids) and own.id <> all(aside.track_ids) order by own.id) as main_own_ids,
   bonus.id is not null and main.id is not null and {CHOICES_DIFFER_SQL} as choices_differ
-from named
-join library.album_bonus_joins joins
-  on joins.library_id = %(library_id)s and joins.bonus_album_key = named.bonus_album_key
+from library.album_bonus_joins joins
 left join library.local_albums main
   on main.library_id = joins.library_id and main.album_key = joins.main_album_key
 left join library.local_albums bonus
@@ -167,8 +207,83 @@ left join library.local_albums bonus
 left join library.local_artists artists on artists.id = coalesce(main.artist_id, bonus.artist_id)
 left join integration.musicbrainz_releases editions on editions.mbid = joins.release_mbid
 cross join lateral (select array[main, bonus] as albums) families
+-- The songs of the other joins applied to the main album: on its row, and not its own.
+cross join lateral (
+  select array(select song.track_id
+               from library.album_bonus_joins others cross join lateral unnest(others.bonus_track_ids) song(track_id)
+               where others.library_id = joins.library_id and others.main_album_key = joins.main_album_key
+                 and others.bonus_album_key <> joins.bonus_album_key
+                 and others.state = 'joined' and others.applied_at is not null) as track_ids) aside
+where joins.library_id = %(library_id)s and joins.bonus_album_key = any(array(select bonus_album_key from named))
 order by joins.bonus_album_key
 for update of joins
+"""
+
+
+# Where the main album's own songs are, for joins whose main album holds none of them any more: the one album that holds
+# all that still exist, with its songs that are neither theirs nor a join's, and the discs joined to it. No row when they
+# are on several albums, on the bonus album, on an album itself joined to another, or have no file left.
+_RENAMED_TO_SQL = """
+select joins.bonus_album_key, target.id as album_id, target.album_key,
+  (select coalesce(jsonb_agg(jsonb_build_object('title', tracks.title, 'disc_number', tracks.disc_number,
+                                                'track_number', tracks.track_number)), '[]'::jsonb)
+   from (select tracks.* from library.local_tracks tracks where tracks.album_id = target.id offset 0) tracks
+   where tracks.id <> all(joins.main_track_ids) and tracks.id <> all(joins.bonus_track_ids)
+     and tracks.id <> all(there.track_ids)) as other_songs,
+  there.discs as joined_discs
+from library.album_bonus_joins joins
+cross join lateral (
+  select min(tracks.album_id) as album_id
+  from library.local_tracks tracks
+  where tracks.id = any(joins.main_track_ids) and tracks.library_id = joins.library_id
+  having min(tracks.album_id) = max(tracks.album_id)) moved
+join library.local_albums target on target.id = moved.album_id and target.library_id = joins.library_id
+ and target.album_key <> joins.bonus_album_key
+cross join lateral (
+  select coalesce(array_agg(distinct others.bonus_disc) filter (where others.bonus_disc is not null), '{}') as discs,
+         coalesce(array_agg(song.track_id), '{}') as track_ids
+  from library.album_bonus_joins others cross join lateral unnest(others.bonus_track_ids) song(track_id)
+  where others.library_id = joins.library_id and others.main_album_key = target.album_key
+    and others.bonus_album_key <> joins.bonus_album_key
+    and others.state = 'joined' and others.applied_at is not null) there
+where joins.library_id = %(library_id)s and joins.bonus_album_key = any(%(keys)s::text[])
+  and not exists (select 1 from library.album_bonus_joins itself
+                  where itself.library_id = joins.library_id and itself.bonus_album_key = target.album_key
+                    and itself.applied_at is not null)
+  and exists (select 1 from library.local_track_files files
+              where files.track_id = any(joins.main_track_ids) and files.scan_cache_stale is false)
+"""
+# The join names the album its main album's songs are on now. A rating it carried is named there too, while it is still
+# that rating: on the row this transaction gave another key, or in the copy a retirement made with its time.
+_FOLLOWED_SQL = """
+update library.album_bonus_joins joins
+set main_album_key = target.album_key, main_album_id = target.id,
+    carried = (select jsonb_agg(jsonb_build_object('id', held.id, 'account_id', held.account_id,
+                                                   'rating', held.rating, 'updated_at', held.updated_at))
+               from jsonb_to_recordset(coalesce(joins.carried, '[]'::jsonb))
+                 as was(id bigint, account_id bigint, rating smallint, updated_at timestamptz)
+               join app.album_ratings held on held.library_id = joins.library_id
+                and held.album_key = target.album_key and held.account_id = was.account_id
+                and held.rating is not distinct from was.rating
+                and (held.updated_at = was.updated_at or (held.id = was.id and held.updated_at = now())))
+from unnest(%(keys)s::text[], %(targets)s::text[]) as given(bonus_album_key, target_key)
+join library.local_albums target on target.library_id = %(library_id)s and target.album_key = given.target_key
+where joins.library_id = %(library_id)s and joins.bonus_album_key = given.bonus_album_key
+"""
+# The main album's own songs a join does not name yet: the songs added since its decision, or all of them for a join
+# decided before the record named any. One that left the album stays named while it exists, so a main album split in
+# several saves reads as split.
+_OWN_SONGS_SQL = """
+update library.album_bonus_joins joins
+set main_track_ids = array(
+  select song.id from unnest(joins.main_track_ids) song(id)
+  union
+  select added.id::bigint from jsonb_array_elements_text(given.track_ids) added(id)
+  order by 1)
+from jsonb_to_recordset(%(own)s::jsonb) as given(bonus_album_key text, track_ids jsonb)
+-- The keys as a list too: by it the records are read by their primary key, whatever the planner takes ``own`` for.
+where joins.library_id = %(library_id)s and joins.bonus_album_key = any(%(keys)s::text[])
+  and joins.bonus_album_key = given.bonus_album_key
 """
 
 
@@ -198,8 +313,9 @@ with joined as (
 )
 update library.album_bonus_joins joins
 set applied_at = now(),
-    main_album_id = (select main.id from library.local_albums main
-                     where main.library_id = joins.library_id and main.album_key = joins.main_album_key),
+    (main_album_id, main_title) = (
+      select main.id, main.title from library.local_albums main
+      where main.library_id = joins.library_id and main.album_key = joins.main_album_key),
     carried = (select jsonb_agg(jsonb_build_object('id', carried.id, 'account_id', carried.account_id,
                                                    'rating', carried.rating, 'updated_at', carried.updated_at))
                from carried
@@ -232,7 +348,7 @@ with ended as (
 update library.album_bonus_joins joins
 set state = 'apart', reason = coalesce(ended.reason, joins.reason),
     decided_at = case when ended.reason is null then joins.decided_at else now() end,
-    applied_at = null, carried = null, main_album_id = null
+    applied_at = null, carried = null, main_album_id = null, main_track_ids = null, main_title = null
 from ended
 where joins.library_id = ended.library_id and joins.bonus_album_key = ended.bonus_album_key
 """
@@ -241,8 +357,9 @@ _MOVE_SQL = "select library.move_album_part_tracks(%(library_id)s, %(track_ids)s
 
 def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]) -> tuple[str, ...]:
     """Apply the stored bonus-only joins naming the given albums, in the caller's transaction; returns the album
-    keys whose songs moved. One keyed read, and writes only for a record that changes: the records, one move of
-    every song, the albums a join that ended left empty, and the Log History lines."""
+    keys whose songs moved. One keyed read, a second for a main album that lost all its own songs, and writes only
+    for a record that changes: the records, one move of every song, the albums left empty, and the Log History
+    lines."""
     from psycopg.rows import dict_row
 
     from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
@@ -255,15 +372,21 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
     with connection.cursor(row_factory=dict_row) as cursor:
         records = {str(row["bonus_album_key"]): row for row in cursor.execute(
             _records_sql(), {**parameters, "album_ids": ids}).fetchall()}
+        if renamed := [key for key, record in records.items() if _main_songs_left(record)]:
+            for row in cursor.execute(_RENAMED_TO_SQL, {**parameters, "keys": renamed}).fetchall():
+                records[str(row["bonus_album_key"])]["renamed_to"] = row
         steps = bonus_join_steps(records.values())
+        if own := _own_songs_to_name(records, steps):
+            _name_own_songs(cursor, parameters, own)
         if not steps:
             return ()
-        not_applied = [step for step in steps if step.kind not in ("join", "again")]
+        follows = [step for step in steps if step.kind == "follow"]
+        not_applied = [step for step in steps if step.kind not in ("join", "again", "follow")]
         if not_applied:
             cursor.execute(_NOT_APPLIED_SQL, {**parameters, "keys": [step.bonus_key for step in not_applied],
                                               "reasons": [step.reason for step in not_applied]})
-        moves = [(track_id, str(records[step.bonus_key]["main_album_key"])
-                  if step.kind in ("join", "again") else step.bonus_key)
+        moves = [(track_id, step.target_key or (str(records[step.bonus_key]["main_album_key"])
+                                                if step.kind in ("join", "again") else step.bonus_key))
                  for step in steps for track_id in step.track_ids]
         changed = {str(row["key"]) for row in cursor.execute(_MOVE_SQL, {
             **parameters, "track_ids": [move[0] for move in moves], "keys": [move[1] for move in moves]}).fetchall()
@@ -276,11 +399,77 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         # decides; a row that holds a track stays.
         retire_vacated_local_albums(connection, [
             vacated for step in steps if step.kind in ("end", "back")
-            for vacated in _left_empty(records[step.bonus_key], step)])
+            for vacated in _left_empty(records[step.bonus_key], step)] + [
+            # The row a renamed main album's songs left, empty now that its bonus songs follow: its ratings go along.
+            (int(records[step.bonus_key]["joined_row_id"]), int(records[step.bonus_key]["renamed_to"]["album_id"]))
+            for step in follows
+            if records[step.bonus_key]["joined_row_id"] not in (None, records[step.bonus_key]["renamed_to"]["album_id"])])
+        if follows:
+            cursor.execute(_FOLLOWED_SQL, {**parameters, "keys": [step.bonus_key for step in follows],
+                                           "targets": [step.target_key for step in follows]})
         entries = [_history_entry(step, records[step.bonus_key]) for step in steps]
         if any(entries):
             append_many(connection, int(library_id), [entry for entry in entries if entry])
     return tuple(sorted(changed))
+
+
+def _main_songs_left(record: Mapping[str, object]) -> bool:
+    """Whether an applied join's main album holds no song of its own any more, while the join says which those were."""
+    return bool(record["state"] == "joined" and record.get("applied") and record.get("main_track_ids")
+                and not record.get("main_own_ids"))
+
+
+def _own_songs_to_name(records: Mapping[str, Mapping[str, object]], steps: list[Step]) -> list[dict[str, object]]:
+    """The joins applied after ``steps`` whose main album holds own songs they do not name, with those songs. A join
+    that names none gets them only while they are still the songs decided (``_songs_as_decided``)."""
+    kinds = {step.bonus_key: step.kind for step in steps}
+    return [{"bonus_album_key": key, "track_ids": record["main_own_ids"]} for key, record in records.items()
+            if (kinds.get(key) in ("join", "again") or (key not in kinds and record.get("applied")))
+            and set(record.get("main_own_ids") or []) - set(record.get("main_track_ids") or [])
+            and (record.get("main_track_ids") or _songs_as_decided(record))]
+
+
+def _name_own_songs(cursor: Any, parameters: Mapping[str, object], own: list[dict[str, object]]) -> None:
+    cursor.execute(_OWN_SONGS_SQL, {
+        **parameters, "keys": [item["bonus_album_key"] for item in own], "own": json.dumps(own)})
+
+
+def _songs_as_decided(record: Mapping[str, object]) -> bool:
+    """Whether the main album's songs still give the decision's signature, made with or without the songs of the other
+    joins on it."""
+    songs, own = record.get("main_songs") or [], set(record.get("main_own_ids") or [])
+    return record.get("main_signature") in (
+        songs_signature(songs), songs_signature(song for song in songs if int(song["track_id"]) in own))
+
+
+# The applied joins after ``after`` up to ``last`` (ids) that name no song of their main album, by those albums' ids.
+_UNNAMED_SONGS_SQL = """
+select array_agg(distinct main.id) as album_ids
+from (select joins.main_album_key from library.album_bonus_joins joins
+      where joins.library_id = %(library_id)s and joins.id > %(after)s and joins.id <= %(last)s
+        and joins.state = 'joined' and joins.applied_at is not null and joins.main_track_ids is null) unnamed
+join library.local_albums main on main.library_id = %(library_id)s and main.album_key = unnamed.main_album_key
+"""
+
+
+def name_main_songs(connection: Any, library_id: int, after: int, last: int) -> int:
+    """For the joins with ids after ``after`` up to ``last`` that were applied before a join named its main album's own
+    songs: name them where they are still the songs decided. A join whose main album changed since is left without, and
+    ends when that album is renamed. Returns how many were named; two keyed reads and one write for the batch."""
+    from psycopg.rows import dict_row
+
+    with connection.cursor(row_factory=dict_row) as cursor:
+        ids = cursor.execute(_UNNAMED_SONGS_SQL, {"library_id": int(library_id), "after": int(after),
+                                                  "last": int(last)}).fetchone()["album_ids"]
+        if not ids:
+            return 0
+        records = {str(row["bonus_album_key"]): row for row in cursor.execute(
+            _records_sql(), {"library_id": int(library_id), "album_ids": ids}).fetchall()
+            if row["state"] == "joined" and row["applied"] and not row["main_track_ids"]}
+        own = _own_songs_to_name(records, [])
+        if own:
+            _name_own_songs(cursor, {"library_id": int(library_id)}, own)
+    return len(own)
 
 
 def _left_empty(record: Mapping[str, object], step: Step) -> list[tuple[int, int | None]]:

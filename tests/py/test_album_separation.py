@@ -7,6 +7,8 @@ different discs stay one album; the same songs twice are one album with a duplic
 """
 from __future__ import annotations
 
+import pytest
+
 from music_app.services.album_separation import folder_separation_parts
 
 
@@ -145,14 +147,77 @@ def test_sibling_folders_starting_with_a_disc_number_are_parts_of_one_album_fold
         assert folder_separation_parts(main + bonus) == [folders], names
         assert album_folder_groups(main + bonus) == [folders], names
         assert album_in_multiple_folders(main + bonus) is False, names
-    # The same disc number twice, or a name that only contains "cd", is no disc folder of one album.
+    # The same disc number twice, or a name that only contains "cd", says nothing: the songs' own discs do.
     for names in (("CD1 - Ten Floors Below", "CD1 - Nine Nights After"), ("Ten Floors Below", "CDs I Own")):
-        tracks = (_tracks(f"Band/Ten Floors Below/{names[0]}", ["Alpha"], disc=1)
-                  + _tracks(f"Band/Ten Floors Below/{names[1]}", ["Gamma"], disc=2))
-        assert album_in_multiple_folders(tracks) is True, names
+        first = _tracks(f"Band/Ten Floors Below/{names[0]}", ["Alpha", "Beta"])[:1]
+        second = _tracks(f"Band/Ten Floors Below/{names[1]}", ["Alpha", "Beta"])[1:]
+        assert album_in_multiple_folders(first + second) is True, names
+        assert album_in_multiple_folders([*first, {**second[0], "disc_number": 2}]) is False, names
     # Under different parents they are different album folders.
     tracks = _tracks("Band/Ten Floors Below/CD1 - Main", ["Alpha"], disc=1) + _tracks("Band/Other/CD2 - Bonus", ["Gamma"], disc=2)
     assert album_in_multiple_folders(tracks) is True
+
+
+@pytest.mark.parametrize("names", [
+    ("Harbour Songs (CD1) - The Quiet Years", "Harbour Songs (CD2) - The Quiet Years"),
+    ("(Disc 1) Ebb", "(Disc 2) Flow"), ("Disc One", "Disc Two"), ("Act One", "Act Two"), ("(one)", "(two)"),
+    ("1", "2"), ("2016 - CD 1 Harbour Songs", "2016 - CD 2 Night Ferry"), ("CD#1-Harbour Songs", "CD#2-Ferry (1863)"),
+    ("001 CD 1. Harbour Songs - 2003", "002 CD 2. Suites & Bonus Tracks - 2003"),
+    ("Harbour Songs 1988-2006 CD1 - Singles - 2006", "Harbour Songs 1988-2006 CD3 - Rarities - 2006"),
+    ("2007 Harbour  Live CD1(160-224kbs)", "2007 Harbour  Live CD2 (160-224kbs)"),
+    ("Harbour Songs CD1 (2008)", "Harbour Songs CD2 (2008)"), ("CD", "DVD"), ("A", "B"),
+    ("01 Harbour Songs", "02 Ferry Songs [Bonus EP]"), ("1 - Ebb", "2 - Flow"), ("Harbour, Volume I", "Ferry, Vol. 2"),
+    ("I отделение", "II отделение"), ("Часть 1 - Волна", "Часть 2 - Прибой"), ("Первый диск", "Второй диск"),
+    ("Песни (Часть первая)", "Песни (Часть вторая)"), ("Disco uno", "Disco dos"), ("Primera parte", "Segunda parte"),
+    ("Acto I", "Acto II"), ("First Act", "Second Act"),
+])
+def test_sibling_folders_naming_different_discs_anywhere_are_one_album_folder(names):
+    from music_app.services.album_separation import album_folder_groups
+
+    # The same numbers in both, and one song on both: the folder rule keeps one album, and only the names tell.
+    tracks = [track for name, song in zip(names, "XY") for track in _tracks(
+        f"Band/Set/{name}", ["Overture at Sea", f"{song} one", f"{song} two"])]
+    assert len(album_folder_groups(tracks)) == 1, names
+    # Under other parents a disc folder may hold the whole album.
+    apart = [{**track, "folder": track["folder"].replace("Set", "Other") if track["folder"].endswith(names[1])
+              else track["folder"]} for track in tracks]
+    assert len(album_folder_groups(apart)) == 2, names
+
+
+@pytest.mark.parametrize("names", [
+    ("2004 - Harbour Songs", "2005 - Harbour Songs"), ("Harbour Songs", "Harbour Songs (2 CD)"),
+    ("Harbour Songs (1 CD)", "Harbour Songs (2 CD)"), ("Harbour Songs, Part II", "2016 - Harbour Songs Part 2"),
+    ("Score", "Expanded Score"), ("CD1 - Harbour Songs", "Disc 1 - Harbour Songs"), ("CD", "LP"),
+    ("Harbour Songs", "Harbour Songs [320]"),
+])
+def test_sibling_folders_that_do_not_name_two_discs_stay_two_album_folders(names):
+    from music_app.services.album_separation import album_folder_groups
+
+    tracks = [track for name in names for track in _tracks(f"Band/Set/{name}", ["Overture at Sea", "Tide"])]
+    assert len(album_folder_groups(tracks)) == 2, names
+
+
+def test_sibling_folders_whose_songs_carry_different_discs_are_one_album_folder():
+    from music_app.services.album_separation import album_folder_groups
+
+    ebb = _tracks("Band/2004 - Ebb", ["Alpha", "Beta"], disc=1)
+    flow = _tracks("Band/2004 - Flow", ["Gamma", "Delta"], disc=2)
+    assert album_folder_groups(ebb + flow) == [["Band/2004 - Ebb", "Band/2004 - Flow"]]
+    # Songs of one disc in both are not two discs.
+    assert len(album_folder_groups(ebb + _tracks("Band/2004 - Flow", ["Alpha"], disc=1) + flow)) == 2
+
+
+def test_why_a_folder_outside_the_album_folder_stays_where_it_is():
+    from music_app.services.album_separation import (
+        FOLDER_HOLDS_COPIES, FOLDER_IS_A_DISC, FOLDER_PLACE_TAKEN, why_folder_stays)
+
+    home = _tracks("Ebb", ["Alpha", "Beta"])
+    rest = [{**track, "track_number": track["track_number"] + 2} for track in _tracks("Other/Ebb", ["Gamma", "Delta"])]
+    assert why_folder_stays(home, rest) is None
+    assert why_folder_stays(home, [*rest, {**rest[0], "track_number": 9, "title": "ALPHA"}]) == FOLDER_HOLDS_COPIES
+    assert why_folder_stays(home, _tracks("Other/Ebb", ["Gamma"], disc=2)) == FOLDER_IS_A_DISC
+    assert why_folder_stays(home, _tracks("Other/Ebb", ["Gamma"])) == FOLDER_PLACE_TAKEN
+    assert why_folder_stays(home, [rest[0], {**rest[1], "track_number": 3}]) == FOLDER_PLACE_TAKEN, "two at one place"
 
 
 def test_sibling_edition_folders_whose_numbers_hold_other_songs_separate_even_sharing_songs():

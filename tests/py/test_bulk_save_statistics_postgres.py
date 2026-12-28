@@ -2,6 +2,7 @@
 the library and not with its square. Judged by rows read, through the app's own save on real Postgres."""
 from concurrent.futures import ThreadPoolExecutor
 import logging
+import re
 
 import pytest
 
@@ -207,7 +208,7 @@ def test_live_a_rescan_with_statistics_older_than_the_rows_reads_a_fixed_number_
     assert rows <= 178 * 1_000, sorted(tables[0].items(), key=lambda table: -table[1])[:4]
 
 
-def test_live_a_rescan_reads_as_many_rows_per_album_in_a_larger_library(still_library, record_property):
+def test_live_a_rescan_reads_as_many_rows_per_album_in_a_larger_library(still_library, record_property, caplog):
     """A page compared by a join read the whole stored table again without statistics: with twice the pages and twice
     the table, four times the rows. One library size cannot show that."""
     read = {}
@@ -215,10 +216,17 @@ def test_live_a_rescan_reads_as_many_rows_per_album_in_a_larger_library(still_li
         _start_over(still_library)
         _save(still_library, _entries(still_library, albums))
         edits._finish_live_reconciliation(still_library.config)
-        read[albums] = _save(still_library, _entries(still_library, albums, "New Title"))
+        with caplog.at_level("INFO", logger="music_app.services.scan_cache_persistence"):
+            read[albums] = _save(still_library, _entries(still_library, albums, "New Title"))
     print(f"rescan, never analyzed: {read} rows read by albums")
     record_property("rows_read_at_1000_and_4000_albums", f"{read[1_000]} {read[4_000]}")
     assert read[4_000] <= 4 * read[1_000] * 1.1, read
+    # The publication's own line says how long it held the lock, and for what.
+    line = [record.getMessage() for record in caplog.records if "Library publication files=" in record.getMessage()][-1]
+    print(line)
+    times = {name: int(ms) for name, ms in re.findall(r"(\w+)_ms=(\d+)", line)}
+    parts = [times[name] for name in ("facts", "entries", "search_tables", "gallery")]
+    assert all(parts[:3]) and sum(parts) <= times["lock_held"], line
 
 
 @pytest.mark.parametrize("albums, refreshed", [(497, False), (498, True)])

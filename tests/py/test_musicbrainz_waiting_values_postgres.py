@@ -50,6 +50,7 @@ def test_an_unrelated_waiting_title_is_shown_at_once_on_a_certain_match_alone_an
     setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     with isolatedPostgres._connect(setup_url) as connection:
+        _of_something_else(connection)
         _propose(connection, "rel-harbor", "year", "1994", "1977", "original_year")
         # Search lists only albums with files on disk.
         connection.execute("insert into library.local_track_files (track_id, private_path, metadata)"
@@ -103,14 +104,25 @@ def test_a_waiting_title_and_the_edition_taken_from_it_are_both_shown_until_undo
 def test_0764_marks_an_album_that_shows_a_waiting_edition(monkeypatch):
     setup_url, repository, _service = _titled(monkeypatch, tier="cautious")
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_albums set corrected_edition = 'Deluxe Edition'"
+        # An edition stored before, which no change of the album proposes any more.
+        connection.execute("update library.local_albums set corrected_edition = 'Limited Edition'"
                            " where album_key = 'rel-harbor'")
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
         connection.execute(MIGRATION.read_text(encoding="utf-8"))
     assert repository.refresh(observed_at=NOW) == 0, "nothing is compared again"
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select corrected_edition from library.local_albums where album_key = 'rel-harbor'"
-                                  ).fetchone()["corrected_edition"] is None
+                                  ).fetchone()["corrected_edition"] == "Deluxe Edition", "the edition its title names"
+
+
+def _of_something_else(connection):
+    """rel-harbor's release is one of another name, of its own two songs alone."""
+    connection.execute("update integration.musicbrainz_releases releases set title = 'Harbour Meadow',"
+                       " media = jsonb_build_array(jsonb_set(media -> 1, '{position}', '1'))"
+                       " from library.local_album_musicbrainz_releases decision"
+                       " where decision.album_key = 'rel-harbor' and releases.mbid = decision.release_mbid")
+    connection.execute("update library.local_album_musicbrainz_releases set disc_position = null"
+                       " where album_key = 'rel-harbor'")
 
 
 def _uncertain(connection, album_key):
@@ -149,7 +161,8 @@ def test_an_album_artist_that_waits_is_not_shown_as_the_releases_credit_either(m
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update integration.musicbrainz_releases set artist_credit = %s::jsonb where mbid = %s",
-                           ('[{"name": "Ben Sol", "artist_name": "Ben Sol", "join_phrase": ""}]', RELEASE))
+                           ('[{"name": "Ben Sol", "artist_name": "Ben Sol", "join_phrase": " & "},'
+                            ' {"name": "Dana Reed", "artist_name": "Dana Reed", "join_phrase": ""}]', RELEASE))
         _uncertain(connection, "rel-cedar")
     repository.refresh(observed_at=NOW)
     assert _own_fields(repository, "rel-cedar") == {"album_artist": ("review", "pending")}
@@ -162,13 +175,15 @@ def test_an_album_artist_that_waits_is_not_shown_as_the_releases_credit_either(m
     own = (None, False, "Amberline", False, "Amberline")
     assert artists() == own
     decide_album(service, "approve", "rel-cedar", "review")
-    assert artists() == ("Ben Sol", True, "Ben Sol", True, "Ben Sol")
+    assert artists() == ("Ben Sol & Dana Reed", True, "Ben Sol & Dana Reed", True, "Ben Sol & Dana Reed")
     decide_album(service, "undo", "rel-cedar", "review")
     assert artists() == own
 
 
 def test_0764_marks_only_the_albums_that_show_a_waiting_value_and_the_refresh_clears_it(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _of_something_else(connection)
     repository.refresh(observed_at=NOW)
     with isolatedPostgres._connect(setup_url) as connection:
         # As stored before: rel-harbor shows the title that waits; rel-cedar's certain match keeps its songs.
@@ -267,7 +282,7 @@ def test_values_stored_before_the_rules_are_compared_once_with_progress(monkeypa
     runs = "library.musicbrainz_correction_refresh_runs"
     with isolatedPostgres._connect(setup_url) as connection:
         # As stored under older rules: the title of an uncertain match waits, although only its case differs.
-        connection.execute("update library.local_albums set title = 'harbour meadow' where album_key = 'rel-harbor'")
+        connection.execute("update library.local_albums set title = 'the harbour field' where album_key = 'rel-harbor'")
     repository.refresh(observed_at=NOW)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_album_musicbrainz_correction_rows set mode = 'review'"
@@ -296,10 +311,10 @@ def test_a_small_fix_undone_on_an_uncertain_match_stays_undone(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_albums set title = 'harbour meadow' where album_key = 'rel-harbor'")
+        connection.execute("update library.local_albums set title = 'the harbour field' where album_key = 'rel-harbor'")
     repository.refresh(observed_at=NOW)
     assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "applied")}
-    assert _shown(setup_url, "rel-harbor", title="harbour meadow")[0]["display_title"] == "Harbour Meadow"
+    assert _shown(setup_url, "rel-harbor", title="the harbour field")[0]["display_title"] == "The Harbour Field"
     assert decide_album(service, "undo", "rel-harbor", "applied") == 1
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
@@ -307,4 +322,4 @@ def test_a_small_fix_undone_on_an_uncertain_match_stays_undone(monkeypatch):
                            " select id from library.local_albums where album_key = 'rel-harbor'")
     assert repository.refresh(observed_at=NOW) == 1
     assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "undone")}
-    assert "display_title" not in _shown(setup_url, "rel-harbor", title="harbour meadow")[0]
+    assert "display_title" not in _shown(setup_url, "rel-harbor", title="the harbour field")[0]

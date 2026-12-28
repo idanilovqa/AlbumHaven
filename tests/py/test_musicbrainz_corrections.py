@@ -491,7 +491,7 @@ def _marked_store(monkeypatch, fails, count=5, run_id=None, counted=None):
                     marks.pop(key, None)
             elif sql is store._CHECK_RUNS_SQL and counted is not None:
                 counted.append(params["run_ids"])
-            return type("Result", (), {"fetchall": lambda _self: rows})()
+            return type("Result", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: next(iter(rows), None)})()
 
     repository = store.MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://s4"}, connect=lambda _url: Connection())

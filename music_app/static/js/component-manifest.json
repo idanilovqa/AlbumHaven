@@ -248,7 +248,9 @@
       "css": [
         "css/runtime/hover-label.css"
       ],
-      "reads": []
+      "reads": [
+        "UnfoldingActionButton"
+      ]
     },
     "SearchInput": {
       "templates": [
@@ -793,7 +795,9 @@
       "hostReads": []
     },
     "js/runtime/hover-label.js": {
-      "requires": [],
+      "requires": [
+        "js/runtime/trigger-anchor.js"
+      ],
       "hostReads": []
     },
     "js/runtime/offline-notice.js": {

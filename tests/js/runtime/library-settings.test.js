@@ -317,7 +317,7 @@ test('a trigger-width choice list grows to its longest choice within the viewpor
     createElement: () => makeNode(null), querySelector: () => null };
   context.addEventListener = () => {}; context.removeEventListener = () => {};
   context.innerHeight = 800;
-  context.syncTriggerAnchor = () => {}; context.clearTriggerAnchor = () => {};
+  context.syncTriggerAnchor = (_menu, _trigger, { place }) => place(); context.clearTriggerAnchor = () => {};
   const open = (triggerWidth, viewportWidth, naturalWidth) => {
     context.innerWidth = viewportWidth; contentWidth = naturalWidth;
     const trigger = makeNode({ left: 20, top: 100, bottom: 140, width: triggerWidth });

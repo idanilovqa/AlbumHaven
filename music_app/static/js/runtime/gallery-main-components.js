@@ -221,10 +221,12 @@ function openMetadataPillPopover(button, how) {
   popover.innerHTML = values.slice(shown)
     .map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold', list.dataset.metadataPillSize)).join('');
   list.append(popover);
-  fitMetadataPillPopover(list, popover, button);
   list.dataset.metadataPillOpen = how;
   button.setAttribute('aria-expanded', 'true');
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
+  const place = () => fitMetadataPillPopover(list, popover, button);
+  if (typeof followTrigger === 'function') followTrigger(popover, button, place);
+  else place();
   if (metadataPillDismissal) closeMetadataPillPopover(metadataPillDismissal.list);
   metadataPillDismissal = {
     list,

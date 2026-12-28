@@ -28,6 +28,7 @@ from music_app.routes.api_rules_helpers import (
     text_problem_reason,
     year_problem_reason,
 )
+from music_app.services.album_bonus_joins import JOINED_DISC_TITLES_SQL
 from music_app.services.album_local_extras import BONUS_FROM_ANOTHER_EDITION_SECTION, LOCAL_EXTRAS_SECTION
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.artist_family_links import (
@@ -2902,6 +2903,31 @@ class PostgresLibraryBrowseRepository:
                 """,
                 {"album_id": album_id},
             ).fetchone())
+
+    def load_album_covers(self, album_ids: Iterable[int], *, library_id: object) -> list[dict[str, object]]:
+        """The cover of each of these albums as a whole view shows it, in one read by primary key. An id that is
+        unknown or another library's has no row, and nothing says which it was."""
+        with self._search_connection_context() as connection:
+            rows = connection.execute(
+                """
+                /* album_covers_by_id */
+                select id as album_id, cover_path, metadata
+                from library.local_albums
+                where id = any(%(album_ids)s::bigint[]) and library_id = %(library_id)s
+                order by id
+                """,
+                {"album_ids": list(album_ids), "library_id": library_id},
+            ).fetchall()
+        return [
+            {
+                "album_id": row["album_id"],
+                **_browse_album_cover_fields(
+                    _row_json_mapping(row.get("metadata")), row.get("cover_path"),
+                    album_id=row["album_id"], library_id=library_id,
+                ),
+            }
+            for row in map(_row_mapping, rows)
+        ]
 
     def _build_album_detail_payload_with_connection(
         self,
@@ -11187,6 +11213,33 @@ def _query_param_list(query_params: Mapping[str, object] | None, key: str) -> li
     return [text] if text else []
 
 
+def _browse_album_cover_fields(
+    metadata: Mapping[str, object], cover_path: object, *, album_id: object, library_id: object,
+) -> dict[str, object]:
+    """Every field a browse card shows its cover from, for a whole view and for the covers read alone."""
+    return {
+        **project_ordered_covers_for_browse(metadata, album_id=album_id, library_id=library_id),
+        "cover_path": cover_path,
+        "cover_revision": metadata.get("cover_revision"),
+        **_cover_file_sha256_field(metadata, cover_path),
+        "cover_selection_origin": (
+            str(metadata.get("cover_selection_origin") or "").strip().casefold()
+            if str(metadata.get("cover_selection_origin") or "").strip().casefold()
+            in {"user", "automatic"}
+            else None
+        ),
+        "local_cover_width": _nullable_int(metadata.get("local_cover_width")),
+        "local_cover_height": _nullable_int(metadata.get("local_cover_height")),
+        "remote_cover_url": metadata.get("remote_cover_url"),
+        "remote_cover_thumbnail_url": metadata.get("remote_cover_thumbnail_url"),
+        "remote_cover_source": metadata.get("remote_cover_source"),
+        "remote_cover_source_label": metadata.get("remote_cover_source_label"),
+        "remote_cover_album_url": metadata.get("remote_cover_album_url"),
+        "remote_cover_width": _nullable_int(metadata.get("remote_cover_width")),
+        "remote_cover_height": _nullable_int(metadata.get("remote_cover_height")),
+    }
+
+
 def _cover_file_sha256_field(metadata: Mapping[str, object], cover_path: object) -> dict[str, str]:
     """{"cover_file_sha256": hash} when a cover URL needs it, else {}.
 
@@ -11277,9 +11330,9 @@ def _selected_artist_album_payloads(
             album = {
                 # The card's own release: a shared key alone can name several (FTC-ALBUM-DETAILS-029).
                 "album_id": persisted_album_id,
-                **project_ordered_covers_for_browse(
-                    metadata, album_id=persisted_album_id,
-                    library_id=row_payload.get("album_library_id"),
+                **_browse_album_cover_fields(
+                    metadata, row_payload.get("album_cover_path"),
+                    album_id=persisted_album_id, library_id=row_payload.get("album_library_id"),
                 ),
                 "key": album_key,
                 "album_ref": album_key,
@@ -11289,24 +11342,6 @@ def _selected_artist_album_payloads(
                 "name": str(row_payload.get("album_title") or "").strip(),
                 "album_artist": album_artist,
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],
-                "cover_path": row_payload.get("album_cover_path"),
-                "cover_revision": metadata.get("cover_revision"),
-                **_cover_file_sha256_field(metadata, row_payload.get("album_cover_path")),
-                "cover_selection_origin": (
-                    str(metadata.get("cover_selection_origin") or "").strip().casefold()
-                    if str(metadata.get("cover_selection_origin") or "").strip().casefold()
-                    in {"user", "automatic"}
-                    else None
-                ),
-                "local_cover_width": _nullable_int(metadata.get("local_cover_width")),
-                "local_cover_height": _nullable_int(metadata.get("local_cover_height")),
-                "remote_cover_url": metadata.get("remote_cover_url"),
-                "remote_cover_thumbnail_url": metadata.get("remote_cover_thumbnail_url"),
-                "remote_cover_source": metadata.get("remote_cover_source"),
-                "remote_cover_source_label": metadata.get("remote_cover_source_label"),
-                "remote_cover_album_url": metadata.get("remote_cover_album_url"),
-                "remote_cover_width": _nullable_int(metadata.get("remote_cover_width")),
-                "remote_cover_height": _nullable_int(metadata.get("remote_cover_height")),
                 "year": album_year,
                 "release_date": metadata.get("release_date"),
                 "edition": metadata.get("edition"),
@@ -11774,6 +11809,10 @@ _ALBUM_PAGES_COLUMN = f"""(
                'joined_rows', joined.rows,
                'disc_names', case when decision.state = 'release' and decision.disc_position is null
                                   then decision.disc_names end,
+               -- What the album's release calls the one disc of it the album is.
+               'own_disc_name', case when decision.state = 'release' then (
+                 select own_name.item ->> 'name' from jsonb_array_elements(decision.disc_names) as own_name(item)
+                 where own_name.item ->> 'position' = decision.disc_position::text limit 1) end,
                'track_pairing', case when decision.state = 'release' then decision.track_pairing end,
                'media_counts', (select coalesce(jsonb_agg(coalesce((item ->> 'track_count')::int,
                                                                   jsonb_array_length(coalesce(item -> 'tracks', '[]'::jsonb)))
@@ -11820,26 +11859,25 @@ _ALBUM_PAGES_COLUMN = f"""(
                  'path', files.private_path, 'join_id', joins.id, 'release_mbid', joins.release_mbid::text,
                  'position', (place.item ->> 'position')::integer,
                  'track_number', joined_track.track_number, 'bonus_disc', joins.bonus_disc,
-                 'disc_title', medium.title, 'bonus_title', bonus.title, 'main_title', album.title,
+                 'disc_title', medium.title, 'discs_before', medium.before,
+                 'disc_subtitle', nullif(btrim(joined_track.metadata ->> 'disc_subtitle'), ''),
+                 'bonus_title', bonus.title, 'main_title', album.title,
+                 'main_edition', coalesce(album.corrected_edition, nullif(btrim(album.metadata ->> 'edition'), '')),
+                 'joined_under', joins.main_title,
                  'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
                  order by files.private_path), '[]'::jsonb) as rows
         from library.album_bonus_joins joins
+        {JOINED_DISC_TITLES_SQL}
         cross join lateral unnest(joins.bonus_track_ids) as song(track_id)
         join library.local_tracks joined_track on joined_track.id = song.track_id and joined_track.album_id = album.id
         join library.local_track_files files
           on files.track_id = song.track_id and files.scan_cache_stale is false
         left join library.local_albums bonus
           on bonus.library_id = joins.library_id and bonus.album_key = joins.bonus_album_key
-        left join integration.musicbrainz_releases edition on edition.mbid = joins.release_mbid
         left join lateral (
           select places.item from jsonb_array_elements(joins.bonus_places) as places(item)
           where places.item ->> 'track_id' = song.track_id::text
           limit 1) place on true
-        left join lateral (
-          select nullif(btrim(item ->> 'title'), '') as title
-          from jsonb_array_elements(edition.media) as media(item)
-          where item ->> 'position' = joins.bonus_disc::text and place.item ->> 'disc' = joins.bonus_disc::text
-          limit 1) medium on true
         where joins.library_id = album.library_id and joins.main_album_key = album.album_key
           and joins.state = 'joined' and joins.applied_at is not null
       ) joined)"""
@@ -12014,7 +12052,8 @@ def _album_release_pages(connection: Any, album_id: object, *, detail: Mapping[s
     # one that is another release shows under that release's title and type (until it gets its own card).
     placed = [_leftover_placement(item) for item in leftovers]
     joined = row.get("joined_rows") or []
-    placed += joined_bonus_placements(json.loads(joined) if isinstance(joined, str) else joined)
+    joined = json.loads(joined) if isinstance(joined, str) else joined
+    placed += joined_bonus_placements(joined)
     links = []
     if row.get("state") == "release" and row.get("release_mbid"):
         links.append({"provider": "musicbrainz", "url": f"https://musicbrainz.org/release/{row['release_mbid']}"})
@@ -12030,21 +12069,45 @@ def _album_release_pages(connection: Any, album_id: object, *, detail: Mapping[s
 
     discs = {"disc_names": stored("disc_names"), "pairing": stored("track_pairing"),
              "media_counts": stored("media_counts")}
-    return sections + placed, links, discs if discs["disc_names"] else no_discs
+    main_discs = _main_disc_names(joined, row.get("own_disc_name"))
+    return sections + placed, links, {**(discs if discs["disc_names"] else no_discs),
+                                      **({"main_discs": main_discs} if main_discs else {})}
+
+
+def _main_disc_names(joined: list[Mapping[str, object]], own_disc_name: object) -> dict[int, list[str]]:
+    """The names of the album's own discs beside a joined bonus disc, by how many discs the album has: its one
+    disc's by its own tags (one part of a common title, "Ember" of "Ember/Ash"), else by the release it is matched
+    to, else by the join's edition, whose discs before the bonus disc are the album's. A bare "CD 1" names none."""
+    from music_app.services.album_bonus_joins import own_disc_name as named_by_tags
+    from music_app.services.disc_album_title import is_disc_label
+
+    songs = [song for song in joined if _positive_number(song.get("bonus_disc"))]
+    if not songs:
+        return {}
+    song = min(songs, key=lambda song: int(song["bonus_disc"]))
+    edition = [str(title or "").strip() for title in song.get("discs_before") or []]
+    names = {len(edition): ["" if is_disc_label(title) else title for title in edition]} if edition else {}
+    own = named_by_tags(song.get("main_title"), song.get("main_title"), song.get("main_edition")) \
+        or str(own_disc_name or "").strip()
+    if own:
+        names[1] = [own]
+    return {count: titles for count, titles in names.items() if any(titles)}
 
 
 def _apply_disc_names(album: dict[str, object] | None, disc_names: list[dict[str, object]],
-                      pairing: list[dict[str, object]], media_counts: list[int]) -> dict[str, object] | None:
+                      pairing: list[dict[str, object]], media_counts: list[int],
+                      main_discs: Mapping[int, list[str]] | None = None) -> dict[str, object] | None:
     """Name each track row's CD from the matched release ("Verse", "Chorus": a CD
     name, never a sub-section): ``release_disc`` and ``disc_name``. A row's CD is the release
     disc it is paired with; without a stored pairing, its own disc tag on a multi-disc album, or
     on one local disc exactly as long as the release, the medium its place falls in. A song set
-    placed apart (``_apply_track_sections``) keeps its own heading. Track rows only; tags never
+    placed apart (``_apply_track_sections``) keeps its own heading. Beside a joined bonus disc an album the
+    release names no CD of has its own discs' names (``main_discs``, _main_disc_names). Track rows only; tags never
     change."""
     names = {int(item["position"]): str(item["name"]) for item in disc_names or [] if item.get("name")}
     rows = [row for row in (album or {}).get("track_rows") or []
             if not (row.get("local_extra") or row.get("release_set") or row.get("edition_disc"))]
-    if not names or not rows:
+    if not (names or main_discs) or not rows:
         return album
     untagged = untagged_disc(row.get("disc_number") for row in rows)
 
@@ -12066,6 +12129,13 @@ def _apply_disc_names(album: dict[str, object] | None, disc_names: list[dict[str
             release_disc = disc if len(discs) > 1 else None
         if release_disc in names:
             row["release_disc"], row["disc_name"] = release_disc, names[release_disc]
+    own_names = (main_discs or {}).get(len(discs))
+    if own_names and not any(row.get("disc_name") for row in rows):
+        by_disc = dict(zip(sorted(discs), enumerate(own_names, start=1)))
+        for row in rows:
+            place, name = by_disc[address(row)[0]]
+            if name:
+                row["release_disc"], row["disc_name"] = place, name
     return album
 
 
@@ -12128,8 +12198,10 @@ def _album_musicbrainz_series(connection: Any, album_id: object, *,
 
 def _series_album_memberships_sql(series_mbid_sql: str) -> str:
     """The decided local albums of the series ``series_mbid_sql`` names, through their
-    release group or their certain release (``level`` 1 or 2)."""
+    release group or their certain release (``level`` 1 or 2), without the editions it does not show in the
+    query's categories (0957; one whose shown edition just left is no longer hidden)."""
     return f"""
+          select listed.* from (
             select decisions.library_id, albums.id as album_id, links.ordering_key, 1 as level
             from integration.musicbrainz_release_group_series links
             join library.local_album_musicbrainz_releases decisions
@@ -12145,6 +12217,15 @@ def _series_album_memberships_sql(series_mbid_sql: str) -> str:
             join library.local_albums albums
               on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
             where links.series_mbid = {series_mbid_sql}
+          ) listed
+          where not exists (
+            select 1 from library.series_hidden_editions hidden
+            join library.series_tree_albums shown
+              on shown.library_id = hidden.library_id and shown.album_id = hidden.shown_album_id
+             and shown.series_mbid = hidden.series_mbid
+            where hidden.library_id = listed.library_id and hidden.album_id = listed.album_id
+              and hidden.series_mbid = {series_mbid_sql}
+              and (%(category_count)s = 0 or hidden.behind && %(visible_categories)s::text[]))
     """
 
 
@@ -12353,14 +12434,17 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
     inside a main disc's list:
 
     - a bonus disc (``bonus_disc``, the matcher's): that disc, after the main discs, named by the bonus album's
-      title when that is a name of its own ("Bonus EP"), else by the edition's title for it, else "Bonus Disc";
+      title when that is a name of its own ("Bonus EP"), else by MusicBrainz' title for it, else by its files' disc
+      name tag, else "Bonus Disc";
     - loose bonus songs, four or more: after the album's songs, numbered on, under "<EDITION> BONUS TRACKS", or
       "BONUS FROM ANOTHER EDITION" when the bonus album names no edition. Always in capitals;
     - one to three: after the album's songs, numbered on, without a heading.
 
     Each is marked ``joined_bonus`` with its place in the edition's order, else by the files' own numbers
-    (``joined_position``), which the page
-    lists and numbers it by; an album-wide rename in Edit Tags leaves its album tag alone. Tags are not changed."""
+    (``joined_position``), which the page lists and numbers it by; an album-wide rename in Edit Tags leaves its album
+    tag alone, and the edition tag of a disc with a name of its own (``named_disc``). Tags are not changed."""
+    from music_app.services.album_bonus_joins import joined_disc_name
+
     by_join: dict[object, list[Mapping[str, object]]] = {}
     for item in joined:
         if item.get("path"):
@@ -12371,24 +12455,28 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
             _positive_number(song.get("position")) or 0, _positive_number(song.get("track_number")) or 0,
             str(song["path"])))
         disc = _positive_number(songs[0].get("bonus_disc"))
+        disc_title = _bonus_disc_title(songs) if disc else ""
         edition = str(songs[0].get("edition") or "").strip()
         section = "" if len(songs) < BONUS_SUBSECTION_FROM else (
             f"{edition} bonus tracks".upper() if edition else BONUS_FROM_ANOTHER_EDITION_SECTION)
         for place, song in enumerate(songs, start=1):
             mark = {"path": song["path"], "joined_bonus": True, "joined_position": place}
             if disc:
-                placed.append({**mark, "edition_disc": {"number": disc, "title": _bonus_disc_title(song)}})
+                placed.append({**mark, "named_disc": bool(joined_disc_name(song)),
+                               "edition_disc": {"number": disc, "title": disc_title}})
             else:
                 placed.append({**mark, "section": section, "release_set": True,
                                "edition_release_mbid": song.get("release_mbid")})
     return placed
 
 
-def _bonus_disc_title(song: Mapping[str, object]) -> str:
-    from music_app.services.album_bonus_joins import own_disc_name
+def _bonus_disc_title(songs: list[Mapping[str, object]]) -> str:
+    from music_app.services.album_bonus_joins import joined_disc_name
+    from music_app.services.disc_album_title import is_disc_label
 
-    return own_disc_name(song.get("bonus_title"), song.get("main_title"), song.get("edition")) \
-        or str(song.get("disc_title") or "").strip() or BONUS_DISC_TITLE
+    tagged = (str(song.get("disc_subtitle") or "").strip() for song in songs)
+    return joined_disc_name(songs[0]) or str(songs[0].get("disc_title") or "").strip() \
+        or next((name for name in tagged if name and not is_disc_label(name)), BONUS_DISC_TITLE)
 
 
 def _leftover_placement(item: Mapping[str, object]) -> dict[str, object]:
@@ -12434,6 +12522,8 @@ def _apply_track_sections(album: dict[str, object] | None,
         if leftover:
             if leftover.get("joined_bonus"):
                 row["joined_bonus"], row["joined_position"] = True, leftover["joined_position"]
+                if leftover.get("named_disc"):
+                    row["named_disc"] = True
             if leftover.get("local_extra") or leftover.get("release_set"):
                 row["section"] = str(leftover["section"])
                 row["local_extra" if leftover.get("local_extra") else "release_set"] = True

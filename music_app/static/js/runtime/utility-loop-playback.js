@@ -355,13 +355,22 @@ function resolveUtilityLoopMenuPlacement(anchor, menu, bounds) {
   };
 }
 
+// Placed at its trigger, with the chosen option in view as it opens; following the trigger keeps what was scrolled to.
 function positionUtilityLoopSpeedMenu(loopId, setting = 'speed') {
   const trigger = document.querySelector(`[data-loop-${setting}-value-button="${cssEscape(loopId || '')}"]`);
   const menu = document.querySelector(`[data-loop-${setting}-menu="${cssEscape(loopId || '')}"]`);
   if (!trigger || !menu || menu.hidden) return;
   const activeOption = menu.querySelector('[aria-checked="true"], .is-active') || menu.querySelector('button');
   if (!activeOption) return;
+  let opening = true;
+  const place = () => { placeUtilityLoopSpeedMenu(trigger, menu, activeOption, opening); opening = false; };
+  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger, { place });
+  else place();
+}
 
+function placeUtilityLoopSpeedMenu(trigger, menu, activeOption, opening) {
+  const list = menu.querySelector?.('.utility-loop-menu-options') || menu;
+  const scrolledTo = list.scrollTop;
   menu.style.visibility = 'hidden';
   menu.style.maxHeight = '';
   menu.style.left = '0px';
@@ -385,10 +394,8 @@ function positionUtilityLoopSpeedMenu(loopId, setting = 'speed') {
     menu.style.maxHeight = `${placement.height}px`;
     menu.style.left = `${placement.left}px`;
     menu.style.top = `${placement.top}px`;
-    const list = menu.querySelector('.utility-loop-menu-options') || menu;
-    list.scrollTop = Math.max(0, activeOption.offsetTop - (list.clientHeight - activeOption.getBoundingClientRect().height) / 2);
+    list.scrollTop = !opening ? scrolledTo : Math.max(0, activeOption.offsetTop - (list.clientHeight - activeOption.getBoundingClientRect().height) / 2);
     menu.style.visibility = '';
-    if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger);
     return;
   }
 
@@ -404,9 +411,8 @@ function positionUtilityLoopSpeedMenu(loopId, setting = 'speed') {
   const left = Math.max(padding, Math.min(triggerRect.right - menuRect.width, window.innerWidth - padding - menuRect.width));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
-  menu.scrollTop = Math.max(0, selectedCenter - (triggerCenter - top));
+  menu.scrollTop = !opening ? scrolledTo : Math.max(0, selectedCenter - (triggerCenter - top));
   menu.style.visibility = '';
-  if (!menu.classList.contains('is-mobile-loop-menu') && typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger);
 }
 
 // The desktop speed menu and phone Pitch/Speed buttons share the same audio
@@ -480,7 +486,6 @@ function toggleUtilityLoopSettingMenu(loopId, setting, keyboard = false) {
   document.addEventListener('scroll', event => {
     if (!menu.contains(event.target)) closeUtilityLoopSettingMenu(false);
   }, { capture: true, passive: true, signal: events.signal });
-  window.addEventListener('resize', () => closeUtilityLoopSettingMenu(false), { signal: events.signal });
 }
 
 function updateUtilityLoopPlayerUi(loopId) {

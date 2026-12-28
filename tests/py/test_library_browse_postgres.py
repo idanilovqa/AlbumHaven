@@ -12279,7 +12279,7 @@ def test_problematic_summary_matches_detail_reason_order_and_exclusions(kind, ex
     paths = ["library/a/z.flac", "library/b/same.flac", "library/c/SAME.flac", "library/d/same.flac"]
     entries = [
         {"path": path, "album": "Album", "album_artist": "Artist", "artist": "Artist",
-         "title": "Track", "year": 2001, "track_number": index + 1, "disc_number": 1}
+         "title": f"Track {'ABCD'[index]}", "year": 2001, "track_number": index + 1, "disc_number": 1}
         for index, path in enumerate(paths)
     ]
     entries[0]["title"] = ""

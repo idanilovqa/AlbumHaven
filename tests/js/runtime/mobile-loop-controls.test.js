@@ -168,7 +168,7 @@ test('phone loop picker joins its button above the player and scrolls the active
   const trigger = { getBoundingClientRect: () => ({ top: 710, bottom: 746, height: 36, left: 298, right: 366 }) };
   let joined = false;
   const context = load('utility-loop-playback.js', { cssEscape: String, window: { innerWidth: 390, innerHeight: 844 },
-    syncTriggerAnchor: (surface, anchor) => { assert.equal(surface, menu); assert.equal(anchor, trigger); joined = true; },
+    syncTriggerAnchor: (surface, anchor, { place }) => { place(); assert.equal(surface, menu); assert.equal(anchor, trigger); joined = true; },
     document: { querySelector(selector) {
       if (selector === '.global-player') return { getBoundingClientRect: () => ({ top: 769 }) };
       if (selector === '.app-bar') return { getBoundingClientRect: () => ({ bottom: 56 }) };

@@ -668,11 +668,10 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
   const close = () => {
     if (closed) return; closed = true;
     clearTriggerAnchor(menu); menu.remove(); trigger.setAttribute('aria-expanded', 'false');
-    document.removeEventListener('pointerdown', outside, true); window.removeEventListener('resize', position);
+    document.removeEventListener('pointerdown', outside, true);
     observer?.disconnect(); utilityFoobarFormatCleanup = null; utilityChoiceTrigger = null;
   };
-  const position = () => {
-    if (!trigger.isConnected) { close(); return; }
+  const place = () => {
     const rect = trigger.getBoundingClientRect(); menu.style.position = 'fixed'; menu.style.zIndex = '130';
     const maxWidth = window.innerWidth - 16;
     let menuWidth = Math.min(280, maxWidth);
@@ -686,13 +685,13 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
       : window.innerHeight;
     const vertical = resolveUtilityChoiceDropdownVerticalPlacement(rect, menu.scrollHeight, viewportBottom);
     menu.style.top = `${vertical.top}px`; menu.style.maxHeight = `${vertical.maxHeight}px`;
-    syncTriggerAnchor(menu, trigger);
   };
   const outside = event => { if (!menu.contains(event.target) && !trigger.contains(event.target)) close(); };
   const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => { if (menu.hidden || !trigger.isConnected) close(); }) : null;
   observer?.observe(document.body, {childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
-  utilityFoobarFormatCleanup = close; utilityChoiceTrigger = trigger; trigger.setAttribute('aria-expanded', 'true'); position();
-  document.addEventListener('pointerdown', outside, true); window.addEventListener('resize', position);
+  utilityFoobarFormatCleanup = close; utilityChoiceTrigger = trigger; trigger.setAttribute('aria-expanded', 'true');
+  syncTriggerAnchor(menu, trigger, { place });
+  document.addEventListener('pointerdown', outside, true);
   menu.addEventListener('click', event => {
     const choice = event.target.closest('[data-foobar-format]'); if (!choice) return;
     const value = choice.getAttribute('data-foobar-format');

@@ -897,6 +897,18 @@ test('Album Details shows a joined bonus album as a bonus disc, a headed subsect
   assert.deepEqual(shown()[0], ['CD 1', main]);
   assert.ok(own.every((item) => !item.disc_number), 'tags unchanged');
   assert.deepEqual(shown()[1], ['CD 2 \u2022 Bonus Disc', ['1 bonus 3|', '2 bonus 1|', '3 bonus 4|', '4 bonus 2|']]);
+  // Both discs named: the first by its songs' rows, never by the disc name tag of the joined disc's songs.
+  const namedDiscs = (firstName) => {
+    songs = bonus(4).map((item) => ({ ...item, disc_subtitle: 'Ash' }));
+    context.buildTrackListHtml([...own, ...songs], { track_rows: [
+      ...own.map((item) => ({ path: item.path, ...(firstName ? { release_disc: 1, disc_name: firstName } : {}) })),
+      ...songs.map((item, index) => ({ path: item.path, edition_disc: { number: 2, title: 'Ash' }, joined_bonus: true,
+        joined_position: index + 1 }))] });
+    return shown().map(([label]) => label);
+  };
+  assert.deepEqual(namedDiscs('Ember'), ['CD 1 \u2022 Ember', 'CD 2 \u2022 Ash']);
+  assert.deepEqual(namedDiscs(''), ['CD 1', 'CD 2 \u2022 Ash']);
+  joinedDisc(2);
   // Its name does not turn the album's lengths into one per disc: main album, bonus disc, total.
   assert.equal(tableConfig.perDiscLengths, false);
   assert.ok(tableConfig.mainLength);

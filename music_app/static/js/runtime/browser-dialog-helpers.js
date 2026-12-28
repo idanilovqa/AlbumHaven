@@ -21,7 +21,6 @@ function showAppFormDialog(options = {}) {
   const anchor = options.anchor;
   const anchoredPanel = anchor ? modal.querySelector('.confirm-modal-dialog') : null;
   const listeners = [];
-  let positionObserver = null;
   // The actions' size: medium, or small beside a surface whose own buttons are small (the Edits Queue's Split).
   const sizeActions = small => [cancel, submit, get('alternate')].forEach(button => {
     button?.classList?.toggle?.('ui-button--small', small); button?.classList?.toggle?.('ui-button--medium', !small);
@@ -41,7 +40,6 @@ function showAppFormDialog(options = {}) {
   const finish = value => {
     if (activeAppFormDialog !== owner) return;
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
-    positionObserver?.disconnect();
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
     modal.classList?.remove('app-form-reading', 'app-form-sheet'); submit.hidden = false;
@@ -85,8 +83,7 @@ function showAppFormDialog(options = {}) {
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
   if (anchoredPanel) {
     const boundaryElement = anchor.closest?.('.utility-modal-dialog');
-    const position = () => {
-      if (activeAppFormDialog !== owner || modal.hidden) return;
+    const place = () => {
       const rect = anchor.getBoundingClientRect();
       const searchField = boundaryElement && anchor.closest?.('.search-field-control');
       const searchRect = searchField?.getBoundingClientRect();
@@ -108,21 +105,13 @@ function showAppFormDialog(options = {}) {
         : Math.max(left, Math.min(rect.right - width, right - width));
       anchoredPanel.style.position = 'fixed'; anchoredPanel.style.left = `${panelLeft}px`; anchoredPanel.style.top = `${top}px`;
       anchoredPanel.style.width = `${width}px`; anchoredPanel.style.maxHeight = `${bottom - top}px`;
-      syncTriggerAnchor(anchoredPanel, anchor);
     };
     modal.classList.add('app-form-anchored'); anchoredPanel.setAttribute('aria-modal', 'false');
     if (typeof activateTriggerSurface === 'function') activateTriggerSurface(anchoredPanel, () => finish(null));
-    position();
+    syncTriggerAnchor(anchoredPanel, anchor, { place });
     listen(document, 'pointerdown', event => {
       if (!anchoredPanel.contains(event.target) && !anchor.contains(event.target)) finish(null);
     });
-    if (typeof window.addEventListener === 'function') listen(window, 'resize', position);
-    if (window.visualViewport?.addEventListener) listen(window.visualViewport, 'resize', position);
-    if (typeof ResizeObserver === 'function') {
-      positionObserver = new ResizeObserver(position);
-      positionObserver.observe(anchor);
-      if (boundaryElement) positionObserver.observe(boundaryElement);
-    }
   }
   if (typeof bindOverlayPointerOrigin === 'function') bindOverlayPointerOrigin(modal);
   listen(cancel, 'click', () => close(null)); listen(submit, 'click', apply);

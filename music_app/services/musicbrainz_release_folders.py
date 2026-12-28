@@ -13,7 +13,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 
-from music_app.services.album_separation import holding_folder
+from music_app.services.album_separation import folder_above_album
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.library_trash import TRASH_FOLDER
 from music_app.services.move_planner import safe_path_name
@@ -60,7 +60,7 @@ def usual_parent(folders: Iterable[Mapping[str, object]]) -> str | None:
     counts: dict[bool, Counter[str]] = {True: Counter(), False: Counter()}
     spelled: dict[str, str] = {}
     for entry in folders:
-        parent, root = holding_folder(str(entry.get("folder") or "")), str(entry.get("root_path") or "")
+        parent, root = folder_above_album(str(entry.get("folder") or "")), str(entry.get("root_path") or "")
         if not parent or not root or not _inside(parent, root):
             continue
         key = os.path.normcase(parent)

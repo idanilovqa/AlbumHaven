@@ -503,49 +503,93 @@ function pollStatusForLiveChange() {
 
 // Whether the page shows only the album gallery, at rest: nothing is loading or scanning whose older answer could
 // still land after the new cover.
-function galleryAcceptsOneAlbumsCover() {
+function galleryAcceptsNamedCovers() {
   const status = state.status || {};
   return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
     && !state.ui.pendingInventoryMutationViewRefresh
-    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !status.scan_in_progress && !status.relations_in_progress
     && !hasPendingTagEditViewMutations()
     && !String(state.ui.nonAlbumCollectionName || '').trim()
     && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
 }
 
-// A cover save, here or on another page or device, named its albums: only those the page holds are read again.
-// Whatever this cannot settle for certain loads the view, as a change that names nothing does.
-let oneAlbumCoverReads = 0;
-async function refreshAlbumsAfterCoverSave(albumKeys) {
+// ALBUM_COVERS_LIMIT in api_read_asgi_routes.py: more changed albums than one request may name load the view.
+const ALBUM_COVERS_LIMIT = 100;
+// Albums a cover run changed, named by its live events; their covers are read once, when the run has ended.
+let coverRunAlbumKeys = new Set();
+
+// The albums the page holds under these stored keys, by the key the page has them under; null when a named one
+// cannot be told from another the page holds.
+function heldAlbumsOfStoredKeys(albumKeys) {
   // The page may add the year to the key of one of several releases; its stored key need not have it.
   const storedKey = (key) => String(key || '').split('::year::')[0];
-  const keys = new Set(albumKeys.map(storedKey));
+  const releases = new Map(albumKeys.map((key) => [storedKey(key), new Map()]));
+  for (const album of listHeldAlbums()) {
+    const key = getAlbumRequestKey(album);
+    releases.get(storedKey(key))?.set(key, album);
+  }
+  const held = new Map();
+  for (const key of albumKeys) {
+    const named = releases.get(storedKey(key));
+    // A key named with its year is that release alone; one without may stand for all of its years.
+    if (key.includes('::year::') && named.has(key)) held.set(key, named.get(key));
+    else if (named.size > 1) return null;
+    else named.forEach((album, heldKey) => held.set(heldKey, album));
+  }
+  return held;
+}
+
+async function readAlbumCovers(held) {
+  if (!held.length) return [];
+  const response = await fetch(`/album-covers?ids=${held.map(([, album]) => Number(album.album_id)).join(',')}`);
+  const answer = await response.json().catch(() => null);
+  const covers = new Map((answer?.covers || []).map((cover) => [Number(cover.album_id), cover]));
+  return held.map(([key, album]) => {
+    const cover = response.ok ? covers.get(Number(album.album_id)) : null;
+    if (!cover) throw new Error('The covers of the changed albums could not be read.');
+    return [key, cover];
+  });
+}
+
+// The latest read of each album being read: two reads of one album can answer in either order.
+const albumCoverReads = new Map();
+
+// Covers changed, here or on another page or device, and the change named its albums: only those the page holds
+// are read again. Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  const accepted = galleryAcceptsNamedCovers();
+  if (accepted && state.status?.covers_in_progress) {
+    albumKeys.forEach((key) => coverRunAlbumKeys.add(key));
+    invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+    pollStatusForLiveChange();
+    return;
+  }
   const openAlbum = getTrackModalElements().overlay?.hidden === false
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
-  let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
-    .map((album) => [getAlbumRequestKey(album), album]));
-  // A key named with its year is that release alone; one without may stand for all of its years.
-  if (albumKeys.every((key) => key.includes('::year::') && held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
-  // No more albums than loading the view reads: the view, and the open album.
-  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
-    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
+  const openKey = openAlbum ? getAlbumRequestKey(openAlbum) : '';
+  const held = accepted ? heldAlbumsOfStoredKeys(albumKeys) : null;
+  // The open album is read with its details, as a single changed one is; several others share one request.
+  const cards = [...held || []].filter(([key]) => key !== openKey);
+  const several = cards.length > 1 ? cards : [];
+  if (!held || (held.has(openKey) && albumRequiresHydration(openAlbum))
+    || several.length > ALBUM_COVERS_LIMIT || several.some(([, album]) => !(Number(album.album_id) > 0))) {
     requestLibraryChangeViewRefresh();
     return;
   }
   invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
   pollStatusForLiveChange();
   if (!held.size) return;
-  // Two reads can answer in either order.
-  oneAlbumCoverReads += 1;
-  const read = oneAlbumCoverReads;
+  const read = {};
+  held.forEach((_album, key) => albumCoverReads.set(key, read));
   const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
   try {
-    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
-      albumId: album.album_id || album.id, canonicalRefresh: true,
-    })]));
-    if (read !== oneAlbumCoverReads
+    const alone = [...held].filter(([key]) => key === openKey || !several.length);
+    const [covers, ...albums] = await Promise.all([readAlbumCovers(several), ...alone.map(async ([key, album]) => [
+      key, await loadTrackModalAlbumDetails(key, { albumId: album.album_id || album.id, canonicalRefresh: true }),
+    ])]);
+    if ([...held.keys()].some((key) => albumCoverReads.get(key) !== read)
       || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
-      || !galleryAcceptsOneAlbumsCover()) {
+      || !galleryAcceptsNamedCovers()) {
       requestLibraryChangeViewRefresh();
       return;
     }
@@ -554,11 +598,23 @@ async function refreshAlbumsAfterCoverSave(albumKeys) {
       await refreshAlbumsAfterCoverSave(albumKeys);
       return;
     }
-    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
+    showSavedAlbumCovers(new Map([...covers, ...albums]));
   } catch (error) {
-    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    console.error('[AlbumHaven][LiveEvents] Failed to read the albums of changed covers.', error);
     requestLibraryChangeViewRefresh();
+  } finally {
+    held.forEach((_album, key) => { if (albumCoverReads.get(key) === read) albumCoverReads.delete(key); });
   }
+}
+
+// A cover run names each album it changed over the live stream, and the page reads those alone. A run that changed
+// covers loads the whole view only when no stream runs (`liveChanges` null), or when the stream had named nothing by
+// the status answer after the one that showed the run's end.
+function coverRunNeedsWholeView(liveChanges, runEnded, coversChanged) {
+  const named = liveChanges !== null && liveChanges !== Number(state.liveCoverChangesAtIdle || 0);
+  const awaited = state.ui.coverRunAwaitsLiveChange === true;
+  state.ui.coverRunAwaitsLiveChange = runEnded && coversChanged && !named && liveChanges !== null;
+  return !named && !state.ui.coverRunAwaitsLiveChange && (runEnded ? coversChanged : awaited);
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -3160,15 +3216,19 @@ async function pollStatus() {
     const coverChangeRevision = normalizedStatus.covers_change_revision;
     const coversChangedSinceIdle = !Number.isSafeInteger(coverChangeRevision)
       || coverChangeRevision !== state.coverChangeRevisionAtIdle;
-    if (wasCoverPollingBusy && !coverBusyNow) {
-      if (coversChangedSinceIdle && shouldAutoRefreshViewAfterCoverCompletion()) {
-        if (!state.ui.pendingCoverCompletionViewRefreshPromise) {
-          clearPendingCoverCompletionViewRefresh();
-          state.ui.pendingCoverCompletionViewRefresh = true;
-        }
-        await dispatchPendingCoverCompletionViewRefresh(true);
-        if (!ownsStatus()) return;
+    const coverRunEnded = wasCoverPollingBusy && !coverBusyNow;
+    const liveCoverChanges = typeof liveCoverChangesSeen === 'function'
+      ? liveCoverChangesSeen(data.live_events_head) : null;
+    if (!coverBusyNow && coverRunNeedsWholeView(liveCoverChanges, coverRunEnded, coversChangedSinceIdle)
+      && shouldAutoRefreshViewAfterCoverCompletion()) {
+      if (!state.ui.pendingCoverCompletionViewRefreshPromise) {
+        clearPendingCoverCompletionViewRefresh();
+        state.ui.pendingCoverCompletionViewRefresh = true;
       }
+      await dispatchPendingCoverCompletionViewRefresh(true);
+      if (!ownsStatus()) return;
+    }
+    if (coverRunEnded) {
       // Only a cover run that changed something can change a Problematic Files row.
       if (state.utility.loaded && coversChangedSinceIdle) {
         await loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
@@ -3181,6 +3241,12 @@ async function pollStatus() {
     }
     state.wasCoverPollingBusy = coverBusyNow;
     if (!coverBusyNow) state.coverChangeRevisionAtIdle = coverChangeRevision;
+    if (!coverBusyNow && !state.ui.coverRunAwaitsLiveChange) state.liveCoverChangesAtIdle = liveCoverChanges;
+    if (!coverBusyNow && coverRunAlbumKeys.size) {
+      const albumKeys = [...coverRunAlbumKeys];
+      coverRunAlbumKeys = new Set();
+      void refreshAlbumsAfterCoverSave(albumKeys);
+    }
     state.ui.pendingCoverCompletionViewRefreshPromise = null;
     if (busyNow && liveScanRefreshDue
       && (state.ui.pendingInventoryMutationViewRefresh || state.ui.pendingArtistTreeRefresh)) {

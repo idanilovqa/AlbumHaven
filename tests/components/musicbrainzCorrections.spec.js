@@ -832,6 +832,50 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
   expect(field.top).toBeGreaterThanOrEqual(moveBox.top - 0.5);
 });
 
+// A folder row's Move to box: the whole path where it is known; else empty, with no Approve to press and why.
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844, phone: true }]) {
+  test(`a folder row shows its whole target path; one without a folder cannot be approved and says why (${viewport.width} px)`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
+    await page.evaluate(() => {
+      window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move'].includes(action) };
+      const base = { section: 'review', artist_name: 'Fixture Avenue', field: 'folder', state: 'pending', mode: 'review',
+        move_parent: null, move_folder: null, release_mbid: '00000000-0000-4000-8000-0000000000c3' };
+      const rows = [
+        { ...base, album_key: 'ember season', album_title: 'Ember Season', folder_name: '2018 - Fixture Avenue - Ember Season',
+          kind: 'album_folder', disc_number: 0, track_number: 0, current_value: 'Ember Season (bonus tracks)',
+          proposed_value: 'Ember Season', local_track_id: 7, move_home: 'X:/Fixture Library/Fixture Avenue/Ember Season' },
+        { ...base, album_key: 'quiet harbor', album_title: 'Quiet Harbor', folder_name: '2020 - Fixture Avenue - Quiet Harbor',
+          kind: 'release_folder', disc_number: 1, track_number: 3, current_value: 'shared', proposed_value: '1:3',
+          track_title: 'Lantern Song', local_track_id: 9 },
+      ].map((row) => ({ ...row, id: editsQueueRowId(row) }));
+      const groups = rows.map((row) => ({ kind: row.kind, albums: 1, rows: 1 }));
+      Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 0, selected: new Set(),
+        sections: { review: groups }, kinds: groups.map((group) => ({ ...group, sections: ['review'] })),
+        pages: Object.fromEntries(rows.map((row) => [`review:${row.kind}`, { rows: [row], nextAfter: null }])) });
+      renderUtilityEditsQueue();
+    });
+    const detail = page.locator('#utility-problematic-detail');
+    const rowOf = (title) => detail.locator('[data-edits-queue-row]').filter({ hasText: title });
+    const boxes = detail.locator('[data-edits-queue-move] input');
+
+    await expect(boxes).toHaveCount(2);
+    await expect(detail.getByRole('textbox', { name: 'Folder to move the files to' })).toHaveValue('X:/Fixture Library/Fixture Avenue/Ember Season');
+    await expect(detail.getByRole('textbox', { name: 'Folder to hold the album folder' })).toHaveValue('');
+    await expect(rowOf('Ember Season').getByRole('button', { name: 'Approve' })).toBeEnabled();
+    await expect(rowOf('Ember Season')).not.toContainText('Choose a folder first');
+    await expect(rowOf('Quiet Harbor').getByRole('button', { name: 'Approve' })).toBeDisabled();
+    await expect(rowOf('Quiet Harbor').getByText('Choose a folder first')).toBeVisible();
+    // The reason stays inside its row and the screen.
+    const [row, reason] = await Promise.all([rowOf('Quiet Harbor'), rowOf('Quiet Harbor').getByText('Choose a folder first')]
+      .map((part) => part.evaluate((node) => node.getBoundingClientRect().toJSON())));
+    expect(reason.top).toBeGreaterThanOrEqual(row.top);
+    expect(reason.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+    expect(reason.right).toBeLessThanOrEqual(viewport.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
 // At 390 px every table of the queue fits the screen, and every row's actions are inside it.
 const insideScreen = async (page, scope) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 'no sideways page scroll').toBeLessThanOrEqual(0);
@@ -1638,7 +1682,7 @@ for (const [name, viewport] of VIEWPORTS) {
 // An album in several folders names the folder its files leave and the one they go to, with nothing to type; a song of a
 // release of its own has the folder of its artist's other albums filled in, and a folder that can't be used says so at once.
 for (const [name, viewport] of VIEWPORTS) {
-  test(`EQ-FOLDERS: on ${name} folder rows show exactly where files go, and a missing or wrong folder is said at its box and keeps the change unapproved`, async ({ page }) => {
+  test(`EQ-FOLDERS: on ${name} folder rows show exactly where files go, and a missing or wrong folder is said and keeps the change unapproved`, async ({ page }) => {
     await mount(page, viewport);
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
     await page.evaluate(async () => {
@@ -1652,7 +1696,7 @@ for (const [name, viewport] of VIEWPORTS) {
       window.showToast = (message) => window.toasts.push(message);
       window.sent = [];
       const review = { album_folder: [album('ember', 'Ember Season', 'Fixture Avenue', [folder({ kind: 'album_folder', local_track_id: 7,
-        current_value: 'Ember Season', proposed_value: 'Ember Season', move_from: 'New downloads/Ember Season', move_to: 'Fixture Avenue/Ember Season' })])],
+        current_value: 'Ember Season', proposed_value: 'Ember Season', move_from: 'New downloads/Ember Season', move_home: 'X:/Library/Fixture Avenue/Ember Season' })])],
       release_folder: [
         album('northern', 'Northern Tales', null, [folder({ ...found, track_number: 7, proposed_value: '1:7', track_title: 'Lantern Song',
           local_track_id: 41, move_parent: 'X:/Library/Compilations', move_folder: '2019 - Various Artists - Northern Tales',
@@ -1674,8 +1718,8 @@ for (const [name, viewport] of VIEWPORTS) {
     });
     const spread = kindGroup(page, 'album_folder');
     await expect(spread.locator('[data-edits-queue-row]')).toContainText('New downloads/Ember Season');
-    await expect(spread.locator('[data-edits-queue-row] .alert-label')).toHaveText('Fixture Avenue/Ember Season');
-    await expect(spread.locator('input')).toHaveCount(0);
+    await expect(spread.locator('[data-edits-queue-row] .alert-label')).toHaveText('New folder');
+    await expect(spread.getByRole('textbox', { name: 'Folder to move the files to' })).toHaveValue('X:/Library/Fixture Avenue/Ember Season');
 
     const found = kindGroup(page, 'release_folder');
     const boxes = found.getByRole('textbox', { name: 'Folder to hold the album folder' });
@@ -1685,18 +1729,18 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(boxes.nth(1)).toHaveAttribute('placeholder', 'Folder to hold the album folder');
     if (process.env.EDITS_QUEUE_PICTURES) await page.screenshot({ path: path.join(process.env.EDITS_QUEUE_PICTURES, `folders-${viewport.width}.png`) });
 
-    // No folder named: Approve says so at the box and sends nothing.
+    // No folder named: the row says so, and its Approve is off.
     const quay = found.locator('[data-edits-queue-row]').filter({ hasText: 'Night Ferry' });
-    await quay.getByRole('button', { name: /^Approve/ }).click();
+    await expect(quay.getByRole('button', { name: /^Approve/ })).toBeDisabled();
+    await expect(quay).toContainText('Choose a folder first');
     const said = found.getByRole('alert');
-    await expect(said).toHaveText('Name the folder to hold the album folder first.');
-    expect(await page.evaluate(() => window.sent)).toEqual([]);
 
     // A folder that isn't there: said at once when the box is left, and the text stays.
     await boxes.nth(1).fill('X:/Libary');
     await boxes.nth(1).press('Tab');
     await expect(said).toHaveText("That folder doesn't exist");
     await expect(boxes.nth(1)).toHaveValue('X:/Libary');
+    await expect(quay.getByRole('button', { name: /^Approve/ })).toBeDisabled();
     expect(await page.evaluate(() => window.toasts)).toEqual([]);
     if (process.env.EDITS_QUEUE_PICTURES) await page.screenshot({ path: path.join(process.env.EDITS_QUEUE_PICTURES, `folders-wrong-${viewport.width}.png`) });
     const [box, message, screen] = [await boxes.nth(1).boundingBox(), await said.boundingBox(), viewport.width];
@@ -2040,7 +2084,7 @@ async function showHeldQueue(page, view) {
   await expect(page.locator('[data-edits-queue-row]')).toHaveCount(9);
 }
 
-const queueRow = (page, ...texts) => texts.reduce((rows, hasText) => rows.filter({ hasText }), page.locator('[data-edits-queue-row]'));
+const listedRow = (page, ...texts) => texts.reduce((rows, hasText) => rows.filter({ hasText }), page.locator('[data-edits-queue-row]'));
 const answerDecision = (page, index, status = 200) => page.evaluate(([at, code]) => window.answers[at](code), [index, status]);
 // The answer, the read of the counts and what they draw.
 const settleFrames = (page) => page.waitForTimeout(250);
@@ -2049,7 +2093,7 @@ for (const view of ['Grouped', 'Flat']) {
   for (const [action, texts, after] of [['Approve', ['Copper Hills'], 'Approve'], ['Undo', ['Quiet Water'], 'Undone'], ['Redo', ['Café Lune'], 'Applied']]) {
     test(`EQ-DECIDE: in ${view} ${action} on one row changes that row alone, in every frame`, async ({ page }) => {
       await showHeldQueue(page, view);
-      const row = queueRow(page, ...texts);
+      const row = listedRow(page, ...texts);
       const id = await row.getAttribute('data-edits-queue-row');
       const stop = await watchOtherRows(page, [id]);
 
@@ -2072,7 +2116,7 @@ for (const view of ['Grouped', 'Flat']) {
   for (const action of ['Approve', 'Undo']) {
     test(`EQ-DECIDE: in ${view} ${action} on a selection changes the selected rows alone, in every frame`, async ({ page }) => {
       await showHeldQueue(page, view);
-      const [first, second] = [queueRow(page, 'Copper Hills'), queueRow(page, 'Night Ferry', 'Quay Choir')];
+      const [first, second] = [listedRow(page, 'Copper Hills'), listedRow(page, 'Night Ferry', 'Quay Choir')];
       await holdRow(page, first);
       await second.locator('[data-cdt-column="field"]').click();
       const button = page.getByRole('button', { name: `${action} selected (2)`, exact: true });
@@ -2097,7 +2141,7 @@ for (const view of ['Grouped', 'Flat']) {
   test(`EQ-DECIDE: in ${view} a second row is approved while the first is on its way, and a refused one goes back and says so`, async ({ page }) => {
     await showHeldQueue(page, view);
     const approve = (row) => row.getByRole('button', { name: 'Approve', exact: true });
-    const [first, second] = [queueRow(page, 'Copper Hills'), queueRow(page, 'Quay at Dusk')];
+    const [first, second] = [listedRow(page, 'Copper Hills'), listedRow(page, 'Quay at Dusk')];
     const ids = [await first.getAttribute('data-edits-queue-row'), await second.getAttribute('data-edits-queue-row')];
     const stop = await watchOtherRows(page, ids);
     await approve(first).click();

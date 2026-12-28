@@ -79,7 +79,11 @@ export class UtilityEditsQueueTab extends BasePage {
   }
 
   kindSummary(kind) {
-    return this.kindGroup(kind).locator(':scope > summary');
+    return this.summaryOf(this.kindGroup(kind));
+  }
+
+  summaryOf(section) {
+    return section.locator(':scope > summary');
   }
 
   rowSelector(id) {

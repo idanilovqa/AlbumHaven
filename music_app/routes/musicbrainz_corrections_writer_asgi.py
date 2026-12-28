@@ -499,7 +499,8 @@ class MusicBrainzCorrectionsWriter:
                                         undo_ref=entry["undo_ref"], rows=rows, album_key=album_key)
 
         broken = broken_files(album, picked)
-        relocations = folder_moves(album, picked) + album_folder_moves(album, picked)
+        stays: list[tuple[dict[str, object], str]] = []
+        relocations = folder_moves(album, picked) + album_folder_moves(album, picked, stays=stays)
         # A found track that moves is named by its move ("07 - Title"), not renamed where it is.
         moving = {move["source"] for move in relocations}
         renames = [rename for rename in renames if rename[0] not in moving]
@@ -510,9 +511,14 @@ class MusicBrainzCorrectionsWriter:
                     and (wanted is None or row_identity(row) in wanted)]
         converting = [row for row in album["rows"] if row.get("kind") == CONVERT_KIND
                       and (wanted is None or row_identity(row) in wanted)]
+        steps = _file_steps(self._config)
+        # A folder that must not move is recorded with why; alone, its row stays to say so.
+        for track, reason in stays:
+            await run_in_threadpool(steps.keep_folder, library_id=int(album["library_id"]), album_key=album_key,
+                                    track=track, reason=reason)
         if not updates and not cue and not broken and not bonus_items and not relocations and not one_file \
                 and not converting:
-            return 0
+            return await self._failed(album, actor_account_id, stays[0][1]) if stays else 0
         tag_rows = [row for row in album["rows"] if row["field"] in TAG_FIELDS and row.get("kind") != "broken_file"
                     and (wanted is None or row_identity(row) in wanted)]
         if updates:
@@ -550,7 +556,7 @@ class MusicBrainzCorrectionsWriter:
                 undo_ref=ref("cue_tags", sheets), rows=tag_rows)
         # Approved broken files leave the library once the album's tags are written; one that stays keeps its row
         # waiting, with its reason on its removal step.
-        steps, removed, refused = _file_steps(self._config), 0, []
+        removed, refused = 0, [reason for _track, reason in stays]
         gone, moved, moved_steps = [], [], []
         for track in broken:
             reason = await run_in_threadpool(steps.remove_broken, library_id=int(album["library_id"]),

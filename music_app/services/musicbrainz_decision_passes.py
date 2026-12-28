@@ -8,7 +8,8 @@ client. Then the release-group tags pass (0411): each decided group stored witho
 looked up once, only with a client. Each runs one keyed batch per idle pass until its completion marker is set.
 
 After them, and only with a client, the albums that show an edition and wait to learn where its own songs
-stand (0765) are read as they come, by their mark; without one the step does nothing.
+stand (0765) are read as they come, by their mark; without one the step does nothing. So are the original releases of
+the groups a series lists in several local editions (0957).
 
 Last, the release groups last looked up more than 30 days ago are looked up again (0938), so albums' genres follow
 MusicBrainz: one batch of 20 a minute at most, the first ten minutes after the worker's first idle pass, never at
@@ -25,6 +26,7 @@ from music_app.services.musicbrainz_release_identity import (
     backfill_release_group_editions,
     backfill_release_group_tags,
     read_due_editions,
+    read_due_originals,
     refresh_release_groups,
 )
 
@@ -68,9 +70,16 @@ class OneTimeDecisionPasses:
             return {"processed": True, "state": "succeeded", key: progress}
         read = read_due_editions(self._repository, self._client) if self._client is not None else None
         if read is None:
-            return self._refresh_groups()
+            return self._read_originals() or self._refresh_groups()
         _LOG.info("Edition placement: {groups} groups read, {left} albums left".format(**read))
         return {"processed": True, "state": "succeeded", "edition_placement": read}
+
+    def _read_originals(self) -> dict[str, object] | None:
+        read = read_due_originals(self._repository, self._client, observed_at=self._now()) if self._client else None
+        if read is None:
+            return None
+        _LOG.info("Original releases of albums listed in several editions: {groups} groups read".format(**read))
+        return {"processed": True, "state": "succeeded", "group_originals": read}
 
     def _refresh_groups(self) -> dict[str, object]:
         now = self._now()

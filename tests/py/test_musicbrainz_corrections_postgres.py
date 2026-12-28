@@ -95,7 +95,7 @@ def _corrections(monkeypatch, *, harbor_tier="cautious"):
                        [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))])
         _decide(connection, "rel-cedar")
         # One disc of a box set: local disc 1 is the release's second medium.
-        _store_release(connection, BOX, "Harbour Meadow", _credit("Amberline"),
+        _store_release(connection, BOX, "The Harbour Field", _credit("Amberline"),
                        [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
         _decide(connection, "rel-harbor", release=BOX, disc_position=2, tier=harbor_tier)
         # A release group alone proposes nothing.
@@ -810,7 +810,7 @@ def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
         ("title", "don't wander", "Don’t Wander", "case", "auto", "applied"),
         ("artist", "Amberline", "Amberline & Guest Singer", "track_artist_joined", "review", "pending")]
     # Disc 2 of the box set, whose other disc the library does not hold, takes no disc number.
-    assert _rows(repository, "rel-harbor") == [("album", "Harbor Field", "Harbour Meadow", "album_title", "review", "pending")]
+    assert _rows(repository, "rel-harbor") == [("album", "Harbor Field", "The Harbour Field", "album_title", "review", "pending")]
     summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
     assert (summaries["rel-cedar"]["auto_count"], summaries["rel-cedar"]["review_count"]) == (1, 1)
     assert repository.refresh(observed_at=NOW) == 0, "nothing changed: nothing is compared again"
@@ -830,7 +830,7 @@ def _waiting_and_automatic(monkeypatch):
                        [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline"))])
         _decide(connection, "rel-cedar")
         # The box set's album title waits for approval beside its automatic disc numbers: the matcher holds back.
-        _store_release(connection, BOX, "Harbour Meadow", _credit("Amberline"),
+        _store_release(connection, BOX, "The Harbour Field", _credit("Amberline"),
                        [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
         _decide(connection, "rel-harbor", release=BOX, disc_position=2, tier="cautious")
         _decide(connection, "rel-else", state="release_group")
@@ -1106,7 +1106,7 @@ def test_an_ambiguous_album_without_differences_refreshes_and_needs_no_correctio
     # A stored "needed" group counts the album's rows, and a group never has none.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_albums set title = 'Harbour Meadow' where album_key = 'rel-harbor'")
+        connection.execute("update library.local_albums set title = 'The Harbour Field' where album_key = 'rel-harbor'")
         connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'ambiguous',"
                            " track_order_differs = true where album_key = 'rel-harbor'")
 
@@ -2218,10 +2218,10 @@ def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_propos
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
     before = _rows(repository, "rel-harbor")
-    assert ("album", "Harbor Field", "Harbour Meadow", "album_title", "review", "pending") in before
+    assert ("album", "Harbor Field", "The Harbour Field", "album_title", "review", "pending") in before
     assert any(row[0] == "album_artist" and row[2] == "Amberline & Shade Project" for row in before)
     picked = [{"album_key": "rel-harbor", "field": "album", "disc_number": row["disc_number"],
-               "track_number": row["track_number"], "current_value": "Harbor Field", "proposed_value": "Harbour Meadow"}
+               "track_number": row["track_number"], "current_value": "Harbor Field", "proposed_value": "The Harbour Field"}
               for row in repository.album_rows(album_key="rel-harbor") if row["field"] == "album"]
     assert service.decide_rows(action="approve", section="review", rows=picked, actor_account_id=None) == 1
     with isolatedPostgres._connect(setup_url) as connection:
@@ -2237,7 +2237,7 @@ def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_propos
     repository.refresh(observed_at=NOW)
 
     after = _rows(repository, "rel-harbor")
-    assert not any(row[2] in {"Harbour Meadow", "Amberline & Shade Project"} for row in after), "withdrawn"
+    assert not any(row[2] in {"The Harbour Field", "Amberline & Shade Project"} for row in after), "withdrawn"
     assert any(row[0] == "album_artist" and row[2] == "Shade Project" for row in after), "the own release's credit"
     with isolatedPostgres._connect(setup_url) as connection:
         kept = connection.execute(
@@ -2618,6 +2618,13 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
             connection.execute(
                 "insert into library.local_folder_file_counts (library_id, folder_key, audio_file_count,"
                 " other_file_count, counted_at) values (%s, %s, %s, 0, %s)", (library_id, folder, count, NOW))
+        # The other album's ten files, in the shared folder.
+        connection.execute(
+            "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+            " select (select min(tracks.id) from library.local_tracks tracks join library.local_albums albums"
+            "         on albums.id = tracks.album_id where albums.album_key = 'rel-harbor'), %s,"
+            " 'C:\\fixture\\Harbor\\Shared Album\\other ' || number || '.mp3', '{}'::jsonb"
+            " from generate_series(1, 10) number", (root_id,))
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
     repository.refresh(observed_at=NOW)
@@ -2625,6 +2632,32 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
     def folder_rows():
         return [row for row in _rows(repository, "rel-cedar") if row[0] == "folder"]
 
+    def compared_with(change, *values):
+        """The folder rows after a change to what the shared folder's other files are."""
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(change, values)
+            connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                               " select id from library.local_albums where album_key = 'rel-cedar'")
+        repository.refresh(observed_at=NOW)
+        return [row[3] for row in folder_rows()]
+
+    # Many albums' songs are there: no album's folder. Another disc or edition of its own release is there.
+    others = ("update library.local_track_files set metadata = jsonb_build_object('scan_cache', jsonb_build_object('stale', %s::boolean))"
+              " where private_path like '%%other _.mp3'")
+    assert compared_with(others, True) == []
+    assert compared_with(others, False) == ["release_folder"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-harbor'")
+        _decide(connection, "rel-harbor")
+    assert compared_with("select 1") == []
+    assert compared_with("delete from library.local_album_musicbrainz_releases where album_key = 'rel-harbor'") == [
+        "release_folder"]
+    # The other album is this one's other disc by its title, whatever release it is matched to.
+    with isolatedPostgres._connect(setup_url) as connection:
+        [title] = connection.execute("select title from library.local_albums where album_key = 'rel-harbor'").fetchone().values()
+    retitle = "update library.local_albums set title = %s where album_key = 'rel-harbor'"
+    assert compared_with(retitle, f"{tracks[0]['album']} - Disc 2") == []
+    assert compared_with(retitle, title) == ["release_folder"]
     assert folder_rows() == [("folder", "shared", "1:1", "release_folder", "review", "pending")]
     with isolatedPostgres._connect(setup_url) as connection:
         named = connection.execute(
@@ -2643,6 +2676,11 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
 
     row, decided = approve()
     assert (row["move_parent"], decided) == (None, 0)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    # Nor with its album, or with Approve all.
+    assert decide_album(service, "approve", "rel-cedar", "review") == 0
+    decide_all(service, action="approve", section="review")
+    assert [row[5] for row in folder_rows()] == ["pending"]
     # Two of the artist's other albums stand in one folder, a third in another: the next comparison proposes theirs.
     with isolatedPostgres._connect(setup_url) as connection:
         for index, folder in enumerate(("Example\\One", "Example\\Two\\CD 1", "Old\\Three")):
@@ -2657,6 +2695,8 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
                 {"index": index, "root": root_id, "path": f"C:\\fixture\\Harbor\\{folder}\\01.mp3"})
         connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older'"
                            " where album_key = 'rel-cedar'")
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                           " select id from library.local_albums where album_key = 'rel-cedar'")
     repository.refresh(observed_at=NOW)
     row, decided = approve()
     assert (row["move_parent"], row["move_folder_custom"], decided) == ("C:\\fixture\\Harbor\\Example", False, 1)
@@ -2673,15 +2713,27 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
              "folder_name": "Amber Cedar", "folder_name_custom": True, "actor_account_id": None, "observed_at": NOW}
     assert repository.save_move_target(**saved) is True
     assert repository.save_move_target(**{**saved, "local_track_id": tracks[1]["id"]}) is False, "no folder row"
+    # A move that was refused says why on the row of its track.
+    from music_app.services.musicbrainz_file_steps import finish_step, record_step
+    with isolatedPostgres._connect(setup_url) as connection:
+        for track, reason in ((tracks[0], "That folder doesn't exist"), (tracks[1], "another track's")):
+            step = record_step(connection, library_id=library_id, album_key="rel-cedar", kind="relocate", request_id=None,
+                               moves=[{"track_id": track["id"], "source": "x"}])
+            finish_step(connection, step, "failed", reason)
     page = repository.kind_pages(section="review", kinds=["release_folder"], after=None, limit=10, rows=50)
     album = page["release_folder"]["albums"][0]
+    assert [row["reason"] for row in album["rows"]] == ["That folder doesn't exist"]
     assert album["folder_name"] == f"1993 - Robin Example - {tracks[0]['album']}", "year - artist - album"
     assert [(row["local_track_id"], row["move_parent"], row["move_folder"], row["move_folder_custom"])
             for row in album["rows"]] == [(tracks[0]["id"], "X:\\Library\\Scores", "Amber Cedar", True)]
+    assert decide_album(service, "approve", "rel-cedar", "review") == 1, "named: it can be approved"
+    decide_all(service, action="unapprove", section="review")
+    assert [row[5] for row in folder_rows()] == ["pending"]
     assert repository.save_move_target(**{**saved, "parent_path": "", "folder_name": ""}) is True
     album = repository.kind_pages(section="review", kinds=["release_folder"], after=None, limit=10,
                                   rows=50)["release_folder"]["albums"][0]
     assert album["rows"][0]["move_parent"] is None, "cleared"
+    assert repository.save_move_target(**saved) is True
 
     # The other album's files leave: the folder's count falls to the found track alone, which marks the album.
     with isolatedPostgres._connect(setup_url) as connection:
@@ -2694,7 +2746,14 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
         "its folder holds only its own file now"
     [row] = repository.kind_pages(section="review", kinds=["album_folder"], after=None, limit=10,
                                   rows=50)["album_folder"]["albums"][0]["rows"]
-    assert (row["move_from"], row["move_to"]) == ("Shared Album", "Amber Cedar")
+    assert (row["move_from"], row["move_home"]) == ("Shared Album", "C:\\fixture\\Harbor\\Amber Cedar")
+    assert row["move_parent"] is None, "the folder named for the found track is not the album's"
+    assert album_write_moves(repository, "rel-cedar") == [], "not approved: nothing moves"
+    # One named now is the whole path of the folder its files go to.
+    assert repository.save_move_target(**{**saved, "parent_path": "C:\\fixture\\Harbor\\Elsewhere"}) is True
+    [row] = repository.kind_pages(section="review", kinds=["album_folder"], after=None, limit=10,
+                                  rows=50)["album_folder"]["albums"][0]["rows"]
+    assert row["move_parent"] == "C:\\fixture\\Harbor\\Elsewhere"
 
     # Another album's files arrive again, then the found track's file moves into the album's folder.
     with isolatedPostgres._connect(setup_url) as connection:
@@ -2745,17 +2804,95 @@ def test_an_albums_files_outside_its_folder_move_in_on_their_own_only_from_a_sec
         return [row for row in _rows(repository, "rel-cedar") if row[0] == "folder"]
 
     assert folder_rows() == [("folder", "Amber Cedar extra", "Amber Cedar", "album_folder", "auto", "applied")]
+
+    def listed_home(section):
+        page = repository.kind_pages(section=section, kinds=["album_folder"], after=None, limit=10, rows=50)["album_folder"]
+        return [row["move_home"] for album in page["albums"] for row in album["rows"]]
+
+    assert listed_home("applied") == ["C:\\fixture\\Music\\Amber Cedar"], "the whole path of the album folder"
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_track_files set library_root_id = %s, private_path ="
                            " replace(private_path, 'C:\\fixture\\Music', 'C:\\fixture\\Inbox')"
                            " where private_path like 'C:\\\\fixture\\\\Music%%'", (roots["new_arrivals"],))
     repository.refresh(observed_at=NOW)
     assert [row[4] for row in folder_rows()] == ["review"], "both in New Arrivals: it waits"
+    assert listed_home("review") == ["C:\\fixture\\Inbox\\Amber Cedar"], "where the files are now"
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_track_files set private_path ="
                            " replace(private_path, 'Amber Cedar extra', 'Amber Cedar')")
     repository.refresh(observed_at=NOW)
     assert folder_rows() == [], "in one folder now"
+
+
+@pytest.mark.parametrize("decision", [None, "approved"])
+def test_a_folder_row_between_two_disc_folders_goes_at_the_next_refresh_unless_it_was_decided(monkeypatch, decision):
+    """The row an earlier rule stored: the marking migration names its album alone, and Problematic Files' item that
+    lists it; the refresh then compares it again and proposes no move. A row a person decided on stays as decided."""
+    from pathlib import Path
+
+    from music_app.services import album_separation
+
+    [migration] = (Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob(
+        "*_mark_albums_of_proposed_folder_moves.sql")
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        tracks = connection.execute(
+            "select tracks.id, tracks.title, tracks.library_id, tracks.album_id, albums.title as album"
+            " from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
+            " where albums.album_key = 'rel-cedar' order by tracks.track_number").fetchall()
+        _store_release(connection, RELEASE, tracks[0]["album"], _credit("Robin Example"),
+                       [_medium(1, *((track["title"], "Robin Example") for track in tracks))])
+        _decide(connection, "rel-cedar")
+        library_id, album_id = tracks[0]["library_id"], tracks[0]["album_id"]
+        root = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, 'C:\\fixture\\Music', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+        for index, track in enumerate(tracks, start=1):
+            folder = "Amber Cedar (CD2) - Live" if index == len(tracks) else "Amber Cedar (CD1) - Studio"
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb)", (track["id"], root, f"C:\\fixture\\Music\\{folder}\\{index:02}.mp3"))
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    def folder_rows():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [(row["current_value"], row["proposed_value"]) for row in connection.execute(
+                "select current_value, proposed_value from library.local_album_musicbrainz_correction_rows"
+                " where kind = 'album_folder'").fetchall()]
+
+    with monkeypatch.context() as earlier:
+        earlier.setattr(album_separation, "_discs_of_one_folder", lambda _left, _right: False)
+        repository.refresh(observed_at=NOW)
+    stored = [("Amber Cedar (CD2) - Live", "Amber Cedar (CD1) - Studio")]
+    assert folder_rows() == stored
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'an earlier rule'")
+        if decision:
+            connection.execute(
+                "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+                " current_value, proposed_value, decision, decided_at) values (%s, 'rel-cedar', 'folder', %s, %s, %s, %s)",
+                (library_id, *stored[0], decision, NOW))
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(
+            "insert into library.problematic_index_items (library_id, item_key, album_id, sort_name, sort_artist, sort_year,"
+            " sort_key, search_text, item) select %s, 'album:' || id, id, title, '', '', id::text, '', jsonb_build_object("
+            "'problem_reasons', jsonb_build_array(case when id = %s then 'Album in multiple folders' else 'Year mismatch' end))"
+            " from library.local_albums on conflict (library_id, item_key) do update set item = excluded.item",
+            (library_id, album_id))
+        connection.execute("delete from library.problematic_index_dirty_albums")
+        for _again in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+        marks = [row["album_id"] for row in connection.execute(
+            "select album_id from library.musicbrainz_correction_refresh_marks").fetchall()]
+        listed = [row["album_id"] for row in connection.execute(
+            "select album_id from library.problematic_index_dirty_albums").fetchall()]
+    assert marks == ([] if decision else [album_id]), "one album, once"
+    assert listed == [album_id]
+
+    repository.refresh(observed_at=NOW)
+
+    assert folder_rows() == (stored if decision else [])
 
 
 def test_a_refresh_of_every_compared_album_is_checked_off_as_the_refresh_drains_it(monkeypatch):

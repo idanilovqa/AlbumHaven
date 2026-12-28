@@ -795,9 +795,9 @@ test('a detail links the pages its findings name once, in its header, Discogs be
   const missing = { musicbrainz_edition_missing: { source: 'discogs_edition', discogs_url: discogs } };
   const actions = '<div class="utility-detail-header-actions"><div class="utility-detail-service-actions">';
 
-  assert.ok(detail({ ...gaps, ...missing }).includes(`${actions}${link('discogs', discogs)}`));
+  assert.ok(detail({ ...gaps, ...missing }).includes(`${actions}${link('musicbrainz', release)}`));
   const both = detail({ ...gaps, ...missing });
-  assert.ok(both.indexOf(link('discogs', discogs)) < both.indexOf(link('musicbrainz', release)));
+  assert.ok(both.indexOf(link('musicbrainz', release)) < both.indexOf(link('discogs', discogs)));
   assert.equal(both.split('ui-external-link--icon-only').length - 1, 2);
   const onlyMusicBrainz = detail(gaps);
   assert.ok(onlyMusicBrainz.includes(`${actions}${link('musicbrainz', release)}`) && !onlyMusicBrainz.includes('discogs'));
@@ -808,9 +808,9 @@ test('a detail links the pages its findings name once, in its header, Discogs be
   // The album detail's own header keeps its two buttons: each opens the named page, else searches for the album.
   const { context } = loadContext();
   const search = context.buildDetailServiceLinksHtml({ name: 'Example' }, { search: true });
-  assert.match(search, /aria-label="Find on Discogs"[^]*aria-label="Find on MusicBrainz"/);
+  assert.match(search, /aria-label="Find on MusicBrainz"[^]*aria-label="Find on Discogs"/);
   const named = context.buildDetailServiceLinksHtml({ name: 'Example', ...gaps, ...missing }, { search: true });
-  assert.ok(named.startsWith(link('discogs', discogs)) && named.includes(link('musicbrainz', release)));
+  assert.ok(named.startsWith(link('musicbrainz', release)) && named.includes(link('discogs', discogs)));
   assert.doesNotMatch(named, /Find on/);
 });
 

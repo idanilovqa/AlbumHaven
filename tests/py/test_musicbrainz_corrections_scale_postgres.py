@@ -156,6 +156,13 @@ def _problem_search_of_two_letters(_connection, repository):
     assert repository.list_summaries(limit=5, holding="zq")["items"] == []
 
 
+def _problem_searches_where_many_need_a_correction(connection, repository):
+    # The names' indexes are asked, not the library's albums one by one.
+    connection.execute("update library.musicbrainz_correction_group_counts set album_count = album_count + 5000"
+                       " where section = 'needed'")
+    _problem_search_of_one_album(connection, repository)
+
+
 # Album 1's waiting edition suffix, as its Edits Queue row names it.
 _SCALE_ONE = {"album_key": "scale::1", "field": "edition", "disc_number": 0, "track_number": 0,
               "current_value": "", "proposed_value": "Deluxe"}
@@ -178,7 +185,8 @@ def _approve_all(_connection, repository):
 
 INTERACTIONS = (_refresh_after_one_edit, _totals, _first_page, _first_pages_of_every_kind, _deep_page, _problem_labels, _problem_first_page,
                 _problem_search_of_one_album, _problem_search_of_a_common_word,
-                _problem_search_of_a_common_words_next_page, _problem_search_of_two_letters, _approve_rows, _approve_all)
+                _problem_search_of_a_common_words_next_page, _problem_search_of_two_letters,
+                _problem_searches_where_many_need_a_correction, _approve_rows, _approve_all)
 
 
 def test_corrections_read_only_changed_albums_and_one_page_at_production_album_count(monkeypatch):

@@ -138,6 +138,8 @@ class _Library:
                  "row_count": 1, "moved_at": None} for n in range(min(params["limit"], self.albums))])
         if "%(artist)s, %(title)s, %(key)s" in sql:
             return _Result([])  # whether an album stands after the page, by the groups' key
+        if sql.startswith("with") and "select picked_key, album_key from held" in sql:
+            return _Result([])  # no album was renamed while its decision waited for it
         if "musicbrainz_correction_refresh_marks" in sql:
             if sql.startswith("select"):
                 found, self.pending = self.pending, 0

@@ -58,12 +58,34 @@ const HOSTS = [
 ];
 const DETAILS = [
   { name: 'both pages', findings: { ...GAPS, ...MISSING }, reasons: ['MBID: Missing tracks', 'MBID: Edition missing on MusicBrainz'],
-    links: [['Open this edition on Discogs', DISCOGS], ['Open this edition on MusicBrainz', RELEASE]] },
+    links: [['Open this edition on MusicBrainz', RELEASE], ['Open this edition on Discogs', DISCOGS]] },
   { name: 'only the MusicBrainz release', findings: GAPS, reasons: ['MBID: Missing tracks'],
     links: [['Open this edition on MusicBrainz', RELEASE]] },
   { name: 'only the Discogs edition', findings: MISSING, reasons: ['MBID: Edition missing on MusicBrainz'],
     links: [['Open this edition on Discogs', DISCOGS]] },
 ];
+
+test('an album detail\'s buttons stand on one line, MusicBrainz first', async ({ page }) => {
+  await mountDetail(page, HOSTS[0], GAPS, ['MBID: Missing tracks']);
+  const row = await page.evaluate(() => {
+    const actions = document.querySelector('.utility-detail-header-actions');
+    const context = document.createElement('div');
+    context.className = 'utility-detail-context-actions';
+    context.innerHTML = ['Open folder', 'Fetch cover', 'Edit Tags'].map((ariaLabel) => ButtonComponent.renderActionButton({
+      ariaLabel, icon: 'cover', presentation: 'bare', className: 'album-details-header__action' })).join('');
+    actions.querySelector('.utility-detail-service-actions').innerHTML = buildDetailServiceLinksHtml({ name: 'Example' }, { search: true });
+    actions.append(context);
+    return [...actions.querySelectorAll('button')].map((button) => {
+      const box = button.getBoundingClientRect();
+      return { label: button.getAttribute('aria-label'), left: box.left, middle: box.top + box.height / 2 };
+    });
+  });
+  expect(row.map((button) => button.label)).toEqual(['Find on MusicBrainz', 'Find on Discogs', 'Open folder', 'Fetch cover', 'Edit Tags']);
+  row.slice(1).forEach((button, index) => {
+    expect(button.left).toBeGreaterThan(row[index].left);
+    expect(Math.abs(button.middle - row[index].middle)).toBeLessThanOrEqual(1);
+  });
+});
 
 for (const host of HOSTS) {
   for (const shape of DETAILS) {

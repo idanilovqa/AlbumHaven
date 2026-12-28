@@ -905,11 +905,6 @@ function initMobileNavigation() {
   syncLayout();
   initMobileGalleryPinch();
   if (typeof initAlbumTrackTableScale === 'function') initAlbumTrackTableScale();
-  const searchResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
-    const active = galleryMainSurfaceController?.current?.();
-    if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);
-  }) : null;
-  if (form) searchResize?.observe(form);
   // A search leaves the field open with its query but unfocused. The tap that focuses it again leaves the
   // caret after the query wherever the finger lands; a tap on the focused field places it under the finger.
   const searchInput = document.getElementById('search-input');

@@ -110,6 +110,31 @@ export class SearchToolbar extends BasePage {
     return { input, popover };
   }
 
+  // Records the search box and its suggestions in each frame as it is painted: read by a ResizeObserver created after the
+  // page's own, on an element of its own that changes in every frame.
+  async startRecentSearchFrames() {
+    return this.page.evaluateHandle(({ control, popover }) => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;visibility:hidden';
+      document.body.append(probe);
+      const box = (selector) => {
+        const { left, right, bottom, top } = document.querySelector(selector).getBoundingClientRect();
+        return { left, right, bottom, top };
+      };
+      const frames = [];
+      let running = true;
+      const observer = new ResizeObserver(() => frames.push({ control: box(control), popover: box(popover) }));
+      observer.observe(probe);
+      const next = () => {
+        if (!running) return;
+        probe.style.width = probe.style.width === '1px' ? '2px' : '1px';
+        requestAnimationFrame(next);
+      };
+      requestAnimationFrame(next);
+      return { stop() { running = false; observer.disconnect(); probe.remove(); return frames; } };
+    }, { control: '#search-form .search-field-control', popover: '#recent-search-popover' });
+  }
+
   get inputSelector() {
     return '#search-input';
   }

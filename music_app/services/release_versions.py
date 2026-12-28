@@ -133,7 +133,8 @@ PART_IN_TITLE = "[0-9\u2160-\u217f]|(^|[^a-zA-Z])(" + _PART_WORDS + ")($|[^a-zA-
     "|(^|[^а-яёА-ЯЁ])(" + _CYRILLIC_PART_WORDS + ")"
 
 
-def _with_digits(title: object) -> str:
+def with_digits(title: object) -> str:
+    """The folded title with its number words as digits, each script's by its own words."""
     text, folded = str(title or ""), fold(title)
     # Each script's own words: folded, "Odin" is the Russian for one and "Тень" an English ten.
     if re.search("[a-zA-Z]", text):
@@ -151,12 +152,12 @@ def _number(numeral: str) -> int | None:
 def _named_part(title: object) -> tuple[int, str] | None:
     """The part an album title names and the series' name before it: "Harbour Vol. 2: Tide" is 2 of "harbour"."""
     text = _NO_PART.sub(" ", _DISC_MARKER.sub("", str(title or "")))
-    whole = _with_digits(text)
+    whole = with_digits(text)
     marked = _MARKED_PART.search(whole) or _PART_NAMED_AFTER.search(whole)
     if marked and (number := _number(marked.group(1))) is not None:
         return number, whole[:marked.start()].strip()
     for name in (text, _SUBTITLE.sub("", text)):
-        folded = _with_digits(name)
+        folded = with_digits(name)
         closing = _CLOSING_PART.search(folded)
         number = _number(closing.group(1)) if closing else None
         if number is not None and 0 < number <= _LARGEST_CLOSING_PART:
@@ -173,12 +174,12 @@ def album_loses_part(current: object, proposed: object) -> bool:
 def song_loses_part(current: object, proposed: object) -> bool:
     """Whether a new song title drops a number the old one gives behind a word for it ("Pt. 2") and names none
     itself: another number is a change to judge, and a bare closing number may be anything."""
-    title = _with_digits(current)
+    title = with_digits(current)
     return bool(_MARKED_PART.search(title) or _PART_NAMED_AFTER.search(title)) and not _numbers([proposed])
 
 
 def _numbers(texts: Iterable[object]) -> set[int]:
-    return {number for text in texts for word in _with_digits(text).split()
+    return {number for text in texts for word in with_digits(text).split()
             for number in [_number(word) if not word[0].isdigit() else int(re.match(r"\d+", word).group())]
             if number is not None}
 
@@ -193,7 +194,7 @@ def names_another_part(album_title: object, names: Iterable[object], *, disc: ob
     number, series = named
     if number in _numbers(name for name in names if name):
         return False
-    return not (disc and int(disc) == number and series and _with_digits(release_title).startswith(series))
+    return not (disc and int(disc) == number and series and with_digits(release_title).startswith(series))
 
 
 def songs_prove_part(signals: Iterable[str]) -> bool:
@@ -210,7 +211,7 @@ def names_other_part(album_title: object, names: Iterable[object]) -> bool:
 def same_series(album_title: object, series: object) -> bool:
     """Whether the album's title names a part of the series of this name."""
     named = _named_part(album_title)
-    return named is not None and named[1] == _with_digits(series)
+    return named is not None and named[1] == with_digits(series)
 
 
 # The words that name a recording of its own, each with its Russian form. An edition's words ("remastered",

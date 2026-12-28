@@ -232,6 +232,21 @@ export class SearchToolbarActions {
     await expect(this.searchToolbar.input).toHaveAttribute('aria-expanded', 'true');
   }
 
+  // Runs `movement` with the suggestions open: they stay open, and at the search box in every painted frame.
+  async expectRecentSearchesStayAtTheBox(movement) {
+    const recording = await this.searchToolbar.startRecentSearchFrames();
+    await movement();
+    const frames = await recording.evaluate(current => current.stop());
+    await recording.dispose();
+    await expect(this.searchToolbar.recentSearchPopover).toBeVisible();
+    await expect(this.searchToolbar.input).toHaveAttribute('aria-expanded', 'true');
+    const gap = frames[0].popover.top - frames[0].control.bottom;
+    const apart = Math.max(...frames.flatMap(({ control, popover }) => [
+      Math.abs(popover.left - control.left), Math.abs(popover.right - control.right), Math.abs(popover.top - control.bottom - gap)]));
+    expect(apart, `the farthest the suggestions were from the search box in ${frames.length} frames`).toBeLessThanOrEqual(1);
+    return { frames: frames.length, travel: Math.max(...frames.map(({ control }) => Math.abs(control.left - frames[0].control.left))) };
+  }
+
   async expectNoRecentSearches() {
     await this.searchToolbar.input.click();
     await expect(this.searchToolbar.recentSearchOptions).toHaveCount(0);

@@ -75,7 +75,7 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
 
   // Closes and opens a kind by its heading, twice.
   const clickHeading = async (place, section) => {
-    const heading = section.locator(':scope > summary');
+    const heading = tab.summaryOf(section);
     if (place === 'top') await utilityEditsQueueActions.wheelToEnd(-1);
     else await utilityEditsQueueActions.wheelUntilOnScreen(heading);
     const watch = await watchSection(page, { section, row: tab.selectors.row });

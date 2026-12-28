@@ -1533,6 +1533,22 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/album-details-components.js#watchAlbumDetailsTitle",
+      "action": "fit the open album's title again when its header gets another width: one title, one observer",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-details-components.js#watchAlbumDetailsTitle:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-details-components.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/album-track-table-scale.js#initAlbumTrackTableScale",
       "action": "A two-finger pinch on a phone's track table: each move stores the size and asks for one frame; the frame writes one root custom property and reads the touched row once to keep it under the fingers; release saves one layout preference",
       "entrypoints": [
@@ -7085,28 +7101,6 @@
       }
     },
     {
-      "id": "js:runtime/musicbrainz-corrections.js#loadMusicBrainzCorrectionDetail",
-      "action": "fetch requests installed by loadMusicBrainzCorrectionDetail",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#loadMusicBrainzCorrectionDetail:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-corrections.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/corrections"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/musicbrainz-corrections.js#loadNextMusicBrainzCorrectionPage",
       "action": "fetch requests installed by loadNextMusicBrainzCorrectionPage",
       "entrypoints": [
@@ -7272,6 +7266,28 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#readMusicBrainzCorrectionDetail",
+      "action": "read one album's waiting changes for its open detail",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readMusicBrainzCorrectionDetail:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue",

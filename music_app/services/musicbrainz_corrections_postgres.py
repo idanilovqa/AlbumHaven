@@ -23,11 +23,12 @@ from datetime import datetime, timezone
 from time import sleep
 from typing import Any
 
-from music_app.services import foreground_requests
+from music_app.services import edits_queue_flat_order, foreground_requests
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
+from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
     ARTIST_FIELDS, artists_joined_kind, fill_search_texts, row_search_text, unopened_fills)
@@ -814,6 +815,19 @@ _KEYS_CTE = """keys as (
       from (select distinct unnest(%(album_keys)s::text[]) as album_key) given
       cross join active_library
     )"""
+# The same, each with its album's names as a stored group keeps them, read once: "sort_title" for its kind's order
+# and the Flat order's (0950).
+_NAMED_KEYS_CTE = f"""keys as (
+      select active_library.library_id, given.album_key, left(lower(coalesce(named.title, '')), 256) as sort_title,
+             {FLAT_NAMES_SQL.format(title="named.title", artist="named.artist")}
+      from (select distinct unnest(%(album_keys)s::text[]) as album_key) given
+      cross join active_library
+      left join lateral (
+        select albums.title, (select name from library.local_artists where id = albums.artist_id) as artist
+        from library.local_albums albums
+        where albums.library_id = active_library.library_id and albums.album_key = given.album_key offset 0
+      ) named on true
+    )"""
 # An album needs a correction in Problematic Files while a change waits for approval, or one the library owner
 # undid still differs (so its tags can be fixed there); automatic changes alone stay in the Edits Queue.
 # The undone check reads the stored album's own rows (aliased ``stored``).
@@ -938,8 +952,11 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
 # written), by kind; albums sent to review whole form their own review group. These are the given albums'
 # rows with section and group. A row has at most one decision (its primary key is _DECISION_MATCH),
 # so one join gives _STATE_SQL's state, with "approved" told apart from "applied".
-_LISTED_SQL = _active_library_cte() + f"""
-    , {_KEYS_CTE}, rows as (
+def _listed_sql(*, named: bool = False) -> str:
+    """The statement's start; ``named``: each row carries its album's names (_NAMED_KEYS_CTE)."""
+    names = ", keys.sort_title, keys.flat_artist, keys.flat_title" if named else ""
+    return _active_library_cte() + f"""
+    , {_NAMED_KEYS_CTE if named else _KEYS_CTE}, rows as (
       select correction.*, stored.review_whole, coalesce(decision.decision = 'approved', false) as chosen,
              {_CLEARED_SQL} as cleared, decision.decided_at,
              case when {_WRITTEN_SQL} then 'written'
@@ -949,7 +966,7 @@ _LISTED_SQL = _active_library_cte() + f"""
                   when decision.decision in ('undone', 'skipped') then 'undone'
                   when correction.mode = 'auto' then 'applied'
                   else 'pending'
-             end as state, null::text as made, null::jsonb as old_files
+             end as state, null::text as made, null::jsonb as old_files{names}
       from keys
       cross join lateral (
         select review_whole from library.local_album_musicbrainz_corrections
@@ -980,7 +997,7 @@ _LISTED_SQL = _active_library_cte() + f"""
       -- The finished splits and conversions: their rows left with the files they replaced, and nothing writes or
       -- undoes them again ('finished'). In the row's own columns, so this list follows them.
       select 'applied', finished.kind, finished.leaves_at, correction.*, false, true,
-             finished.cleared_at is not null, null::timestamptz, 'finished', finished.made, finished.old_files, false
+             finished.cleared_at is not null, null::timestamptz, 'finished', finished.made, finished.old_files{names}, false
       from keys
       cross join lateral (
         select * from library.replaced_file_changes
@@ -990,58 +1007,57 @@ _LISTED_SQL = _active_library_cte() + f"""
         null::library.local_album_musicbrainz_correction_rows, to_jsonb(finished)) correction
     )
 """
+
+
+_LISTED_SQL = _listed_sql()
 # The given albums' stored groups follow their rows and decisions. Only a changed group is
 # written, so only a change adds to the totals; the groups a change touched are returned, for
 # _COMPACT_COUNTS_SQL. They are named from the albums' stored groups, read once by their key (held), so no
 # write hands its rows back.
-_STORE_GROUPS_SQL = _LISTED_SQL + f"""
+_STORE_GROUPS_SQL = _listed_sql(named=True) + f"""
     , desired as (
       -- A row cleared, or finished 7 days ago, leaves the queue's sections; Write to files (below) still writes it
       -- while it is applied. An album's rows leaving at different hours are groups of their own (0768): the last to
       -- leave names the album.
       select listed.library_id, listed.album_key, listed.section, listed.grouping,
-             left(lower(coalesce(local.title, '')), 256) as sort_title, count(*)::integer as row_count,
+             listed.sort_title, listed.flat_artist, listed.flat_title, count(*)::integer as row_count,
              listed.leaves_at,
              (listed.leaves_at = max(listed.leaves_at) over (
                partition by listed.library_id, listed.album_key, listed.section, listed.grouping))::integer::smallint
                as album_count
       from listed
-      join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
       where not listed.cleared and listed.leaves_at > %(now)s
-      group by listed.library_id, listed.album_key, listed.section, listed.grouping, listed.leaves_at, local.title
+      group by listed.library_id, listed.album_key, listed.section, listed.grouping, listed.leaves_at, listed.sort_title, listed.flat_artist, listed.flat_title
       union all
       select listed.library_id, listed.album_key, '{WRITE_SECTION}', '{WRITE_GROUP}',
-             left(lower(coalesce(local.title, '')), 256), count(*)::integer, 'infinity', 1::smallint
+             listed.sort_title, listed.flat_artist, listed.flat_title, count(*)::integer, 'infinity', 1::smallint
       from listed
-      join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
       where listed.state in ('applied', 'approved') and not listed.shown_only
-      group by listed.library_id, listed.album_key, local.title
+      group by listed.library_id, listed.album_key, listed.sort_title, listed.flat_artist, listed.flat_title
       union all
       select listed.library_id, listed.album_key, '{WRITE_SECTION}', '{WRITE_CHOSEN_GROUP}',
-             left(lower(coalesce(local.title, '')), 256), count(*)::integer, 'infinity', 1::smallint
+             listed.sort_title, listed.flat_artist, listed.flat_title, count(*)::integer, 'infinity', 1::smallint
       from listed
-      join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
       where listed.state in ('applied', 'approved') and listed.chosen and not listed.shown_only
-      group by listed.library_id, listed.album_key, local.title
+      group by listed.library_id, listed.album_key, listed.sort_title, listed.flat_artist, listed.flat_title
       union all
       select stored.library_id, stored.album_key, '{NEEDED_SECTION}', '{NEEDED_GROUP}',
-             left(lower(coalesce(local.title, '')), 256), stored.correction_count, 'infinity', 1::smallint
-      from library.local_album_musicbrainz_corrections stored
-      join active_library on active_library.library_id = stored.library_id
+             keys.sort_title, keys.flat_artist, keys.flat_title, stored.correction_count, 'infinity', 1::smallint
+      from keys
       -- Each album by its key: joined as a table, every album of the library is read for a few hundred.
       cross join lateral (
-        select title from library.local_albums
-        where library_id = stored.library_id and album_key = stored.album_key offset 0
-      ) local
-      where stored.album_key = any(%(album_keys)s::text[]) and {_NEEDS_CORRECTION_SQL}
+        select * from library.local_album_musicbrainz_corrections
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) stored
+      where {_NEEDS_CORRECTION_SQL}
     ), held as materialized (
       -- Only this statement's writer, holding _LOCK_SQL's lock, changes this table: the rows read here are the
       -- rows the writes below meet, so a group leaves by its row address.
       select own.*
       from keys
       cross join lateral (
-        select ctid as row_address, library_id, album_key, section, grouping, sort_title, row_count, leaves_at,
-               album_count
+        select ctid as row_address, library_id, album_key, section, grouping, sort_title, flat_artist, flat_title, row_count,
+               leaves_at, album_count
         from library.local_album_musicbrainz_correction_groups
         where library_id = keys.library_id and album_key = keys.album_key offset 0
       ) own
@@ -1057,17 +1073,21 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
       where not exists (select 1 from held
                         where held.album_key = desired.album_key and held.section = desired.section
                           and held.grouping = desired.grouping and held.leaves_at = desired.leaves_at
-                          and (held.sort_title, held.row_count, held.album_count) is not distinct from
-                              (desired.sort_title, desired.row_count, desired.album_count))
+                          and (held.sort_title, held.flat_artist, held.flat_title, held.row_count, held.album_count)
+                              is not distinct from (desired.sort_title, desired.flat_artist, desired.flat_title,
+                                                    desired.row_count, desired.album_count))
     ), removed as (
       delete from library.local_album_musicbrainz_correction_groups groups
       where groups.ctid = any(array(select row_address from leaving))
     ), stored as (
       insert into library.local_album_musicbrainz_correction_groups as groups
-        (library_id, album_key, section, grouping, sort_title, row_count, leaves_at, album_count)
-      select library_id, album_key, section, grouping, sort_title, row_count, leaves_at, album_count from changing
+        (library_id, album_key, section, grouping, sort_title, flat_artist, flat_title, row_count, leaves_at,
+         album_count)
+      select library_id, album_key, section, grouping, sort_title, flat_artist, flat_title, row_count, leaves_at,
+             album_count from changing
       on conflict (library_id, album_key, section, grouping, leaves_at) do update
-      set sort_title = excluded.sort_title, row_count = excluded.row_count, album_count = excluded.album_count
+      set sort_title = excluded.sort_title, flat_artist = excluded.flat_artist,
+          flat_title = excluded.flat_title, row_count = excluded.row_count, album_count = excluded.album_count
     )
     -- The leaving hour as text: 'infinity' has no Python value.
     select library_id, section, grouping, leaves_at::text as leaves_at from changing
@@ -2193,6 +2213,17 @@ class MusicBrainzCorrectionsPostgresRepository:
                 if not fill_search_texts(connection, unopened=unopened, regroup=lambda keys: recount_albums(connection, keys)):
                     return
 
+    def _fill_flat_order(self, connection: Any) -> None:
+        """The one-time fill of the Flat order (0950), a batch per transaction. No read waits for it."""
+        while True:
+            foreground_requests.step_aside()
+            with _transaction(connection):
+                # Counted before the lock: a user's change never waits for it.
+                unopened = edits_queue_flat_order.unopened_fills(connection)
+                connection.execute(_LOCK_SQL)
+                if not edits_queue_flat_order.fill_flat_order(connection, unopened=unopened):
+                    return
+
     def _changed(self, album_keys: tuple[str, ...]) -> None:
         """Search, gallery and Problematic Files caches follow the changed corrected values."""
         notify_searchable_values_changed(self._database_url, album_keys, on_change=self._on_change)
@@ -2579,6 +2610,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                     if len(marks) < REFRESH_BATCH_MARKS:
                         self._remove_left_groups(connection)
                         self._fill_search_texts(connection)
+                        self._fill_flat_order(connection)
                         return total
                     # Past this batch even where an album failed: it never holds back the albums after it.
                     after = marks[-1]["id"]

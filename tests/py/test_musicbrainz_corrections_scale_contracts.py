@@ -14,6 +14,7 @@ import json
 import re
 
 from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
+from music_app.services import edits_queue_flat_order
 from music_app.services import musicbrainz_corrections_postgres as corrections, musicbrainz_corrections_search as corrections_search
 from music_app.services.musicbrainz_correction_decision_runs import RUN_ALBUMS, MusicBrainzCorrectionDecisionRuns
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
@@ -37,7 +38,8 @@ _LIBRARY_SIZED = re.compile(
 
 # What a refresh asks of the one-time fill: a library without its run, and a run still open.
 _FILL_RUN_READS = {" ".join(statement.split()).lower()
-                   for statement in (corrections_search._COUNT_FILLS_SQL, corrections_search._OPEN_RUN_SQL)}
+                   for statement in (corrections_search._COUNT_FILLS_SQL, corrections_search._OPEN_RUN_SQL,
+                                     edits_queue_flat_order._COUNT_FILLS_SQL, edits_queue_flat_order._OPEN_RUN_SQL)}
 
 
 class _Result:
@@ -120,7 +122,7 @@ class _Library:
         sql, params = " ".join(str(sql).split()).lower(), params or {}
         self.counts.sql_statements += 1
         if sql in _FILL_RUN_READS:
-            return _Result([])  # the library's one-time fill is complete (0774): its run's row by key, no other
+            return _Result([])  # the library's one-time fill is complete (0774, 0950): its run's row by key, no other
         self.counts.candidate_rows += self._reached(sql, params)
         if "musicbrainz_correction_refresh_marks" in sql:
             if sql.startswith("select"):

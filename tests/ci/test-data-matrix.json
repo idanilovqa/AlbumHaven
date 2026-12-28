@@ -89190,6 +89190,33 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/editsQueueShiftClick.spec.js",
+    "case": "FTC-MBID-052 a Shift-click across two kinds takes the changes the page has not read: Undo names their number, shows its progress and undoes each, and leaves a deselected change and one that came later as they are",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-shift-click",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-shift-click"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "shift-click-selects-the-unread-changes-between",
+      "undo-names-the-number-of-selected-changes",
+      "undo-of-unread-changes-shows-progress",
+      "deselected-change-stays-applied",
+      "change-stored-after-the-read-stays-applied"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-shift-click",
+      "filesystemCopy": "media/cases/edits-queue-shift-click"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/editsQueueSearch.spec.js",
     "case": "FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else",
     "profile": "functional-core",

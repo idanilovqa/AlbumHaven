@@ -116,6 +116,46 @@ export class UtilityEditsQueueActions {
     await expect(row.getByRole('button')).toHaveText(['Undo']);
   }
 
+  // Holds the row with the mouse until it is selected, the first of a selection.
+  async holdToSelect(row) {
+    const { page } = this.utilityEditsQueueTab;
+    const box = await this.utilityEditsQueueTab.rowSelectionCell(row).boundingBox();
+    expect(box, 'the held row is on screen').not.toBeNull();
+    await page.mouse.move(box.x + 4, box.y + box.height / 2);
+    await page.mouse.down();
+    try {
+      await this.expectSelected(row, true);
+    } finally {
+      await page.mouse.up();
+    }
+  }
+
+  // A click on the row, off its text; with Shift it takes everything from the row selected before.
+  async clickToSelect(row, options = {}) {
+    await this.utilityEditsQueueTab.rowSelectionCell(row).click({ position: { x: 4, y: 8 }, ...options });
+  }
+
+  async expectSelected(row, selected) {
+    const mark = /album-track-table__row--selected/;
+    if (selected) await expect(row).toHaveClass(mark);
+    else await expect(row).not.toHaveClass(mark);
+  }
+
+  async expectSelectedCount(count) {
+    await expect(this.utilityEditsQueueTab.undoSelectionButton).toHaveText(`Undo selected (${count})`);
+  }
+
+  // Undo for the selection: its progress shows while the changes not read yet are undone. Returns how many those are.
+  async undoSelectionWithProgress({ timeout = 120000 } = {}) {
+    const { undoSelectionButton, decidingProgress } = this.utilityEditsQueueTab;
+    await undoSelectionButton.click();
+    await expect(decidingProgress).toContainText(/\d+ out of \d+/, { timeout: 30000 });
+    const [, total] = (await decidingProgress.innerText()).match(/\d+ out of (\d+)/);
+    await expect(decidingProgress).toHaveCount(0, { timeout });
+    await this.expectLoaded();
+    return Number(total);
+  }
+
   // Type a search and press Enter; resolves once the list of what it found is drawn (the list before it cannot be
   // acted on meanwhile).
   async search(text) {

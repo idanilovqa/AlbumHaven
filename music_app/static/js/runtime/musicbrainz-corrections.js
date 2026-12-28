@@ -2420,17 +2420,20 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     return;
   }
   const next = { approve: 'approved', unapprove: 'pending', undo: 'undone', redo: 'applied' }[action];
-  Object.values(editsQueue.pages).forEach((page) => {
-    page.rows = page.rows.flatMap((row) => {
-      if (!ids.has(row.id)) return [row];
-      // An undone waiting row leaves the queue; an undone automatic one stays in its history.
-      return next === 'undone' && row.section === 'review' ? [] : [{ ...row, state: next }];
-    });
-  });
-  // A read of the queue on its way may have started before this decision.
+  await changeEditsQueueRows((row) => {
+    if (!ids.has(row.id)) return [row];
+    // An undone waiting row leaves the queue; an undone automatic one stays in its history.
+    return next === 'undone' && row.section === 'review' ? [] : [{ ...row, state: next }];
+  }, release);
+}
+
+// The loaded rows as `change` returns each (none: it left the queue), every page and the selection of the others kept.
+async function changeEditsQueueRows(change, release = () => {}) {
+  Object.values(editsQueue.pages).forEach((page) => { page.rows = page.rows.flatMap(change); });
+  // A read of the queue on its way may have started before this change.
   if (editsQueue.loading) editsQueue.outdated = true;
   release();
-  // The decided rows show it at once; the counts follow.
+  // The changed rows show it at once; the counts follow.
   if (editsQueueDrawnTables() && state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
   editsQueue.countsAsked += 1;
   const asked = editsQueue.countsAsked;

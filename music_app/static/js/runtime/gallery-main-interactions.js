@@ -92,7 +92,8 @@ function placeGalleryAnchoredSurface(surface, anchor, align) {
   surface.dataset.anchorEnvelope = align;
   surface.style.top = `${Math.round(rect.bottom - 1)}px`;
   if (align === 'left') {
-    const galleryLeft = document.querySelector('[data-gallery-bar]')?.getBoundingClientRect().left ?? rect.left;
+    // The gallery's own bar: the page keeps other bars, and a hidden one has no place.
+    const galleryLeft = document.querySelector('[data-gallery-bar-instance="gallery"]')?.getBoundingClientRect().left ?? rect.left;
     const left = Math.max(12, Math.round(galleryLeft));
     surface.style.maxWidth = `${Math.max(0, window.innerWidth - left - Math.min(left, 24))}px`;
     surface.style.left = `${left}px`;

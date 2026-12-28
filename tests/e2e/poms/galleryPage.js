@@ -608,7 +608,7 @@ export class GalleryPage extends BasePage {
   // Records the open artist panel, the "i" it is open at and the gallery's bar as they were painted in each frame.
   async startArtistInfoFrames() {
     return startPaintedFrames(this.page, { trigger: '[data-artist-info-trigger][aria-expanded="true"]',
-      panel: '[data-artist-info-overlay]', bar: '[data-gallery-bar]' });
+      panel: '[data-artist-info-overlay]', bar: '[data-gallery-bar-instance="gallery"]' });
   }
 
   // Where the open artist panel is, how far it and the gallery are scrolled, and at how many of five points of it
@@ -629,7 +629,7 @@ export class GalleryPage extends BasePage {
       return {
         panel: at,
         trigger: box(document.querySelector('[data-artist-info-trigger][aria-expanded="true"]')),
-        bar: box(document.querySelector('[data-gallery-bar]')),
+        bar: box(document.querySelector('[data-gallery-bar-instance="gallery"]')),
         window: { width: window.innerWidth, height: window.innerHeight },
         read: body.scrollTop,
         readable: body.scrollHeight - body.clientHeight,

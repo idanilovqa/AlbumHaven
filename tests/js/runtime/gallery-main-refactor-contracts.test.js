@@ -765,6 +765,18 @@ test('mobile artist info clears its desktop-only body height constraint', () => 
   ]);
 });
 
+test('the artist panel opens at the left edge of the gallery\'s own bar, whatever other bars the page keeps', () => {
+  // The page's first bar is the phone's page header, hidden on a wide window: it has no place.
+  const bars = { '[data-gallery-bar]': { left: 0 }, '[data-gallery-bar-instance="gallery"]': { left: 318.4 } };
+  const context = loadRuntime({
+    window: { innerWidth: 1400 },
+    document: { querySelector: selector => (bars[selector] ? { getBoundingClientRect: () => bars[selector] } : null) },
+  });
+  const surface = { matches: () => false, dataset: {}, style: {} };
+  requireContract(context, 'placeGalleryAnchoredSurface')(surface, { getBoundingClientRect: () => ({ left: 640, right: 664, bottom: 171 }) }, 'left');
+  assert.deepEqual({ ...surface.style }, { top: '170px', maxWidth: surface.style.maxWidth, left: '318px', right: 'auto' });
+});
+
 // An open artist panel and what the window does to it. `fits` says whether the panel ends above the window's bottom.
 function openArtistInfoThroughResize({ mobile = false, sheet = false, fits = true, triggers = null } = {}) {
   const calls = [];

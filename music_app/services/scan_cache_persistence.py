@@ -6023,7 +6023,17 @@ def _file_cache_with_inferred_blank_album_memberships(
     """Project inferred membership while preserving raw blank file metadata.
 
     Only the album containers that hold a blank-Album track are weighed, each
-    against its own entries: the evidence `infer_blank_album_membership` reads."""
+    against its own entries: the evidence `infer_blank_album_membership` reads.
+    A file that lacks only its artist is grouped by its folder's album's artist and year
+    (`folder_album_identities`)."""
+    from music_app.services.album_local_membership import folder_album_identities
+
+    identities = folder_album_identities(file_cache.values())
+    if identities:
+        file_cache = {
+            key: {**entry, **identity}
+            if isinstance(entry, dict) and (identity := identities.get(str(entry.get("path") or ""))) else entry
+            for key, entry in file_cache.items()}
     blank_containers = {
         _album_container(entry.get("path"))
         for entry in file_cache.values()
@@ -7253,7 +7263,8 @@ def _inventory_rows_from_albums(
     list[dict[str, object]],
     list[dict[str, object]],
 ]:
-    from music_app.services.album_local_membership import rejected_local_album_paths
+    from music_app.services.album_local_membership import (
+        NO_ALBUM_ARTIST, missing_album_identity_tags, rejected_local_album_paths)
 
     # A blank-Album track its album holds by sibling inference
     # (_file_cache_with_inferred_blank_album_memberships) is that album's member, never "Missing album":
@@ -7264,7 +7275,22 @@ def _inventory_rows_from_albums(
         if getattr(track, "album", None)
     }
 
+    # The same for a track without an artist tag that its folder's album holds: its member by that album's artist,
+    # while its tags as read and its own track artist name none.
+    lacking = {
+        str(Path(str(entry.get("path") or key))) for key, entry in file_cache.items()
+        if isinstance(entry, dict) and entry.get("album_artist") in NO_ALBUM_ARTIST
+        and missing_album_identity_tags(entry) == "Missing artist"
+    }
+    without_artist = {
+        path: album.album_artist
+        for album in (albums if lacking else ()) for track in getattr(album, "tracks", None) or []
+        if (path := str(track.path)) in lacking and getattr(album, "album_artist", None)
+    }
+
     def membership_entry(key: str, entry: dict[str, object]) -> dict[str, object]:
+        if without_artist and (path := str(Path(str(entry.get("path") or key)))) in without_artist:
+            return {**entry, "album_artist": without_artist[path]}
         held_album_name = (
             None if str(entry.get("album") or "").strip()
             else held_album_names.get(str(Path(str(entry.get("path") or key))))
@@ -7306,6 +7332,7 @@ def _inventory_rows_from_albums(
         tagged_owner_names = _deduped_artist_names(
             _text_or_none(file_entries_by_path.get(str(track.path), {}).get("album_artist"))
             for track in getattr(album, "tracks", []) or []
+            if str(track.path) not in without_artist
         )
         if len({_key(name) for name in tagged_owner_names}) == 1:
             tagged_owner = tagged_owner_names[0]
@@ -7486,8 +7513,10 @@ def _inventory_rows_from_albums(
                 if attached_track_artist_names
                 else track_artist_name
             )
-            track_artist_names.extend(attached_track_artist_names)
-            for attached_artist_name in attached_track_artist_names:
+            # A missing artist is nobody's guest part on the album.
+            guest_names = [] if track_key in without_artist else attached_track_artist_names
+            track_artist_names.extend(guest_names)
+            for attached_artist_name in guest_names:
                 if owner_name and same_artist_credit_spelling(owner_name, attached_artist_name):
                     continue
                 attached_artist_key = ensure_artist(attached_artist_name)

@@ -12,6 +12,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Mapping
 
+from music_app.services.album_disc_titles import clean_album_disc_marker
 from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.artist_credits import alternative_names
 from music_app.services.disc_album_title import is_disc_label, keeps_own_title, takes_disc_title
@@ -976,6 +977,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         place = (local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
         return local.get("track_id") if place in shared else None
 
+    def names_album(current):
+        """Whether a track is titled as its album and the release spells the album so too: a slip in its track title."""
+        return plain_letters(comparable(current)) == plain_letters(comparable(title)) \
+            == plain_letters(comparable(release_title)) != ""
+
     # The titles the source writes substantially otherwise, whatever words of its own the tag keeps: the guard's count.
     rewritten = set()
 
@@ -1000,6 +1006,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                     rewritten.add((disc, track, str(current or "")))
                 if proposed is not None and field in _TAG_FIELDS:
                     proposed = _settled_text(field, read, proposed, language, trusted=trusted, suite=suite)
+                if field == "title" and names_album(current) and proposed is not None \
+                        and classify(field, current, proposed) == "small_edit":
+                    return
                 if proposed is None:
                     if read == current:
                         return
@@ -1037,8 +1046,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     named_title, added_edition = split_added_edition(
         disc_title or album.get("release_title"), album.get("title"), album.get("release_group_title"))
     release_title = split_edition(named_title, known=group_title)[0]
+    title = split_edition(album.get("title"), known=release_title)[0]
     if release_title:
-        title = split_edition(album.get("title"), known=release_title)[0]
         if own_title:
             target = title
         elif disc_title:
@@ -1133,19 +1142,38 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # above), and an album holding several discs' tracks on one level, whose tracks moving to another disc are
     # numbered on it ("14" is "1" of CD2). A matcher's own disc or track number at a place wins.
     # A bonus disc of another local album waits in that album's item, which numbers and names its disc.
+    # An album of one disc whose release's others the library does not hold takes no disc number, unless its title
+    # names the disc (that marker leaves the title); of a Discogs release nothing says which discs it holds. A disc that
+    # takes one takes it whole, the album's own songs too.
     if not album.get("bonus_disc_waiting") and (
             int(album.get("disc_position") or 0) or len(album.get("media") or ()) > 1):
         names = {str(int(medium.get("position") or 1)): str(medium.get("title") or "").strip()
                  for medium in album.get("media") or ()}
+        media_of: dict[int, set[str]] = {}
+        for _disc, _number, local, remote in pairs:
+            media_of.setdefault(local_disc_number(local.get("disc_number"), untagged), set()).add(
+                group_keys[id(remote)].split(":")[0])
+        lone = source == "musicbrainz" \
+            and len({local_disc_number(local.get("disc_number"), untagged) for local in local_tracks}) == 1 \
+            and len(set().union(*media_of.values())) == 1 \
+            and not album.get("other_discs_local") and not album.get("beside_main_album") \
+            and clean_album_disc_marker(album.get("title")) is None
         for disc, number, local, remote in pairs:
             medium, position = group_keys[id(remote)].split(":")
             if names.get(medium):
                 add("disc_subtitle", disc, number, local.get("disc_subtitle") or "", names[medium], "disc_split", track_id=own(local))
-            if ("disc_number", disc, number) in proposed_places or str(local.get("disc_number") or "") == medium:
+            if lone or ("disc_number", disc, number) in proposed_places or str(local.get("disc_number") or "") == medium:
                 continue
             add("disc_number", disc, number, local.get("disc_number") or "", medium, "disc_split", track_id=own(local))
             if ("track_number", disc, number) not in proposed_places:
                 add("track_number", disc, number, str(number), position, "disc_track_number", track_id=own(local))
+        paired = {id(local) for _disc, _number, local, _remote in pairs}
+        for local in () if lone else local_tracks:
+            disc, number = local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0)
+            media = media_of.get(disc, ())
+            if number and id(local) not in paired and len(media) == 1 and str(local.get("disc_number") or "") not in media \
+                    and ("disc_number", disc, number) not in proposed_places:
+                add("disc_number", disc, number, local.get("disc_number") or "", *media, "disc_split", track_id=own(local))
     elif len(album.get("media") or ()) == 1:
         # A lone disc of a one-disc release keeps no "disc 1 of 2": its disc total is cleaned.
         for disc, number, local, _remote in pairs:

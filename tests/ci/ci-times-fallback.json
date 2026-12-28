@@ -1259,6 +1259,12 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueWriteClearUndo.spec.js|FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueRedo.spec.js|FTC-MBID-051 an undone change is redone from the Edits Queue and, once cleared from there, from Problematic Files: the album shows its corrected titles again, Problematic Files loses the entry, and a rescan keeps them": [
+      60
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueShiftClick.spec.js|FTC-MBID-052 a Shift-click across two kinds takes the changes the page has not read: Undo names their number, shows its progress and undoes each, and leaves a deselected change and one that came later as they are": [
+      60
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy": [
       16.6
     ],

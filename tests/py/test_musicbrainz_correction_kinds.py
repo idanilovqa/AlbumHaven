@@ -965,6 +965,74 @@ def test_an_album_that_is_one_disc_of_a_release_drops_its_disc_marker_and_takes_
                             ("disc_number", 1, "2", "disc_split", "auto"), ("disc_number", 2, "2", "disc_split", "auto")]
 
 
+def _second_disc(*, tagged=(None, None, None), numbers=(1, 2, 3), **extra):
+    """Two songs of a release's second disc and one song of the album's own ("Extra Song"), on one local disc."""
+    album = {**_album(["Overture", "March", "Extra Song"], [], disc_position=2,
+                      pairing={"match_quality": "order_exact", "pairing": {(1, 1): (2, 1), (1, 2): (2, 2)}}, **extra),
+             "media": [{"position": medium, "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                                       for index, title in enumerate(titles, start=1)]}
+                       for medium, titles in ((1, ["Prologue"]), (2, ["Overture", "March"]))]}
+    if any(tagged):
+        album["pairing"]["pairing"] = {(tagged[0], place): remote for (_disc, place), remote in
+                                       album["pairing"]["pairing"].items()}
+    for track, disc, number in zip(album["tracks"], tagged, numbers):
+        track.update(disc_number=disc, track_number=number)
+    return album
+
+
+def _disc_numbers(album):
+    return [(row["disc_number"], row["track_number"], row["proposed_value"], row["mode"])
+            for row in compare_album(album)["rows"] if row["field"] == "disc_number"]
+
+
+@pytest.mark.parametrize("tagged", [(None, None, None), (1, 1, 1), (2, 2, 2)])
+def test_a_lone_disc_whose_release_has_others_takes_no_disc_number(tagged):
+    # One disc in one folder, no other disc of the release in the library: there is no "CD 2" to tell apart.
+    assert _disc_numbers(_second_disc(tagged=tagged)) == []
+
+
+def test_a_disc_of_a_discogs_release_takes_its_number_as_nothing_says_whether_the_library_holds_others():
+    assert _disc_numbers(_second_disc(source="discogs")) == [(1, number, "2", "auto") for number in (1, 2, 3)]
+
+
+@pytest.mark.parametrize("extra", [{"other_discs_local": True}, {"beside_main_album": True}, {"title": "Album (CD2)"}])
+def test_every_song_of_a_disc_beside_others_takes_its_number_the_albums_own_too(extra):
+    # The library holds another disc of the release, or the album's title, which loses its marker, names the disc.
+    assert _disc_numbers(_second_disc(**extra)) == [(1, number, "2", "auto") for number in (1, 2, 3)]
+    assert _disc_numbers(_second_disc(tagged=(2, 2, 2), **extra)) == [], "all of them already have it"
+
+
+def test_an_albums_own_song_without_a_number_or_in_a_folder_of_several_discs_takes_no_disc():
+    # No track number addresses it; and beside songs of two discs nothing says whose it is.
+    assert _disc_numbers(_second_disc(other_discs_local=True, numbers=(1, 2, 0))) == [(1, 1, "2", "auto"), (1, 2, "2", "auto")]
+    album = _second_disc(other_discs_local=True)
+    album["pairing"]["pairing"][(1, 1)] = (1, 1)
+    album["tracks"][0]["title"] = "Prologue"
+    assert _disc_numbers(album) == [(1, 1, "1", "auto"), (1, 2, "2", "auto")]
+
+
+@pytest.mark.parametrize("release_title, remote, proposed", [
+    ("Ostrelvaska", "Ostrelavska", None),  # The album is called so on both sides: the track's title is the slip.
+    ("OSTRELVASKA", "Ostrelavska", None),
+    ("Ostrelavska", "Ostrelavska", "Ostrelavska"),  # The release's album title does not agree with the files.
+    ("Ostrelvaska", "OSTRELVASKA!", "OSTRELVASKA!"),  # The same spelling, written otherwise.
+    ("Ostrelvaska", "Harbour Bells", "Harbour Bells"),  # Another title.
+])
+def test_a_title_track_keeps_the_albums_own_spelling_against_a_small_edit(release_title, remote, proposed):
+    album = _album(["Ostrelvaska", "Second"], [remote, "Second"], pairing=ORDER_EXACT, title="Ostrelvaska",
+                   release_title=release_title)
+    assert next((row["proposed_value"] for row in compare_album(album)["rows"] if row["field"] == "title"), None) == proposed
+
+
+def test_only_the_track_named_as_the_album_keeps_its_spelling_and_an_approved_change_stays():
+    album = _album(["Ostrelvaska", "Secnod"], ["Ostrelavska", "Second"], pairing=ORDER_EXACT, title="Ostrelvaska",
+                   release_title="Ostrelvaska")
+    titles = [row for row in _rows(album) if row[0] == "title"]
+    assert titles == [("title", 2, "Second", "small_edit", "auto")]
+    album["approved"] = {("title", 1, 1, "Ostrelvaska", "Ostrelavska")}
+    assert [row[1] for row in _rows(album) if row[0] == "title"] == [1, 2]
+
+
 def test_a_disc_already_numbered_as_the_release_numbers_it_proposes_no_disc_number():
     album = {**_album(["Overture"], [], pairing=ORDER_EXACT, disc_position=2),
              "media": [{"position": 2, "tracks": [{"position": 1, "title": "Overture", "artist_credit": [{"name": "Band"}]}]}]}
@@ -1476,7 +1544,7 @@ def test_a_bonus_disc_album_proposes_no_disc_rows_of_its_own_while_its_item_wait
         return album
 
     disc_fields = {"disc_number", "disc_subtitle", "track_number"}
-    assert {row[0] for row in _rows(bonus_album())} >= {"disc_number", "disc_subtitle"}
+    assert {row[0] for row in _rows(bonus_album(beside_main_album=True))} >= {"disc_number", "disc_subtitle"}
     assert not {row[0] for row in _rows(bonus_album(bonus_disc_waiting=True))} & disc_fields
 
 

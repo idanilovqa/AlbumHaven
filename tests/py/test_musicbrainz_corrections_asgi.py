@@ -216,6 +216,7 @@ PICKED = {"album_key": "lumor", "field": "album_artist", "disc_number": 0, "trac
     ("undo", {"section": "review", "rows": [PICKED, {**PICKED, "field": "album"}]}),
     ("approve", {"section": "review", "rows": [PICKED]}),
     ("unapprove", {"section": "review", "rows": [PICKED]}),
+    ("redo", {"section": "applied", "rows": [PICKED]}),
     # A split approved from its dialog names the format the dialog showed; anything but text is no format.
     ("approve", {"section": "review", "rows": [PICKED], "split_format": "mp3"}),
     ("approve", {"section": "review", "rows": [PICKED], "split_format": 5}),
@@ -244,6 +245,70 @@ def test_all_records_a_run_wakes_the_worker_and_answers_at_once(action, section)
     assert (status, payload) == (202, {"run": corrections.run})
     assert corrections.calls == [("start_decision_run", {"action": action, "section": section, "actor_account_id": 7})]
     assert built.state.woken == [1]
+
+
+SEEN = json.dumps([31, NOW.isoformat()])
+
+
+def test_a_page_read_after_the_queue_marks_what_came_since(monkeypatch):
+    corrections = Corrections()
+    page = corrections._page(None, 1)
+    page["albums"][0]["rows"][0]["late"] = True
+    corrections.edits_queue_page = lambda **asked: corrections.calls.append(asked) or page
+
+    status, body = request(app(corrections=corrections), "GET",
+                           f"/api/musicbrainz/corrections/edits/case?section=review&seen={quote(SEEN)}")
+
+    assert status == 200 and corrections.calls[0]["seen"] == (31, NOW)
+    assert body["albums"][0]["rows"][0]["late"] is True
+    assert request(app(corrections=corrections), "GET",
+                   "/api/musicbrainz/corrections/edits/case?section=review&seen=later")[0] == 400
+
+
+def test_the_unread_rests_of_a_selection_are_decided_by_a_run_from_the_place_each_page_ended():
+    corrections = Corrections()
+    built = app(corrections=corrections)
+
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/rows/undo", json_body={
+        "rests": [{"section": "review", "kind": "case", "after": '["a title", "album 1"]', "before": 2, "changes": 84998},
+                  {"section": "applied", "kind": "spacing", "after": None, "before": 0, "changes": 4}], "seen": SEEN})
+
+    assert (status, payload) == (202, {"run": corrections.run})
+    assert corrections.calls == [("start_decision_run", {"action": "undo", "section": None, "actor_account_id": 7,
+                                                         "seen": (31, NOW), "rests": [
+        {"section": "review", "kind": "case", "after": ("a title", "album 1"), "before": 2, "changes": 84998},
+        {"section": "applied", "kind": "spacing", "after": None, "before": 0, "changes": 4}]})]
+    assert built.state.woken == [1]
+
+
+REST = {"section": "review", "kind": "case", "after": None, "before": 0, "changes": 1}
+
+
+@pytest.mark.parametrize("action,body", [
+    ("undo", {"rests": [], "seen": SEEN}),
+    ("undo", {"rests": [REST]}),
+    ("undo", {"rests": [REST], "seen": ""}),
+    ("undo", {"rests": [REST], "seen": '[31, "2026-12-27T10:00:00"]'}),
+    ("undo", {"rests": [REST], "seen": '[-1, "2026-12-27T10:00:00+00:00"]'}),
+    ("undo", {"rests": [REST], "seen": '["31", 5]'}),
+    ("undo", {"rests": [{**REST, "changes": True}], "seen": SEEN}),
+    ("undo", {"rests": [{**REST, "before": -1}], "seen": SEEN}),
+    ("redo", {"rests": [{**REST, "section": "needed"}], "seen": SEEN}),
+    ("undo", {"rests": [REST], "seen": SEEN, "all": True}),
+    ("undo", {"rests": [REST] * 101, "seen": SEEN}),
+    ("undo", {"rests": [REST, REST], "seen": SEEN}),
+    ("undo", {"rests": [{**REST, "after": "not a place"}], "seen": SEEN}),
+    ("undo", {"rests": [{**REST, "kind": "a\x00"}], "seen": SEEN}),
+    ("undo", {"rests": [{**REST, "section": "needed"}], "seen": SEEN}),
+    ("undo", {"rests": [{"section": "review", "kind": "case"}], "seen": SEEN}),
+    ("approve", {"rests": [{**REST, "section": "applied"}], "seen": SEEN}),
+])
+def test_a_rest_names_a_section_its_action_is_for_a_kind_and_a_place(action, body):
+    corrections = Corrections()
+
+    assert request(app(corrections=corrections), "POST", f"/api/musicbrainz/corrections/rows/{action}",
+                   json_body=body)[0] == 400
+    assert corrections.calls == []
 
 
 def test_one_run_goes_at_a_time_and_nothing_to_decide_starts_none():
@@ -287,6 +352,9 @@ def test_a_server_without_the_worker_records_no_run():
     ("undo", {"section": "applied", "rows": [{key: value for key, value in PICKED.items() if key != "field"}]}),
     ("approve", {"section": "applied", "all": True}),
     ("unapprove", {"section": "applied", "rows": [PICKED]}),
+    ("redo", {"section": "review", "rows": [PICKED]}),
+    ("redo", {"section": "applied", "all": True}),
+    ("redo", {"all": True}),
     ("skip", {"section": "review", "all": True}),
     ("delete", {"section": "review", "rows": [PICKED]}),
 ])
@@ -578,6 +646,16 @@ def test_a_loaded_detail_keeps_its_label_and_correction():
     assert corrections.calls == [("get_correction", {"album_key": "lumor"})]
 
 
+def test_a_loaded_detail_whose_only_correction_was_undone_keeps_its_label_and_rows():
+    undone = {**CORRECTION, "field": "title", "kind": "case", "mode": "auto", "state": "undone"}
+    detail = {"key": "lumor", "problem_reasons": ["Missing year"]}
+
+    project_correction_into_problematic_detail(_pf_request(Corrections([{**ALBUM, "corrections": [undone]}])), detail)
+
+    assert detail["problem_reasons"] == ["Missing year", "Data Correction Needed"]
+    assert [row["state"] for row in detail["musicbrainz_correction"]["corrections"]] == ["undone"]
+
+
 def test_a_loaded_detail_with_only_automatic_changes_gets_no_label():
     automatic = {**CORRECTION, "field": "title", "kind": "case", "mode": "auto", "state": "applied"}
     corrections = Corrections([{**ALBUM, "corrections": [automatic]}])
@@ -784,6 +862,21 @@ def test_approving_a_split_needs_the_move_capability_and_nothing_is_decided_with
     status, _payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/undo",
                                json_body={"section": "review", "rows": [SPLIT]})
     assert status == 200
+
+
+@pytest.mark.parametrize("field", ["cue", "cue_replace"])
+def test_redoing_a_cue_sheet_needs_the_write_files_capability_and_lets_the_writer_try_it_again(field):
+    corrections = Corrections()
+    body = {"section": "applied", "rows": [{**SPLIT, "field": field, "current_value": "Harbor Lights.flac"}]}
+    path = "/api/musicbrainz/corrections/rows/redo"
+    assert request(app(owner(), corrections), "POST", path, json_body=body)[0] == 403 and corrections.calls == []
+
+    asked = []
+    built = app(actor_with("library.problems.read", "library.metadata_matches.review", "library.files.edit_tags",
+                           "capability.admin"), corrections)
+    built.state.musicbrainz_corrections_writer = SimpleNamespace(retry_sheets=asked.append)
+    assert request(built, "POST", path, json_body=body)[0] == 200
+    assert asked == [[SPLIT["album_key"]]]
 
 
 @pytest.mark.parametrize("field", ["cue", "cue_replace"])

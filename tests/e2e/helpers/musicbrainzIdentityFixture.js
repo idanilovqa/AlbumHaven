@@ -294,12 +294,15 @@ export async function createMusicBrainzIdentityFixture() {
         on conflict do nothing;`);
     },
     /** Brings the next job for the artist's albums still waiting for their search forward; it is queued to run
-     * minutes after the one before. Changes nothing while none is queued. */
+     * minutes after the one before. One claimed before its albums' copies are told apart again is put back for two
+     * minutes (album_copies_wait.py) and is brought forward too. Changes nothing while neither waits. */
     async askWaitingAlbumsNow(name) {
       const artist = await localArtist(name);
       await sql(`update ops.metadata_enrichment_jobs set next_attempt_at = now()
-        where library_id = ${artist.library} and local_artist_id = ${artist.artist} and state = 'queued'
-          and reason = 'album_release_continues' and next_attempt_at > now();`);
+        where library_id = ${artist.library} and local_artist_id = ${artist.artist}
+          and reason = 'album_release_continues' and next_attempt_at > now()
+          and (state = 'queued'
+               or (state = 'retry_wait' and provider_classification = 'copies_out_of_date'));`);
     },
     /** Release groups MusicBrainz Info suggests for an album without a release (0427), best first. */
     async releaseSuggestions(artist, albumKey, suggestions) {
@@ -478,6 +481,8 @@ const CASES = {
   'FTC-MB-SPLIT-001': seedsItself,
   'FTC-MB-SPLIT-002': seedsItself,
   'FTC-MBID-031': seedsItself,
+  'FTC-MBID-051': seedsItself,
+  'FTC-MBID-052': seedsItself,
   'FTC-MBID-036': seedsItself,
   'FTC-MBID-043': seedsItself,
   // Delivery 2 tag warnings: each case's album matched to its release.

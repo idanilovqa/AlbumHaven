@@ -2310,7 +2310,9 @@
 .edits-queue-row-line.edits-queue-row-change--field { flex-direction: column; gap: 2px; }
 .edits-queue-row-change--field > .edits-queue-row-change__text { flex: none; max-width: 100%; }
 .edits-queue-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; min-width: 0; max-width: 100%; }
-.edits-queue-row--undone { opacity: .6; }
+/* An undone row is dimmed; its Redo is not: every other cell, and beside the button the badge. */
+.edits-queue-row--undone > [data-cdt-column]:not([data-cdt-column="actions"]),
+.edits-queue-row--undone .edits-queue-row-actions > :not(button) { opacity: .6; }
 /* A found track's "New folder" line (an attached row): its label, then the shared PathInput. */
 .edits-queue-move { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .edits-queue-move__label { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }

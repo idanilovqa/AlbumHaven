@@ -77814,6 +77814,126 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
+    "case": "a desktop card keeps its no-genre height in Arial at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-desktop-arial-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card keeps its no-genre height in Arial at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-phone-arial-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a desktop card keeps its no-genre height in Times New Roman at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-desktop-times-new-roman-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card keeps its no-genre height in Times New Roman at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-phone-times-new-roman-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a desktop card keeps its no-genre height in Segoe UI at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-desktop-segoe-ui-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card keeps its no-genre height in Segoe UI at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-phone-segoe-ui-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a desktop card keeps its no-genre height in Arial at 13 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-desktop-arial-13"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card keeps its no-genre height in Arial at 13 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-phone-arial-13"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
     "case": "the number has the label's own readable colour (dark, solid-black)",
     "profile": null,
     "setupScope": "suite",
@@ -78287,6 +78407,81 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-open-kinds-rows"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a Shift-click across kinds selects the unread changes between its rows, counts them, and Undo hands them over",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-shift-click-unread"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "Redo stands at full strength in an undone, dimmed row and applies its change again, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "Problematic Files offers Redo for undone changes, and the album leaves the list, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-problematic-files"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "Redo stands at full strength in an undone, dimmed row and applies its change again, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "Problematic Files offers Redo for undone changes, and the album leaves the list, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-problematic-files"
     ],
     "ownerApproval": "approved"
   },
@@ -89162,6 +89357,62 @@
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-write-clear-undo",
       "filesystemCopy": "media/cases/edits-queue-write-clear-undo"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueRedo.spec.js",
+    "case": "FTC-MBID-051 an undone change is redone from the Edits Queue and, once cleared from there, from Problematic Files: the album shows its corrected titles again, Problematic Files loses the entry, and a rescan keeps them",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-redo",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-redo"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edits-queue-redo"
+    ],
+    "expectedContracts": [
+      "queue-redo-applies-the-change-again",
+      "problematic-files-redo-after-the-change-left-the-queue",
+      "redone-change-listed-in-the-queue-again",
+      "redone-album-leaves-problematic-files",
+      "rescan-keeps-the-redone-change"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-redo",
+      "filesystemCopy": "media/cases/edits-queue-redo"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueShiftClick.spec.js",
+    "case": "FTC-MBID-052 a Shift-click across two kinds takes the changes the page has not read: Undo names their number, shows its progress and undoes each, and leaves a deselected change and one that came later as they are",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-shift-click",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-shift-click"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "shift-click-selects-the-unread-changes-between",
+      "undo-names-the-number-of-selected-changes",
+      "undo-of-unread-changes-shows-progress",
+      "deselected-change-stays-applied",
+      "change-stored-after-the-read-stays-applied"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-shift-click",
+      "filesystemCopy": "media/cases/edits-queue-shift-click"
     },
     "ownerApproval": "approved"
   },

@@ -32,6 +32,8 @@ ROW_ACTIONS = {
     "approve": ("approved", {"review": ("pending",)}),
     "unapprove": (None, {"review": ("approved",)}),
     "undo": ("undone", {"review": ("pending", "approved"), "applied": ("applied",)}),
+    # Undone rows are the applied section's, also those that had waited: only picked ones, never all of the queue.
+    "redo": ("redo", {"applied": ("undone",)}),
 }
 _FIELD_LABELS = {"album": "Album title", "edition": "Edition", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
@@ -122,9 +124,10 @@ class MusicBrainzCorrectionService:
         Write to files writes, and the first page of each kind not ``collapsed``, read together. With a ``query``,
         only the changes it finds."""
         _section(section)
+        settings, seen = self._opening()
         found = self._found((section,), query)
         read, write_count = self._section_read(section, collapsed, found)
-        return {"section": section, **read, **self._queue_state(write_count, found)}
+        return {"section": section, **read, "seen": seen, **self._queue_state(settings, write_count, found)}
 
     def _kinds(self, section: str) -> tuple[list[dict[str, object]], int]:
         """The section's kinds with their counts and what Write to files writes: the albums' kinds, then the loose
@@ -143,6 +146,7 @@ class MusicBrainzCorrectionService:
         first), the first page of the kinds its first screen shows (:func:`_first_screen_kinds`), and the settings
         and Write to files count once. Every other kind's first page is read when it comes into view. With a
         ``query``, only the changes it finds, all of them."""
+        settings, seen = self._opening()
         found = self._found(("review", "applied"), query)
         counted, write_count = {}, 0
         for section in ("review", "applied"):
@@ -157,7 +161,7 @@ class MusicBrainzCorrectionService:
             shown = [group["kind"] for group in counted[section] if group["kind"] in first]
             sections[section] = {"kinds": counted[section], "pages": self._pages(
                 section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
-        return {"sections": sections, **self._queue_state(write_count, found)}
+        return {"sections": sections, "seen": seen, **self._queue_state(settings, write_count, found)}
 
     def _found(self, sections: tuple[str, ...], query: str) -> Found | None:
         """What a search finds in ``sections``, and whether that is only a part of it; None without a search."""
@@ -175,8 +179,14 @@ class MusicBrainzCorrectionService:
         return {"kinds": kinds, "pages": self._pages(
             section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}, write_count
 
-    def _queue_state(self, write_count: int, found: Found | None) -> dict[str, object]:
+    def _opening(self) -> tuple[Mapping[str, object], tuple[int, datetime]]:
+        """The queue's settings, and what its counts and pages, read after them, hold at least: every change up to the
+        newest one's id, and up to this moment. A selection's run decides nothing newer."""
+        now = self._now()
         settings = self._repository.settings()
+        return settings, (int(settings.get("newest_row_id") or 0), now)
+
+    def _queue_state(self, settings: Mapping[str, object], write_count: int, found: Found | None) -> dict[str, object]:
         return {"write_count": write_count, "settings": self._settings_payload(settings),
                 "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings),
                 "deciding": _open_run(settings),
@@ -187,11 +197,16 @@ class MusicBrainzCorrectionService:
         return self._kinds("applied")[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
-                         limit: int, through: str | None = None) -> dict[str, object]:
+                         limit: int, through: str | None = None,
+                         seen: tuple[int, datetime] | None = None) -> dict[str, object]:
         """One kind's next page: at most ``limit`` albums, ending at about EDITS_QUEUE_PAGE_ROWS rows;
-        ``reached`` once no page after it holds the album ``through`` (the queue opened at its row)."""
+        ``reached`` once no page after it holds the album ``through`` (the queue opened at its row). A change
+        stored after ``seen`` (_opening) is ``late``."""
         _section(section)
-        return self._pages(section=section, kinds=[kind], after=after, limit=limit, through=through)[kind]
+        page = self._pages(section=section, kinds=[kind], after=after, limit=limit, through=through)[kind]
+        for row in (row for album in page["albums"] for row in album["rows"]) if seen else ():
+            row["late"] = (row.get("row_id") or 0) > seen[0] or bool(row.get("asked_at") and row["asked_at"] > seen[1])
+        return page
 
     def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
                limit: int, through: str | None = None) -> dict[str, dict[str, object]]:
@@ -219,12 +234,26 @@ class MusicBrainzCorrectionService:
         return {"albums": [queue_item(row) for row in stored], "more": more,
                 **({"reached": True} if through is not None else {})}
 
-    def start_decision_run(self, *, action: str, section: str | None,
-                           actor_account_id: int | None) -> dict[str, object] | None:
+    def start_decision_run(self, *, action: str, section: str | None, actor_account_id: int | None,
+                           rests: list[Mapping[str, object]] | None = None,
+                           seen: tuple[int, datetime] | None = None) -> dict[str, object] | None:
         """Approve, unapprove or undo every change of one Edits Queue section, or with None of each section that
-        has this action, as one run in the background; None while another goes, or with nothing to decide."""
+        has this action, as one run in the background; None while another goes, or with nothing to decide. With
+        ``rests``, only what follows a page's place (``after``: sort title and key, None for all) in each of these
+        kinds, and nothing stored or decided after the page's read (``seen``); of each kind the page knew ``before``
+        changes up to that place and ``changes`` after it, for the run's progress."""
         sections = list(ROW_ACTIONS[action][1]) if section is None else [section]
-        return _run_progress(self._repository.start(action=action, sections=sections,
+        selected = {}
+        if rests is not None:
+            from music_app.services.musicbrainz_loose_track_edits import track_id_of
+
+            sections = sorted({str(rest["section"]) for rest in rests})
+            places = [(rest, rest["after"] or ("", "")) for rest in rests]
+            selected = {"seen": seen, "rests": [
+                {"section": rest["section"], "kind": rest["kind"], "after_title": title, "after_key": key,
+                 "after_track": track_id_of(key) or 0, "before": rest["before"], "changes": rest["changes"]}
+                for rest, (title, key) in places]}
+        return _run_progress(self._repository.start(action=action, sections=sections, **selected,
                                                     actor_account_id=actor_account_id, observed_at=self._now()))
 
     def decision_run(self) -> dict[str, object] | None:
@@ -233,8 +262,9 @@ class MusicBrainzCorrectionService:
 
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]],
                     actor_account_id: int | None, split_format: str | None = None) -> int:
-        """Approve, unapprove or undo the picked ``rows`` of one Edits Queue section, albums' and loose tracks';
-        remembered. Only the albums of the decided rows are read and written. An album in one file,
+        """Approve, unapprove, undo or redo the picked ``rows`` of one Edits Queue section, albums' and loose tracks';
+        remembered. A redone automatic change is applied again, one that needed approval is approved.
+        Only the albums of the decided rows are read and written. An album in one file,
         approved alone from its dialog, keeps the plan the dialog showed (``approved_plan``); ``split_format`` is
         the format that dialog named."""
         _section(section)

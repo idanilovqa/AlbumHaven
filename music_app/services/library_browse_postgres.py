@@ -12338,8 +12338,8 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
     """Where Album Details shows the bonus songs a bonus-only join put on the album (``joined_rows``), never
     inside a main disc's list:
 
-    - a bonus disc (``bonus_disc``, the matcher's): that disc, after the main discs, named by the edition's own
-      title for it, else by the bonus album's when that is a name of its own ("Bonus EP"), else "Bonus Disc";
+    - a bonus disc (``bonus_disc``, the matcher's): that disc, after the main discs, named by the bonus album's
+      title when that is a name of its own ("Bonus EP"), else by the edition's title for it, else "Bonus Disc";
     - loose bonus songs, four or more: after the album's songs, numbered on, under "<EDITION> BONUS TRACKS", or
       "BONUS FROM ANOTHER EDITION" when the bonus album names no edition. Always in capitals;
     - one to three: after the album's songs, numbered on, without a heading.
@@ -12371,10 +12371,10 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
 
 
 def _bonus_disc_title(song: Mapping[str, object]) -> str:
-    named, own, main = (str(song.get(key) or "").strip() for key in ("disc_title", "bonus_title", "main_title"))
-    if named or not own or (main and main.casefold() in own.casefold()):
-        return named or BONUS_DISC_TITLE
-    return own
+    from music_app.services.album_bonus_joins import own_disc_name
+
+    return own_disc_name(song.get("bonus_title"), song.get("main_title"), song.get("edition")) \
+        or str(song.get("disc_title") or "").strip() or BONUS_DISC_TITLE
 
 
 def _leftover_placement(item: Mapping[str, object]) -> dict[str, object]:

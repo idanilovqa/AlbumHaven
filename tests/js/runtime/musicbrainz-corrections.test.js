@@ -1407,6 +1407,71 @@ test('a change shared by every track of an album is one row, a run of tracks one
   assert.deepEqual(post[2].rows.map((row) => [row.album_key, row.track_number]), [['machine', 1], ['machine', 2], ['machine', 3]]);
 });
 
+// A queue whose album has undone changes: `rows` in the case kind.
+const undoneContext = (rows, decided, extra = {}) => queueContext({
+  'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200, body: { albums: [
+    { ...ALBUM, album_key: 'night', album_title: 'Night Ferry', artist_name: 'Harbor Lights', track_count: 9, rows }], next_after: null } },
+  'POST /api/musicbrainz/corrections/rows/redo': { status: 200, body: { decided } }, ...extra });
+
+async function clickRedo(context, html) {
+  const id = html.match(/data-edits-queue-row-action="redo" data-edits-queue-row-id="([^"]+)"/)[1].replace(/&quot;/g, '"');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'redo', 'data-edits-queue-row-id': id }),
+    preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+test('an undone row offers Redo, which applies its change again: the row reads Applied with its Undo', async () => {
+  const undone = { ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone' };
+  const { context, detail, requests } = undoneContext([undone, titleRow(6, 'slow tide', 'Slow Tide')], 1);
+  await context.loadUtilityEditsQueue(true);
+  const row = shownRow(detail.innerHTML, 'quay dusk');
+  assert.match(row, /ui-status-badge[^>]*>Undone<[\s\S]*data-edits-queue-row-action="redo"[^>]*>[\s\S]*?Redo/);
+  assert.doesNotMatch(row, /data-edits-queue-row-action="undo"/);
+
+  await clickRedo(context, row);
+
+  const posts = requests.filter(([method]) => method === 'POST');
+  assert.deepEqual(posts, [['POST', '/api/musicbrainz/corrections/rows/redo', { section: 'applied', rows: [picked(undone, 'night')] }]]);
+  assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 1, 'the list stays where it is: only its counts are read again');
+  const after = shownRow(detail.innerHTML, 'quay dusk');
+  assert.match(after, /ui-status-badge[^>]*>Applied<[\s\S]*data-edits-queue-row-action="undo"/);
+  assert.doesNotMatch(after, /edits-queue-row--undone|action="redo"/);
+});
+
+test('Redo brings what Undo took together: an album\'s own fields, and only those undone', async () => {
+  const field = (name, from, to, state) => ({ ...titleRow(0, from, to), field: name, disc_number: 0, state });
+  const { context, detail, requests } = undoneContext([field('album', 'night ferry', 'Night Ferry', 'undone'),
+    field('year', '1998', '1997', 'undone'), field('album_artist', 'harbor lights', 'Harbor Lights', 'applied'),
+    { ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone' }], 2);
+  await context.loadUtilityEditsQueue(true);
+
+  await clickRedo(context, shownRow(detail.innerHTML, 'night ferry'));
+
+  const [, , body] = requests.find(([method]) => method === 'POST');
+  assert.deepEqual(body.rows.map((row) => row.field).sort(), ['album', 'year']);
+});
+
+test('a change that is no longer suggested says so on Redo, and the queue is read again', async () => {
+  const { context, detail, requests, toasts } = undoneContext([{ ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone' }], 0);
+  await context.loadUtilityEditsQueue(true);
+
+  await clickRedo(context, detail.innerHTML);
+
+  assert.ok(toasts.some(([tone, message]) => tone === 'info' && message === 'This change is no longer suggested, nothing to redo.'));
+  assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 2);
+});
+
+test('Redo is off without the review capability, and for a CUE sheet where files may not be written', async () => {
+  const button = (context, row) => context.buildEditsQueueRowActionsHtml(row).match(/<button[^>]*data-edits-queue-row-action="redo"[^>]*>/)[0];
+  const row = { ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone', id: 'x' };
+  const cue = { ...row, kind: 'one_file_cue', field: 'cue' };
+  assert.doesNotMatch(button(loadContext().context, row), / disabled/);
+  assert.match(button(loadContext({ owner: false }).context, row), / disabled/);
+  assert.match(button(loadContext().context, cue), / disabled/);
+  assert.doesNotMatch(button(loadContext({ allowed: ['library.files.edit_tags'] }).context, cue), / disabled/);
+});
+
 test('the Source column links each release by its service icon alone, and no row names its source in text', async () => {
   const { context, detail } = reviewFiveContext();
   await context.loadUtilityEditsQueue(true);
@@ -2532,7 +2597,7 @@ test('a range in the Edits Queue runs through every loaded change of the open ki
       field: 'title', disc_number: 1, track_number: 1, track_title: 'song', current_value: kind + index, proposed_value: 'Song ' + index, kind,
       section: 'applied', state: 'applied' });
     editsQueue.kinds = ['case', 'spacing', 'accents'].map((kind) => ({ kind, sections: ['applied'] }));
-    editsQueue.pages = Object.fromEntries(editsQueue.kinds.map(({ kind }) => ['applied:' + kind, { rows: [0, 1, 2].map((index) => change(kind, index)) }]));
+    editsQueue.pages = Object.fromEntries(editsQueue.kinds.map(({ kind }) => ['applied:' + kind, { rows: [0, 1, 2].map((index) => change(kind, index)), nextAfter: null }]));
     editsQueue.collapsed = new Set(['spacing']);`, context);
   const order = () => vm.runInContext('JSON.stringify(editsQueueRowOrder())', context);
   assert.equal(order(), JSON.stringify(['case0', 'case1', 'case2', 'accents0', 'accents1', 'accents2']), 'a closed kind shows no change to select');
@@ -2544,6 +2609,153 @@ test('a range in the Edits Queue runs through every loaded change of the open ki
   vm.runInContext(`TrackSelectionController = class { constructor(root, options) { this.options = options; } sync() {} };
     installEditsQueueSelection({});`, context);
   assert.equal(vm.runInContext('JSON.stringify(editsQueue.selection.options.rowOrder())', context), order());
+});
+
+// "case" has read 2 of its `waiting` changes waiting for approval and 2 of its `applied` ones, "spacing" none yet, and
+// "accents", below them, all 3.
+const SEEN = '[31, "2026-12-27T10:00:00+00:00"]';
+const SEEN_PARAM = `&seen=${encodeURIComponent(SEEN)}`;
+function partlyReadQueue({ waiting = 6, applied = 85000, spacing = 400, routes = {} } = {}) {
+  const loaded = queueContext(routes);
+  loaded.context.waiting = waiting;
+  loaded.context.applied = applied;
+  loaded.context.spacing = spacing;
+  vm.runInContext(`
+    const change = (section, kind, index) => { const row = { album_key: kind + ' album ' + index, album_title: 'Album ' + index,
+      artist_name: 'Glass Orchard', field: 'title', disc_number: 1, track_number: 1, track_title: 'song', current_value: 'song ' + index,
+      proposed_value: 'Song ' + index, kind, section, state: section === 'review' ? 'pending' : 'applied', mode: section === 'review' ? 'review' : 'auto' };
+      return { ...row, id: editsQueueRowId(row) }; };
+    const changes = (section, kind, numbers) => numbers.map((index) => change(section, kind, index));
+    editsQueue.sections = { review: [{ kind: 'case', albums: waiting, rows: waiting }],
+      applied: [{ kind: 'case', albums: applied, rows: applied }, { kind: 'spacing', albums: spacing, rows: spacing }, { kind: 'accents', albums: 3, rows: 3 }] };
+    mergeEditsQueueKinds();
+    editsQueue.pages = { 'review:case': { rows: changes('review', 'case', [0, 1]), nextAfter: '["a","1"]' },
+      'applied:case': { rows: changes('applied', 'case', [10, 11]), nextAfter: '["b","11"]' },
+      'applied:accents': { rows: changes('applied', 'accents', [20, 21, 22]), nextAfter: null } };
+    editsQueue.collapsed = new Set();
+    editsQueue.seen = ${JSON.stringify(SEEN)};
+    // The mounted lists: a page that arrives goes into its kind's, and the queue is not drawn anew.
+    ['case', 'spacing', 'accents'].forEach((kind) => editsQueue.lists.set(kind, { render() {}, moved() {}, dispose() {} }));
+    installEditsQueueSelection({ querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, closest: () => null });
+    const shiftClick = (from, to) => { editsQueue.selection.clear(); editsQueue.selection.toggle(from.id); editsQueue.selection.selectRange(from.id, to.id); };`, loaded.context);
+  const run = (code) => vm.runInContext(code, loaded.context);
+  const rows = (key) => `editsQueue.pages['${key}'].rows`;
+  return { ...loaded, run, rows, top: () => text(run('buildEditsQueueTopActionsHtml()')) };
+}
+
+test('a Shift-click selects every change between its clicks, those not read yet too, and reads nothing for it', async () => {
+  const { run, rows, top, requests } = partlyReadQueue();
+  const spent = requests.length;
+
+  run(`shiftClick(${rows('applied:case')}[1], ${rows('applied:accents')}[1])`);
+  // One of "case", its 84,998 not read, all 400 of "spacing", two of "accents".
+  assert.match(top(), /Undo selected \(85401\)/);
+  assert.doesNotMatch(top(), /Approve/, 'nothing between them waits for approval');
+
+  run(`shiftClick(${rows('review:case')}[1], ${rows('applied:case')}[0])`);
+  // One waiting, the 4 waiting not read, one applied.
+  assert.match(top(), /Approve selected \(5\) Undo selected \(6\)/);
+  run(`shiftClick(${rows('applied:case')}[0], ${rows('applied:case')}[1])`);
+  assert.match(top(), /Undo selected \(2\)/, 'nothing unread lies between two neighbours');
+
+  // A closed kind shows none of its changes, so none is taken.
+  run("editsQueue.collapsed.add('spacing')");
+  run(`shiftClick(${rows('applied:case')}[1], ${rows('applied:accents')}[0])`);
+  assert.match(top(), /Undo selected \(85000\)/);
+  assert.equal(requests.length, spent, 'the click itself asks the server nothing');
+});
+
+test('bounded interaction: a Shift-click over a kind with unread changes costs the same whatever it holds', () => {
+  const measured = [100, 85000].map((applied) => {
+    const { run, rows, requests } = partlyReadQueue({ applied });
+    const spent = requests.length;
+    run(`shiftClick(${rows('review:case')}[0], ${rows('applied:accents')}[2])`);
+    return { order: run('editsQueueRowOrder().length'), selected: run('editsQueue.selected.size'), requests: requests.length - spent };
+  });
+  assert.deepEqual(measured[0], { order: 10, selected: 10, requests: 0 });
+  assert.deepEqual(measured[1], measured[0]);
+});
+
+test('a change stored after the queue was read arrives unselected and counts for nothing', async () => {
+  const album = (index, late) => ({ ...ALBUM, album_key: `later ${index}`, rows: [{ ...CASE_ROW, proposed_value: `Later ${index}`, ...(late ? { late } : {}) }] });
+  const url = `/api/musicbrainz/corrections/edits/case?section=review&after=%5B%22a%22%2C%221%22%5D&limit=50&seen=${encodeURIComponent(SEEN)}`;
+  const { run, rows, top } = partlyReadQueue({ routes: { [`GET ${url}`]: { status: 200, body: { albums: [album(1), album(2, true)], next_after: '["c","31"]' } } } });
+  run(`shiftClick(${rows('review:case')}[1], ${rows('applied:case')}[0])`);
+  assert.match(top(), /Approve selected \(5\)/);
+
+  await run("loadEditsQueueKindPage('review', 'case', { more: true })");
+  assert.match(top(), /Approve selected \(5\)/);
+  assert.equal(run(`${rows('review:case')}.map((row) => editsQueue.selected.has(row.id)).join()`), 'false,true,true,false');
+});
+
+test('a page of a kind selected to its end arrives selected, and the count stays', async () => {
+  const page = { albums: [30, 31].map((index) => ({ ...ALBUM, album_key: `later ${index}`, rows: [{ ...CASE_ROW, proposed_value: `Later ${index}` }] })) };
+  const url = '/api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22b%22%2C%2211%22%5D&limit=50' + SEEN_PARAM;
+  const partly = partlyReadQueue({ routes: { [`GET ${url}`]: { status: 200, body: { ...page, next_after: '["c","31"]' } },
+    ['GET /api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22c%22%2C%2231%22%5D&limit=50' + SEEN_PARAM]: { status: 200, body: { albums: [], next_after: null } } } });
+  const { run, rows, top } = partly;
+  run(`shiftClick(${rows('applied:case')}[0], ${rows('applied:accents')}[2])`);
+  assert.match(top(), /Undo selected \(85403\)/);
+
+  await run("loadEditsQueueKindPage('applied', 'case', { more: true })");
+  assert.match(top(), /Undo selected \(85403\)/);
+  assert.equal(run(`${rows('applied:case')}.every((row) => editsQueue.selected.has(row.id))`), true, 'the arrived rows show as selected');
+  // One of them taken out again leaves the rest selected.
+  run(`editsQueue.selection.toggle(${rows('applied:case')}[3].id)`);
+  assert.match(top(), /Undo selected \(85402\)/);
+  // Without that selection a page arrives unselected.
+  run('editsQueue.selection.clear()');
+  await run("loadEditsQueueKindPage('applied', 'case', { more: true })");
+  assert.equal(run('editsQueue.selected.size'), 0);
+});
+
+test('Undo and Approve of such a selection decide the read changes, then hand each unread rest to one background run', async () => {
+  const run = { action: 'undo', checked: 0, total: 85401, running: true, failed: false };
+  const routes = { 'POST /api/musicbrainz/corrections/rows/undo': { status: 202, body: { run } },
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 202, body: { run: { ...run, action: 'approve' } } } };
+  const undone = partlyReadQueue({ routes });
+  undone.run(`shiftClick(${undone.rows('applied:case')}[1], ${undone.rows('applied:accents')}[1])`);
+  await undone.run("decideEditsQueueTop('undo')");
+  const sent = undone.requests.filter(([method]) => method === 'POST').map(([, url, body]) => [url.split('/').at(-1), body]);
+  assert.deepEqual(sent.map(([action, body]) => [action, body.section, body.rows?.length, body.rests, body.seen]), [
+    ['undo', 'applied', 3, undefined, undefined],
+    ['undo', undefined, undefined, [{ section: 'applied', kind: 'case', after: '["b","11"]', before: 2, changes: 84998 },
+      { section: 'applied', kind: 'spacing', after: null, before: 0, changes: 400 }], SEEN]]);
+  assert.equal(undone.run('editsQueue.deciding.total'), 85401, 'the queue shows how far the run is');
+  assert.equal(undone.run('editsQueue.selected.size'), 0);
+
+  const approved = partlyReadQueue({ routes });
+  approved.run(`shiftClick(${approved.rows('review:case')}[1], ${approved.rows('applied:accents')}[1])`);
+  await approved.run("decideEditsQueueTop('approve')");
+  const asked = approved.requests.filter(([method]) => method === 'POST').map(([, , body]) => body);
+  assert.deepEqual(asked.map((body) => [body.section, body.rows?.length, body.rests, body.seen]), [
+    ['review', 1, undefined, undefined],
+    [undefined, undefined, [{ section: 'review', kind: 'case', after: '["a","1"]', before: 2, changes: 4 }], SEEN]],
+  'only what waits for approval is approved');
+
+  // An undone waiting change leaves its kind: the page knows one less before the rest.
+  const left = partlyReadQueue({ routes });
+  left.run(`shiftClick(${left.rows('review:case')}[1], ${left.rows('applied:accents')}[1])`);
+  await left.run("decideEditsQueueTop('undo')");
+  assert.deepEqual(left.requests.filter(([method]) => method === 'POST').at(-1)[2].rests.map((rest) => rest.before), [1, 2, 0]);
+});
+
+test('Write to files of a selection reads its unread changes first within its limit, and past the limit reads nothing', async () => {
+  const later = { albums: [{ ...ALBUM, album_key: 'later', rows: [{ ...CASE_ROW, state: 'applied', proposed_value: 'Later' }] }], next_after: null };
+  const url = '/api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22b%22%2C%2211%22%5D&limit=50' + SEEN_PARAM;
+  const few = partlyReadQueue({ applied: 3, routes: { [`GET ${url}`]: { status: 200, body: later } } });
+  few.run("editsQueueWrite.enabled = true; editsQueue.collapsed.add('spacing')");
+  few.run(`shiftClick(${few.rows('applied:case')}[1], ${few.rows('applied:accents')}[0])`);
+  await few.run('startEditsQueueWrite()');
+  assert.equal(few.requests.find(([method, path]) => method === 'POST' && path.endsWith('/write'))[2].rows.length, 3);
+
+  const many = partlyReadQueue();
+  many.run('editsQueueWrite.enabled = true');
+  many.run(`shiftClick(${many.rows('applied:case')}[1], ${many.rows('applied:accents')}[0])`);
+  const spent = many.requests.length;
+  await many.run('startEditsQueueWrite()');
+  assert.equal(many.requests.length, spent);
+  assert.match(many.toasts.at(-1)[1], /Select at most 500 changes to write/);
 });
 
 test('the flat view fills the same way, and the chain ends when the Edits Queue is left', async () => {

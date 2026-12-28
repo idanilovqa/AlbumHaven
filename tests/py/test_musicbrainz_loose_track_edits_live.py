@@ -178,6 +178,46 @@ def test_live_an_undone_title_that_was_never_written_owes_the_file_nothing(watch
     assert _shown(edits.page(section="applied", after=None, limit=5, now=NOW)[0]) == [(track, [("title", "undone")])]
 
 
+def _redo(edits, *tracks):
+    return edits.decide(decision="redo", from_states=("undone",), picked=[_picked(track) for track in tracks],
+                        actor_account_id=None, now=NOW)
+
+
+def test_live_redo_applies_a_certain_title_again_and_approves_one_that_needed_it(watcher_repair_inventory):
+    certain, review = _seed(watcher_repair_inventory, "certain", "review")
+    edits = _edits(watcher_repair_inventory)
+    edits.decide(decision="undone", from_states=("applied", "pending"), picked=[_picked(certain), _picked(review)],
+                 actor_account_id=None, now=NOW)
+
+    assert _redo(edits, certain, review) == 2
+
+    assert _shown(edits.page(section="applied", after=None, limit=5, now=NOW)[0]) == [(certain, [("title", "applied")])]
+    assert _shown(edits.page(section="review", after=None, limit=5, now=NOW)[0]) == [(review, [("title", "approved")])]
+    assert [row["track_id"] for row in edits.due(limit=10)] == [review], "the certain one is still display only"
+    later = NOW + timedelta(days=400)
+    assert edits.counts(now=later)[0] == {"review": (1, 1)}, "an approved one waits for its write, whatever its undo said"
+
+
+def test_live_a_redone_title_is_written_again_once_its_old_value_was_put_back(watcher_repair_inventory):
+    put_back, asked_early = _seed(watcher_repair_inventory, "review", "review")
+    edits = _edits(watcher_repair_inventory)
+    both = [_picked(put_back), _picked(asked_early)]
+    edits.decide(decision="approved", from_states=("pending",), picked=both, actor_account_id=None, now=NOW)
+    for due in edits.due(limit=10):
+        edits.written(due, now=NOW)
+    edits.decide(decision="undone", from_states=("applied",), picked=both, actor_account_id=None, now=NOW)
+    first, second = edits.due(limit=10, put_backs_only=True)
+    edits.written(first, now=NOW)
+
+    # The second is redone while the writer is putting its old value back.
+    assert _redo(edits, put_back, asked_early) == 2
+    assert edits.due(limit=10, put_backs_only=True) == [], "no old value is owed any more"
+    assert [row["track_id"] for row in edits.due(limit=10)] == [put_back], "the other file still has the new title"
+    edits.written(second, now=NOW)
+
+    assert [row["track_id"] for row in edits.due(limit=10)] == [put_back, asked_early]
+
+
 def test_live_applied_titles_leave_the_queue_when_cleared_and_after_their_days(watcher_repair_inventory):
     certain, review = _seed(watcher_repair_inventory, "certain", "review")
     edits = _edits(watcher_repair_inventory)
@@ -186,6 +226,36 @@ def test_live_applied_titles_leave_the_queue_when_cleared_and_after_their_days(w
 
     assert edits.counts(now=NOW + timedelta(seconds=1)) == ({"review": (1, 1)}, 0)
     assert edits.counts(now=NOW + timedelta(days=400))[0] == {"review": (1, 1)}
+
+
+def test_live_a_run_over_the_loose_tracks_rest_leaves_those_already_read(watcher_repair_inventory):
+    from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
+
+    _seed(watcher_repair_inventory, "review", "review", "review")
+    edits = _edits(watcher_repair_inventory)
+    listed = edits.page(section="review", after=None, limit=9, now=NOW)[0]
+    assert len(listed) == 3
+    runs = MusicBrainzCorrectionDecisionRuns(watcher_repair_inventory.config, connect=isolatedPostgres._connect)
+
+    # The page read its first track; the selection covers what follows.
+    rest = {"section": "review", "kind": "loose_track", "after_title": listed[0]["sort_title"], "after_key": "",
+            "after_track": listed[0]["track_id"], "before": 1, "changes": 2}
+    # Read before the tracks were asked: nothing of them was seen, so nothing is decided.
+    runs.start(action="approve", sections=["review"], actor_account_id=None, observed_at=NOW,
+               seen=(0, NOW - timedelta(days=900)), rests=[rest])
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+    assert {state for _track, changes in _shown(edits.page(section="review", after=None, limit=9, now=NOW)[0])
+            for _field, state in changes} == {"pending"}
+
+    started = runs.start(action="approve", sections=["review"], actor_account_id=None, observed_at=NOW, seen=(0, NOW),
+                         rests=[rest])
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+
+    assert started["total_changes"] == 2
+    assert [changes for _track, changes in _shown(edits.page(section="review", after=None, limit=9, now=NOW)[0])] == [
+        [("title", "pending")], [("title", "approved")], [("title", "approved")]]
 
 
 def test_live_approve_all_and_undo_all_decide_the_loose_tracks_by_track_as_the_headings_count_them(

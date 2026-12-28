@@ -3,21 +3,29 @@
 A request records one run (0930) and answers. A worker then decides a batch of albums per transaction and keeps the
 album key it reached in that same transaction, so a stop or a restart goes on where the last batch ended. The albums
 come from the queue's stored groups by key; progress counts those groups' changes, as the queue's headings do. After
-the last album the sections' loose tracks follow, by track. Only changes stored when the run was asked for are decided:
-one compared later was not on the page.
+the last album the sections' loose tracks follow, by track. A selection's run (rests) decides, of each kind it names,
+what the queue lists after the last page the client had read, by the same walk. Only changes stored when the run was
+asked for are decided: one compared later was not on the page.
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
-    _APPROVED_PLAN_KEYS, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL, _DECIDED_AT_SQL,
-    _KEEP_BONUS_DISCS_APART_SQL, _LOCK_SQL, _QUEUE_STATE_SQL, _RECORD_DECISION_SQL, MusicBrainzCorrectionsPostgresRepository,
-    _active_library_cte, _aware_utc, _leaves_at_sql, _row_mapping, _transaction)
+    _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
+    _DECIDED_AT_SQL, _KEEP_BONUS_DISCS_APART_SQL, _LISTED_SQL, _LOCK_SQL, _QUEUE_STATE_SQL,
+    _RECORD_DECISION_SQL, MusicBrainzCorrectionsPostgresRepository, _active_library_cte, _aware_utc, _leaves_at_sql,
+    _row_mapping, _transaction)
 from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
-from music_app.services.musicbrainz_loose_track_edits_postgres import DECIDE_NEXT_TRACKS_SQL, LISTED_CHANGES_SQL
+from music_app.services.musicbrainz_loose_track_edits import KIND as LOOSE_KIND
+from music_app.services.musicbrainz_loose_track_edits_postgres import (
+    DECIDE_NEXT_TRACKS_SQL,
+    LISTED_CHANGES_SQL,
+    listed_changes_sql,
+)
 from music_app.services.musicbrainz_one_file import CUE_KIND, SPLIT_KIND
 
 # One batch: at most this many albums, ending once they hold this many changes, so a decision or a comparison that
@@ -29,6 +37,7 @@ RUN_LOOSE_TRACKS = RUN_CHANGES // 4
 # An album in one file is approved alone, from its own dialog: Approve all passes it by.
 _ALONE = [CUE_KIND, SPLIT_KIND, CONVERT_KIND]
 
+LOOSE_CHANGES_SQL = listed_changes_sql("listed.queue_section = rest.section")
 _START_RUN_SQL = _active_library_cte() + """
     , newest as (
       select coalesce((select id from library.local_album_musicbrainz_correction_rows order by id desc limit 1), 0) as id
@@ -37,11 +46,24 @@ _START_RUN_SQL = _active_library_cte() + """
       from library.musicbrainz_correction_group_counts counts
       where counts.library_id = (select library_id from active_library) and counts.section = any(%(sections)s::text[])
         and not counts.grouping = any(%(passed_by)s::text[]) and counts.leaves_at > %(now)s
+    ), rested as (
+      -- Of a selection's rests what is still listed: each kind's count now, less what the page knows before its place.
+      select sum(greatest(0, least(rest.changes, listed.changes - rest.before))) as changes
+      from jsonb_to_recordset(%(rests)s::jsonb) as rest(section text, kind text, before bigint, changes bigint)
+      cross join lateral (
+        select case when rest.kind = %(loose_kind)s then (""" + LOOSE_CHANGES_SQL + """) else (
+          select coalesce(sum(counts.row_count), 0) from library.musicbrainz_correction_group_counts counts
+          where counts.library_id = (select library_id from active_library) and counts.section = rest.section
+            and counts.grouping = rest.kind and counts.leaves_at > %(now)s) end as changes
+      ) listed
+      where not rest.kind = any(%(passed_by)s::text[])
     )
     insert into library.musicbrainz_correction_decision_runs (
-      library_id, action, sections, account_id, last_row_id, total_changes, started_at)
-    select active_library.library_id, %(action)s, %(sections)s::text[], %(account_id)s, newest.id, counted.changes, %(now)s
-    from active_library cross join newest cross join counted
+      library_id, action, sections, account_id, last_row_id, total_changes, started_at, rests)
+    select active_library.library_id, %(action)s, %(sections)s::text[], %(account_id)s, least(newest.id, %(seen_row_id)s::bigint),
+           case when %(rests)s::jsonb is null then counted.changes else coalesce(rested.changes, 0) end, %(now)s,
+           %(rests)s::jsonb
+    from active_library cross join newest cross join counted cross join rested
     where counted.changes > 0
     on conflict (library_id) where completed_at is null do nothing
     returning action, checked_changes, total_changes, completed_at, failed;
@@ -56,12 +78,17 @@ _LATEST_RUN_SQL = _active_library_cte() + """
     where run.library_id = (select library_id from active_library)
     order by run.id desc limit 1;
 """
-_NEXT_ALBUMS_SQL = """
+# Whether a stored group (``groups``) is one the run decides: any, or with rests one that follows its kind's place.
+_IN_RESTS_SQL = """(%(rests)s::jsonb is null or exists (
+        select 1 from jsonb_to_recordset(%(rests)s::jsonb) as rest(section text, kind text, after_title text, after_key text)
+        where rest.section = groups.section and rest.kind = groups.grouping
+          and (groups.sort_title, groups.album_key) > (rest.after_title, rest.after_key)))"""
+_NEXT_ALBUMS_SQL = f"""
     select groups.album_key, sum(groups.row_count)::integer as changes
     from library.local_album_musicbrainz_correction_groups groups
     where groups.library_id = %(library_id)s and groups.album_key > %(cursor)s
       and groups.section = any(%(sections)s::text[]) and not groups.grouping = any(%(passed_by)s::text[])
-      and groups.leaves_at > %(now)s
+      and groups.leaves_at > %(now)s and {_IN_RESTS_SQL}
     group by groups.album_key
     order by groups.album_key
     limit %(limit)s;
@@ -75,6 +102,28 @@ _CHOSEN_ALBUMS_SQL = _active_library_cte() + f"""
         and queue.state = any(%(from_states)s::text[]) and not {_CLEARED_SQL}
         and {_leaves_at_sql("queue.state", _DECIDED_AT_SQL)} > %(now)s
         and not correction.kind = any(%(passed_by)s::text[])
+"""
+# The same of the kinds a selection's rests name: the rows the queue lists under one of the album's groups the run
+# decides, and what is decided together with them, as for picked rows (_CHOSEN_ROWS_SQL).
+_CHOSEN_RESTS_SQL = _LISTED_SQL + f"""
+    , named as (
+      select listed.* from listed
+      where listed.state <> 'finished' and not listed.cleared and listed.leaves_at > %(now)s and exists (
+        select 1 from library.local_album_musicbrainz_correction_groups groups
+        where groups.library_id = listed.library_id and groups.album_key = listed.album_key
+          and groups.section = listed.section and groups.grouping = listed.grouping and {_IN_RESTS_SQL})
+    ), chosen as ({_CHOSEN_COLUMNS_SQL}
+      from listed correction
+      where correction.state = any(%(from_states)s::text[]) and not correction.cleared
+        and correction.id <= %(last_row_id)s and not correction.kind = any(%(passed_by)s::text[])
+        -- One decided after the page's read, in another tab, stays as it was decided.
+        and (correction.decided_at is null or correction.decided_at <= %(seen_at)s::timestamptz)
+        and (correction.id in (select id from named)
+             or (correction.field in ('album', 'edition') and correction.album_key in (
+                   select album_key from named where field in ('album', 'edition')))
+             or (%(decision)s::text = 'undone' and correction.mode = 'auto' and correction.field in ({_ALBUM_OWN_FIELDS_SQL})
+                 and correction.album_key in (
+                   select album_key from named where mode = 'auto' and field in ({_ALBUM_OWN_FIELDS_SQL}))))
 """
 _KEEP_PLACE_SQL = """
     update library.musicbrainz_correction_decision_runs
@@ -98,13 +147,20 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
     """The queue's repository with its one background run."""
 
     def start(self, *, action: str, sections: Iterable[str], actor_account_id: int | None,
-              observed_at: datetime) -> dict[str, object] | None:
-        """Record a run of ``action`` over every change of ``sections``; None while one goes, or with none to decide."""
+              observed_at: datetime, rests: list[Mapping[str, object]] | None = None,
+              seen: tuple[int, datetime] | None = None) -> dict[str, object] | None:
+        """Record a run of ``action`` over every change of ``sections``, or of ``rests`` (each section, kind, after_title,
+        after_key, after_track, and the page's counts before and changes) as the page had ``seen`` them (the newest
+        change's id, and when); None while one goes, or with none to decide."""
+        now = _aware_utc(observed_at)
+        seen_row_id, seen_at = (seen[0], min(now, _aware_utc(seen[1]))) if seen else (None, now)
+        stored = None if rests is None else [{**rest, "seen_at": seen_at.isoformat()} for rest in rests]
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 row = connection.execute(_START_RUN_SQL, {
                     "action": action, "sections": list(sections), "passed_by": _passed_by(action),
-                    "account_id": actor_account_id, "now": _aware_utc(observed_at)}).fetchone()
+                    "account_id": actor_account_id, "now": now, "loose_kind": LOOSE_KIND,
+                    "seen_row_id": seen_row_id, "rests": _rests_json(stored)}).fetchone()
         return _row_mapping(row) if row is not None else None
 
     def decide_next(self, *, observed_at: datetime) -> tuple[bool, int, int | None]:
@@ -124,7 +180,8 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                 passed_by = _passed_by(run["action"])
                 albums = [_row_mapping(album) for album in connection.execute(_NEXT_ALBUMS_SQL, {
                     "library_id": run["library_id"], "cursor": run["cursor_album_key"], "sections": run["sections"],
-                    "passed_by": passed_by, "now": now, "limit": RUN_ALBUMS}).fetchall()]
+                    "passed_by": passed_by, "now": now, "limit": RUN_ALBUMS,
+                    "rests": _rests_json(run["rests"])}).fetchall()]
                 batch, changes = _bounded(albums)
                 decided, changed = self._decide_albums(connection, batch, now, run=run, decision=decision, passed_by=passed_by,
                                                        from_states=[state for section in run["sections"]
@@ -142,7 +199,8 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
         batch = _row_mapping(connection.execute(DECIDE_NEXT_TRACKS_SQL, {
             "library_id": run["library_id"], "after": run["loose_track_id"], "limit": RUN_LOOSE_TRACKS,
             "sections": run["sections"], "from_states": [state for section in run["sections"] for state in states[section]],
-            "decision": decision, "account_id": run["account_id"], "started_at": run["started_at"], "now": now}).fetchone())
+            "rests": _rests_json(run["rests"]), "decision": decision, "account_id": run["account_id"],
+            "started_at": _seen_at(run), "now": now}).fetchone())
         done = int(batch["tracks"]) < RUN_LOOSE_TRACKS
         connection.execute(_KEEP_PLACE_SQL, {
             "id": run["id"], "cursor": run["cursor_album_key"], "changes": int(batch["changes"]),
@@ -154,9 +212,10 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                        decision: str | None, passed_by: list[str], from_states: list[str]) -> tuple[int, tuple[str, ...]]:
         params = {"decision": decision, "from_states": from_states, "account_id": run["account_id"], "now": now,
                   "album_keys": album_keys, "last_row_id": run["last_row_id"], "passed_by": passed_by,
-                  **dict.fromkeys(_APPROVED_PLAN_KEYS)}
+                  "rests": _rests_json(run["rests"]), "seen_at": _seen_at(run), **dict.fromkeys(_APPROVED_PLAN_KEYS)}
+        chosen = _CHOSEN_ALBUMS_SQL if run["rests"] is None else _CHOSEN_RESTS_SQL
         result = _row_mapping(connection.execute(
-            _CHOSEN_ALBUMS_SQL + (_CLEAR_DECISION_SQL if decision is None else _RECORD_DECISION_SQL), params).fetchone())
+            chosen + (_CLEAR_DECISION_SQL if decision is None else _RECORD_DECISION_SQL), params).fetchone())
         decided_keys = sorted(str(key) for key in result["album_keys"])
         if not decided_keys:
             return 0, ()
@@ -175,6 +234,15 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 connection.execute(_FAIL_RUN_SQL, {"now": _aware_utc(observed_at)})
+
+
+def _seen_at(run: Mapping[str, object]) -> object:
+    """When what the run decides was seen: a selection's page read, else the run's start."""
+    return run["rests"][0]["seen_at"] if run["rests"] else run["started_at"]
+
+
+def _rests_json(rests: list[Mapping[str, object]] | None) -> str | None:
+    return None if rests is None else json.dumps(rests, ensure_ascii=False)
 
 
 def _bounded(albums: list[Mapping[str, object]]) -> tuple[list[str], int]:

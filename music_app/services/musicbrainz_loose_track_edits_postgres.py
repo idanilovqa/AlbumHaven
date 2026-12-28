@@ -13,7 +13,7 @@ from psycopg.rows import dict_row
 
 from music_app.services.musicbrainz_corrections_postgres import _WRITES_AUTOMATIC_SQL, leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
-from music_app.services.musicbrainz_loose_track_edits import album_written
+from music_app.services.musicbrainz_loose_track_edits import KIND, album_written
 from music_app.services.postgres_connections import leased_connection
 
 _CHANGES = "library.local_track_musicbrainz_corrections"
@@ -47,7 +47,7 @@ _PAGE_SQL = _active_library_cte() + f"""
       limit %(limit)s
     )
     select page.library_id, page.track_id, page.sort_title, matches.compared_title, matches.compared_artist,
-           matches.compared_album, listed.changes
+           matches.compared_album, matches.observed_at as asked_at, listed.changes
     from page
     join library.local_track_musicbrainz_matches matches
       on matches.library_id = page.library_id and matches.track_id = page.track_id
@@ -84,18 +84,49 @@ _DECIDE_PICKED_SQL = _active_library_cte() + f""",
       and changes.leaves_at > %(now)s and {_STATE_SQL} = any(%(from_states)s::text[])
     returning changes.track_id
 """
+# Redo of the picked ones: a certain change is applied again and one that waited is approved, whenever it had left the
+# queue. Where the old value is already back in the file, the write starts anew; where it is still owed, it no longer is.
+_REDO_PICKED_SQL = _active_library_cte() + f""",
+    picked as materialized (
+      select * from unnest(%(track_ids)s::bigint[], %(fields)s::text[], %(current_values)s::text[],
+                           %(proposed_values)s::text[])
+        as named(track_id, field, current_value, proposed_value)
+    )
+    update {_CHANGES} changes
+    set decision = case when changes.state = 'review' then 'approved' end, decided_at = %(now)s,
+        decided_by_account_id = %(account_id)s,
+        written_at = case when changes.put_back_at is null then changes.written_at end, put_back_at = null,
+        leaves_at = case when changes.state = 'certain' or (changes.written_at is not null and changes.put_back_at is null)
+                         then {_LEAVES} else 'infinity' end
+    from active_library, picked
+    where changes.library_id = active_library.library_id and changes.track_id = picked.track_id
+      and changes.field = picked.field and changes.current_value = picked.current_value
+      and changes.proposed_value = picked.proposed_value and {_STATE_SQL} = any(%(from_states)s::text[])
+    returning changes.track_id
+"""
 # For Approve all and Undo all (musicbrainz_correction_decision_runs): how many changes the sections list, a query of
 # its own inside one that has the active library.
-LISTED_CHANGES_SQL = f"""select count(*) from {_CHANGES} listed
+def listed_changes_sql(section: str) -> str:
+    return f"""select count(*) from {_CHANGES} listed
       where listed.library_id = (select library_id from active_library)
-        and listed.queue_section = any(%(sections)s::text[]) and listed.leaves_at > %(now)s"""
+        and {section} and listed.leaves_at > %(now)s"""
+
+
+LISTED_CHANGES_SQL = listed_changes_sql("listed.queue_section = any(%(sections)s::text[])")
+# Whether a selection's run (rests) decides a change: with rests, one that follows the loose tracks' place.
+_IN_RESTS_SQL = f"""(%(rests)s::jsonb is null or exists (
+          select 1 from jsonb_to_recordset(%(rests)s::jsonb)
+            as rest(section text, kind text, after_title text, after_track bigint)
+          where rest.kind = '{KIND}' and rest.section = changes.queue_section
+            and (changes.sort_title, changes.track_id) > (rest.after_title, rest.after_track)))"""
 # Their next tracks after ``after``, by the table's key: what they list is counted, and decided where its state allows
-# and the track was not asked again after ``started_at``.
+# and the track was not asked again after ``started_at``, nor, of a selection's rest, decided after it.
 DECIDE_NEXT_TRACKS_SQL = f"""
     with page as materialized (
       select changes.track_id from {_CHANGES} changes
       where changes.library_id = %(library_id)s and changes.track_id > %(after)s
         and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s
+        and {_IN_RESTS_SQL}
       group by changes.track_id
       order by changes.track_id
       limit %(limit)s
@@ -105,10 +136,13 @@ DECIDE_NEXT_TRACKS_SQL = f"""
       cross join lateral (
         select changes.track_id, changes.field, {_STATE_SQL} as state, coalesce((
                  select matches.observed_at <= %(started_at)s from library.local_track_musicbrainz_matches matches
-                 where matches.library_id = changes.library_id and matches.track_id = changes.track_id), false) as on_page
+                 where matches.library_id = changes.library_id and matches.track_id = changes.track_id), false)
+                 and (%(rests)s::jsonb is null or changes.decided_at is null
+                      or changes.decided_at <= %(started_at)s) as on_page
         from {_CHANGES} changes
         where changes.library_id = %(library_id)s and changes.track_id = page.track_id
-          and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s offset 0
+          and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s
+          and {_IN_RESTS_SQL} offset 0
       ) own
     ), decided as (
       {_DECIDE}
@@ -157,15 +191,18 @@ _DUE_SQL = _active_library_cte() + f"""
     ) file on true
     order by owed.track_id
 """
+# An old value put back while its change was redone: the file no longer has the new one, so its write is owed again.
+_REDONE_MEANWHILE = "(done.put_back and changes.decision is distinct from 'undone' and changes.written_at is not null)"
 _WRITTEN_SQL = f"""
     update {_CHANGES} changes
-    set written_at = case when done.put_back then changes.written_at else %(now)s end,
-        put_back_at = case when done.put_back then %(now)s else changes.put_back_at end,
-        leaves_at = {_LEAVES}
+    set written_at = case when {_REDONE_MEANWHILE} then null when done.put_back then changes.written_at else %(now)s end,
+        put_back_at = case when done.put_back and not {_REDONE_MEANWHILE} then %(now)s else changes.put_back_at end,
+        leaves_at = case when {_REDONE_MEANWHILE} and changes.state = 'review' then 'infinity' else {_LEAVES} end
     from unnest(%(fields)s::text[], %(proposed_values)s::text[], %(put_backs)s::boolean[])
       as done(field, proposed_value, put_back)
     where changes.library_id = %(library_id)s and changes.track_id = %(track_id)s and changes.field = done.field
-      and changes.pending_write is not null and (changes.pending_write = 'put_back') = done.put_back
+      and (changes.pending_write is not null and (changes.pending_write = 'put_back') = done.put_back
+           or {_REDONE_MEANWHILE})
       and changes.proposed_value = done.proposed_value
 """
 # With the file's stored scan entry, which every scan and save reads: while its album tag equals it, the file stays loose.
@@ -208,9 +245,9 @@ class LooseTrackEdits:
 
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], picked: list[Mapping[str, object]],
                actor_account_id: int | None, now: datetime) -> int:
-        """Record ``decision`` ("approved", "undone", or None to withdraw an approval) for the picked changes in one
-        of ``from_states``; how many were decided."""
-        return len(self._rows(_DECIDE_PICKED_SQL, {
+        """Record ``decision`` ("approved", "undone", "redo" to take an undone one back, or None to withdraw an
+        approval) for the picked changes in one of ``from_states``; how many were decided."""
+        return len(self._rows(_REDO_PICKED_SQL if decision == "redo" else _DECIDE_PICKED_SQL, {
             "decision": decision, "from_states": list(from_states), "account_id": actor_account_id, "now": now,
             "track_ids": [int(row["track_id"]) for row in picked],
             "fields": [str(row["field"]) for row in picked],

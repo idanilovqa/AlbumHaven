@@ -1212,6 +1212,13 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await waitForState(this.utilityProblematicFilesTab.musicBrainzCorrectionListItems.first(), { timeout: options.timeout || 60000 });
   }
 
+  // Redo of the opened album's undone data corrections: with nothing left to correct, the album leaves the list.
+  async redoCorrections(albumTitle, { timeout = 30000 } = {}) {
+    await expect(this.utilityProblematicFilesTab.redoCorrectionButton).toBeEnabled({ timeout });
+    await this.utilityProblematicFilesTab.redoCorrectionButton.click();
+    await expect(this.utilityProblematicFilesTab.listItemByTitle(albumTitle)).toHaveCount(0, { timeout });
+  }
+
   async expectMusicBrainzHasNoInfo({ key, title }) {
     // An album listed only for this has no detail to load (its detail is built from the row).
     await this.utilityProblematicFilesTab.listItemByKey(key).click();

@@ -10744,28 +10744,6 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/utility-list-builders.js#approveProblematicCorrection",
-      "action": "Approve in a Problematic Files album's data correction: its waiting rows, sent to Edits Queue's approve route in pages of at most 500",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/utility-list-builders.js#approveProblematicCorrection:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/utility-list-builders.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/corrections/rows/approve"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/utility-list-builders.js#assignMusicBrainzAlbumArtist",
       "action": "fetch requests installed by assignMusicBrainzAlbumArtist",
       "entrypoints": [
@@ -10783,6 +10761,28 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/albums/artist"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/utility-list-builders.js#decideProblematicCorrection",
+      "action": "Approve or Redo in a Problematic Files album's data correction: its waiting or undone rows, sent to Edits Queue's routes in pages of at most 500",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-list-builders.js#decideProblematicCorrection:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-list-builders.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/rows/*"
         ],
         "forbidden": []
       }

@@ -1463,6 +1463,74 @@ for (const [name, viewport] of VIEWPORTS) {
   });
 }
 
+// A Shift-click takes everything between its two rows, also what the page has not read: the kind above holds 85,000
+// changes of which it read 50. The click asks the server nothing, and the count is the true one.
+test('a Shift-click across kinds selects the unread changes between its rows, counts them, and Undo hands them over', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await page.evaluate(async () => {
+    document.querySelector('.utility-modal-dialog').style.height = '800px';
+    document.querySelector('.utility-modal-body').style.height = '100%';
+    const albums = (kind, from, count) => Array.from({ length: count }, (_, index) => ({ album_key: `${kind} ${from + index}`,
+      album_title: `album ${from + index}`, artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1,
+        track_title: 'song', current_value: `song ${from + index}`, proposed_value: `Song ${from + index}`, kind, mode: 'auto', state: 'applied' }] }));
+    const totals = [['case', 85000], ['spacing', 10]];
+    window.sent = [];
+    window.reads = 0;
+    window.fetch = async (url, options = {}) => {
+      if (options.method === 'POST') {
+        window.sent.push(JSON.parse(options.body));
+        const run = { action: 'undo', checked: 0, total: 84950, running: true, failed: false };
+        return { ok: true, status: 202, json: async () => (window.sent.at(-1).rests ? { run } : { decided: 1 }) };
+      }
+      window.reads += 1;
+      // A further page of the long kind waits until the test lets it through.
+      if (url.includes('after=')) await new Promise((resolve) => { window.letPage = resolve; });
+      const body = url.includes('after=') ? { albums: albums('case', 50, 50), next_after: '["x","99"]' }
+        : { write_count: 0, seen: '[31, "2026-12-27T10:00:00+00:00"]', settings: {}, sections: { review: { kinds: [], pages: {} }, applied: {
+          kinds: totals.map(([kind, rows]) => ({ kind, albums: rows, rows })),
+          pages: { case: { albums: albums('case', 0, 50), next_after: '["x","49"]' }, spacing: { albums: albums('spacing', 0, 10), next_after: null } } } } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+    await loadUtilityEditsQueue(true);
+  });
+  const row = (kind, index) => page.locator(`#edits-queue-${kind} [data-edits-queue-row]`, { hasText: new RegExp(`Song ${index}(?!\\d)`) });
+  const place = { position: { x: 4, y: 8 } };
+  await holdRow(page, row('case', 2));
+  await expect(undoPair(page)).toHaveText('Undo selected (1)');
+  await page.locator('[data-edits-queue-kind-group="spacing"] > summary').scrollIntoViewIfNeeded();
+  await row('spacing', 3).scrollIntoViewIfNeeded();
+  await expect.poll(() => page.evaluate(() => Boolean(window.letPage)), 'the long kind\'s next page is on its way').toBe(true);
+  const reads = await page.evaluate(() => window.reads);
+
+  await page.evaluate(() => document.addEventListener('pointerup', () => {
+    const from = performance.now();
+    setTimeout(() => { window.clicked = performance.now() - from; });
+  }, { capture: true, once: true }));
+  await row('spacing', 3).locator('[data-cdt-column="field"], [data-cdt-column="summary"]').filter({ visible: true }).first()
+    .click({ ...place, modifiers: ['Shift'] });
+  // 84,998 of the long kind from the third on, four of the kind below.
+  await expect(undoPair(page)).toHaveText('Undo selected (85002)');
+  expect(await page.evaluate(() => window.reads), 'the click reads nothing').toBe(reads);
+  expect(await page.evaluate(() => window.clicked), 'and holds the page up for no noticeable time').toBeLessThan(200);
+
+  // The page that arrives is selected too, and the count stays.
+  await page.evaluate(() => window.letPage());
+  await expect.poll(() => page.evaluate(() => editsQueue.pages['applied:case'].rows.length)).toBe(100);
+  await expect(undoPair(page)).toHaveText('Undo selected (85002)');
+  await page.evaluate(() => editsQueue.lists.get('case').reveal(editsQueueListRows('case')[80].id));
+  await expect(row('case', 80)).toHaveClass(/album-track-table__row--selected/);
+  await page.evaluate(() => editsQueue.lists.get('case').reveal(editsQueueListRows('case')[0].id));
+  await expect(row('case', 1), 'a row above the first click is not').not.toHaveClass(/album-track-table__row--selected/);
+
+  // Undo: the read ones by name, the rest by the place they start at; the queue shows the run.
+  await undoPair(page).click();
+  await expect(page.locator('[data-edits-queue-deciding]')).toBeVisible();
+  const sent = await page.evaluate(() => window.sent);
+  expect(sent.map((body) => [body.rows?.length, body.rests, body.seen])).toEqual([[102, undefined, undefined],
+    [undefined, [{ section: 'applied', kind: 'case', after: '["x","99"]', before: 100, changes: 84900 }], '[31, "2026-12-27T10:00:00+00:00"]']]);
+});
+
 // Kinds are listed by name, so long kinds stand above others. One the user has scrolled past asked for its next page
 // while its end was still near: the page arrives above everything on screen. What is on screen stays where it is, the
 // kind reads no further while it is out of view, and reads on once its end is back.
@@ -1652,6 +1720,86 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
   const { primary, selected } = await colours('#on-off-switch .ui-text-switch__option--off[aria-pressed="true"]');
   expect(selected, 'an On/Off switch shows Off neutral').not.toBe(primary);
 });
+
+// Redo of an undone change, in the queue and in Problematic Files.
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]]) {
+  const change = (n, state, from, to) => ({ kind: 'case', field: 'title', label: `Track ${n} title`, disc_number: 1, track_number: n,
+    track_title: from, current_value: from, proposed_value: to, mode: 'auto', state });
+  const rows = [change(1, 'undone', 'lantern song', 'Lantern Song'), change(2, 'applied', 'quiet water', 'Quiet Water')];
+
+  test(`Redo stands at full strength in an undone, dimmed row and applies its change again, on ${name}`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate(async (given) => {
+      window.sent = [];
+      window.fetch = async (url, options = {}) => {
+        if (options.method === 'POST') {
+          window.sent.push([url, JSON.parse(options.body)]);
+          return { ok: true, status: 200, json: async () => ({ decided: 1 }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ write_count: 0, settings: {}, sections: { review: { kinds: [], pages: {} },
+          applied: { kinds: [{ kind: 'case', albums: 1, rows: 2 }], pages: { case: { next_after: null, albums: [{ album_key: 'ferry',
+            album_title: 'Night Ferry', artist_name: 'Harbor Lights', track_count: 9, rows: given }] } } } } }) };
+      };
+      await loadUtilityEditsQueue(true);
+    }, rows);
+    const row = page.locator('[data-edits-queue-row]', { hasText: 'Lantern Song' });
+    const redo = row.getByRole('button', { name: 'Redo', exact: true });
+    // How strongly an element is drawn: its own opacity and that of everything around it.
+    const strength = (locator) => locator.evaluate((node) => {
+      let shown = 1;
+      for (let at = node; at instanceof Element; at = at.parentElement) shown *= Number(getComputedStyle(at).opacity);
+      return shown;
+    });
+    await expect(redo).toBeEnabled();
+    expect(await strength(redo)).toBe(1);
+    expect(await strength(row.locator('.ui-status-badge'))).toBeCloseTo(0.6);
+    expect(await strength(row.locator('.alert-label').filter({ visible: true }).first()), 'the change itself').toBeCloseTo(0.6);
+    expect(await strength(page.locator('[data-edits-queue-row]', { hasText: 'Quiet Water' }).locator('.ui-status-badge'))).toBe(1);
+
+    await redo.click();
+
+    await expect(row.locator('.ui-status-badge')).toHaveText('Applied');
+    await expect(row.getByRole('button')).toHaveText(['Undo']);
+    expect(await strength(row.locator('.alert-label').filter({ visible: true }).first())).toBe(1);
+    const [[url, body]] = await page.evaluate(() => window.sent);
+    expect([url, body.section, body.rows.map((sent) => sent.track_number)]).toEqual(['/api/musicbrainz/corrections/rows/redo', 'applied', [1]]);
+  });
+
+  test(`Problematic Files offers Redo for undone changes, and the album leaves the list, on ${name}`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((given) => {
+      document.getElementById('utility-modal').setAttribute('data-active-tab', 'problematic-files');
+      window.sent = [];
+      window.toasts = [];
+      window.showToast = (message) => window.toasts.push(message);
+      const item = { key: 'musicbrainz-correction:ferry', entity_kind: 'musicbrainz_correction', name: 'Night Ferry',
+        album_artist: 'Harbor Lights', year: 1998, problem_reasons: ['Data Correction Needed'],
+        musicbrainz_correction: { album_key: 'ferry', corrections: given } };
+      musicBrainzCorrectionPages.items = [item];
+      Object.assign(state.utility, { activeTab: 'problematic-files', selectedProblematicKey: item.key, musicBrainzCorrectionAlbumCount: 1 });
+      const detail = document.getElementById('utility-problematic-detail');
+      window.renderProblematicFiles = () => {
+        const [shown] = musicBrainzCorrectionListItems();
+        detail.innerHTML = shown ? buildMusicBrainzCorrectionProblemDetail(shown) : '';
+      };
+      window.fetch = async (url, options = {}) => {
+        if (options.method === 'POST') window.sent.push([url, JSON.parse(options.body)]);
+        return { ok: true, status: 200, json: async () => (options.method === 'POST' ? { decided: 1 }
+          : { correction: { corrections: given.map((row) => ({ ...row, state: 'applied' })) } }) };
+      };
+      detail.addEventListener('click', handleMusicBrainzArtistProblemEvent);
+      renderProblematicFiles();
+    }, rows);
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.getByRole('button', { name: /^(Redo|Approve|Go to Edits Queue)$/ })).toHaveText(['Redo']);
+    await detail.getByRole('button', { name: 'Redo', exact: true }).click();
+
+    await expect(detail).toBeEmpty();
+    const { sent, toasts, left } = await page.evaluate(() => ({ sent: window.sent, toasts: window.toasts, left: state.utility.musicBrainzCorrectionAlbumCount }));
+    expect([sent.length, sent[0][0], sent[0][1].rows.map((row) => row.track_number)]).toEqual([1, '/api/musicbrainz/corrections/rows/redo', [1]]);
+    expect([toasts, left]).toEqual([['1 change redone.'], 0]);
+  });
+}
 
 // Go to Edits Queue (a Problematic Files change): the queue opens at the change's row, reading its kind on only
 // through the row's album, and the row shows whole, clear of the column header, blinking twice like a found Loose

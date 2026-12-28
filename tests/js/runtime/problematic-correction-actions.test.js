@@ -41,7 +41,11 @@ function loadContext(item, { allowed = true, response = { ok: true, status: 200,
   for (const name of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'utility-list-builders', 'musicbrainz-corrections']) {
     vm.runInContext(read(`music_app/static/js/runtime/${name}.js`), context);
   }
-  context.loadProblematicAlbumDetail = async (key, force) => events.push(`reload:${key}:${force}`);
+  // The detail as the server answers once nothing is left to correct: it names no correction.
+  context.loadProblematicAlbumDetail = async (key, force) => {
+    events.push(`reload:${key}:${force}`);
+    return context.state.utility.problematicFiles.find((entry) => entry.key === key) || null;
+  };
   context.renderProblematicFiles = () => events.push('render');
   context.openEditsQueueRow = (key) => events.push({ open: key });
   return { context, events };
@@ -85,6 +89,92 @@ test('Approve sends exactly the waiting rows to Edits Queue\'s approve route, sa
   ] });
   assert.ok(events.includes('toast:success:2 changes approved.'));
   assert.ok(events.includes('reload:album:lanterns:true'));
+});
+
+const undone = (overrides) => row({ state: 'undone', ...overrides });
+
+test('an album\'s undone changes offer Redo in Approve\'s place; beside waiting ones both, Approve the main one', () => {
+  const only = albumItem([undone({ mode: 'auto' })]);
+  const actions = actionsOf(loadContext(only).context.buildMusicBrainzCorrectionHtml(only));
+  assert.match(actions, /class="[^"]*ui-button--primary[^"]*"[^>]*data-problematic-edits-queue-redo="1"[^>]*>[\s\S]*?Redo/);
+  assert.doesNotMatch(actions, /queue-approve|queue-open/, 'nothing waits: no Approve, and no way to a row the queue may no longer list');
+
+  const both = albumItem([undone(), row({ field: 'year' })]);
+  const beside = actionsOf(loadContext(both).context.buildMusicBrainzCorrectionHtml(both));
+  assert.match(beside, /queue-open="1"[\s\S]*ui-button--secondary[^"]*"[^>]*queue-redo="1"[\s\S]*ui-button--primary[^"]*"[^>]*queue-approve="1"/);
+  assert.equal(actionsOf(loadContext(only, { allowed: false }).context.buildMusicBrainzCorrectionHtml(only)), '');
+});
+
+test('Redo sends exactly the undone rows, says so, and an album with nothing left leaves the list', async () => {
+  const item = { ...albumItem([undone({ mode: 'auto', field: 'title' }), undone({ mode: 'auto', field: 'year' }),
+    row({ mode: 'auto', state: 'applied', field: 'artist' })]), problem_reasons: ['Data Correction Needed'] };
+  const { context, events } = loadContext(item);
+
+  assert.equal(click(context, 'data-problematic-edits-queue-redo'), true);
+  await settle();
+
+  const [sent] = events.filter((event) => event.url);
+  assert.equal(sent.url, '/api/musicbrainz/corrections/rows/redo');
+  assert.deepEqual([sent.body.section, sent.body.rows.map((change) => change.field)], ['applied', ['title', 'year']]);
+  assert.ok(events.includes('toast:success:2 changes redone.'));
+  assert.ok(events.includes('reload:album:lanterns:true'));
+  assert.deepEqual([...context.state.utility.problematicFiles], [], 'the server names no correction and no other problem');
+});
+
+test('an album that keeps another problem stays listed, without the label', async () => {
+  const item = { ...albumItem([undone({ mode: 'auto' })]), problem_reasons: ['Missing year', 'Data Correction Needed'] };
+  const { context } = loadContext(item, { response: { ok: true, status: 200, body: { decided: 1 } } });
+
+  click(context, 'data-problematic-edits-queue-redo');
+  await settle();
+
+  const [kept] = context.state.utility.problematicFiles;
+  assert.deepEqual([...kept.problem_reasons], ['Missing year']);
+  assert.equal(kept.musicbrainz_correction, undefined);
+});
+
+test('an album that still needs a correction keeps its label, and so does one whose detail did not load', async () => {
+  for (const load of [(entry) => ({ ...entry, musicbrainz_correction: { album_key: 'lanterns', corrections: [row()] } }), () => null]) {
+    const item = { ...albumItem([undone({ mode: 'auto' })]), problem_reasons: ['Data Correction Needed'] };
+    const { context } = loadContext(item);
+    context.loadProblematicAlbumDetail = async () => load(item);
+
+    click(context, 'data-problematic-edits-queue-redo');
+    await settle();
+
+    assert.deepEqual(context.state.utility.problematicFiles.map((entry) => [...entry.problem_reasons].join()).join(), 'Data Correction Needed');
+  }
+});
+
+test('a change that is no longer suggested says so, and the album is read again', async () => {
+  const item = albumItem([undone()]);
+  const { context, events } = loadContext(item, { response: { ok: true, status: 200, body: { decided: 0 } } });
+
+  click(context, 'data-problematic-edits-queue-redo');
+  await settle();
+
+  assert.ok(events.includes('toast:info:This change is no longer suggested, nothing to redo.'));
+  assert.ok(events.includes('reload:album:lanterns:true'));
+});
+
+test('an album listed only for its data correction has working buttons, and leaves once nothing is left', async () => {
+  const other = albumItem([undone({ mode: 'auto' })]);
+  const item = { ...albumItem([undone({ mode: 'auto' })]), key: 'musicbrainz-correction:lanterns', entity_kind: 'musicbrainz_correction' };
+  const { context, events } = loadContext(other);
+  context.state.utility = { problematicFiles: [], selectedProblematicKey: item.key, musicBrainzCorrectionAlbumCount: 2 };
+  context.listed = [item, { ...item, key: 'musicbrainz-correction:ferry', musicbrainz_correction: { album_key: 'ferry' } }];
+  vm.runInContext('musicBrainzCorrectionPages.items = listed', context);
+  const send = context.fetch;
+  context.fetch = async (url, options) => (options?.body ? send(url, options) : { ok: true, status: 200, json: async () => ({
+    correction: { corrections: [row({ mode: 'auto', state: 'applied' })] } }) });
+
+  click(context, 'data-problematic-edits-queue-redo');
+  await settle();
+  await settle();
+
+  assert.equal(events.filter((event) => event.url).length, 1);
+  assert.equal(vm.runInContext('musicBrainzCorrectionPages.items.map((entry) => entry.key).join()', context), 'musicbrainz-correction:ferry');
+  assert.equal(context.state.utility.musicBrainzCorrectionAlbumCount, 1);
 });
 
 test('a refused approval shows the reason and keeps the album as it is', async () => {

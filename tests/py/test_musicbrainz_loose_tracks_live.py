@@ -151,6 +151,26 @@ def test_live_the_same_change_found_again_stays_cleared_or_approved_and_another_
     assert [row["track_id"] for row in edits.page(section="applied", after=None, limit=5, now=DUE)[0]] == [cleared]
 
 
+def test_live_after_an_undo_another_value_waits_for_approval_and_so_does_every_later_one(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    undone, untouched = _seeded(fixture, "certain", "certain")
+    _run(fixture, "update library.local_track_musicbrainz_corrections set decision = 'undone' where track_id = %s",
+         (undone,))
+    edits = _edits(fixture)
+
+    def listed(section):
+        return [row["track_id"] for row in edits.page(section=section, after=None, limit=5, now=DUE)[0]]
+
+    for found in ("Harbour Glass, Part One", "Harbour Glass, Part Two", "Harbour Glass, Part Two"):
+        for track in (undone, untouched):
+            _found_again(fixture, track, _title(track, found))
+        assert (listed("review"), listed("applied")) == ([undone], [untouched]), found
+
+    # The user's tag is another now: the Undo spoke for the old one.
+    _found_again(fixture, undone, ("title", "Harbour Gloss", "Harbour Glass", "certain"), title="Harbour Gloss")
+    assert (listed("review"), listed("applied")) == ([], [undone, untouched])
+
+
 def test_live_a_change_no_longer_found_goes_but_a_written_or_undone_one_stays(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     gone, undone, written = _seeded(fixture, "review", "certain", "certain")

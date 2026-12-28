@@ -238,6 +238,17 @@ export class UtilityProblematicFilesTab extends BasePage {
       }))));
   }
 
+  missingAlbumAction(label) {
+    return this.page.locator('#utility-problematic-detail .on-page-alert__actions').getByRole('button', { name: label, exact: true });
+  }
+
+  // The line under a MusicBrainz tag, and the album's MusicBrainz look up.
+  get detailMetaLines() { return this.page.locator('#utility-problematic-detail p.utility-detail-meta'); }
+
+  get musicBrainzAlbumLookupButton() {
+    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Search MusicBrainz for the album', exact: true });
+  }
+
   // The first album-level problem label, the height the tag display toggle matches.
   get firstAlbumProblemPill() { return this.page.locator(this.albumProblemPillSelector).first(); }
 

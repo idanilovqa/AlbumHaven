@@ -77621,16 +77621,121 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "cards in a row line their genre lines up at the bottom, a taller card beside them or not",
+    "case": "a row whose first genres all fit keeps them on the tracks line, a two-line title beside them or not",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "genre-pills-rows-aligned"
+      "genre-row-tracks-line"
     ],
-    "ownerApproval": "approved"
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "one card whose tracks line cannot hold its genre and number gives the whole row a genre line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-own-line"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a tracks line with room for the name but not for its number takes the genre line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-own-line-for-number"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card shorter than its row fills it with further lines of genres and never makes the row higher",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-fills-free-height"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a genre wider than its card is shortened before its number, and its pill still lists every genre",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-shortens-only-wider-than-card"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a row is decided again after a resize and when a card joins or leaves it, and its list still opens",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-refitted"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a fitted row is not written again, and genre names are measured once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-fit-bounded"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone list row fills the room beside its track count with genres and never covers the count",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-list-row"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -77651,7 +77756,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a card's label without its number still lists every genre, and a phone card's label is text",
+    "case": "a card whose genre line cannot hold the number keeps the name, which still lists every genre, and a phone card's label is text",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

@@ -1936,6 +1936,16 @@ test('setGroups renders the immediate virtual window from the explicit preserved
   );
 });
 
+test('a row whose genres arrive later is measured again: they can give it a genre line', () => {
+  const { context } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const album = { album_artist: 'Example Artist', key: 'example-1', name: 'Example Album', tracks: [] };
+  const keyOf = (...genres) => virtualGrid.getBlockMeasureKey({ kind: 'row', albums: [{ ...album, musicbrainz_genres: genres }] });
+  assert.equal(keyOf(), virtualGrid.getBlockMeasureKey({ kind: 'row', albums: [album] }));
+  assert.equal(keyOf('folk', 'idm'), keyOf('folk', 'house'), 'the same first genre and number');
+  assert.equal(new Set([keyOf(), keyOf('folk'), keyOf('folk', 'idm'), keyOf('idm', 'folk')]).size, 4);
+});
+
 test('setGroups carries forward unchanged row measurements across optimistic regrouping', () => {
   const { context } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);

@@ -125,7 +125,7 @@ def test_live_an_approved_title_keeps_the_disc_on_its_album_and_is_proposed_no_m
     fixture.adapter.persist_structural_tag_edit(
         changed_paths=set(updates), previous_file_entries=before,
         updated_file_entries={path: {**before[path], **changes} for path, changes in updates.items()},
-        changed_field_names={"album"})
+        changed_field_names={"album"}, rebuild_relation_projection=True)  # as the app saves an album's title
     _rescan(fixture)
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:

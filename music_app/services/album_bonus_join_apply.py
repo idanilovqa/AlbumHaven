@@ -155,13 +155,14 @@ def _records_sql() -> str:
 with given as materialized (
   select album_key from library.local_albums where library_id = %(library_id)s and id = any(%(album_ids)s::bigint[])
 ), named as materialized (
-  select joins.bonus_album_key from given
-  join library.album_bonus_joins joins
-    on joins.library_id = %(library_id)s and joins.bonus_album_key = given.album_key
+  -- One lookup for each album: a join over a batch of them read every record.
+  select found.bonus_album_key from given cross join lateral (
+    select joins.bonus_album_key from library.album_bonus_joins joins
+    where joins.library_id = %(library_id)s and joins.bonus_album_key = given.album_key offset 0) found
   union
-  select joins.bonus_album_key from given
-  join library.album_bonus_joins joins
-    on joins.library_id = %(library_id)s and joins.main_album_key = given.album_key
+  select found.bonus_album_key from given cross join lateral (
+    select joins.bonus_album_key from library.album_bonus_joins joins
+    where joins.library_id = %(library_id)s and joins.main_album_key = given.album_key offset 0) found
 )
 select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins.reason, joins.bonus_track_ids,
   joins.bonus_signature, joins.main_signature, joins.applied_at is not null as applied,
@@ -198,9 +199,7 @@ select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins
         from (select tracks.id from library.local_tracks tracks where tracks.album_id = main.id offset 0) own
         where own.id <> all(joins.bonus_track_ids) and own.id <> all(aside.track_ids) order by own.id) as main_own_ids,
   bonus.id is not null and main.id is not null and {CHOICES_DIFFER_SQL} as choices_differ
-from named
-join library.album_bonus_joins joins
-  on joins.library_id = %(library_id)s and joins.bonus_album_key = named.bonus_album_key
+from library.album_bonus_joins joins
 left join library.local_albums main
   on main.library_id = joins.library_id and main.album_key = joins.main_album_key
 left join library.local_albums bonus
@@ -215,6 +214,7 @@ cross join lateral (
                where others.library_id = joins.library_id and others.main_album_key = joins.main_album_key
                  and others.bonus_album_key <> joins.bonus_album_key
                  and others.state = 'joined' and others.applied_at is not null) as track_ids) aside
+where joins.library_id = %(library_id)s and joins.bonus_album_key = any(array(select bonus_album_key from named))
 order by joins.bonus_album_key
 for update of joins
 """

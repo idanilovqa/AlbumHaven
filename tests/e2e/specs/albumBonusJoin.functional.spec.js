@@ -93,9 +93,9 @@ function artistAlbums({ page, galleryActions }) {
         await mobile.galleryCards.getByRole('button', { name: album.title, exact: true }).click();
         await expect(mobile.albumDetails).toBeVisible({ timeout: 60000 });
         await expect(mobile.albumRows).toHaveCount(album.songs.length, { timeout: 60000 });
-        for (const song of album.songs) {
-          await expect(mobile.albumRows.filter({ has: page.getByText(song, { exact: true }) })).toHaveCount(1);
-        }
+        // The songs by their titles alone: one without an artist tag has "Unknown Artist" under its title.
+        await expect.poll(async () => songsOf(await mobile.albumTrackList())
+          .map(song => song.replace(/^song: \d* /u, '')).sort()).toEqual([...album.songs].sort());
         await page.keyboard.press('Escape');
         await expect(mobile.albumDetails).toBeHidden();
       }

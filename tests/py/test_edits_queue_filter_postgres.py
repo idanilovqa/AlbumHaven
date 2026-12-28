@@ -445,6 +445,30 @@ def test_the_fill_stores_an_album_whose_only_change_was_undone_while_it_waited(m
     assert _grouped(service, undone)[waited] == "undone"
 
 
+def test_a_search_under_a_filter_counts_each_album_once_and_says_a_part_only_when_it_read_one(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    # Fifteen albums, each with one change that waits and fourteen applied ones the same word finds: more matches
+    # than a search lists, of which fifteen are the filter's.
+    _add_albums(setup_url, 1, 15, waiting=15)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, kind, mode, search_text)"
+            " select albums.library_id, albums.album_key, 'title', 1, song.n, 'song ' || song.n, 'Song ' || song.n,"
+            "        'case', 'auto', 'amberline' || chr(10) || 'song' || song.n"
+            " from library.local_albums albums cross join generate_series(1, 14) as song(n)"
+            " where albums.album_key like 'scale::%%'")
+        keys = [f"scale::{number}" for number in range(1, 16)]
+        recount_albums(connection, keys)
+    pending = _choice(service, "pending")
+
+    found = _grouped(service, pending, "amberline")
+
+    assert {key[0] for key in found} >= set(keys) and set(found.values()) == {"pending"}
+    assert sum(key[0] in keys for key in found) == 15, "one waiting change an album"
+    assert service.edits_queue_sections(wanted=pending, query="amberline")["partial"] is False
+
+
 def test_a_search_under_a_filter_finds_its_few_changes_among_many_others_or_says_it_read_a_part(monkeypatch):
     setup_url, service = _queue(monkeypatch)
     # The three that wait are stored last, behind a thousand applied ones the same words find.

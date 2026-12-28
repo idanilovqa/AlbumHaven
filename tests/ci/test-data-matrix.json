@@ -89964,7 +89964,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/editsQueueFilter.spec.js",
-    "case": "FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again",
+    "case": "FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again, and so does a reload of the page",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -89978,7 +89978,8 @@
       "a-state-and-a-section-list-exactly-their-changes-with-the-menus-numbers",
       "grouped-and-flat-list-the-same-filtered-changes",
       "undo-all-shown-undoes-only-the-listed-changes",
-      "clear-filter-lists-the-whole-queue-again"
+      "clear-filter-lists-the-whole-queue-again",
+      "a-reload-opens-the-whole-queue-without-a-filter"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-filter",

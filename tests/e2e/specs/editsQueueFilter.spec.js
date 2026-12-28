@@ -4,14 +4,15 @@ import { seedMusicBrainzCorrections } from '../helpers/musicbrainzCorrectionsFix
 // The Edits Queue's filter, through the real UI: a queue of several kinds, two of them short ones of three applied
 // changes each. A state and a section chosen in the menu list exactly those changes, in Grouped and in Flat, with the
 // numbers the menu showed; "Undo all shown" undoes those and no other; they are then found under "Undone"; and
-// clearing the filter lists the whole queue again.
+// clearing the filter lists the whole queue again, as a reload does.
 const CHOSEN = { kind: 'spacing', name: 'Spacing only' };
 const OTHER = { kind: 'punctuation', name: 'Punctuation and symbols' };
 const CHANGES = 3;
 
-test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again', { tag: '@area:tag-edit' }, async ({
+test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again, and so does a reload of the page', { tag: '@area:tag-edit' }, async ({
   galleryActions,
   managedAppLifecycle,
+  page,
   settingsModalAppBarActions,
   stepLogger,
   utilityEditsQueueActions,
@@ -99,5 +100,19 @@ test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chose
     expect(await utilityEditsQueueActions.readFilterNumber(OTHER.name)).toBe(CHANGES);
     expect(await utilityEditsQueueActions.readFilterNumber('Undone')).toBe(undoneBefore + CHANGES);
     await utilityEditsQueueActions.closeFilter();
+  });
+
+  await stepLogger.step('A filter is not kept over a reload: the page opens on the whole queue', async () => {
+    await utilityEditsQueueActions.openFilter();
+    await utilityEditsQueueActions.pickFilter('Undone');
+    await utilityEditsQueueActions.closeFilter();
+    await expect(tab.filteredLine).toContainText('Undone');
+    await page.reload();
+    await galleryActions.waitForGalleryReady();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('edits-queue');
+    await utilityEditsQueueActions.waitForFirstChanges();
+    await expect(tab.filteredLine).toHaveCount(0);
+    await expect(tab.kindGroups).toHaveCount(kindsListed, { timeout: 30000 });
   });
 });

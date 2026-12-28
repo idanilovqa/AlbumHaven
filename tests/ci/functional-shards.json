@@ -3722,7 +3722,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/editsQueueFilter.spec.js",
-      "case": "FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again",
+      "case": "FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again, and so does a reload of the page",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },

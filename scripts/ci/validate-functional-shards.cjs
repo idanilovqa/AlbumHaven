@@ -1528,6 +1528,7 @@ function main(argv = process.argv.slice(2)) {
 
 module.exports = {
   EXPECTED_CONFIGS,
+  FUNCTIONAL_CASE_COUNT,
   FUNCTIONAL_SUITES,
   assertRunnerTempChild,
   functionalCaseAreas,

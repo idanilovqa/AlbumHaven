@@ -4,6 +4,7 @@ const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const ciTimes = require('../../scripts/ci/ci-times.cjs');
 const { FUNCTIONAL_LIMITS, functionalUnit, planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+const { FUNCTIONAL_CASE_COUNT } = require('../../scripts/ci/validate-functional-shards.cjs');
 const { proveRegistry } = require('../../scripts/ci/prove-functional-registry.cjs');
 
 const registry = readRegistry();
@@ -321,7 +322,7 @@ test('on a full run the gate compares the functional cases that ran with the tes
   // The plan agrees with itself, so the exactly-once check alone stays green.
   assert.deepEqual(planCi.verifyRan(lacking, reportsOf(lacking)), []);
   assert.deepEqual(planCi.functionalCoverageErrors({ plan: lacking, reports: reportsOf(lacking), mode: 'full', registry }), [
-    `functional reports ran 429 cases, but the tested commit's registry holds 430`,
+    `functional reports ran ${FUNCTIONAL_CASE_COUNT - 1} cases, but the tested commit's registry holds ${FUNCTIONAL_CASE_COUNT}`,
     `functional case ${functionalUnit(dropped)} of the tested commit's registry did not run`,
   ]);
   const full = planFor(all);

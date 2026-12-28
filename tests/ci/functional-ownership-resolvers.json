@@ -202,14 +202,26 @@
     "integration.release_catalog": {
       "kind": "global"
     },
+    "integration.release_member_site_members": {
+      "account": "account_id"
+    },
+    "integration.release_member_sites": {
+      "kind": "global"
+    },
     "integration.release_newsletter_mail": {
       "kind": "global"
     },
     "integration.release_refresh_state": {
       "kind": "global"
     },
+    "integration.release_reviews": {
+      "kind": "global"
+    },
     "integration.release_shop_links": {
       "kind": "global"
+    },
+    "integration.release_site_switches": {
+      "account": "account_id"
     },
     "integration.scrobble_retry_state": {
       "kind": "ephemeral"

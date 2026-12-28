@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 
 import music_app.services.cover_lookup_tasks_postgres as cover_lookup_tasks_postgres
+from music_app.services.edit_tag_timings import collect_persistence_stages
 from music_app.services.cover_lookup_tasks_postgres import CoverLookupTasksPostgresAdapter
 
 
@@ -95,6 +96,13 @@ def test_notification_rows_keep_the_authoritative_album_key():
 
     assert row["album_key"] == "artist::album::year::2026"
     assert row["provider_payload"]["save_generation"] == "save-generation-1"
+
+
+def test_a_notification_write_names_its_connection_wait_statements_and_commit():
+    with collect_persistence_stages() as stages:
+        _adapter(_Connection()).upsert_notifications([({"id": "a" * 32, "status": "running"}, 1)])
+
+    assert list(stages) == ["connection_wait", "statements", "commit"]
 
 
 def test_notification_order_survives_new_activity_and_legacy_row_loading():

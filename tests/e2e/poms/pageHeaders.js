@@ -113,6 +113,9 @@ export class PageHeaders extends BasePage {
 
   // The visible header's pieces: each control's box and its icon's centre, the title
   // text run, the summary text run and the header box, plus the hamburger's resting ring.
+  // A leading icon stands level with the title's lowercase letters: this far below the middle of the title's line.
+  static ICON_DROP = 2;
+
   async readHeader() {
     // parity-check: allow-read-only-measurement-evaluate -- read the visible header's slot geometry and resting outline
     return this.page.evaluate((selectors) => {

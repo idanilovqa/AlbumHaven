@@ -116,25 +116,26 @@ function triggerHasMoved(from, to) {
   return ['left', 'top', 'right', 'bottom'].some(side => Math.abs(from[side] - to[side]) > 0.01);
 }
 
-// Places one panel again where its trigger moved, or in any case when `force`d. A trigger that is gone, or has no box,
-// places nothing: its owner closes the panel.
-function keepPanelAtTrigger(surface, panel, force = false) {
+// Places one panel again where its trigger moved, or in any case when `force`d; `rejoin` draws the join of an unmoved one
+// again. A trigger that is gone, or has no box, places nothing: its owner closes the panel.
+function keepPanelAtTrigger(surface, panel, force, rejoin) {
   if (surface.hidden || surface.isConnected === false) { stopFollowingTrigger(surface); return false; }
   if (panel.anchor.isConnected === false) return false;
   const bounds = panel.trigger.getBoundingClientRect();
   if (bounds.width === 0 && bounds.height === 0) return false;
   const moved = triggerHasMoved(panel.bounds, bounds);
-  if (!moved && !force) return false;
-  panel.bounds = bounds;
-  panel.place?.();
+  if (moved || force) {
+    panel.bounds = bounds;
+    panel.place?.();
+  } else if (!rejoin) return false;
   if (triggerAnchorBindings.has(surface)) syncTriggerAnchor(surface, panel.anchor);
   return moved;
 }
 
 // A panel opened inside another follows it, so it comes after.
-function keepPanelsAtTriggers(force = false) {
+function keepPanelsAtTriggers(force = false, rejoin = false) {
   let moved = false;
-  for (const [surface, panel] of followedPanels) moved = keepPanelAtTrigger(surface, panel, force) || moved;
+  for (const [surface, panel] of followedPanels) moved = keepPanelAtTrigger(surface, panel, force, rejoin) || moved;
   if (moved) followFrames();
   return moved;
 }
@@ -201,7 +202,7 @@ function followTrigger(surface, anchor, place = null) {
     const force = watching && !followFrame && entries.some(entry => entry.target !== surface);
     if (!watching) watchTriggerBox(panel);
     watching = true;
-    if (!keepPanelsAtTriggers(force) && triggerAnchorBindings.has(surface)) syncTriggerAnchor(surface, anchor);
+    keepPanelsAtTriggers(force, true);
   });
   for (const node of getTriggerNeighbours(trigger, surface)) panel.resizeObserver.observe(node);
   panel.resizeObserver.observe(surface);
@@ -352,10 +353,7 @@ function syncTriggerAnchor(surface, anchor, { place } = {}) {
 
 // A resize also moves the edges a panel is kept inside; a scroll only what stands in the scrolled box.
 function syncActiveTriggerSurfaces(event) {
-  if (!followedPanels.size || keepPanelsAtTriggers(event?.type === 'resize')) return;
-  for (const [surface, { anchor }] of followedPanels) {
-    if (triggerAnchorBindings.has(surface)) syncTriggerAnchor(surface, anchor);
-  }
+  if (followedPanels.size) keepPanelsAtTriggers(event?.type === 'resize', true);
 }
 
 globalThis.addEventListener?.('resize', syncActiveTriggerSurfaces);

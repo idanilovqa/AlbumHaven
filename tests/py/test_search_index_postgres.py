@@ -28,6 +28,14 @@ QUERIES = [
 ]
 
 
+# A file is stale by its scan cache's own mark: scan_cache_stale is generated from it.
+_MARK_FILE_STALE = (
+    "update library.local_track_files set metadata = jsonb_set(jsonb_set(coalesce(metadata, '{}'::jsonb), "
+    "'{scan_cache}', coalesce(metadata -> 'scan_cache', '{}'::jsonb)), '{scan_cache,stale}', %s::jsonb) "
+    "where private_path like %s"
+)
+
+
 @pytest.fixture
 def library(watcher_repair_inventory):
     from music_app.services import library_browse_postgres as browse
@@ -56,8 +64,8 @@ def library(watcher_repair_inventory):
     # The album whose files are only stale: a missing album.
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         assert connection.execute(
-            "update library.local_track_files set scan_cache_stale = true where private_path like %s",
-            ("%stalefile%",),
+            _MARK_FILE_STALE,
+            ("true", "%stalefile%"),
         ).rowcount == 1
     fixture.repository = browse.PostgresLibraryBrowseRepository({**fixture.config, search_index.ENABLED_KEY: "1"})
     search_index._maintain(fixture.repository)
@@ -134,9 +142,9 @@ def test_live_a_whole_search_answer_is_the_same_from_the_stored_rows(library, mo
     ("a renamed track", "update library.local_tracks set title = 'Quokka Song' where title = 'Zebra Song'", ()),
     ("a removed track", "delete from library.local_tracks where title = 'Second Song'", ()),
     ("a file gone stale",
-     "update library.local_track_files set scan_cache_stale = true where private_path like %s", ("%01 other%",)),
+     _MARK_FILE_STALE, ("true", "%01 other%")),
     ("a stale file back",
-     "update library.local_track_files set scan_cache_stale = false where private_path like %s", ("%stalefile%",)),
+     _MARK_FILE_STALE, ("false", "%stalefile%")),
     ("a renamed album", "update library.local_albums set title = 'Renamed Record' where title = 'Second Record'", ()),
     ("a removed root",
      "update library.library_roots set is_active = false where id in (select library_root_id from library.local_track_files)",
@@ -212,7 +220,7 @@ def _detail_rows_read(plan):
     return {table: _rows_read(plan, table) for table in ("local_tracks", "local_track_files")}
 
 
-def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_library_scale(monkeypatch):
+def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_library_scale(monkeypatch, capsys):
     """163,000 files in about 10,900 albums: a search matching one album and a search matching every album both
     read no track and no file from the stored rows. The live statement's reads are printed beside them."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
@@ -242,7 +250,8 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
                           pg_relation_size('library.search_index_track_texts_utf8_hex_trgm_idx') as index_bytes,
                           (select max(length(track_text)) from library.search_index_track_texts) as widest_text"""
             ).fetchone()
-        print(f"search rows backfill: {albums} albums in {backfill_seconds:.1f} s; {dict(sizes)}")
+        with capsys.disabled():  # the numbers belong in the run's log also when the test passes
+            print(f"\nsearch rows backfill: {albums} albums in {backfill_seconds:.1f} s; {dict(sizes)}")
 
         def run(query, from_rows):
             executed = []
@@ -272,10 +281,11 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
             answer, matched, plan = run(query, True)
             live_answer, live_matched, live_plan = run(query, False)
             read = _detail_rows_read(plan)
-            print(
-                f"search {query!r}: {matched} rows; stored rows {plan['Execution Time']:.0f} ms reading {read}; "
-                f"live tables {live_plan['Execution Time']:.0f} ms reading {_detail_rows_read(live_plan)}"
-            )
+            with capsys.disabled():
+                print(
+                    f"search {query!r}: {matched} rows; stored rows {plan['Execution Time']:.0f} ms reading {read}; "
+                    f"live tables {live_plan['Execution Time']:.0f} ms reading {_detail_rows_read(live_plan)}"
+                )
             assert answer == live_answer, f"{query!r}: {matched} rows from the stored rows, {live_matched} live"
             assert read == {"local_tracks": 0, "local_track_files": 0}, (
                 f"{query!r} read tracks or files:\n" + "\n".join(map(str, _nodes(plan)))

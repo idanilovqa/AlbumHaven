@@ -21744,6 +21744,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/search_index.py#_maintain",
+      "action": "Background search rows maintenance: each pass (backfill batches, then marked-album batches) runs on one connection of its own",
+      "entrypoints": [
+        "py:music_app/services/search_index.py#_maintain:background:executor"
+      ],
+      "owners": [
+        "music_app/services/search_index.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/search_index.py#refresh",
+      "action": "Run refresh refresh",
+      "entrypoints": [
+        "py:music_app/services/search_index.py#refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/search_index.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/stall_watch.py#StallWatch._run",
       "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms with thread stacks (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
       "entrypoints": [

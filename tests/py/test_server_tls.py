@@ -189,15 +189,19 @@ def _exchange_over_tls(server_context, client_context, *, timeout=5):
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(serve)
-        with client_socket:
+        # The handshake is its own call: a handshake inside wrap_socket closes the socket when it fails, and the
+        # server would be leaving before anybody has looked where it stood.
+        connection = client_context.wrap_socket(
+            client_socket, server_hostname="10.0.0.164", do_handshake_on_connect=False)
+        with connection:
             try:
-                with client_context.wrap_socket(client_socket, server_hostname="10.0.0.164") as connection:
-                    connection.sendall(b"ping")
-                    assert connection.recv(4) == b"pong"
+                connection.do_handshake()
+                connection.sendall(b"ping")
+                assert connection.recv(4) == b"pong"
             except Exception as error:
                 note(f"the client raised {type(error).__name__}: {error}")
                 steps.extend(_other_threads())
-                client_socket.close()
+                connection.close()
                 wait([future], timeout=5)
                 raise AssertionError("The TLS exchange failed.\n" + "\n".join(steps)) from error
         future.result(timeout=timeout)

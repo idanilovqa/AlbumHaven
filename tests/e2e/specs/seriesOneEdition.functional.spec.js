@@ -100,11 +100,10 @@ test('FTC-MBID-062 a list shows one edition of a listed album, the one nearest t
     await stepLogger.step('Its Album Details names the list; the other edition is a tab with its own songs and no list', async () => {
       await openAlbum(NORTH_EDITION);
       await expect(modal.releaseTabs).toHaveCount(2);
-      const shown = await modal.releaseTabs.evaluateAll((tabs) => tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true'));
-      await modal.releaseTabs.nth(1 - shown).click();
+      await modal.unselectedReleaseTabs.click();
       await expectSongs(SOUTH_EDITION);
       await expect(mobile.albumFeaturedInLine).toHaveCount(0);
-      await modal.releaseTabs.nth(shown).click();
+      await modal.unselectedReleaseTabs.click();
       await expectSongs(NORTH_EDITION);
       await expect(listLink).toBeVisible();
       await page.keyboard.press('Escape');

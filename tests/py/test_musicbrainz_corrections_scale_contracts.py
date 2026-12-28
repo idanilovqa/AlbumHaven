@@ -15,7 +15,7 @@ import re
 from urllib.parse import quote
 
 from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
-from music_app.services import edits_queue_flat_order, musicbrainz_rules_refresh
+from music_app.services import edits_queue_flat_order, edits_queue_states, musicbrainz_rules_refresh
 from music_app.services import musicbrainz_corrections_postgres as corrections, musicbrainz_corrections_search as corrections_search
 from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
 from music_app.services.musicbrainz_correction_decision_runs import RUN_ALBUMS, MusicBrainzCorrectionDecisionRuns
@@ -42,6 +42,8 @@ _LIBRARY_SIZED = re.compile(
 _FILL_RUN_READS = {" ".join(statement.split()).lower()
                    for statement in (corrections_search._COUNT_FILLS_SQL, corrections_search._OPEN_RUN_SQL,
                                      edits_queue_flat_order._COUNT_FILLS_SQL, edits_queue_flat_order._OPEN_RUN_SQL,
+                                     corrections._active_library_cte() + edits_queue_states._COUNT_FILL_SQL,
+                                     corrections._active_library_cte() + edits_queue_states._BATCH_SQL,
                                      musicbrainz_rules_refresh._ANY_DUE_SQL)}
 
 
@@ -129,6 +131,8 @@ class _Library:
     def execute(self, sql, params=None):
         sql, params = " ".join(str(sql).split()).lower(), params or {}
         self.counts.sql_statements += 1
+        assert set(re.findall(r"%\((\w+)\)s", sql)) <= set(params) and not (params and re.search(r"%(?![(%])", sql)), \
+            f"psycopg would refuse it: {sql[:200]}"
         if sql in _FILL_RUN_READS:
             return _Result([])  # the library's one-time fill is complete (0774, 0950): its run's row by key, no other
         self.counts.candidate_rows += self._reached(sql, params)
@@ -151,7 +155,7 @@ class _Library:
         if "for update of run" in sql:
             return _Result([{"id": 1, "library_id": 1, "action": "approve", "sections": ["review"], "account_id": None,
                              "last_row_id": 9, "cursor_album_key": "", "loose_track_id": self.loose_track_id,
-                             "rests": self.rests, "started_at": None}])
+                             "rests": self.rests, "states": None, "states_left": [], "kinds": None, "started_at": None}])
         if "changes.track_id > %(after)s" in sql:
             limit = params["limit"]
             return _Result([{"tracks": limit, "changes": limit * 4, "decided": limit * 4, "last_track_id": limit}])
@@ -159,12 +163,13 @@ class _Library:
             return _Result([{"album_key": f"album-{n}", "changes": 1} for n in range(min(params["limit"], self.albums))])
         if "musicbrainz_correction_group_counts" in sql and "page_key" not in sql:
             # Every kind the Edits Queue groups by holds rows, so it opens with a first page of each.
-            return _Result([{"section": section, "kind": f"kind-{number}", "albums": self.albums, "rows": self.albums}
+            return _Result([{"section": section, "state": "state_applied", "left_rows": 0, "kind": f"kind-{number}", "albums": self.albums, "rows": self.albums}
                             for section in ("applied", "write") for number in range(KINDS)])
         if sql.startswith("select exception.album_key, exception.field"):
             return _Result([])  # the albums keep no change of their own
         # One row that answers every read of this repository for one album.
         return _Result([{
+            "ready": True, "automatic": True,
             "album_id": 1, "library_id": 1, "album_key": "album-1", "album_title": "Album 1", "title": "Album 1",
             "release_title": "Album 1", "artist_name": None, "year": 1999, "cover_path": None, "sort_title": "album 1",
             "page_key": "album-1", "page_title": "album 1",
@@ -241,6 +246,9 @@ def test_correction_refresh_contract_reads_only_changed_albums_at_production_alb
     measure_scale_pair(run=run, **_registered("py:services/musicbrainz_corrections_postgres.py#_refresh_until_settled"))
 
 
+FILTER = "states=state_approved,state_applied&left=state_approved"
+
+
 def test_edits_queue_contract_reads_stored_totals_at_production_album_count():
     measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits?section=applied"),
                        **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue"))
@@ -257,6 +265,8 @@ def test_edits_queue_page_contract_reads_one_page_at_production_album_count():
     # Read through an album (the queue opened at a row): the same page, the album found by key in the same read.
     measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits/case?section=applied&limit=50"
                                          "&through=album-9"), **contract)
+    measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits/case?section=applied&limit=50"
+                                         f"&{FILTER}"), **contract)
 
 
 def test_edits_queue_flat_page_contract_reads_one_page_at_production_album_count():
@@ -265,6 +275,13 @@ def test_edits_queue_flat_page_contract_reads_one_page_at_production_album_count
     after = quote('["Amberline", "Album", "album-1", "2026-12-27T10:00:00+00:00", ""]')
     for path in (url, f"{url}&after={after}", f"{url}&after={after}&through=album-9"):
         measure_scale_pair(run=_route("GET", path), **contract)
+    # Filtered, the same page.
+    measure_scale_pair(run=_route("GET", f"{url}&{FILTER}"), **contract)
+
+
+def test_the_filters_counts_contract_reads_stored_totals_at_production_album_count():
+    measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits/filter"),
+                       **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_filter"))
 
 
 PICKED = {"album_key": "album-1", "field": "album", "disc_number": 0, "track_number": 0, "current_value": "album 1",

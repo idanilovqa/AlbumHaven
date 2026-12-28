@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from music_app.services.edits_queue_states import choices
 from music_app.services.musicbrainz_corrections import (
     MusicBrainzCorrectionService,
     label_rows,
@@ -160,6 +161,7 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
         {"kind": "case", "albums": 1, "rows": 2}], "write_count": 4,
         "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}, "refreshing": None,
         "flat_ready": False,
+        "states_ready": False, "choices": choices(automatic=False),
         "measuring": None, "deciding": None, "seen": (31, NOW),
         "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
     assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \

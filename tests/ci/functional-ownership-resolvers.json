@@ -652,6 +652,14 @@
       ],
       "account": "decided_by_account_id"
     },
+    "library.local_album_musicbrainz_correction_failures": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.local_album_musicbrainz_correction_groups": {
       "owner": [
         [

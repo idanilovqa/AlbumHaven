@@ -11,6 +11,8 @@ from typing import Any
 
 from psycopg.rows import dict_row
 
+from music_app.services import edits_queue_states as states
+from music_app.services.edits_queue_states import QueueFilter
 from music_app.services.musicbrainz_corrections_postgres import _WRITES_AUTOMATIC_SQL, leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_track_edits import KIND, album_written
@@ -23,14 +25,41 @@ _STATE_SQL = """case when changes.decision = 'undone' then 'undone'
                      when changes.written_at is not null or changes.state = 'certain' then 'applied'
                      when changes.decision = 'approved' then 'approved'
                      else 'pending' end"""
+# Its state as the albums' changes store theirs (0961). A certain change that is not written waits for the automatic
+# write; one whose last write left the file as it was says so.
+_STORED_STATE_SQL = f"""case when changes.decision = 'undone' then '{states.UNDONE}'
+                            when changes.written_at is not null then '{states.WRITTEN}'
+                            when changes.decision = 'approved' then
+                              case when changes.state = 'certain' then
+                                     case when changes.write_failed_at is null then '{states.CHOSEN}' else '{states.FAILED_CHOSEN}' end
+                                   when changes.write_failed_at is null then '{states.APPROVED}' else '{states.FAILED_APPROVED}' end
+                            when changes.state = 'certain' then
+                              case when changes.write_failed_at is null then '{states.APPLIED}' else '{states.FAILED_APPLIED}' end
+                            else '{states.PENDING}' end"""
+# Whether a filtered queue lists a change: of its states, in the queue or left it and still to be written;
+# without a filter, every state's in the queue.
+_LISTED_NOW = f"""(changes.leaves_at > %(now)s or {_STORED_STATE_SQL} = any(%(states_left)s::text[]))
+        and (%(states)s::text[] is null or {_STORED_STATE_SQL} = any(%(states)s::text[]))"""
+_NO_FILTER = {"states": None, "states_left": []}
+_STATE_COUNTS_SQL = _active_library_cte() + f"""
+    select {_STORED_STATE_SQL} as state, count(*) filter (where changes.leaves_at > %(now)s)::integer as rows,
+           count(*) filter (where changes.leaves_at <= %(now)s and changes.pending_write in ('approved', 'auto'))::integer
+             as left_rows
+    from active_library
+    join {_CHANGES} changes on changes.library_id = active_library.library_id
+    group by 1
+"""
 # What Write to files writes: an approved change, and a certain one where the library writes automatic changes.
 _WRITTEN_NOW = f"(changes.pending_write = 'approved' or (changes.pending_write = 'auto' and {_WRITES_AUTOMATIC_SQL}))"
 _COUNTS_SQL = _active_library_cte() + f"""
-    select changes.queue_section as section, count(distinct changes.track_id) as tracks, count(*) as rows,
+    select changes.queue_section as section,
+           count(distinct changes.track_id) filter (where changes.leaves_at > %(now)s) as tracks,
+           count(*) filter (where changes.leaves_at > %(now)s) as rows,
+           -- Also those that left the queue: the writer's list holds them.
            count(*) filter (where {_WRITTEN_NOW}) as due
     from active_library
     join {_CHANGES} changes on changes.library_id = active_library.library_id
-    where changes.leaves_at > %(now)s
+    where changes.leaves_at > %(now)s or changes.pending_write in ('approved', 'auto')
     group by changes.queue_section
 """
 # The page's tracks first, in the order of the queue's index; then each one's changes of the section by its key.
@@ -39,7 +68,7 @@ _PAGE_SQL = _active_library_cte() + f"""
       select changes.library_id, changes.sort_title, changes.track_id
       from active_library
       join {_CHANGES} changes on changes.library_id = active_library.library_id
-      where changes.queue_section = %(section)s and changes.leaves_at > %(now)s
+      where changes.queue_section = %(section)s and {_LISTED_NOW}
         and (%(after_title)s::text is null
              or (changes.sort_title, changes.track_id) > (%(after_title)s, %(after_track)s))
       group by changes.library_id, changes.sort_title, changes.track_id
@@ -58,7 +87,7 @@ _PAGE_SQL = _active_library_cte() + f"""
                'found_by', changes.found_by, 'state', {_STATE_SQL})) as changes
       from {_CHANGES} changes
       where changes.library_id = page.library_id and changes.track_id = page.track_id
-        and changes.queue_section = %(section)s and changes.leaves_at > %(now)s
+        and changes.queue_section = %(section)s and {_LISTED_NOW}
     ) listed
     order by page.sort_title, page.track_id
 """
@@ -109,10 +138,11 @@ _REDO_PICKED_SQL = _active_library_cte() + f""",
 def listed_changes_sql(section: str) -> str:
     return f"""select count(*) from {_CHANGES} listed
       where listed.library_id = (select library_id from active_library)
-        and {section} and listed.leaves_at > %(now)s"""
+        and {section} and {_LISTED_NOW.replace("changes.", "listed.")}"""
 
 
-LISTED_CHANGES_SQL = listed_changes_sql("listed.queue_section = any(%(sections)s::text[])")
+LISTED_CHANGES_SQL = listed_changes_sql(f"""listed.queue_section = any(%(sections)s::text[])
+        and (%(kinds)s::text[] is null or '{KIND}' = any(%(kinds)s::text[]))""")
 # Whether a selection's run (rests) decides a change: with rests, one that follows the loose tracks' place.
 _IN_RESTS_SQL = f"""(%(rests)s::jsonb is null or exists (
           select 1 from jsonb_to_recordset(%(rests)s::jsonb)
@@ -125,7 +155,8 @@ DECIDE_NEXT_TRACKS_SQL = f"""
     with page as materialized (
       select changes.track_id from {_CHANGES} changes
       where changes.library_id = %(library_id)s and changes.track_id > %(after)s
-        and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s
+        and changes.queue_section = any(%(sections)s::text[]) and {_LISTED_NOW}
+        and (%(kinds)s::text[] is null or '{KIND}' = any(%(kinds)s::text[]))
         and {_IN_RESTS_SQL}
       group by changes.track_id
       order by changes.track_id
@@ -141,7 +172,7 @@ DECIDE_NEXT_TRACKS_SQL = f"""
                       or changes.decided_at <= %(started_at)s) as on_page
         from {_CHANGES} changes
         where changes.library_id = %(library_id)s and changes.track_id = page.track_id
-          and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s
+          and changes.queue_section = any(%(sections)s::text[]) and {_LISTED_NOW}
           and {_IN_RESTS_SQL} offset 0
       ) own
     ), decided as (
@@ -196,6 +227,7 @@ _REDONE_MEANWHILE = "(done.put_back and changes.decision is distinct from 'undon
 _WRITTEN_SQL = f"""
     update {_CHANGES} changes
     set written_at = case when {_REDONE_MEANWHILE} then null when done.put_back then changes.written_at else %(now)s end,
+        write_failed_at = null,
         put_back_at = case when done.put_back and not {_REDONE_MEANWHILE} then %(now)s else changes.put_back_at end,
         leaves_at = case when {_REDONE_MEANWHILE} and changes.state = 'review' then 'infinity' else {_LEAVES} end
     from unnest(%(fields)s::text[], %(proposed_values)s::text[], %(put_backs)s::boolean[])
@@ -204,6 +236,12 @@ _WRITTEN_SQL = f"""
       and (changes.pending_write is not null and (changes.pending_write = 'put_back') = done.put_back
            or {_REDONE_MEANWHILE})
       and changes.proposed_value = done.proposed_value
+"""
+# A file that could not be saved: the changes it is still owed.
+_FAILED_SQL = f"""
+    update {_CHANGES} changes set write_failed_at = %(now)s
+    where changes.library_id = %(library_id)s and changes.track_id = %(track_id)s and changes.pending_write is not null
+      and changes.field = any(%(fields)s::text[])
 """
 # With the file's stored scan entry, which every scan and save reads: while its album tag equals it, the file stays loose.
 _KEPT_LOOSE = "'{scan_cache,file_entry,kept_loose_album}'"
@@ -231,15 +269,20 @@ class LooseTrackEdits:
     def counts(self, *, now: datetime) -> tuple[dict[str, tuple[int, int]], int]:
         """How many loose tracks and changes each section lists, and how many changes Write to files writes now."""
         counted = self._rows(_COUNTS_SQL, {"now": now, "may_write": self._may_write})
-        return ({str(row["section"]): (int(row["tracks"]), int(row["rows"])) for row in counted},
+        return ({str(row["section"]): (int(row["tracks"]), int(row["rows"])) for row in counted if row["tracks"]},
                 sum(int(row["due"]) for row in counted))
 
-    def page(self, *, section: str, after: tuple[str, int] | None, limit: int,
-             now: datetime) -> tuple[list[dict[str, object]], bool]:
+    def state_counts(self, *, now: datetime) -> list[dict[str, object]]:
+        """How many changes stand in each stored state (0961), as the albums' ``state_counts``."""
+        return [{**row, "kind": KIND} for row in self._rows(_STATE_COUNTS_SQL, {"now": now})]
+
+    def page(self, *, section: str, after: tuple[str, int] | None, limit: int, now: datetime,
+             queue_filter: QueueFilter | None = None) -> tuple[list[dict[str, object]], bool]:
         """The section's next tracks in artist and title order after ``after`` (sort title, track), at most
-        ``limit``, each with its ``changes`` of the section, and whether more follow."""
+        ``limit``, each with its ``changes`` of the section, and whether more follow; of ``queue_filter`` alone."""
         rows = self._rows(_PAGE_SQL, {"section": section, "now": now, "limit": int(limit) + 1,
                                       "after_title": after[0] if after else None,
+                                      **(_NO_FILTER if queue_filter is None else queue_filter.params),
                                       "after_track": int(after[1]) if after else 0})
         return rows[:int(limit)], len(rows) > int(limit)
 
@@ -274,6 +317,13 @@ class LooseTrackEdits:
         if (album := album_written(due, put_back=False)) is not None:
             with self._connect(self._database_url) as connection:
                 connection.execute(_KEEP_LOOSE_SQL, {"file_id": int(due["file_id"]), "album": album})
+
+    def failed(self, due: Mapping[str, object], *, now: datetime) -> None:
+        """The file was left as it was: its changes say so until a write saves them."""
+        with self._connect(self._database_url) as connection:
+            connection.execute(_FAILED_SQL, {
+                "library_id": int(due["library_id"]), "track_id": int(due["track_id"]), "now": now,
+                "fields": [change["field"] for change in due["changes"]]})
 
     def written(self, due: Mapping[str, object], *, now: datetime) -> None:
         """The file has the tags it was owed: one keyed update of the changes as they were listed."""

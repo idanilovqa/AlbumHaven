@@ -15,6 +15,7 @@ import hmac
 import os
 from pathlib import Path
 import stat
+import unicodedata
 
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.storage_devices import file_identity
@@ -79,14 +80,22 @@ _SHOWN_TAGS = ("title", "artist", "album", "album_artist", "genre", "year", "tra
 _SHOWN_NUMBERS = frozenset({"year", "track_number", "disc_number", "total_discs"})
 
 
+def _plain_text(value: object) -> str:
+    """A list as a page shows it, and without what a library or a page may write differently than the file does:
+    letter case, the Unicode form and the spaces."""
+    if isinstance(value, (list, tuple)):
+        value = "; ".join(str(part) for part in value)
+    return " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().replace(";", " ; ").split())
+
+
 def _shows_the_files_tags(shown: Mapping[str, object], current: Mapping[str, object]) -> bool:
     """No tag the page showed has another value in the file, so a save overwrites nothing its user did not see.
-    A tag that either side does not hold cannot tell."""
+    A tag that either side does not hold cannot tell; a change of letter case or of the Unicode form alone is none."""
     for field in _SHOWN_TAGS:
         if field in _SHOWN_NUMBERS:
             sides = _number(shown.get(field)), _number(current.get(field))
         else:
-            sides = tuple(" ".join(str(side.get(field) or "").split()) for side in (shown, current))
+            sides = tuple(_plain_text(side.get(field)) for side in (shown, current))
         if all(sides) and sides[0] != sides[1]:
             return False
     return True

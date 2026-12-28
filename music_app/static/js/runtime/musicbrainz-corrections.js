@@ -831,7 +831,7 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
 function buildEditsQueueKindTableHtml(group) {
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
     MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueShownRows(editsQueueKindRows(group)))
-    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueUnreadableKeys(group.kind).length ? ' hidden' : ''}>Loading…</div>`;
+    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}>Loading…</div>`;
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
 
@@ -839,7 +839,16 @@ function buildEditsQueueKindTableHtml(group) {
 const editsQueueUnreadableKeys = (kind) => [...editsQueue.unreadable]
   .filter((key) => kind === 'flat' || EDITS_QUEUE_SECTIONS.some((section) => key === `${section}:${kind}`));
 
-const buildEditsQueueUnreadableHtml = (kind) => (editsQueueUnreadableKeys(kind).length
+// Whether the kind says so now: not while another page of it is still being read. That read may fail as well, and
+// Try again must then ask for all of them at once, never for a part that brings the button back.
+const editsQueueShowsUnreadable = (kind) => {
+  const unreadable = editsQueueUnreadableKeys(kind);
+  const reading = [...editsQueue.pageReads.keys()]
+    .some((key) => kind === 'flat' || EDITS_QUEUE_SECTIONS.some((section) => key === `${section}:${kind}`));
+  return unreadable.length > 0 && !reading;
+};
+
+const buildEditsQueueUnreadableHtml = (kind) => (editsQueueShowsUnreadable(kind)
   ? `<div class="utility-empty-state compact" role="status"><span>These changes could not be loaded. ${ButtonComponent.renderButton({
     label: 'Try again', variant: 'tonal', size: 'small', attributes: { 'data-edits-queue-read-again': kind } })}</span></div>` : '');
 
@@ -849,14 +858,21 @@ function setEditsQueueUnreadable(key, unreadable) {
   if (editsQueue.unreadable.has(key) === unreadable) return;
   if (unreadable) editsQueue.unreadable.add(key);
   else editsQueue.unreadable.delete(key);
+  showEditsQueueUnreadable(key, true);
+}
+
+// The line of the kind `key` is a page of, as it stands now. A kind with no page that failed has none to draw or to
+// take away, unless that just `changed`: the page is not searched for it.
+function showEditsQueueUnreadable(key, changed = false) {
   if (state.utility.activeTab !== 'edits-queue') return;
   const kind = editsQueue.view === 'flat' ? 'flat' : key.slice(key.indexOf(':') + 1);
+  if (!changed && !editsQueueUnreadableKeys(kind).length) return;
   const slot = getUtilityModalElements().detail?.querySelector?.(`[data-edits-queue-unreadable="${cssEscape(kind)}"]`);
-  if (!slot) return;
+  if (!slot || Boolean(slot.firstElementChild) === editsQueueShowsUnreadable(kind)) return;
   const change = () => {
     slot.innerHTML = buildEditsQueueUnreadableHtml(kind);
     const loading = slot.parentElement?.querySelector('[data-edits-queue-kind-loading]');
-    if (loading) loading.hidden = editsQueueUnreadableKeys(kind).length > 0;
+    if (loading) loading.hidden = editsQueueShowsUnreadable(kind);
   };
   const api = editsQueueVirtualList();
   if (api) api.keepPlaceBelow(slot, change, { visibleTop: editsQueueVisibleTop() });
@@ -1625,10 +1641,12 @@ async function readEditsQueuePage(wanted, read) {
 
 // The read under way for a page ends. One that failed says so in its kind, with Try again, and in no alert.
 function endEditsQueuePageRead(key, failed = false) {
-  if (failed) setEditsQueueUnreadable(key, true);
   editsQueue.asked.delete(key);
   editsQueue.pageReads.delete(key);
   editsQueueReadsAhead.delete(key);
+  if (failed) editsQueue.unreadable.add(key);
+  // Also after a page that came: the kind's other page may have failed while this one was read.
+  showEditsQueueUnreadable(key);
 }
 
 // The page's address: both sections at once; collapsed kinds' first pages wait until they are opened. A search
@@ -2107,6 +2125,8 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
       renderEditsQueueKind(kind, { ahead });
     }).then(() => endEditsQueuePageRead(key), () => endEditsQueuePageRead(key, true));
   editsQueue.pageReads.set(key, read);
+  // What the kind's other page said waits for this one.
+  showEditsQueueUnreadable(key);
   return read;
 }
 

@@ -103,3 +103,30 @@ def test_an_ffmpeg_is_asked_once_whether_it_makes_fingerprints(ran, told, makes)
     ran.answer = (0, told)
     assert [makes_fingerprints("ffmpeg"), makes_fingerprints("ffmpeg")] == [makes, makes]
     assert len(ran) == 1
+
+
+def test_on_an_ffmpeg_without_the_muxer_the_lane_looks_nothing_up_and_a_song_asked_anyway_is_not_read(
+        tmp_path, monkeypatch, caplog):
+    """No fake: the FFmpeg the app carries is really asked. Where a release of it has the muxer, the lane looks up."""
+    import imageio_ffmpeg
+
+    from music_app.services import ffmpeg_runtime
+    from music_app.services.sound_lookups import build_sound_lookup_worker
+
+    carried = imageio_ffmpeg.get_ffmpeg_exe()
+    makes = makes_fingerprints(carried)
+    monkeypatch.setattr(ffmpeg_runtime, "resolve_ffmpeg_executable", lambda: carried)
+    caplog.set_level("INFO", logger="music_app.services.sound_lookups")
+    worker = build_sound_lookup_worker(config={"ACOUSTID_APP_KEY": "made-up", "ACOUSTID_USER_KEY": "made-up"})
+
+    assert (worker._processor._client is None) == (not makes)
+    said = [record.getMessage() for record in caplog.records]
+    assert said == ([] if makes else ["Songs are not looked up by sound: this FFmpeg makes no fingerprints."])
+    assert carried not in " ".join(said)
+    if makes:
+        assert fingerprint(_tune(tmp_path / "tune.wav", 5), ffmpeg_executable=carried)
+    else:
+        # Asked all the same, it ends as a file without readable sound: no crash, and no path in what it says.
+        with pytest.raises(RuntimeError) as error:
+            fingerprint(_tune(tmp_path / "tune.wav", 5), ffmpeg_executable=carried)
+        assert str(error.value) == sound_fingerprint.NOT_READ

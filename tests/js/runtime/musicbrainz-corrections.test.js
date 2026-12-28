@@ -3198,6 +3198,52 @@ test('a kind whose read fails is asked for once more after a pause, without an a
     /kind-loading hidden>[\s\S]*could not be loaded\.[\s\S]*data-edits-queue-read-again="spacing"/);
 });
 
+test('Try again waits until every page of its kind has ended: a kind half failed and half still being read says "Loading…", and one press reads all that failed', async () => {
+  const listed = [{ kind: 'spacing', albums: 1, rows: 1 }];
+  const { context, toasts } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: { section: 'all', write_count: 0,
+    settings: APPLIED.settings, sections: { review: { kinds: listed, pages: {} }, applied: { kinds: listed, pages: {} } } } } });
+  context.installEditsQueueSelection = () => {};
+  vm.runInContext("editsQueue.collapsed = new Set(['spacing'])", context);
+  await context.loadUtilityEditsQueue(true);
+  // The review page is refused at once; the applied page answers only when the test lets it.
+  const asked = [];
+  const held = [];
+  let refuse = true;
+  const refusal = { ok: false, status: 503, json: async () => ({ detail: 'MusicBrainz corrections are unavailable.' }) };
+  context.fetch = (url) => {
+    const section = new URL(String(url), 'http://fixture.test').searchParams.get('section');
+    asked.push(section);
+    if (!refuse) return Promise.resolve({ ok: true, status: 200, json: async () => kindPage(`${section} album`) });
+    return section === 'review' ? Promise.resolve(refusal) : new Promise((answer) => { held.push(() => answer(refusal)); });
+  };
+  const shown = () => context.buildEditsQueueKindTableHtml({ kind: 'spacing', sections: ['review', 'applied'] });
+  void context.loadEditsQueueKindPage('review', 'spacing', { asked: true });
+  void context.loadEditsQueueKindPage('applied', 'spacing', { asked: true });
+  await runEditsQueuePauses(context);
+
+  // The review page failed twice; the applied page is still on its first try.
+  assert.deepEqual(asked, ['review', 'applied', 'review']);
+  assert.doesNotMatch(shown(), /read-again|could not be loaded/, 'no Try again while a page of the kind is still being read');
+  assert.match(shown(), /data-edits-queue-kind-loading>/, 'it says "Loading…" meanwhile');
+
+  // The applied page fails as well, twice: now the kind says so, once, for both.
+  held.shift()();
+  await runEditsQueuePauses(context);
+  assert.doesNotMatch(shown(), /read-again/, 'nor between its two tries');
+  held.shift()();
+  await runEditsQueuePauses(context);
+  assert.match(shown(), /kind-loading hidden>[\s\S]*could not be loaded\.[\s\S]*data-edits-queue-read-again="spacing"/);
+  assert.equal(asked.length, 4);
+
+  // One press reads both pages, and the kind lists both sections' rows.
+  refuse = false;
+  await context.readEditsQueueUnreadable('spacing');
+  assert.deepEqual(asked.slice(4).sort(), ['applied', 'review']);
+  assert.doesNotMatch(shown(), /read-again|could not be loaded/);
+  assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(['review', 'applied'].map((section) => editsQueue.pages[`${section}:spacing`].rows.length))", context)), [1, 1]);
+  assert.deepEqual(toasts, []);
+});
+
 test('a page read ahead for a kind that left the screen is given up: it holds no turn, and the kind asks again when it is back', async () => {
   const listed = ['left_one', 'left_two', 'shown'].map((kind) => ({ kind, albums: 90, rows: 90 }));
   const next = '["album","album-49"]';

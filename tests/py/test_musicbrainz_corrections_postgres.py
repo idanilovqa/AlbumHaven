@@ -2526,7 +2526,15 @@ def test_approving_the_bonus_disc_item_keeps_nothing_apart(monkeypatch):
                              actor_account_id=None, observed_at=NOW) == 1
 
     assert _kept_apart(setup_url) == []
-    assert [row[5] for row in _rows(repository, "rel-cedar") if row[0] == "bonus_disc"] == ["applied"]
+    # Approving joins nothing by itself: both albums keep their songs until the files are written, so the item
+    # reads "approved", not "applied".
+    assert [row[5] for row in _rows(repository, "rel-cedar") if row[0] == "bonus_disc"] == ["approved"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as joins from library.album_bonus_joins").fetchone()["joins"] == 0
+        assert {row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.local_albums albums where albums.album_key in ('rel-cedar',"
+            " 'rel-harbor') and exists (select 1 from library.local_tracks held where held.album_id = albums.id)"
+        ).fetchall()} == {"rel-cedar", "rel-harbor"}
 
 
 def _bonus_files(setup_url):

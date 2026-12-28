@@ -17913,6 +17913,38 @@
       "rollback": "Revert the bounded data-correction commits together with migration 0260's readers."
     },
     {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_filter",
+      "action": "Serve GET /edits/filter: the Edits Queue filter's stored totals by state and kind",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#get_edits_queue_filter:route:GET /edits/filter"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py",
+        "music_app/services/edits_queue_states.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 626
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the filter's commits; migration 0961 may stay."
+    },
+    {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page",
       "action": "Serve GET /flat: one page of the Edits Queue's Flat view, by the stored order's indexes",
       "entrypoints": [

@@ -12466,11 +12466,11 @@
         "production": 14000
       },
       "budgets": {
-        "scanned_rows": 100
+        "scanned_rows": 30
       },
       "growth": {
         "metric": "scanned_rows",
-        "largeMinusSmallMax": 20
+        "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows",
       "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",

@@ -1,0 +1,145 @@
+"""The look-ups by sound on real isolated PostgreSQL (0955): which loose tracks and albums become due, each once, and
+what a suggestion stores beside the matching by names. Names invented."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
+from tests.py.test_musicbrainz_loose_track_edits_live import NOW, _seed
+
+LATER = NOW + timedelta(hours=1)
+LEASE = timedelta(minutes=10)
+
+
+def _store(fixture):
+    from music_app.services.sound_lookups_postgres import SoundLookups
+
+    return SoundLookups(fixture.config, connect=isolatedPostgres._connect)
+
+
+def _run(fixture, sql, params=()):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        cursor = connection.execute(sql, params)
+        rows = cursor.fetchall() if cursor.description else []
+        connection.commit()
+    return rows
+
+
+def _loose(fixture, *states):
+    """Loose tracks with a match of each state: (state, reason, matcher version)."""
+    tracks = _seed(fixture, *("review" for _ in states))
+    _run(fixture, "delete from library.local_track_musicbrainz_corrections")
+    for track, (state, reason, version) in zip(tracks, states, strict=True):
+        _run(fixture, "update library.local_track_musicbrainz_matches set state = %s, reason = %s, matcher_version = %s"
+                      " where track_id = %s", (state, reason, version, track))
+        _run(fixture, "update library.local_track_files set metadata = jsonb_set(coalesce(metadata, '{}'::jsonb),"
+                      " '{scan_cache}', '{\"file_entry\": {\"local_album_membership_problem\": \"Loose\"}}'::jsonb)"
+                      " where track_id = %s", (track,))
+    return tracks
+
+
+def _due(fixture):
+    return [row["track_id"] for row in _run(fixture, "select track_id from library.sound_lookups order by track_id")]
+
+
+def _changes(fixture, track):
+    return {row["field"]: (row["proposed_value"], row["found_by"], row["decision"]) for row in _run(
+        fixture, "select field, proposed_value, found_by, decision from library.local_track_musicbrainz_corrections"
+                 " where track_id = %s", (track,))}
+
+
+def _change(field, proposed, current=""):
+    return {"field": field, "current_value": current, "proposed_value": proposed, "state": "review"}
+
+
+def test_live_only_songs_without_a_certain_match_become_due_and_each_match_is_read_once(watcher_repair_inventory):  # noqa: F811
+    fixture = watcher_repair_inventory
+    tracks = _loose(fixture, ("none", "no_certain_song", 1), ("review", "matched", 1), ("certain", "matched", 1),
+                    ("none", "set_apart", 1), ("review", "original_matched", 1), ("none", "no_certain_song", 0))
+    store = _store(fixture)
+    assert store.find_due(now=LATER) == 6
+    assert _due(fixture) == tracks[:2]
+    assert store.find_due(now=LATER) == 0  # The cursor stands behind the last match.
+    _run(fixture, "update library.local_track_musicbrainz_matches set matcher_version = 1, observed_at = %s"
+                  " where track_id = %s", (LATER, tracks[5]))
+    assert store.find_due(now=LATER + LEASE) == 1  # Compared again.
+    assert _due(fixture) == [tracks[0], tracks[1], tracks[5]]
+
+
+def test_live_a_suggestion_waits_beside_the_names_own_change_and_goes_with_a_certain_match(watcher_repair_inventory):  # noqa: F811
+    fixture = watcher_repair_inventory
+    [track] = _loose(fixture, ("review", "matched", 1))
+    _run(fixture, "insert into library.local_track_musicbrainz_corrections (library_id, track_id, field, state,"
+                  " current_value, proposed_value, sort_title) select library_id, id, 'title', 'review', 'a', 'By name', 'x'"
+                  " from library.local_tracks where id = %s", (track,))
+    store = _store(fixture)
+    store.find_due(now=LATER)
+    lookup = store.claim(now=LATER, lease=LEASE)
+    assert lookup["track_id"] == track and store.claim(now=LATER, lease=LEASE) is None  # Held.
+    found = store.load(lookup)
+    [song] = found["songs"]
+    file = {"file_size_bytes": 5, "modified_at_ns": 7}
+    store.store_sound(lookup, song, file, fingerprint="AQAA", answer="named", recordings=[{"id": "r"}], now=LATER)
+    store.finish(lookup, {"result": "suggested"}, due_at=LATER + timedelta(days=30), now=LATER, track=found,
+                 changes=[_change("title", "By sound"), _change("artist", "Mirefold")])
+    assert _changes(fixture, track) == {"title": ("By name", "names", None), "artist": ("Mirefold", "sound", None)}
+    [song] = store.load(lookup)["songs"]
+    assert (song["answer"], song["fingerprint"], song["recordings"]) == ("named", "AQAA", [{"id": "r"}])
+    assert store.claim(now=LATER + timedelta(days=29), lease=LEASE) is None
+
+    _run(fixture, "update library.local_track_musicbrainz_matches set state = 'certain' where track_id = %s", (track,))
+    assert store.load(lookup) is None
+    store.drop(lookup)
+    assert _changes(fixture, track) == {"title": ("By name", "names", None)} and _due(fixture) == []
+
+
+@pytest.mark.parametrize("state, kept", [("none", True), ("certain", False)])
+def test_live_the_names_asked_again_keep_a_suggestion_by_sound_until_they_are_certain(
+        watcher_repair_inventory, state, kept):  # noqa: F811
+    from music_app.services.musicbrainz_loose_tracks_postgres import LooseTrackJobs
+
+    fixture = watcher_repair_inventory
+    [track] = _loose(fixture, ("none", "no_certain_song", 1))
+    store = _store(fixture)
+    store.find_due(now=LATER)
+    lookup = store.claim(now=LATER, lease=LEASE)
+    store.finish(lookup, {"result": "suggested"}, due_at=LATER, now=LATER, track=store.load(lookup),
+                 changes=[_change("artist", "Mirefold")])
+    LooseTrackJobs(fixture.config, connect=isolatedPostgres._connect).store(
+        {"library_id": lookup["library_id"], "track_id": track, "title": "x", "artist": "", "album": "", "year": "",
+         "duration_seconds": 200}, {"state": state}, [], reason="no_certain_song", observed_at=LATER)
+    assert bool(_changes(fixture, track)) is kept
+
+
+def test_live_albums_are_read_batch_by_batch_and_again_only_after_a_pause(watcher_repair_inventory, monkeypatch):  # noqa: F811
+    from music_app.services import sound_lookups_postgres as module
+
+    fixture = watcher_repair_inventory
+    _seed(fixture, "certain")
+    _run(fixture, "delete from library.local_track_musicbrainz_matches")
+    _run(fixture, "insert into library.local_albums (library_id, album_key, title)"
+                  " select libraries.id, 'sound-' || lpad(number::text, 2, '0'), 'Album ' || number"
+                  " from (select library_id as id from library.local_tracks limit 1) libraries, generate_series(1, 5) number")
+    _run(fixture, "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
+                  " matcher_version, observed_at) select library_id, album_key, 'unresolved',"
+                  " case album_key when 'sound-03' then 'budget_exhausted' else 'no_title_match' end, 1, %s"
+                  " from library.local_albums where album_key like 'sound-%%'", (NOW,))
+    monkeypatch.setattr(module, "_FIND_ALBUMS_SQL", module._FIND_ALBUMS_SQL.replace(str(module._BATCH), "2"))
+    store = _store(fixture)
+    assert [store.find_due(now=LATER) for _ in range(4)] == [2, 2, 1, 0]
+    assert [row["album_key"] for row in _run(fixture, "select album_key from library.sound_lookups order by 1")] == [
+        "sound-01", "sound-02", "sound-04", "sound-05"]
+    assert store.find_due(now=LATER + timedelta(hours=7)) == 2
+
+    lookup = store.claim(now=LATER, lease=LEASE)
+    found = store.load(lookup)
+    assert found["discogs_waits"] and found["songs"] == []
+    store.finish(lookup, {"result": "suggested", "release_group_mbid": "33333333-3333-4333-8333-333333333333",
+                          "release_group_title": "Harbour Glass", "songs": 4, "asked": 3, "agreeing": 2},
+                 due_at=LATER, now=LATER)
+    [stored] = _run(fixture, "select result, songs, asked, agreeing from library.sound_lookups where id = %s",
+                    (lookup["id"],))
+    assert tuple(stored.values()) == ("suggested", 4, 3, 2)

@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-MBID-049, FTC-MBID-053, FTC-MBID-066, FTC-MBID-067, FTC-IAR-W31, FTC-MB-SPLIT-001, FTC-MB-SPLIT-002, FTC-MBID-021, FTC-MBID-022, FTC-MBID-023, FTC-MBID-024, FTC-MBID-025, FTC-MBID-031, FTC-COVERS-075, FTC-MBID-036, FTC-GALLERY-PUBLICATION-003"
+    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-MBID-065, FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-MBID-049, FTC-MBID-053, FTC-MBID-066, FTC-MBID-067, FTC-IAR-W31, FTC-MB-SPLIT-001, FTC-MB-SPLIT-002, FTC-MBID-021, FTC-MBID-022, FTC-MBID-023, FTC-MBID-024, FTC-MBID-025, FTC-MBID-031, FTC-COVERS-075, FTC-MBID-036, FTC-GALLERY-PUBLICATION-003"
   },
   "units": {
     "performance:album-title-search": [
@@ -957,6 +957,9 @@
       63.9
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/artistTreeAfterEdits.spec.js|FTC-TAGS-061 an Edit Tags save made while a full rescan runs saves with the normal notice and the finished rescan keeps the new album name": [
+      57.8
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/artistTreeAfterEdits.spec.js|FTC-MBID-065 joining an album into another by its Album name leaves one card at Save, in search, on the artist's page and in the tree, also after a reload": [
       57.8
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/artistTreePersistence.spec.js|FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload": [

@@ -655,6 +655,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+      "case": "FTC-MBID-065 joining an album into another by its Album name leaves one card at Save, in search, on the artist's page and in the tree, also after a reload",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/artistTreePersistence.spec.js",
       "case": "FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload",
       "area": "gallery-search",

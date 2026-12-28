@@ -499,16 +499,15 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
       <div class="utility-album-problem-list">
         <div class="utility-problem-level-heading"><span>ALBUM-LEVEL PROBLEMS</span></div>
         <div class="utility-album-problem-content">
-          ${buildAlertLabelHtml({ severity: 'error', message: 'Album not found' })}
+          ${buildAlertLabelHtml({ severity: 'error', message: 'Files missing' })}
         </div>
       </div>
       ${sectionsHtml}
       ${buildMissingAlbumDetailsHtml({
         canRemove,
         albumKey: album.key,
+        canRescan: false,
         reason: album.missing_reason,
-        rescanMessage: typeof getMissingAlbumRescanResult === 'function' ? getMissingAlbumRescanResult(album.key)?.message : '',
-        rescanRunning: typeof isMissingAlbumRescanRunning === 'function' && isMissingAlbumRescanRunning(album.key),
       })}
       ${musicBrainzHtml}
     `;
@@ -3680,8 +3679,9 @@ function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {
 function normalizeProblemFilterReason(reason) {
   const normalized = String(reason || '').trim();
   if (normalized === 'Inconsistent year' || normalized.startsWith('Year mismatch')) return 'Year mismatch';
-  // Retired MusicBrainz names (a filter saved under one still finds the label that replaced it).
+  // Retired names (a filter saved under one still finds the label that replaced it).
   if (normalized === 'MBID: No matching edition') return 'MBID: Edition missing on MusicBrainz';
+  if (normalized === 'Album not found') return 'Files missing';
   if (normalized === 'MusicBrainz has no info') return 'MBID: Album not found';
   if (normalized === 'MusicBrainz: artist undecided') return 'MBID: Artist undecided';
   // Retired: the app rating wins over a file's rating tag, so a filter for it is dropped.

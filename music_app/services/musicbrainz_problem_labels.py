@@ -53,11 +53,14 @@ EDITION_PART_SIGNAL = "release_part_elsewhere"
 # proportion (another playback speed) or all longer or all shorter by seconds (the matcher's signals on the decision).
 LENGTHS_DIFFER_LABEL = "MBID: Lengths differ slightly"
 LENGTHS_DIFFER_SIGNALS = ("speed_shifted", "length_offset")
+# An album whose files are all gone, with no label of ``LABELS`` beside it. Anyone may see it.
+FILES_MISSING_REASON = "Files missing"
 # Earlier names and the labels that replaced them: an item stored under one is read under the new name until its album
 # is evaluated again, and a filter saved under one asks for the new one.
 RETIRED_LABELS = {"MBID: No matching edition": EDITION_MISSING_LABEL,
                   "MusicBrainz has no info": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL,
                   "MusicBrainz: artist undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL}
+RETIRED_REASONS = {**RETIRED_LABELS, "Album not found": FILES_MISSING_REASON}
 LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
@@ -475,7 +478,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
            exists (select 1 from library.local_tracks tracks
-                   where tracks.library_id = albums.library_id and tracks.album_id = albums.id) as has_tracks,
+                   join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+                   where tracks.library_id = albums.library_id and tracks.album_id = albums.id) as has_files,
            array(
              select found.label from (
                select case flags.reason when 'missing_from_musicbrainz' then %(not_found)s::text
@@ -814,36 +818,38 @@ def edition_parts_of_album(connection, album_id: object) -> dict[str, object] | 
 def labelled_items(items: list[tuple[int | None, dict[str, object]]], albums: Mapping[int, Mapping[str, object]],
                    ) -> list[tuple[int, dict[str, object]]]:
     """``items`` (album id, item) with their albums' labels, and an item of its own for each flagged album
-    with tracks that has none."""
+    that has none. An album whose files are gone gets neither: what MusicBrainz says of it needs no work."""
     listed = set()
     result = []
     for album_id, item in items:
         album = albums.get(album_id) if album_id is not None and item.get("entity_kind") is None else None
-        if album is not None:
+        if album is not None and album.get("has_files"):
             listed.add(album_id)
             item = label_item(item, album)
         result.append((album_id, item))
     result.extend((album_id, album_item(album)) for album_id, album in albums.items()
-                  if album_id not in listed and album.get("labels") and album.get("has_tracks"))
+                  if album_id not in listed and album.get("labels") and album.get("has_files"))
     return result
 
 
 def current_names(item: dict[str, object]) -> dict[str, object]:
-    """A stored item with its retired labels under their present names. "MBID: Album not found" stands alone: an item
-    stored with the edition label beside it loses that one."""
+    """A stored item with its retired reasons under their present names. "MBID: Album not found" stands alone: an item
+    stored with the edition label beside it loses that one; "Files missing" has no label at all beside it."""
     reasons = item.get("problem_reasons") or ()
-    if not any(reason in RETIRED_LABELS for reason in reasons):
+    if not any(reason in RETIRED_REASONS for reason in reasons):
         return item
-    named = dict.fromkeys(RETIRED_LABELS.get(reason, reason) for reason in reasons)
+    named = dict.fromkeys(RETIRED_REASONS.get(reason, reason) for reason in reasons)
+    if FILES_MISSING_REASON in named:
+        return owner_view({**item, "problem_reasons": list(named)}, False)
     if MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL in named:
         named.pop(EDITION_MISSING_LABEL, None)
     return {**item, "problem_reasons": list(named)}
 
 
 def stored_names(reasons: Iterable[str]) -> list[str]:
-    """The names stored items may hold ``reasons`` under: each label's own and its retired ones."""
+    """The names stored items may hold ``reasons`` under: each one's present name and its retired ones."""
     asked = list(reasons)
-    return [*asked, *(retired for retired, label in RETIRED_LABELS.items() if label in asked)]
+    return [*asked, *(retired for retired, present in RETIRED_REASONS.items() if present in asked)]
 
 
 def owner_view(item: dict[str, object], owner: bool) -> dict[str, object]:

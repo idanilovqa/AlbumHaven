@@ -8472,8 +8472,8 @@ test('missing-album reason uses a static error AlertLabel without becoming exclu
     allowed_actions: { 'library.inventory.manage': true },
   });
 
-  assert.match(html, /<span class="alert-label alert-label--error" data-alert-label="error">Album not found<\/span>/);
-  assert.doesNotMatch(html, /data-problem-exclusion-reason="Album not found"/);
+  assert.match(html, /<span class="alert-label alert-label--error" data-alert-label="error">Files missing<\/span>/);
+  assert.doesNotMatch(html, /data-problem-exclusion-reason="Files missing"/);
 });
 
 test('missing album is an album-level non-excludable problem with shared recovery actions', () => {
@@ -8485,20 +8485,20 @@ test('missing album is an album-level non-excludable problem with shared recover
     inventory_status: 'missing',
     missing_reason: 'deleted',
     missing_since: '2026-09-03T12:00:00Z',
-    problem_reasons: ['Album not found'],
-    album_problem_rows: [{ reason: 'Album not found', display_reason: 'Album not found', row_key: '' }],
+    problem_reasons: ['Files missing'],
+    album_problem_rows: [{ reason: 'Files missing', display_reason: 'Files missing', row_key: '' }],
     track_problem_rows: [],
     allowed_actions: { 'library.inventory.manage': true },
   };
 
   const html = context.buildDetectedProblemsHtml(album);
 
-  assert.match(html, /ALBUM-LEVEL PROBLEMS[^]*Album not found/);
+  assert.match(html, /ALBUM-LEVEL PROBLEMS[^]*Files missing/);
   assert.match(html, /The files of this album were deleted from disk\./);
-  assert.match(html, /data-rescan-missing-album="1"[^>]*data-album-key="transatlantic-roine-stolt-mixes"[^]*Re-scan/);
+  assert.doesNotMatch(html, /Re-scan|data-rescan-missing-album/, 'two buttons: remove or keep');
   assert.match(html, /data-remove-missing-album="1"[^>]*data-album-key="transatlantic-roine-stolt-mixes"[^]*Remove from library/);
-  assert.match(html, /data-keep-missing-album="1"[^]*Keep as missing/);
-  assert.doesNotMatch(html, /data-problem-exclusion-reason="Album not found"/);
+  assert.match(html, /data-keep-missing-album="1"[^]*>Keep</);
+  assert.doesNotMatch(html, /data-problem-exclusion-reason="Files missing"/);
   assert.doesNotMatch(html, /Exclude the problem/);
   assert.doesNotMatch(html, /data-problematic-track-path|TRACK-LEVEL PROBLEMS/);
 });
@@ -8510,8 +8510,8 @@ test('missing album Problematic Files detail gives read-only reviewers explanato
     inventory_status: 'missing',
     missing_reason: 'unreachable',
     missing_since: '2026-09-03T12:00:00Z',
-    problem_reasons: ['Album not found'],
-    album_problem_rows: [{ reason: 'Album not found', display_reason: 'Album not found', row_key: '' }],
+    problem_reasons: ['Files missing'],
+    album_problem_rows: [{ reason: 'Files missing', display_reason: 'Files missing', row_key: '' }],
     track_problem_rows: [],
     allowed_actions: { 'library.inventory.manage': false },
   });

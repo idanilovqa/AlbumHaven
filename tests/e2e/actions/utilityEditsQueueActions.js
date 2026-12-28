@@ -148,12 +148,80 @@ export class UtilityEditsQueueActions {
   // Undo for the selection: its progress shows while the changes not read yet are undone. Returns how many those are.
   async undoSelectionWithProgress({ timeout = 120000 } = {}) {
     const { undoSelectionButton, decidingProgress } = this.utilityEditsQueueTab;
+    await expect(undoSelectionButton).toBeEnabled();
     await undoSelectionButton.click();
     await expect(decidingProgress).toContainText(/\d+ out of \d+/, { timeout: 30000 });
     const [, total] = (await decidingProgress.innerText()).match(/\d+ out of (\d+)/);
     await expect(decidingProgress).toHaveCount(0, { timeout });
     await this.expectLoaded();
     return Number(total);
+  }
+
+  // Undo all: its progress shows, then the queue is read again.
+  async undoAllWithProgress(options = {}) {
+    await expect(this.utilityEditsQueueTab.undoSelectionButton).toHaveText('Undo all');
+    return this.undoSelectionWithProgress(options);
+  }
+
+  // The view switch's Flat: one list of every kind's changes.
+  async showFlat() {
+    const flat = this.utilityEditsQueueTab.viewButton('Flat');
+    await flat.click();
+    await expect(flat).toHaveAttribute('aria-pressed', 'true');
+    await expect(this.utilityEditsQueueTab.flatRows.first()).toContainText('→', { timeout: 60000 });
+  }
+
+  async expectFlatCount(count) {
+    await expect(this.utilityEditsQueueTab.flatCount).toHaveText(`${count} changes`, { timeout: 30000 });
+  }
+
+  // Flat's mounted rows from the top: each one's id, and its artist, album and new value.
+  async readMountedRows() {
+    // parity-check: allow-read-only-measurement-evaluate -- the mounted rows' cells in one read
+    return this.utilityEditsQueueTab.flatRows.evaluateAll((rows, { nameCells }) => rows.map((row) => ({
+      id: row.getAttribute('data-edits-queue-row'),
+      name: nameCells.map((cell) => (row.querySelector(cell)?.textContent || '').split('→').pop().replace(/\s+/g, ' ').trim()).join(' | '),
+    })), this.utilityEditsQueueTab.selectors);
+  }
+
+  // Scrolls Flat down by `pixels` with the mouse wheel, once; the screen is then filled with rows, unless the list
+  // ends on it.
+  async wheelFlatBy(pixels) {
+    const { scrollArea, flatRows, page } = this.utilityEditsQueueTab;
+    await scrollArea.hover();
+    const { top } = await this.readScroll();
+    await page.mouse.wheel(0, pixels);
+    await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
+    const area = await scrollArea.boundingBox();
+    const floor = Math.min(area.y + area.height, page.viewportSize().height);
+    await expect.poll(async () => {
+      const [{ top: now, max }, last] = await Promise.all([this.readScroll(), flatRows.last().boundingBox()]);
+      return now >= max - 1 || (last !== null && last.y + last.height >= floor);
+    }, { message: 'rows fill the screen' }).toBe(true);
+  }
+
+  // Every change of Flat as its rows name it, scrolled with the mouse wheel from the top to the end of the last page.
+  // Fails where the rows of a screen do not go on from those before without a gap, or one comes twice.
+  async readWholeFlatList() {
+    const total = parseInt(await this.utilityEditsQueueTab.flatCount.innerText(), 10);
+    await this.wheelToEnd(-1);
+    const listed = [];
+    for (let turn = 0; turn < 200; turn += 1) {
+      const rows = await this.readMountedRows();
+      let place = listed.findIndex((row) => row.id === rows[0].id);
+      if (place < 0) place = listed.length ? -1 : 0;
+      expect(place, `"${rows[0].name}" follows what was on screen before it`).toBeGreaterThanOrEqual(0);
+      const known = listed.slice(place, place + rows.length).map((row) => row.id);
+      expect(rows.slice(0, known.length).map((row) => row.id), 'rows read before keep their order').toEqual(known);
+      listed.push(...rows.slice(known.length));
+      expect(new Set(listed.map((row) => row.id)).size, 'no change comes twice').toBe(listed.length);
+      const { top, max } = await this.readScroll();
+      if (top < max - 1) await this.wheelFlatBy(400);
+      else if (listed.length >= total) return listed.map((row) => row.name);
+      // At the end of a page: the next one makes the list longer.
+      else await expect.poll(async () => (await this.readScroll()).max, { message: 'the next page arrives', timeout: 30000 }).toBeGreaterThan(max);
+    }
+    throw new Error('The Flat list did not end.');
   }
 
   // Type a search and press Enter; resolves once the list of what it found is drawn (the list before it cannot be

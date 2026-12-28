@@ -11,6 +11,9 @@ export class UtilityEditsQueueTab extends BasePage {
     super(page, testInfo);
     this.rows = page.locator(ROW);
     this.controls = page.locator('.edits-queue-controls');
+    // The Flat view: its one table, and the line above it with the number of its changes.
+    this.flatRows = page.locator(`#edits-queue-flat ${ROW}`);
+    this.flatCount = page.locator('[data-edits-queue-flat-count]');
     this.body = page.locator('.edits-queue-body');
     // Rows of the user's own Edit Tags saves, which the server never answered.
     this.manualEditRows = page.locator(ROW).filter({ has: page.locator(MANUAL_EDIT.selector, { hasText: MANUAL_EDIT.hasText }) });
@@ -42,6 +45,8 @@ export class UtilityEditsQueueTab extends BasePage {
     this.selectors = {
       row: ROW,
       controls: '.edits-queue-controls',
+      // What names a change in the Flat view: its artist, its album and its new value.
+      nameCells: ['artist', 'album', 'change'].map((column) => `[data-cdt-column="${column}"]`),
       filledCells: ['artist', 'album', 'field', 'change'].map((column) => `[data-cdt-column="${column}"]`),
     };
   }

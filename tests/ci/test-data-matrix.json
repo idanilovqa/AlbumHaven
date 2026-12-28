@@ -89247,6 +89247,35 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/editsQueueFlat.spec.js",
+    "case": "FTC-MBID-056 Flat lists every change once by artist and album, a loose track among them, to the end of its pages; a renamed album takes its new place at the next load, and the list changes over to the stored order with its first row where it is",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-flat",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-flat"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edits-queue-flat"
+    ],
+    "expectedContracts": [
+      "flat-lists-every-change-once-in-the-stored-order",
+      "flat-places-a-loose-track-among-the-albums",
+      "renamed-album-leaves-the-open-list-as-it-is",
+      "renamed-album-takes-its-new-place-at-the-next-load",
+      "changeover-to-the-stored-order-keeps-the-first-row"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-flat",
+      "filesystemCopy": "media/cases/edits-queue-flat"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/editsQueueSearch.spec.js",
     "case": "FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else",
     "profile": "functional-core",

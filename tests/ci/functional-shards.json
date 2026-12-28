@@ -3929,6 +3929,15 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/editsQueueFlat.spec.js",
+      "case": "FTC-MBID-056 Flat lists every change once by artist and album, a loose track among them, to the end of its pages; a renamed album takes its new place at the next load, and the list changes over to the stored order with its first row where it is",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
       "case": "FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan",
       "area": "album-details",

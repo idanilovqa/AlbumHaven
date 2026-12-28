@@ -1265,6 +1265,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueShiftClick.spec.js|FTC-MBID-052 a Shift-click across two kinds takes the changes the page has not read: Undo names their number, shows its progress and undoes each, and leaves a deselected change and one that came later as they are": [
       60
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueFlat.spec.js|FTC-MBID-056 Flat lists every change once by artist and album, a loose track among them, to the end of its pages; a renamed album takes its new place at the next load, and the list changes over to the stored order with its first row where it is": [
+      60
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy": [
       16.6
     ],

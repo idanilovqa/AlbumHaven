@@ -53,7 +53,8 @@ def _shown_tracks(route):
     status, _headers, body = run_asgi_request(route.app, "GET", "/album-details", query={"album_id": route.album["id"]})
     answer = decode_json(body)
     tracks = (answer.get("album") or answer).get("tracks")
-    assert status == 200 and {track["path"] for track in tracks} == set(route.entries), (status, answer)
+    shown = {track["file_name"] for track in tracks}  # a page names a song by a reference, not by its path
+    assert status == 200 and shown == {Path(path).name for path in route.entries}, (status, answer)
     return tracks
 
 

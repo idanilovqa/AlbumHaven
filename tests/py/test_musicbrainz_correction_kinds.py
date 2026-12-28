@@ -991,8 +991,10 @@ def test_a_lone_disc_whose_release_has_others_takes_no_disc_number(tagged):
     assert _disc_numbers(_second_disc(tagged=tagged)) == []
 
 
-def test_a_disc_of_a_discogs_release_takes_its_number_as_nothing_says_whether_the_library_holds_others():
-    assert _disc_numbers(_second_disc(source="discogs")) == [(1, number, "2", "auto") for number in (1, 2, 3)]
+def test_a_disc_of_a_discogs_release_follows_the_same_rule():
+    assert _disc_numbers(_second_disc(source="discogs")) == []
+    assert _disc_numbers(_second_disc(source="discogs", other_discs_local=True)) == [
+        (1, number, "2", "auto") for number in (1, 2, 3)]
 
 
 @pytest.mark.parametrize("extra", [{"other_discs_local": True}, {"beside_main_album": True}, {"title": "Album (CD2)"}])

@@ -163,3 +163,19 @@ def test_an_album_musicbrainz_decided_only_to_a_release_group_takes_its_found_di
         ("year", 0, "1998"), ("title", 1, "Sail Out")}
     # The compare query takes the Discogs release unless MusicBrainz has a release of its own.
     assert "musicbrainz.state = 'release'" in _DISCOGS_RELEASE and "'release_group'" not in _DISCOGS_RELEASE
+
+
+def test_a_lone_disc_of_a_discogs_release_takes_no_disc_number_unless_the_library_holds_another():
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    row = _stored_discogs_row(["Prologue", "Night", "Own Song"], ["Prologue", "Night"], [200, 200, 200])
+    row["discogs_tracks"].append({"disc": 2, "title": "Overture", "artists": [], "length": 200000})
+    for track in row["tracks"]:
+        track["disc_number"] = None
+
+    def numbers(**extra):
+        return [(change["track_number"], change["proposed_value"]) for change in compare_stored_album({**row, **extra})["rows"]
+                if change["field"] == "disc_number"]
+
+    assert numbers() == []
+    assert numbers(other_discogs_discs_local=True) == [(1, "1"), (2, "1"), (3, "1")]

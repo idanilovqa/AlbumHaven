@@ -2371,9 +2371,13 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     const restoreOwnedScroll = () => {
       if (retainedContent && !retainedContent.isConnected && 'isConnected' in retainedContent) return;
       if (retainedContent) {
+        // The line under the last row while more pages load goes away again: its height holds no place.
+        const loadingLine = list.querySelector?.('[data-problematic-list-footer]');
+        const loadingLineHeight = loadingLine
+          ? Math.max(0, retainedContent.offsetTop - loadingLine.offsetTop) : 0;
         const naturalScrollHeight = Math.max(
           0,
-          Number(list.scrollHeight || 0) - retainedContentHeight,
+          Number(list.scrollHeight || 0) - retainedContentHeight - loadingLineHeight,
         );
         retainedContentHeight = Math.max(0, targetScrollHeight - naturalScrollHeight);
         retainedContent.style.flex = `0 0 ${retainedContentHeight}px`;

@@ -1149,7 +1149,10 @@ function mountEditsQueueList(key) {
     rowStride,
     renderRow,
     visibleTop: editsQueueVisibleTop,
-    onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); giveUpEditsQueueReadsLeft(); },
+    // The selection goes over every kind's mounted rows: only when this list's changed, not for each list in every
+    // frame of a scroll.
+    onRowsChanged: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
+    onRangeRendered: giveUpEditsQueueReadsLeft,
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > api.visibleBottom(body)) return;

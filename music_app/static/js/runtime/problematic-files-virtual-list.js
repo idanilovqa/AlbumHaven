@@ -149,6 +149,8 @@
     overscan = DEFAULT_OVERSCAN,
     // Called after each render with the rendered end and the row count (paging ahead).
     onRangeRendered = null,
+    // Called after a pass that mounted or removed rows, once: a scroll that keeps a list's rows says nothing.
+    onRowsChanged = null,
     // Where the rows come into view when something is pinned over the scroller's top: its bottom edge.
     visibleTop = null,
   }) {
@@ -279,8 +281,10 @@
         if (footer.textContent !== footerText) footer.textContent = footerText;
         if (after.nextElementSibling !== footer) list.insertBefore(footer, after.nextElementSibling);
       } else if (footer.parentNode === list) footer.remove();
+      let rowsChanged = false;
       for (const [key, row] of mountedRows) {
         if (keys.has(key)) continue;
+        rowsChanged = true;
         row.remove();
         attachedLines.get(key)?.forEach((line) => line.remove());
         mountedRows.delete(key);
@@ -297,6 +301,7 @@
           const lines = [];
           for (let line = row?.nextElementSibling; line; line = line.nextElementSibling) lines.push(line);
           mountedRows.set(key, row);
+          rowsChanged = true;
           if (lines.length) attachedLines.set(key, lines);
           onRowMounted?.(row, item, key === selectedKey);
         }
@@ -318,6 +323,7 @@
         problematicVirtualEnd: String(range.end),
         problematicVirtualAxis: horizontal ? 'horizontal' : 'vertical',
       };
+      if (rowsChanged) onRowsChanged?.();
       markScrollHost();
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;

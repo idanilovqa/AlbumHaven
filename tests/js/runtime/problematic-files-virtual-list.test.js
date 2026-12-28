@@ -402,6 +402,25 @@ test('lists far below the screen of a long page mount a few rows, and a whole sc
   assert.ok(mountedKeys(lists[11].list.innerHTML).includes('album-40'));
 });
 
+test('a pass that keeps the list\'s rows says nothing of changed rows; one that mounts or removes some says it once', () => {
+  const { api, frames } = loadVirtualList();
+  const list = createList();
+  let changes = 0;
+  const virtualList = api.create({ list, onRowsChanged: () => { changes += 1; },
+    renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>` });
+  virtualList.render(makeItems(706), '');
+  assert.equal(changes, 1);
+
+  list.emit('scroll');
+  frames.splice(0).forEach((frame) => frame());
+  assert.equal(changes, 1, 'the same rows');
+
+  list.scrollTop = 20_000;
+  list.emit('scroll');
+  frames.splice(0).forEach((frame) => frame());
+  assert.equal(changes, 2, 'other rows, told once');
+});
+
 test('while its scroll bar is held a list takes in no rows read ahead, and lists them once the bar is let go', () => {
   const pageListeners = new Map();
   const { api, frames } = loadVirtualList({

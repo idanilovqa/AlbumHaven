@@ -179,3 +179,39 @@ def test_g8_a_musicbrainz_album_also_matched_on_discogs_reads_that_releases_titl
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select signature from library.local_album_musicbrainz_corrections"
                                   " where album_key = 'rel-cedar'").fetchone()["signature"] != signature
+
+
+def test_a_disc_of_a_discogs_release_takes_its_number_only_beside_another_of_its_discs(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+
+    def compared(change):
+        with isolatedPostgres._connect(setup_url) as connection:
+            change(connection)
+            connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                               " select id from library.local_albums where album_key = 'rel-none'")
+        repository.refresh(observed_at=NOW)
+        return [(row["track_number"], row["proposed_value"]) for row in repository.album_rows(album_key="rel-none")
+                if row["field"] == "disc_number"]
+
+    def disc(connection, album_key, position):
+        connection.execute("update library.local_album_discogs_lookups set disc_position = %s where album_key = %s",
+                           (position, album_key))
+
+    def first_disc(connection):
+        _store_discogs(connection, DISCOGS, "Nothing At All", "Nobody", ["Song 1"])
+        connection.execute("update integration.discogs_releases set tracks = tracks || %s::jsonb where id = %s",
+                           (json.dumps([{"position": "2-1", "disc": 2, "title": "Song 3", "length": 200000,
+                                         "artists": [], "section": None}]), DISCOGS))
+        connection.execute("update library.local_tracks set disc_number = null where album_id ="
+                           " (select id from library.local_albums where album_key = 'rel-none')")
+        _lookup(connection, "rel-none", DISCOGS)
+        disc(connection, "rel-none", 1)
+
+    def second_copy(connection):
+        _lookup(connection, "rel-else", DISCOGS)
+        disc(connection, "rel-else", 1)
+
+    assert compared(first_disc) == []
+    assert compared(second_copy) == [], "another copy of the same disc is no other disc"
+    # Its other disc: every song takes the number, the album's own Song 2 too.
+    assert compared(lambda connection: disc(connection, "rel-else", 2)) == [(1, "1"), (2, "1")]

@@ -1143,8 +1143,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # numbered on it ("14" is "1" of CD2). A matcher's own disc or track number at a place wins.
     # A bonus disc of another local album waits in that album's item, which numbers and names its disc.
     # An album of one disc whose release's others the library does not hold takes no disc number, unless its title
-    # names the disc (that marker leaves the title); of a Discogs release nothing says which discs it holds. A disc that
-    # takes one takes it whole, the album's own songs too.
+    # names the disc (that marker leaves the title). A disc that takes one takes it whole, the album's own songs too.
     if not album.get("bonus_disc_waiting") and (
             int(album.get("disc_position") or 0) or len(album.get("media") or ()) > 1):
         names = {str(int(medium.get("position") or 1)): str(medium.get("title") or "").strip()
@@ -1153,8 +1152,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         for _disc, _number, local, remote in pairs:
             media_of.setdefault(local_disc_number(local.get("disc_number"), untagged), set()).add(
                 group_keys[id(remote)].split(":")[0])
-        lone = source == "musicbrainz" \
-            and len({local_disc_number(local.get("disc_number"), untagged) for local in local_tracks}) == 1 \
+        lone = len({local_disc_number(local.get("disc_number"), untagged) for local in local_tracks}) == 1 \
             and len(set().union(*media_of.values())) == 1 \
             and not album.get("other_discs_local") and not album.get("beside_main_album") \
             and clean_album_disc_marker(album.get("title")) is None

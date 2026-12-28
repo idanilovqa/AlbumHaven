@@ -134,6 +134,8 @@ do $privileges$
 begin
   if pg_catalog.to_regrole('album_haven_app') is not null then
     grant select, insert, update, delete on table library.copy_link_marks to album_haven_app;
+    -- The replay journals the albums a worked-out link names (0941's function, as the triggers call it).
+    grant execute on function library.mark_relation_albums_dirty(bigint[], bigint[], text[]) to album_haven_app;
   end if;
   if pg_catalog.to_regrole('album_haven_readonly') is not null then
     grant select on table library.copy_link_marks to album_haven_readonly;

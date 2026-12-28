@@ -760,15 +760,12 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
     return {int(row['id']) for row in rows}
 
 
-# The marks (0948) of the albums a publication names, and with ``spare_marks`` the first others: [{album_id,
-# marked_xid}]. Read by key; one row of the statement, never one per mark.
+# The marks (0948) of the albums a publication names: [{album_id, marked_xid}]. Read by key; one row of the statement,
+# never one per mark.
 _COPY_LINK_MARKS = """(select coalesce(jsonb_agg(jsonb_build_object('album_id', marks.album_id,
               'marked_xid', marks.marked_xid::text)), '[]'::jsonb)
-          from (select album_id, marked_xid from library.copy_link_marks
-                where library_id=%(library_id)s and album_id=any(%(album_ids)s::bigint[])
-                union
-                (select album_id, marked_xid from library.copy_link_marks
-                 where library_id=%(library_id)s order by album_id, marked_xid limit %(spare_marks)s)) marks)"""
+          from library.copy_link_marks marks
+          where marks.library_id=%(library_id)s and marks.album_id=any(%(album_ids)s::bigint[]))"""
 
 
 def _refresh_marked_copy_links(connection, library_id: int, album_ids, marks) -> list[dict]:
@@ -790,6 +787,20 @@ def _refresh_marked_copy_links(connection, library_id: int, album_ids, marks) ->
         {'library_id': library_id, 'copy_album_ids': sorted(album_ids),
          'mark_albums': [mark['album_id'] for mark in marks],
          'mark_xids': [mark['marked_xid'] for mark in marks]}).fetchall()
+
+
+def _work_off_copy_link_marks(connection, library_id: int) -> None:
+    """One batch of marks no journaled album brings: a full publication empties the journal without working the links
+    out, and a library-wide replay leaves them to these batches. The albums whose links changed, and those they link
+    to or did, are journaled: the replay's next batch publishes them."""
+    marks = connection.execute("""select album_id, marked_xid::text as marked_xid from library.copy_link_marks
+        where library_id=%s order by album_id, marked_xid limit %s""", (library_id, REPLAY_BATCH_ALBUMS)).fetchall()
+    linked = sorted({row['linked_id'] for row in _refresh_marked_copy_links(
+        connection, library_id, {mark['album_id'] for mark in marks}, marks)}) if marks else []
+    if linked:
+        connection.execute(
+            'select library.mark_relation_albums_dirty(%s::bigint[], %s::bigint[], %s::text[])',
+            ([library_id] * len(linked), linked, [None] * len(linked)))
 
 
 def separation_tracks_select(batch_ids: str, *, whole_journal: bool) -> str:
@@ -943,9 +954,6 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         union all
         select (null::library.local_relation_album_facts).*, {_COPY_LINK_MARKS}, {separation_tracks}""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys),
-         # The last batch of the journal also takes marks no journal row brings (a full publication empties the
-         # journal without working the links out), as many as the batch has room for.
-         'spare_marks': max(replay_batch_albums - len(dirty), 0) if replay_pending and batch else 0,
          **matching_parameters(config)}).fetchall()
     old = [{key: value for key, value in row.items() if key not in ('copy_link_marks', 'separation_tracks')}
            for row in rows if row['copy_link_marks'] is None]
@@ -960,16 +968,17 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             'select id from library.local_albums where library_id=%s and album_key=any(%s::text[])',
             (library_id, list(changed))).fetchall())
         marks = _first_row(connection.execute(f'select {_COPY_LINK_MARKS} as marks', {
-            'library_id': library_id, 'album_ids': sorted(ids), 'spare_marks': 0}))['marks']
-    # The copy links (copy_folder_links) of the marked albums only: no other change moves one. A library-wide marker
-    # does not say what changed, so its replay works them out for every album it names. Unmarked batches, most
-    # of them, never plan that statement.
-    relinked = {mark['album_id'] for mark in marks}
+            'library_id': library_id, 'album_ids': sorted(ids)}))['marks']
+    # The copy links (copy_folder_links) of the marked albums only: no other change moves one. Unmarked batches, most
+    # of them, never plan that statement. A library-wide marker does not say what changed: its replay, which may
+    # name every album, marks them all, and the replay's own batches work the marks off.
     if whole_journal:
-        relinked.update(album_id for album_id in ids if album_id and album_id > 0)
-    if relinked:
+        connection.execute("""insert into library.copy_link_marks (library_id, album_id)
+            select %s, named.id from unnest(%s::bigint[]) as named(id) where named.id > 0
+            on conflict (library_id, album_id, marked_xid) do nothing""", (library_id, sorted(ids)))
+    elif marks:
         with persistence_stage('relation_publication.copy_links'):
-            linked = _refresh_marked_copy_links(connection, library_id, relinked, marks)
+            linked = _refresh_marked_copy_links(connection, library_id, {mark['album_id'] for mark in marks}, marks)
         # The albums whose links changed are published with this batch.
         ids.update(row['linked_id'] for row in linked)
         known = {row['album_key'] for row in old}
@@ -1020,6 +1029,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         result = {
             'projection_mode': 'targeted', 'relation_view_patch': {'remove': {}, 'upsert': {}},
             'processed_relation_album_ids': [row['album_id'] for row in dirty],
+            'copy_links_left': whole_journal,
             'relations_last_built': stamp, 'relation_patch_revision': int(context.get('inventory_mutation_revision') or 0),
             'first_gallery_generation': min(prior_generations) if prior_generations else None,
             'orphaned_source_artists': [], 'affected_relation_album_ids': sorted(ids),
@@ -1057,6 +1067,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     result = {
         'projection_mode': 'targeted', 'relation_view_patch': {'remove': dict(removals), 'upsert': views},
         'processed_relation_album_ids': [row['album_id'] for row in dirty],
+        'copy_links_left': whole_journal,
         'relations_last_built': stamp,
         'relation_patch_revision': int(context.get('inventory_mutation_revision') or 0),
         'first_gallery_generation': min(prior_generations) if prior_generations else None,
@@ -1624,6 +1635,12 @@ def run_relation_compatibility_backfill(config, evidence, *, attempted=None, con
 REPLAY_BATCH_ALBUMS = 250
 
 
+def _replayed(result, replayed, progress):
+    if progress is not None:
+        progress({'state': 'completed', 'step': replayed['albums'], 'steps': replayed['albums']})
+    return {'initialized': True, 'updated': True, **result, 'replayed': replayed}
+
+
 def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_requested=None, keyed_only=False,
                                              progress=None):
     """Replay journaled old-writer changes through the same atomic scoped path, a batch of albums at a time.
@@ -1632,27 +1649,43 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
     ``REPLAY_BATCH_ALBUMS`` journaled albums by key and acknowledges only those, so a save waits at most one
     batch; the replay steps aside for requests in flight between batches and reports each batch to
     ``progress``. A library-wide marker or changed source evidence still replays the whole journal at once:
-    proving the legacy contract needs all of it."""
+    proving the legacy contract needs all of it. Copy-link marks left without a journaled album are worked off after the
+    journal, a batch of ``REPLAY_BATCH_ALBUMS`` marks in a transaction of its own."""
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.foreground_requests import step_aside
 
     connector = connect or relations._connect
     replayed = {'batches': 0, 'albums': 0}
+    result = None
     # One connection; each batch commits its own transaction, which releases both locks before the next.
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
         while True:
             connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_replay"))
             connection.execute(relations.relation_projection_advisory_lock_sql())
             held_from = perf_counter()  # every save waits for these two locks: the line below says how long
-            # The journal's size rides on the context read: one statement per batch.
+            # The journal's size, and at its end whether a mark waits that no journaled album brings, ride on the
+            # context read: one statement per batch.
             context = _first_row(connection.execute(
-                'select context.*, (select count(*) from library.local_relation_dirty_albums dirty'
-                ' where dirty.library_id=context.library_id) as pending_albums from (' + _CONTEXT + ') context'))
+                'select context.*, journal.pending_albums, journal.pending_albums<=%s and coalesce('
+                ' (select true from library.copy_link_marks marks where marks.library_id=context.library_id'
+                '  and (select true from library.local_relation_dirty_albums dirty'
+                '    where dirty.library_id=marks.library_id and dirty.album_id=marks.album_id) is null limit 1),'
+                ' false) as marks_left from (' + _CONTEXT + ') context cross join lateral ('
+                ' select count(*) as pending_albums from library.local_relation_dirty_albums dirty'
+                ' where dirty.library_id=context.library_id) journal', (REPLAY_BATCH_ALBUMS,)))
             if context is None or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
                 return {'initialized': False}
             pending = context['pending_albums']
             if not pending:
-                return {'initialized': True, 'updated': False}
+                if context['marks_left']:
+                    _work_off_copy_link_marks(connection, context['library_id'])
+                    connection.commit()
+                    relations._raise_if_projection_cancelled(cancel_requested)
+                    step_aside()
+                    continue
+                if result is None:
+                    return {'initialized': True, 'updated': False}
+                return _replayed(result, replayed, progress)
             result = publish_affected_relation_projection(
                 connection, config=config, reason='pending_source_changes', cancel_requested=cancel_requested,
                 keyed_only=keyed_only, replay_batch_albums=REPLAY_BATCH_ALBUMS, context=context)
@@ -1666,11 +1699,9 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
             logging.getLogger(__name__).info('Relation journal replay batch=%s albums=%s remaining=%s held_ms=%.0f',
                                              replayed['batches'], processed, remaining,
                                              (perf_counter() - held_from) * 1000)
-            if remaining <= 0:
+            if remaining <= 0 and not context['marks_left'] and not result.get('copy_links_left'):
                 # Albums journaled after this batch's count are the next drain's: their writers queue it.
-                if progress is not None:
-                    progress({'state': 'completed', 'step': replayed['albums'], 'steps': replayed['albums']})
-                return {'initialized': True, 'updated': True, **result, 'replayed': replayed}
+                return _replayed(result, replayed, progress)
             if progress is not None:
                 progress({'state': 'running', 'phase': 'Publishing changed albums', 'step': replayed['albums'],
                           'steps': replayed['albums'] + remaining})

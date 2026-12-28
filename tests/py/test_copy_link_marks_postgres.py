@@ -7,6 +7,7 @@ import pytest
 
 from music_app.services import copy_folder_links as links
 from tests.e2e.support import isolatedPostgres
+from tests.py.test_copy_link_pairing_postgres import _LIBRARY_SQL
 from tests.py.test_copy_links_after_each_change_postgres import _library_of_copies, _state
 from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
     _finish_live_reconciliation, watcher_repair_inventory)
@@ -143,15 +144,54 @@ def test_live_a_mark_made_after_the_read_stays(copies):
     assert len(read) == 1 and len(left) == 1 and left[0]["marked_xid"] != read[0]["marked_xid"]
 
 
-def test_live_marks_without_a_journal_row_are_taken_by_the_next_replay(copies, monkeypatch):
-    """A full publication empties the journal without working the links out: its albums' marks stay for a replay."""
+def _mark_every_album(connection) -> int:
+    connection.execute("delete from library.local_relation_dirty_albums")
+    return connection.execute("""insert into library.copy_link_marks (library_id, album_id)
+        select library_id, id from library.local_albums""").rowcount
+
+
+def test_live_marks_no_journaled_album_brings_are_worked_off_in_batches(copies, monkeypatch):
+    """A full publication empties the journal without working the links out, for a whole library at worst."""
+    from music_app.services import scoped_relation_projection as scoped
+
+    monkeypatch.setattr(scoped, "REPLAY_BATCH_ALBUMS", 2)
     with isolatedPostgres._connect(copies.setup_url) as connection:
         connection.execute(f"update library.local_tracks set title = 'Another Song' where id = {_SONG}")
-        connection.execute("delete from library.local_relation_dirty_albums")
-        connection.execute("update library.local_albums set cover_path = 'Z:/Covers/other.jpg' where title = 'Box Set'")
-        connection.execute("""select library.mark_relation_albums_dirty(array[library_id], array[id], array[album_key])
-            from library.local_albums where title = 'Box Set'""")
+        connection.execute("delete from library.copy_link_marks")
+        albums = _mark_every_album(connection)
+    sent, commits, commit = _relinked(monkeypatch), [], psycopg.Connection.commit
+    monkeypatch.setattr(psycopg.Connection, "commit", lambda self: (commits.append(len(sent)), commit(self))[1])
     _finish_live_reconciliation(copies.config)
+    assert albums > 4 and len(sent) >= albums / 2 and max(map(len, sent)) <= 2
+    # Each batch in a transaction of its own, which releases the locks a save waits for.
+    assert set(range(1, len(sent) + 1)) <= set(commits)
     with isolatedPostgres._connect(copies.setup_url) as connection:
         assert _marked(connection) == set()
-        assert not any(row["copy_of"] for row in _state(connection)[0] if row["title"] == "Suites Only")
+        waiting = connection.execute("select count(*) as albums from library.local_relation_dirty_albums").fetchone()
+        assert waiting["albums"] == 0, "the albums whose links changed were published too"
+        replayed = _state(connection)
+        assert not any(row["copy_of"] for row in replayed[0] if row["title"] == "Suites Only")
+        links.refresh_all_copy_folders_and_links(connection, connection.execute(_LIBRARY_SQL).fetchone()["id"])
+        assert _state(connection) == replayed
+
+
+def test_live_a_library_wide_replay_marks_its_albums_and_works_them_off_in_batches(copies, monkeypatch):
+    """A library-wide marker does not say what changed: every album it brings is worked out, never in one statement."""
+    from music_app.services import scoped_relation_projection as scoped
+
+    monkeypatch.setattr(scoped, "REPLAY_BATCH_ALBUMS", 2)
+    with isolatedPostgres._connect(copies.setup_url) as connection:
+        connection.execute("""select library.mark_relation_albums_dirty(array_agg(library_id), array_agg(id), array_agg(album_key))
+            from library.local_albums""")
+        connection.execute("select library.mark_relation_album_dirty(id, -1) from library.libraries")
+        connection.execute("delete from library.copy_link_marks")
+        albums = {row["id"] for row in connection.execute("select id from library.local_albums").fetchall()}
+        # Nothing says this link is wrong but the library-wide marker.
+        connection.execute("""update library.local_albums set metadata = metadata - 'incomplete_copy_of'
+            where title = 'Suites Only'""")
+    sent = _relinked(monkeypatch)
+    _finish_live_reconciliation(copies.config)
+    assert albums <= {album for batch in sent for album in batch} and max(map(len, sent)) <= 2
+    with isolatedPostgres._connect(copies.setup_url) as connection:
+        assert _marked(connection) == set()
+        assert any(row["copy_of"] for row in _state(connection)[0] if row["title"] == "Suites Only")

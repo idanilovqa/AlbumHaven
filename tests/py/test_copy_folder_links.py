@@ -10,7 +10,7 @@ def test_the_copy_link_step_is_sent_for_marked_albums_only_and_reads_its_own_key
 
     source = inspect.getsource(scoped_relation_projection.publish_affected_relation_projection)
     # A batch without a marked album never plans the step.
-    assert source.index("if relinked:") < source.index("_refresh_marked_copy_links(")
+    assert source.index("elif marks:") < source.index("_refresh_marked_copy_links(")
     assert "COPY_LINK_CTES" not in source and not hasattr(copy_folder_links, "refresh_copy_folders_and_links")
     assert set(re.findall(r"%\((\w+)\)s", copy_folder_links.COPY_LINK_CTES)) == {"library_id", "copy_album_ids"}
 

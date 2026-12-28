@@ -24467,6 +24467,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/scoped_relation_projection.py#_refresh_marked_copy_links",
+      "action": "Work out the copy links of a publication's marked albums and use up the marks it read",
+      "entrypoints": [
+        "py:music_app/services/scoped_relation_projection.py#_refresh_marked_copy_links:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/scoped_relation_projection.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/scoped_relation_projection.py#_refresh_stray_duplicate_ownership",
       "action": "Run refresh _refresh_stray_duplicate_ownership",
       "entrypoints": [

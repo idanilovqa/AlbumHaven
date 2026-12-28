@@ -234,9 +234,13 @@ def test_an_album_matched_to_a_later_disc_is_compared_with_it_and_again_once_its
     with isolatedPostgres._connect(setup_url) as connection:
         _store_discogs(connection, DISCOGS, "Nothing At All", "Nobody", [])
         connection.execute("update integration.discogs_releases set tracks = %s::jsonb where id = %s", (json.dumps([
-            {"position": f"{disc}-{place}", "disc": disc, "title": f"{name} {place}", "length": 200000, "artists": [],
-             "section": None} for disc, name in ((1, "Sogn"), (2, "Snog")) for place in (1, 2)]), DISCOGS))
+            {"position": f"{disc}-{place}", "disc": disc, "title": song, "length": 200000, "artists": [], "section": None}
+            for disc, songs in ((1, ("Overtune", "Marsh")), (2, ("Overtura", "Marcha")))
+            for place, song in enumerate(songs, start=1)]), DISCOGS))
+        for place, song in enumerate(("Overture", "March"), start=1):
+            connection.execute("update library.local_tracks set title = %s where track_number = %s and album_id ="
+                               " (select id from library.local_albums where album_key = 'rel-none')", (song, place))
         _lookup(connection, "rel-none", DISCOGS)
 
-    assert paired(1) == {(1, "Sogn 1"), (2, "Sogn 2")}
-    assert paired(2) == {(1, "Snog 1"), (2, "Snog 2")}
+    assert paired(1) == {(1, "Overtune"), (2, "Marsh")}
+    assert paired(2) == {(1, "Overtura"), (2, "Marcha")}

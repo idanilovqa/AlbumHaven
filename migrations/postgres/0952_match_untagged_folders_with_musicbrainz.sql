@@ -1,4 +1,4 @@
--- depends on: 0939_correct_loose_track_tags.sql
+-- depends on: 0295_keep_loose_track_rows.sql, 0939_correct_loose_track_tags.sql
 -- MusicBrainz Delivery 2: a folder whose songs have neither an artist nor an album tag is matched to a release by the
 -- songs together (file names, numbers, lengths, folder names, disc folders). Alone, such a song names nothing to ask.
 --
@@ -19,8 +19,35 @@
 -- with its release once more when its songs get or lose them.
 -- library.placeholder_album_passes: where the one-time pass over the albums that only placeholder tags of other
 -- languages name stands; the worker takes it in steps by album id.
--- Rollback: drop the five triggers, the five functions, the jobs of the kind, the added column of the jobs and of the
+-- library.loose_track_qualifies (0295): a song whose folder gives it its album is on that album, and no loose track.
+-- Rollback: put back 0295's library.loose_track_qualifies; drop the five triggers, the five functions, the jobs of the kind, the added column of the jobs and of the
 -- matches, and the two tables.
+
+-- As in 0295, but for the album a folder gives a song that has none of its own. The function is called for a changed
+-- file or a file without an album; it is read by no index.
+create or replace function library.loose_track_qualifies(
+  file_album text, track_album text, album_title text, file_metadata jsonb,
+  override_exception_type text, override_payload jsonb
+)
+returns boolean language sql immutable parallel safe set search_path = pg_catalog as $$
+  select (
+      (
+        lower(btrim(coalesce(file_album, track_album, album_title, '')))
+          in ('', 'unknown', 'unknown artist', 'unknown album', 'none', 'null')
+        or lower(btrim(coalesce(file_album, track_album, album_title, '')))
+          ~ '^[!\-\s\[\(]*non[\s\-_]*album(?:\y.*)?$'
+      )
+      and coalesce(file_metadata #>> '{scan_cache,file_entry,album_from_names,album}',
+                   file_metadata #>> '{scan_cache,file_entry,album_from_folder,album}') is null
+    )
+    or nullif(file_metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') is not null
+    or override_exception_type is not null
+    or (
+      not coalesce(override_payload ? 'exception_type', false)
+      and lower(btrim(coalesce(file_metadata #>> '{scan_cache,file_entry,exception_type}', '')))
+        in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')
+    );
+$$;
 
 create table if not exists library.untagged_folder_matches (
   id bigint generated always as identity primary key,

@@ -42,6 +42,21 @@ def _artists(library):
         " where tracks.album_id is not null")}
 
 
+def _loose(library):
+    """The files Loose Tracks lists, by its own readers: the candidates and what of them it shows."""
+    from music_app.services import library_browse_postgres
+    from music_app.services.library_inventory_postgres import PostgresLibraryInventoryRepository
+
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        rows = PostgresLibraryInventoryRepository(library.fixture.config).load_non_album_candidates(
+            connection=connection, all_roots=True, unlimited=True)
+    entries = [library_browse_postgres._non_album_entry_from_inventory_candidate(row) for row in rows]
+    listed = [entry for entry in entries if library_browse_postgres.is_listed_loose_entry(
+        entry, str(entry.get("exception_type") or ""))]
+    assert len(listed) == len(entries), "the database and the list agree"
+    return {entry["path"].replace("\\", "/").split("/")[-2] for entry in listed}
+
+
 def _once_each(library, count):
     assert len(library.grouped()) == count
     assert library.run("select count(*) as held from library.local_tracks tracks where exists (select 1 from"
@@ -60,6 +75,7 @@ def test_live_a_folder_with_an_artist_and_an_album_is_an_album_before_any_look_u
     assert library.albums_of("Amberline - Harbour (1998)") == {NAMED}
     assert library.albums_of("Private tapes") == {None}
     assert _artists(library) == {"Amberline"}, "each song too, not only its album"
+    assert _loose(library) == {"Private tapes"}, "a song on its folder's album is no loose track"
     assert [track[1:] for name, track in sorted(_tracks(library).items()) if track[1] in HARBOUR] == [
         (title, place) for place, title in enumerate(HARBOUR, start=1)]
     stored = library.run("select metadata #> '{scan_cache,file_entry}' as entry from library.local_track_files"

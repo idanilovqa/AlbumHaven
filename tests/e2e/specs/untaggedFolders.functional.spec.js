@@ -88,6 +88,8 @@ test('FTC-MBID-055 a whole folder of untagged songs is an album by the names of 
   await stepLogger.step('A folder that names an artist and an album is that album, its songs named by their files', async () => {
     await expectAlbum(KEPT);
     await openLooseTracks();
+    // The list is there before a song is said not to be in it.
+    for (const title of titles(OWN)) await expect(looseRow(title)).toHaveCount(1);
     for (const folder of [KEPT, NAMED]) {
       for (const [place, title] of titles(folder).entries()) {
         await expect(looseRow(folder.file(title, place))).toHaveCount(0);

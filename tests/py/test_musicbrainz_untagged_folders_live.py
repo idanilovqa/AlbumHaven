@@ -139,6 +139,9 @@ def test_live_a_folder_that_is_a_whole_release_becomes_its_album_and_no_other_fo
             for row in library.changes("artist", "album")} == {
         ("artist", "", "Amberline", "certain"), ("album", "", "Harbour", "certain")}
     assert [row["proposed_value"] for row in library.changes("title")] == list(HARBOUR)
+    assert library.run("select distinct flat_title, flat_artist <> '' as named from"
+                       " library.local_track_musicbrainz_corrections") == [{"flat_title": "Harbour", "named": True}], (
+        "its songs stand together under their album in the queue's flat order")
     titles = library.run("select tracks.title from library.local_tracks tracks join library.local_albums albums"
                          " on albums.id = tracks.album_id where albums.title = 'Harbour' order by tracks.track_number")
     assert [row["title"] for row in titles] == list(HARBOUR), "shown by their songs' names, not by the files'"
@@ -319,7 +322,7 @@ def test_live_folders_of_one_box_are_each_its_discs_once_all_were_asked(library)
     works = (("1 Quiet Opera", ("Prelude in Grey", "Ferry Chorus")), ("2 Winter Opera", ("Snow Aria", "Lamp Finale")))
     library.musicbrainz.add("Collected Works", "Ada North", *(_songs(songs) for _name, songs in works))
     for name, songs in works:
-        library.add(f"New/Collected Works/{name}", songs)
+        library.add(f"New/Collected Works/{name}", songs, step=10)
     library.scan()
     library.match()
     assert {album for name, _songs_of in works for album in library.albums_of(name)} == {

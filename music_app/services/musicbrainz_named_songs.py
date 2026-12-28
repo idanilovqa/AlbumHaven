@@ -20,7 +20,7 @@ from music_app.services.filename_evidence import (
     title_missing,
 )
 from music_app.services.musicbrainz_correction_kinds import edit_distance, plain_letters, plain_letters_spaced
-from music_app.services.musicbrainz_evidence import name_relation, version_kinds
+from music_app.services.musicbrainz_evidence import name_relation, title_agreement, version_kinds
 from music_app.services.musicbrainz_loose_tracks import (
     ANSWERED,
     CERTAIN_SECONDS,
@@ -159,7 +159,7 @@ def _as_written(track: Mapping[str, object], reading: Mapping[str, object], clie
             raise _NotAnswered(classification)
         if decision["state"] == "none":
             return None
-        if not same_track_title(reading["title"], decision["title"] or reading["title"]):
+        if decision["title"] and title_agreement(reading["title"], decision["title"]) != "exact":
             decision["state"] = "review"
         return _titled(track, reading, decision)
     songs = _songs(_answer(client.search_recordings(reading["title"], [], credit_name=reading["artist"]),
@@ -171,7 +171,7 @@ def _as_written(track: Mapping[str, object], reading: Mapping[str, object], clie
     if len(by_artist) != 1:
         return None
     [(artist, recordings)] = by_artist.items()
-    same = [recording for recording in recordings if same_track_title(reading["title"], recording["title"])]
+    same = [recording for recording in recordings if title_agreement(reading["title"], recording["title"]) == "exact"]
     return _decided(track, reading, artist, same or recordings, client, certain=reading["sure"] and bool(same))
 
 

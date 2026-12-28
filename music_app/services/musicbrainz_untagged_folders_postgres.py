@@ -334,6 +334,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
             "matcher_version": LOOSE_TRACK_MATCHER_VERSION, "observed_at": observed_at,
             # A folder's songs stand together in the queue, in their release's order.
             "artist": folder["folder"].rpartition("/")[2], "title": f"{found['disc']:03d} {found['number']:03d}",
+            "album": album,
             "fields": [change["field"] for change in changes], "states": [change["state"] for change in changes],
             "current_values": [change["current_value"] for change in changes],
             "proposed_values": [change["proposed_value"] for change in changes]}

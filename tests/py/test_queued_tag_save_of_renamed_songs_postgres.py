@@ -15,7 +15,7 @@ import pytest
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live fixture)
-    _file_title, _post_edit, _rows, _write_mp3, edit_route,
+    ALBUM, _file_title, _post_edit, _rows, _write_mp3, edit_route,
 )
 
 NEW_TITLE = "Written By The Save"
@@ -156,3 +156,26 @@ def test_live_an_editor_opened_before_another_save_of_the_same_song_is_still_wri
     status, payload, _elapsed = _post_edit(route, {first: {"title": NEW_TITLE}}, tracks=page)
     assert status == 200 and payload.get("ok") is True, (status, payload)
     assert _file_title(first) == NEW_TITLE
+
+
+def test_live_repair_album_never_writes_into_another_song(songs):
+    """A repair is worked out from the library's entry of a path. The file there may be another song by now."""
+    from music_app.services.metadata import apply_text_repairs_to_file, build_text_repairs_for_entry
+    from tests.py.asgi_testing import decode_json, run_asgi_request
+
+    route, first, second, page = songs
+    broken = "\u00cf\u00e5\u00f1\u00ed\u00ff \u00ee \u00e4\u00ee\u00ec\u00e5"  # Cyrillic read as Western
+    apply_text_repairs_to_file(Path(first), {"title": broken})
+    assert "title" in build_text_repairs_for_entry(_entry(first)), "the library must offer a repair of this title"
+    _publish(route, first)
+    _exchange(first, second)
+
+    status, _headers, body = run_asgi_request(route.app, "POST", "/utilities/repair-album", json_body={
+        "confirmed": True, "selected_rows": [f"{first}::title"],
+        "album": {"album_id": route.album["id"], "key": route.album["album_key"], "name": ALBUM, "tracks": page}})
+
+    titles = {path: _file_title(path) for path in (first, second)}
+    assert titles == {first: route.entries[second]["title"], second: broken}, (
+        f"The repair of one song was written into another: {titles}")
+    payload = decode_json(body)
+    assert payload.get("ok") is False and "replaced on disk" in str(payload.get("error")), (status, payload)

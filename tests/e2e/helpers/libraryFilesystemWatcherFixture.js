@@ -35,6 +35,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'cue-sheet-without-album',
   'lossless-formats-playback',
   'lossy-formats-playback',
+  'damaged-audio-files',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {

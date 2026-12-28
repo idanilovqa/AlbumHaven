@@ -19392,7 +19392,25 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 5000
+      },
+      "budgets": {
+        "sql_statements": 13,
+        "returned_rows": 8,
+        "stat_calls": 2,
+        "media_parses": 2,
+        "leases_held_across_io": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_audio_read_check_backfill_postgres.py::test_audio_read_check_contract_opens_only_the_files_without_a_length_at_production_song_count",
+      "testIdentity": "test_audio_read_check_contract_opens_only_the_files_without_a_length_at_production_song_count",
+      "rollback": "Revert the audio read check contract; the entry returns to its static proof, which fails on the reachable file check."
     },
     {
       "id": "py:services/auth_bootstrap_postgres.py#PostgresAuthBootstrapService.reconcile_owner",

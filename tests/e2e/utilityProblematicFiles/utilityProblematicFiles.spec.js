@@ -52,7 +52,7 @@ const REENTER_BUDGET = Object.freeze(performanceTimingBudget(
   'problematic-files-focused.cachedReenterMs',
 ));
 // Album-level problems have no track to name; every other type names its tracks and their values (BUGFIX-30).
-const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Album not found']);
+const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Files missing']);
 const CORRECTION_PAGES_PATHNAME = '/api/musicbrainz/corrections/albums';
 const DATA_CORRECTION_LABEL = 'Data Correction Needed';
 // A full library's measured scale under compare rules version 12: about 14,500 albums hold stored MusicBrainz
@@ -190,7 +190,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         return (payload.items || []).flatMap((item) => item.problem_reasons || []);
       };
       const ownedMissingAlbumCount = async () => (await ownedAlbumReasons())
-        .filter((reason) => reason === 'Album not found').length;
+        .filter((reason) => reason === 'Files missing').length;
       // The watcher must persist the album before its folder is removed.
       await expect.poll(async () => {
         const identity = await queryPersistedAlbumIdentity({
@@ -202,7 +202,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         timeout: 90000,
         intervals: [500, 1000, 2000],
       }).toEqual([2]);
-      // Two more albums of the same artist, so the Album not found list has rows below the first (PERF-MISSING-ALBUMS).
+      // Two more albums of the same artist, so the Files missing list has rows below the first (PERF-MISSING-ALBUMS).
       for (const suffix of ['B', 'C']) {
         await missingAlbumFixture.createSiblingAlbum({
           album: `PF Missing Album ${token} ${suffix}`, year: 2003, trackTitles: [`PF Missing ${suffix}`],
@@ -214,25 +214,25 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       // What the list asked for and was answered from here on, for a failure to explain itself.
       const listing = utilityProblematicFilesActions.startListingObservation(`PF Missing Album ${token}`);
       // Main Library albums: only New Arrivals removes an untouched deleted album by itself
-      // (owner rule 2026-11-08, corrected 2026-11-18), so these stay listed as "Album not found".
+      // (owner rule 2026-11-08, corrected 2026-11-18), so these stay listed as "Files missing".
       missingAlbumFixture.deleteArtistFolder();
       await expect.poll(async () => ownedAlbumReasons(), {
-        message: 'The server must report the removed owned album as Album not found.',
+        message: 'The server must report the removed owned album as Files missing.',
         timeout: 120000,
         intervals: [500, 1000, 2000],
-      }).toContain('Album not found');
+      }).toContain('Files missing');
       await expect.poll(ownedMissingAlbumCount, {
-        message: 'The server must report all three removed owned albums as Album not found.',
+        message: 'The server must report all three removed owned albums as Files missing.',
         timeout: 120000,
         intervals: [500, 1000, 2000],
       }).toBe(3);
       await expect.poll(async () => utilityProblematicFilesActions.readProblemFilterValues(), {
-        message: 'The removed owned album must be listed as Album not found.',
+        message: 'The removed owned album must be listed as Files missing.',
         timeout: 120000,
         intervals: [500, 1000, 2000],
-      }).toContain('Album not found');
+      }).toContain('Files missing');
       const startedAt = startClock();
-      await utilityProblematicFilesActions.applySingleProblemFilter('Album not found');
+      await utilityProblematicFilesActions.applySingleProblemFilter('Files missing');
       try {
         await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
       } catch (error) {
@@ -245,7 +245,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const missingDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       missingAlbumReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
       await stopClock();
-      expect(missingDetail.problemReasons).toContain('Album not found');
+      expect(missingDetail.problemReasons).toContain('Files missing');
 
       const activeBefore = await utilityProblematicFilesActions.readActiveListItem();
       expect(activeBefore.key).toBe(missingSelection.key);
@@ -263,9 +263,9 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       // PERF-MISSING-ALBUMS (owner, 11-11): the second row clicked stays selected and listed through a refresh
       // of the open list, never jumping to the first. MISSING-ALBUM-REMOVE-RIGHTMOST: Remove from library last.
       const secondMissing = await utilityProblematicFilesActions.selectListItemByIndex(1);
-      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Album not found');
+      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Files missing');
       const missingActions = await utilityProblematicFilesActions.readMissingAlbumActions();
-      expect(missingActions.map((action) => action.label)).toEqual(['Re-scan', 'Keep as missing', 'Remove from library']);
+      expect(missingActions.map((action) => action.label)).toEqual(['Keep', 'Remove from library']);
       expect(Math.max(...missingActions.map((action) => action.right))).toBe(missingActions.at(-1).right);
       const frames = await startProblematicFrameRecorder(utilityProblematicFilesActions.utilityProblematicFilesTab);
       const refreshed = page.waitForResponse((response) => {
@@ -282,7 +282,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const refreshFrames = await frames.finish();
       expect(framesWhere(refreshFrames, (frame) => frame.activeKey !== secondMissing.key
         || !frame.keys.includes(secondMissing.key)), 'the clicked row stays selected and listed').toEqual([]);
-      await utilityProblematicFilesActions.clearProblemFilter('Album not found');
+      await utilityProblematicFilesActions.clearProblemFilter('Files missing');
     });
 
     await problematicFilesFocusedLocalReport.recordTimingCheckpoint({

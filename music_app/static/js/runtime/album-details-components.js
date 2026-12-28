@@ -888,7 +888,8 @@ const MISSING_ALBUM_REASON_TEXT = {
 };
 
 function buildMissingAlbumDetailsHtml(config = {}) {
-  const rescanButton = config.canRemove
+  // Album Details offers it; Problematic Files asks only whether to remove or keep the album.
+  const rescanButton = config.canRemove && config.canRescan !== false
     ? ButtonComponent.renderButton({
       label: 'Re-scan',
       size: 'small',
@@ -903,9 +904,9 @@ function buildMissingAlbumDetailsHtml(config = {}) {
   const removeButton = config.canRemove
     ? ButtonComponent.renderButton({ label: 'Remove from library', variant: 'primary', size: 'small', className: 'on-page-alert__remove', attributes: { 'data-remove-missing-album': '1', 'data-album-key': config.albumKey || '' } })
     : '';
-  // A kept album is the user's: it is never removed automatically once its files are deleted.
+  // A kept album is the user's: it is never removed automatically, and Problematic Files no longer lists it.
   const keepButton = ButtonComponent.renderButton({
-    label: 'Keep as missing',
+    label: config.canRemove ? 'Keep' : 'Keep as missing',
     size: 'small',
     attributes: config.canRemove
       ? { 'data-keep-missing-album': '1', 'data-album-key': config.albumKey || '' }

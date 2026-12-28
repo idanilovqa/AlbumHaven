@@ -6,6 +6,7 @@ import binascii
 from copy import deepcopy
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
+from datetime import datetime
 import fnmatch
 from functools import lru_cache, partial
 import hashlib
@@ -7904,6 +7905,7 @@ def _missing_album_projection_payloads(
                 "inventory_status": "missing",
                 "missing_since": stale_timestamps[0] if stale_timestamps else None,
                 "missing_reason": _album_missing_reason(album_rows),
+                "_missing_kept": _missing_album_is_kept(metadata, album_rows),
                 "track_count_preview": 0,
                 "total_duration_seconds": 0,
                 "tracks": [],
@@ -7921,6 +7923,26 @@ def _album_missing_reason(album_rows: list[Mapping[str, object]]) -> str | None:
     if "unreachable" in reasons:
         return "unreachable"
     return "deleted" if reasons == {"deleted"} else None
+
+
+def _missing_album_is_kept(metadata: Mapping[str, object], album_rows: list[Mapping[str, object]]) -> bool:
+    """Whether the user kept this missing album and its files are as they were then: none went missing after it, and
+    the reason they are missing is the same. "Keep" of an earlier build recorded no reason, and hides nothing."""
+    if "missing_kept_reason" not in metadata or metadata["missing_kept_reason"] != _album_missing_reason(album_rows):
+        return False
+    try:
+        kept_at = datetime.fromisoformat(str(metadata["missing_kept_at"]))
+        return all(datetime.fromisoformat(str(marked)) <= kept_at
+                   for row in album_rows if (marked := row.get("file_stale_marked_at")))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _missing_album_reasons(album: Mapping[str, object]) -> list[str]:
+    """"Files missing", but not while the drive or share holding them is unreachable, nor after the user's "Keep"."""
+    if album.get("missing_reason") == "unreachable" or album.get("_missing_kept"):
+        return []
+    return [musicbrainz_problem_labels.FILES_MISSING_REASON]
 
 
 def _missing_album_detail_payload(album: Mapping[str, object]) -> dict[str, object]:
@@ -8359,7 +8381,7 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
     if isinstance(cached_reasons, list):
         return list(cached_reasons)
     if album.get("inventory_status") == "missing":
-        return ["Album not found"]
+        return _missing_album_reasons(album)
     reasons: list[str] = []
     ignored_repair_keys = set(album.get("_ignored_repair_keys") or set())
     file_entries = [entry for entry in album.get("_file_entries") or [] if isinstance(entry, dict)]
@@ -8468,7 +8490,7 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
 def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
     """Return only problems owned by the album-level exclusion surface."""
     if album.get("inventory_status") == "missing":
-        return ["Album not found"]
+        return _missing_album_reasons(album)
     reasons: list[str] = []
     ignored_repair_keys = set(album.get("_ignored_repair_keys") or set())
     album_problem_identity = str(
@@ -9220,13 +9242,13 @@ RETIRED_FILE_RATING_REASON = "File rating mismatch"
 
 def _problematic_filter_reason(value: object) -> str:
     """A problem reason as the filter names it (0368's library.problematic_filter_reason; the client's
-    normalizeProblemFilterReason). Only here and in the client, a filter saved under a retired MusicBrainz label
+    normalizeProblemFilterReason). Only here and in the client, a filter saved under a retired name
     asks for the one that replaced it, and one saved for the retired file rating reason is dropped."""
     reason = str(value or "").strip()
     if reason == "Inconsistent year" or reason.startswith("Year mismatch"):
         return "Year mismatch"
-    if reason in musicbrainz_problem_labels.RETIRED_LABELS:
-        return musicbrainz_problem_labels.RETIRED_LABELS[reason]
+    if reason in musicbrainz_problem_labels.RETIRED_REASONS:
+        return musicbrainz_problem_labels.RETIRED_REASONS[reason]
     if reason == RETIRED_FILE_RATING_REASON:
         return ""
     return "Incomplete track order" if reason.startswith("Incomplete track order:") else reason
@@ -9666,7 +9688,7 @@ def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, 
             ({
                 "row_key": (
                     f"{album_problem_identity}::album-not-found"
-                    if reason == "Album not found"
+                    if reason == musicbrainz_problem_labels.FILES_MISSING_REASON
                     else _problem_identity_row_key(
                         album_problem_identity,
                         reason,
@@ -9680,7 +9702,7 @@ def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, 
                 ),
                 "reason": reason,
                 "display_reason": _problematic_album_reason_display(album, reason),
-            } | ({"excludable": False} if reason == "Album not found" else {}))
+            } | ({"excludable": False} if reason == musicbrainz_problem_labels.FILES_MISSING_REASON else {}))
             for reason in album_scope_reasons
         ],
         "album_ref": str(album.get("album_ref") or album.get("key") or ""),

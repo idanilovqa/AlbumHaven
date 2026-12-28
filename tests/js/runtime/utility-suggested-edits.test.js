@@ -542,15 +542,15 @@ test('Problematic Files detail uses the shared cover preview cache', () => {
   assert.doesNotMatch(html, /<img[^>]+\ssrc=/);
 });
 
-test('Album not found sorts by title, then album artist, then year', () => {
+test('Files missing sorts by title, then album artist, then year', () => {
   const context = loadHelpers();
-  context.state.utility.selectedProblemFilters = ['Album not found'];
+  context.state.utility.selectedProblemFilters = ['Files missing'];
   context.state.utility.problematicFiles = [
-    { key: 'smpte-transatlantic-2001', name: 'SMPTe', album_artist: 'Transatlantic', year: '2001', problem_reasons: ['Album not found'] },
-    { key: 'zeta', name: 'Zeta', album_artist: 'Artist', year: '1999', problem_reasons: ['Album not found'] },
-    { key: 'smpte-roine', name: 'SMPTe', album_artist: 'Roine Stolt', year: '2000', problem_reasons: ['Album not found'] },
-    { key: 'alpha', name: 'Alpha', album_artist: 'Artist', year: '2026', problem_reasons: ['Album not found'] },
-    { key: 'smpte-transatlantic-2000', name: 'SMPTe', album_artist: 'Transatlantic', year: '2000', problem_reasons: ['Album not found'] },
+    { key: 'smpte-transatlantic-2001', name: 'SMPTe', album_artist: 'Transatlantic', year: '2001', problem_reasons: ['Files missing'] },
+    { key: 'zeta', name: 'Zeta', album_artist: 'Artist', year: '1999', problem_reasons: ['Files missing'] },
+    { key: 'smpte-roine', name: 'SMPTe', album_artist: 'Roine Stolt', year: '2000', problem_reasons: ['Files missing'] },
+    { key: 'alpha', name: 'Alpha', album_artist: 'Artist', year: '2026', problem_reasons: ['Files missing'] },
+    { key: 'smpte-transatlantic-2000', name: 'SMPTe', album_artist: 'Transatlantic', year: '2000', problem_reasons: ['Files missing'] },
   ];
 
   assert.deepEqual(

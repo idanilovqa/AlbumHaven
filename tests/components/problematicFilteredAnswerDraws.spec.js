@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
-// FTC-UTIL-PROBLEMS-010 (run 51153258270): with 100 rows shown and scrolled, the "Album not found" filter got a
+// FTC-UTIL-PROBLEMS-010 (run 51153258270): with 100 rows shown and scrolled, the "Files missing" filter got a
 // 3-item answer, yet its rows never showed and the list asked for no further page. Here the real Settings markup,
 // runtime modules, menu handler and virtual list run in Chrome; every list, filter and detail answer is released
 // by hand, in each order that can differ in time.
@@ -50,10 +50,10 @@ const PRE_BUNDLE = ['js/app-copy.js', 'js/button-component.js', 'js/navigation-t
 // filter queries and details wait in window.pf until the test releases them. A released answer can hold its body
 // back (gate) so the test acts between the answer's arrival and its drawing.
 function installServer() {
-  const REASONS = ['Missing year', 'Album not found'];
+  const REASONS = ['Missing year', 'Files missing'];
   const album = (key, reason) => ({ key, name: `Album ${key}`, album_artist: `Artist ${key}`, problem_reasons: [reason], detail_loaded: false });
   const shown = Array.from({ length: 300 }, (_value, index) => album(`shown-${String(index).padStart(3, '0')}`, 'Missing year'));
-  const owned = ['missing-a', 'missing-b', 'missing-c'].map(key => album(key, 'Album not found'));
+  const owned = ['missing-a', 'missing-b', 'missing-c'].map(key => album(key, 'Files missing'));
   const respond = (body, gate = Promise.resolve()) => {
     const text = JSON.stringify(body);
     const response = new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
@@ -156,7 +156,7 @@ async function reachFailingState(page, refreshAnswer) {
 
 async function chooseMissingAlbumsFilter(page) {
   await page.locator('#utility-problem-filter-button').click();
-  await page.locator('#utility-problem-filter-menu [data-problem-filter-value="Album not found"]').click();
+  await page.locator('#utility-problem-filter-menu [data-problem-filter-value="Files missing"]').click();
   await expect.poll(() => held(page, 'query')).toBe(1);
 }
 

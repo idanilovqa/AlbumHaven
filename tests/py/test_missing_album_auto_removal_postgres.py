@@ -282,7 +282,7 @@ def test_live_a_new_arrivals_album_with_any_artwork_is_removed(inventory, cover)
 
 
 def _shown_missing(fixture, album_key):
-    """Whether the gallery projection and Problematic Files show this album as "Album not found"."""
+    """Whether the gallery projection and Problematic Files show this album as "Files missing"."""
     from music_app.services import library_browse_postgres as browse
 
     repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
@@ -291,8 +291,8 @@ def _shown_missing(fixture, album_key):
     return (
         [album.get("key") for album in gallery],
         [item.get("problem_reasons") for item in problems
-         # A coverless album in the Main Library is still listed, for its cover, which is not "Album not found".
-         if item.get("key") == album_key and "Album not found" in (item.get("problem_reasons") or [])],
+         # A coverless album in the Main Library is still listed, for its cover, which is not "Files missing".
+         if item.get("key") == album_key and "Files missing" in (item.get("problem_reasons") or [])],
     )
 
 
@@ -303,7 +303,7 @@ def test_live_a_touched_new_arrivals_album_shows_album_not_found_in_gallery_and_
     _delete_by_watcher(inventory, album)
 
     assert _album_exists(inventory, album.album_key)
-    assert _shown_missing(inventory, album.album_key) == ([album.album_key], [["Album not found"]])
+    assert _shown_missing(inventory, album.album_key) == ([album.album_key], [["Files missing"]])
 
 
 def test_live_a_new_arrivals_album_moved_into_the_library_is_never_missing(inventory):

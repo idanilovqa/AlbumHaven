@@ -12313,7 +12313,7 @@ def test_problematic_summary_matches_detail_reason_order_and_exclusions(kind, ex
     assert summary["problem_reasons"] == detail["problem_reasons"] == reasons
     assert summary["issue_count"] == len(reasons)
     if kind == "missing":
-        assert reasons == ["Album not found"]
+        assert reasons == ["Files missing"]
         assert summary["track_paths"] == []
     else:
         expected_paths = paths if kind == "incomplete" else [paths[1], paths[2], paths[3], paths[0]]

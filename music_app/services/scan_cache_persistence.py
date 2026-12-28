@@ -12561,7 +12561,7 @@ def _targeted_missing_candidates_sql() -> str:
                   library.local_track_files.metadata ->> 'library_root_id'
                 ) = %(root_id)s
             -- A row written before the scan cache recorded its source is the scan's own, as the full scan's
-            -- candidates take it; otherwise a folder deleted outside the app never reaches "Album not found".
+            -- candidates take it; otherwise a folder deleted outside the app never reaches "Files missing".
             and coalesce(nullif(btrim(library.local_track_files.metadata #>> '{scan_cache,source}'), ''), %(source)s)
               = %(source)s
             and library.local_track_files.private_path

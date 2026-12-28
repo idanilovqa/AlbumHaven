@@ -46531,9 +46531,9 @@
       "writes": {
         "database": [
           "watcher publishes 4 owned albums (PF Missing Album <token>, B, C, Refresh) of artist PF Missing Artist <token>: library.local_artists/local_albums/local_tracks/local_track_files inserts via the targeted inventory mutation (music_app/services/scan_cache_persistence.py:636); polled through queryPersistedAlbumIdentity (utilityProblematicFiles.spec.js:178-196)",
-          "deleting the artist folder makes the watcher mark the files missing (library.local_track_files metadata update), listed as Album not found x3 (utilityProblematicFiles.spec.js:197-213)",
+          "deleting the artist folder makes the watcher mark the files missing (library.local_track_files metadata update), listed as Files missing x3 (utilityProblematicFiles.spec.js:197-213)",
           "afterEach cleanup: tests.e2e.support.watcherFixture marks the owned files deleted and calls library.confirm_missing_album_removal per album (deletes local_albums/local_tracks/local_track_files, updates library.libraries; migrations/postgres/0082_preserve_relations_for_missing_album_removal.sql) (tests/e2e/support/watcherFixture.py:10-71)",
-          "the action labels Re-scan / Keep as missing / Remove from library are only read, never clicked (utilityProblematicFiles.spec.js:254-256)",
+          "the action labels Keep / Remove from library are only read, never clicked (utilityProblematicFiles.spec.js:254-256)",
           "NOT TRACED: whether the watcher publication of these artless albums queues automatic cover refresh against the isolated provider (library.cover_provider_cache_entries rows, cover files in the owned folders)",
           "derived lazy caches while covers render: library.cover_references, app.generated_preview_inventory"
         ],
@@ -46564,7 +46564,7 @@
         "provesConsistency": false,
         "evidence": "the next cases see the baseline 706 PF rows (FTC-UTIL-PROBLEMS-016 asserts it, utilityProblematicFiles.spec.js:544), but the library.local_artists row for PF Missing Artist <token> is not removed by confirm_missing_album_removal (0082 deletes only albums/tracks/files) and possible cover cache rows are unchecked"
       },
-      "integrity": "case asserts populated summary/detail, 3 Album not found rows, selection stability through a watcher refresh (utilityProblematicFiles.spec.js:75-260); next case asserts 706 rows",
+      "integrity": "case asserts populated summary/detail, 3 Files missing rows, selection stability through a watcher refresh (utilityProblematicFiles.spec.js:75-260); next case asserts 706 rows",
       "processGroup": "own-app: restarts the app in afterEach through the managed lifecycle and drives the live watcher on the shared released media dir",
       "boundary": {
         "kind": "owned-bounded-cleanup",
@@ -126156,14 +126156,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
-    "case": "phone cards: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover",
+    "case": "phone cards: a missing album's triangle sits right above its \"Files missing\" alert, inside the cover",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "phone cards: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover"
+      "phone cards: a missing album's triangle sits right above its \"Files missing\" alert, inside the cover"
     ],
     "ownerApproval": "approved"
   },
@@ -126171,14 +126171,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
-    "case": "phone list: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover",
+    "case": "phone list: a missing album's triangle sits right above its \"Files missing\" alert, inside the cover",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "phone list: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover"
+      "phone list: a missing album's triangle sits right above its \"Files missing\" alert, inside the cover"
     ],
     "ownerApproval": "approved"
   },

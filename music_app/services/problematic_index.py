@@ -2108,7 +2108,7 @@ def listed_as_missing(repository: Any, item_key: str, connection: Any,
         return None
     try:
         row = connection.execute(
-            f"""select item -> 'problem_reasons' ? 'Album not found' as missing,
+            f"""select item -> 'problem_reasons' ?| %(missing_reasons)s::text[] as missing,
                   album_id is not null and not {musicbrainz_problem_labels.ITEM_LABELLED_SQL}
                   and exists (select 1 from library.problematic_index_state state
                               where state.library_id = items.library_id
@@ -2119,6 +2119,8 @@ def listed_as_missing(repository: Any, item_key: str, connection: Any,
                 from library.problematic_index_items items
                 where library_id = ({_LIBRARY_SQL}) and item_key = %(item_key)s""",
             {"item_key": item_key, "builder_version": BUILDER_VERSION,
+             "missing_reasons": musicbrainz_problem_labels.stored_names(
+                 [musicbrainz_problem_labels.FILES_MISSING_REASON]),
              **musicbrainz_problem_labels.ITEM_LABELLED_PARAMETERS},
         ).fetchone()
     except Exception as error:

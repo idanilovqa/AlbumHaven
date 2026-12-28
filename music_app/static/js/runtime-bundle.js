@@ -8850,7 +8850,8 @@ const MISSING_ALBUM_REASON_TEXT = {
 };
 
 function buildMissingAlbumDetailsHtml(config = {}) {
-  const rescanButton = config.canRemove
+
+  const rescanButton = config.canRemove && config.canRescan !== false
     ? ButtonComponent.renderButton({
       label: 'Re-scan',
       size: 'small',
@@ -8867,7 +8868,7 @@ function buildMissingAlbumDetailsHtml(config = {}) {
     : '';
 
   const keepButton = ButtonComponent.renderButton({
-    label: 'Keep as missing',
+    label: config.canRemove ? 'Keep' : 'Keep as missing',
     size: 'small',
     attributes: config.canRemove
       ? { 'data-keep-missing-album': '1', 'data-album-key': config.albumKey || '' }
@@ -36762,16 +36763,15 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
       <div class="utility-album-problem-list">
         <div class="utility-problem-level-heading"><span>ALBUM-LEVEL PROBLEMS</span></div>
         <div class="utility-album-problem-content">
-          ${buildAlertLabelHtml({ severity: 'error', message: 'Album not found' })}
+          ${buildAlertLabelHtml({ severity: 'error', message: 'Files missing' })}
         </div>
       </div>
       ${sectionsHtml}
       ${buildMissingAlbumDetailsHtml({
         canRemove,
         albumKey: album.key,
+        canRescan: false,
         reason: album.missing_reason,
-        rescanMessage: typeof getMissingAlbumRescanResult === 'function' ? getMissingAlbumRescanResult(album.key)?.message : '',
-        rescanRunning: typeof isMissingAlbumRescanRunning === 'function' && isMissingAlbumRescanRunning(album.key),
       })}
       ${musicBrainzHtml}
     `;
@@ -39941,6 +39941,7 @@ function normalizeProblemFilterReason(reason) {
   if (normalized === 'Inconsistent year' || normalized.startsWith('Year mismatch')) return 'Year mismatch';
 
   if (normalized === 'MBID: No matching edition') return 'MBID: Edition missing on MusicBrainz';
+  if (normalized === 'Album not found') return 'Files missing';
   if (normalized === 'MusicBrainz has no info') return 'MBID: Album not found';
   if (normalized === 'MusicBrainz: artist undecided') return 'MBID: Artist undecided';
 
@@ -70038,12 +70039,12 @@ function albumCardHtml(album, options = {}) {
       })
       : '<div class="cover-placeholder">No cover art</div>');
   const actionHtml = albumMissing
-    ? buildSmallAlertHtml({ severity: 'error', message: 'Album not found' })
+    ? buildSmallAlertHtml({ severity: 'error', message: 'Files missing' })
     : '';
   const artboxHtml = buildAlbumArtboxHtml({
     state: albumMissing ? 'missing' : (albumHasDisplayCover(album) ? 'ready' : 'empty'),
     label: albumMissing
-      ? `${displayName} artwork unavailable. Album not found.`
+      ? `${displayName} artwork unavailable. Files missing.`
       : `Album cover for ${displayName}`,
     coverHtml,
     actionHtml,
@@ -70054,7 +70055,7 @@ function albumCardHtml(album, options = {}) {
     albumKey,
     albumVersionKey,
     albumFallback,
-    openLabel: `Open ${displayName} tracklist${albumMissing ? '. Album not found' : ''}`,
+    openLabel: `Open ${displayName} tracklist${albumMissing ? '. Files missing' : ''}`,
     title: displayName,
     edition: albumTitleEdition(album, album?.card_edition || ''),
     titleLatin: galleryLatinFormShown(album?.title_latin_language) ? album?.title_latin : '',
@@ -76820,15 +76821,8 @@ async function handleUtilityBootstrapClick(event) {
   const keepMissingAlbumButton = event.target.closest('#utility-modal [data-keep-missing-album="1"]');
   if (keepMissingAlbumButton) {
     event.preventDefault();
-    void keepMissingAlbum(getSelectedProblematicAlbum());
-    return;
-  }
-  const rescanMissingAlbumButton = event.target.closest('#utility-modal [data-rescan-missing-album="1"]');
-  if (rescanMissingAlbumButton) {
-    event.preventDefault();
-    if (!rescanMissingAlbumButton.disabled) {
-      void rescanMissingAlbum(getSelectedProblematicAlbum(), rescanMissingAlbumButton);
-    }
+
+    void keepMissingAlbum(getSelectedProblematicAlbum()).then((kept) => { if (kept) void loadProblematicFiles(true); });
     return;
   }
   const removeMissingAlbumButton = event.target.closest('#utility-modal [data-remove-missing-album="1"]');

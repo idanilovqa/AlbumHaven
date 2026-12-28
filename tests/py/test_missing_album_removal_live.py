@@ -1,4 +1,4 @@
-"""Real-Postgres proof: a folder deleted outside the app becomes "Album not found", and "Remove from library"
+"""Real-Postgres proof: a folder deleted outside the app becomes "Files missing", and "Remove from library"
 then leaves nothing of the album behind."""
 
 from __future__ import annotations
@@ -152,6 +152,68 @@ def _forget_scan_source(fixture, album):
             (album["id"],))
 
 
+def test_live_keep_takes_a_missing_album_off_the_list_until_its_files_change(watcher_repair_inventory):
+    from music_app.services.missing_album_removal_postgres import PostgresMissingAlbumRemovalService
+
+    fixture = watcher_repair_inventory
+    deleted, kept = _album(fixture, "Signal Fires", "Signal Fires"), _album(fixture, "Harbour Lights", "Harbour Lights")
+    fixture.seed(*deleted, *kept)
+    album = _album_row(fixture, "Signal Fires")
+    folder = Path(deleted[0]["path"]).parent
+    backup = folder.with_name("backup-signal-fires")
+    shutil.copytree(folder, backup)
+
+    def settled():
+        _finish_live_reconciliation(fixture.config)
+        _run_background_passes(fixture.config)
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            row = connection.execute("select item -> 'problem_reasons' as reasons from library.problematic_index_items"
+                                     " where album_id = %s", (album["id"],)).fetchone()
+        return row and row["reasons"]
+
+    def lose_files():
+        shutil.rmtree(folder)
+        _full_scan(fixture, folder, kept)
+
+    def reason(value):
+        """The reason a scan finds for the missing files; the row's change marks the album for the index."""
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute("""update library.local_track_files files
+                set metadata = jsonb_set(files.metadata, '{scan_cache,missing_reason}', to_jsonb(%s::text))
+                from library.local_tracks tracks where tracks.id = files.track_id and tracks.album_id = %s""",
+                (value, album["id"]))
+
+    lose_files()
+    # What MusicBrainz said of the album before its files went.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""insert into library.musicbrainz_contribution_flags
+            (library_id, target_kind, album_key, source, reason)
+            values (%(library_id)s, 'album', %(album_key)s, 'automatic', 'missing_from_musicbrainz')""", dict(album))
+    assert settled() == ["Files missing"], "no MusicBrainz tag beside it"
+    reason("unreachable")
+    assert settled() is None, "a drive that cannot be reached says nothing about its files"
+    reason("deleted")
+    assert settled() == ["Files missing"]
+
+    PostgresMissingAlbumRemovalService(fixture.config).keep_missing(album["album_key"])
+    assert settled() is None, "a kept album is not listed, by no tag at all"
+    assert _album_row(fixture, "Signal Fires") is not None, "and it stays in the library"
+    _full_scan(fixture, folder, kept)
+    assert settled() is None, "a scan that finds nothing new leaves it kept"
+
+    reason("unreachable")
+    assert settled() is None
+    reason("deleted")
+    assert settled() is None, "the drive is back and the files are missing as they were"
+
+    # The files came back and went again: a new loss, which the earlier Keep did not answer.
+    shutil.copytree(backup, folder)
+    _full_scan(fixture, folder, [*deleted, *kept])
+    assert _file_states(fixture, album["id"]) == [(False, None), (False, None)]
+    lose_files()
+    assert settled() == ["Files missing"]
+
+
 @pytest.mark.parametrize("detect, legacy_row", [
     (_full_scan, False), (_watcher_deletes_folder, False), (_folder_check_finds_folder_gone, False),
     (_full_scan, True), (_watcher_deletes_folder, True), (_folder_check_finds_folder_gone, True),
@@ -173,10 +235,10 @@ def test_live_deleted_folder_becomes_album_not_found_and_remove_leaves_nothing(
     shutil.rmtree(folder)  # deleted outside the app
     detect(fixture, folder, kept)
 
-    assert _file_states(fixture, album["id"]) == [(True, "deleted"), (True, "deleted")], "Album not found"
+    assert _file_states(fixture, album["id"]) == [(True, "deleted"), (True, "deleted")], "Files missing"
     _finish_live_reconciliation(fixture.config)
     _run_background_passes(fixture.config)
-    assert _problematic_item(fixture, album["id"]) == "missing", "Problematic Files lists it as Album not found"
+    assert _problematic_item(fixture, album["id"]) == "missing", "Problematic Files lists it as Files missing"
 
     result = PostgresMissingAlbumRemovalService(
         fixture.config, root_health_check=lambda _root_id: True,

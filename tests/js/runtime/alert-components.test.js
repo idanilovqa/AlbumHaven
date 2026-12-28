@@ -26,13 +26,13 @@ function loadAlertComponents() {
 
 test('SmallAlert exposes a near-circular compact error that expands to Album not found', () => {
   const context = loadAlertComponents();
-  const html = context.buildSmallAlertHtml({ severity: 'error', message: 'Album not found' });
+  const html = context.buildSmallAlertHtml({ severity: 'error', message: 'Files missing' });
 
   assert.match(html, /class="small-alert small-alert--error"/);
   assert.doesNotMatch(html, /tabindex=/);
   assert.match(html, /role="status"/);
   assert.match(html, /small-alert__icon/);
-  assert.match(html, /small-alert__text">Album not found</);
+  assert.match(html, /small-alert__text">Files missing</);
 });
 
 test('an interactive SmallAlert is the regular compact alert as a button for its exact problem', () => {

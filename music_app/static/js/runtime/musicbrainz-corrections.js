@@ -493,8 +493,8 @@ const EDITS_QUEUE_TABLE = {
 };
 
 // A broken file that stayed after its approval says why beside its change, and keeps waiting.
-function buildBrokenFileChangeHtml(row) {
-  const change = escapeHtml('track will be deleted');
+// So does a folder whose files were not moved.
+function withStayedReasonHtml(row, change) {
   return row.reason
     ? `<span class="edits-queue-change">${change}${window.AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: row.reason })}</span>`
     : change;
@@ -619,9 +619,9 @@ async function handleEditsQueueMoveChange(event) {
 
 function editsQueueTableRow(row, { moves = false } = {}) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
-    : row.kind === 'broken_file' ? buildBrokenFileChangeHtml(row)
-      : row.kind === 'release_folder' ? buildFolderChangeHtml('In a shared folder')
-        : row.kind === 'album_folder' ? buildFolderChangeHtml(row.current_value)
+    : row.kind === 'broken_file' ? withStayedReasonHtml(row, escapeHtml('track will be deleted'))
+      : row.kind === 'release_folder' ? withStayedReasonHtml(row, buildFolderChangeHtml('In a shared folder'))
+        : row.kind === 'album_folder' ? withStayedReasonHtml(row, buildFolderChangeHtml(row.current_value))
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
               // A loose track's tag that holds nothing reads "none".

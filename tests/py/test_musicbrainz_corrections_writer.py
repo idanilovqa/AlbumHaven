@@ -659,6 +659,9 @@ class Steps:
         self.events.append(("relocate", dict(move)))
         return getattr(self, "refusals", {}).get(move["source"])
 
+    def keep_folder(self, *, library_id, album_key, track, reason):
+        self.events.append(("keep", track["track_id"], reason))
+
     def remove_broken(self, *, library_id, album_key, track):
         self.events.append(("remove", track["path"]))
         return self.refusals.get(track["path"]) if hasattr(self, "refusals") else None
@@ -1089,10 +1092,38 @@ def test_an_outside_folder_already_moved_or_renamed_moves_nothing():
     assert album_folder_moves(album) == []
 
 
-def test_an_approved_row_moves_nothing_where_two_songs_would_share_a_place_or_two_discs_stand_side_by_side():
+def _stayed(change):
+    """The album's approved outside folder after ``change`` to its songs since the row was stored."""
     album = _spread_album()
-    album["tracks"][3]["track_number"] = 2
-    assert album_folder_moves(album) == []
+    for track in album["tracks"][3:]:
+        track.update({key: value(track) for key, value in change.items()})
+    return album
+
+
+_NO_LONGER_A_MOVE = [
+    ({"title": lambda track: f"Song {track['track_number'] - 3}"}, "FOLDER_HOLDS_COPIES"),
+    ({"track_number": lambda track: track["track_number"] - 3}, "FOLDER_PLACE_TAKEN"),
+    ({"disc_number": lambda _track: 2}, "FOLDER_IS_A_DISC"),
+    # The disc folders of one album folder.
+    ({"disc_number": lambda _track: 2, "folder": lambda _track: "X:/Music/Ember extra"}, "FOLDER_IS_A_DISC"),
+]
+
+
+@pytest.mark.parametrize(("change", "why"), _NO_LONGER_A_MOVE)
+def test_an_approved_row_of_copies_a_disc_or_a_taken_place_moves_nothing_and_says_why(monkeypatch, saves, logged, change, why):
+    from music_app.services import album_separation
+
+    steps, repository = _with_steps(monkeypatch, Steps()), Repository({"lumor": _stayed(change)})
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=1)
+
+    reason = getattr(album_separation, why)
+    assert steps.events and [event for event in steps.events if event[0] in ("relocate", "keep")] == [("keep", 4, reason)]
+    assert writer.progress()["failed"] == 1 and repository.refreshed == [], "its row stays, with the reason"
+    assert [entry["reason"] for event, _album, entry in logged if event == "musicbrainz_write_failed"] == [reason]
+
+
+def test_an_approved_row_of_two_discs_side_by_side_moves_nothing():
     album = _spread_album()
     for track, folder in zip(album["tracks"][3:], ("X:/Inbox/Ember CD1", "X:/Inbox/Ember CD2")):
         track.update(folder=folder, path=f"{folder}/0{track['track_id']} - Song.flac")

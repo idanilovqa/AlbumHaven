@@ -511,6 +511,13 @@ class FileStepsPostgres:
             if reason != IN_USE:
                 finish_step(connection, step, "done")
 
+    def keep_folder(self, *, library_id: int, album_key: str, track: Mapping[str, object], reason: str) -> None:
+        """An approved folder move refused before any file is touched, recorded with why: its row shows it."""
+        with self._connect(self._database_url) as connection:
+            step = record_step(connection, library_id=library_id, album_key=album_key, kind="relocate", request_id=None,
+                               moves=[{"track_id": int(track["track_id"]), "source": str(track["path"])}])
+            finish_step(connection, step, "failed", reason)
+
     def relocate(self, *, library_id: int, album_key: str, move: Mapping[str, object],
                  files=relocate_file, recorded: list[int] | None = None) -> str | None:
         """Move a found track's file into the album folder the user named ({track_id, source, parent_path,

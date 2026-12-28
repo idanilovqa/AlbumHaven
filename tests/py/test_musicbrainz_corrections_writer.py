@@ -1116,6 +1116,17 @@ def test_an_outside_folder_already_moved_or_renamed_moves_nothing():
     assert album_folder_moves(album) == []
 
 
+def test_an_approved_row_moves_nothing_where_two_songs_would_share_a_place_or_two_discs_stand_side_by_side():
+    album = _spread_album()
+    album["tracks"][3]["track_number"] = 2
+    assert album_folder_moves(album) == []
+    album = _spread_album()
+    for track, folder in zip(album["tracks"][3:], ("X:/Inbox/Ember CD1", "X:/Inbox/Ember CD2")):
+        track.update(folder=folder, path=f"{folder}/0{track['track_id']} - Song.flac")
+    album["rows"][0].update(current_value="Ember CD1")
+    assert album_folder_moves(album) == [], "the second disc would land beside the album folder"
+
+
 def test_an_approved_outside_folder_moves_its_files_and_writes_no_tag(monkeypatch, saves):
     steps = _with_steps(monkeypatch, Steps())
     writer = _writer(monkeypatch, Repository({"lumor": _spread_album()}))

@@ -1707,6 +1707,25 @@ def test_disc_folders_of_one_album_folder_are_never_outside_it():
     assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
 
 
+def test_no_move_is_proposed_that_would_put_two_songs_at_one_place():
+    """Whatever the folders are called, and wherever they are: the song numbers of both start at 1."""
+    tracks = [{**track, "track_number": track["track_number"] - 3, "title": f"Other {track['track_number']}"}
+              if track["track_number"] > 3 else track for track in _spread()]
+    tracks[-1]["title"] = "Song 3"  # One song on both keeps the two folders one album.
+    assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
+    # Of two outside folders that fit the album folder but not each other, only the first is proposed.
+    second = [{**_spread()[3], "track_id": 40 + number, "track_number": number, "title": title,
+               "folder": "X:/Later/Northern Tales (more)"} for number, title in ((4, "Else 4"), (9, "Song 4"))]
+    assert [row["current_value"] for row in album_folder_rows(_spread() + second, source="musicbrainz", exceptions={})] == [
+        "Northern Tales (extra)"]
+
+
+def test_two_discs_side_by_side_outside_the_album_folder_are_not_moved_as_one():
+    discs = [{**track, "folder": f"X:/Inbox/Northern Tales CD{track['track_number'] - 3}"}
+             if track["track_number"] > 3 else track for track in _spread()]
+    assert album_folder_rows(discs, source="musicbrainz", exceptions={}) == []
+
+
 def test_one_folder_a_found_track_or_a_move_the_user_removed_makes_no_row():
     one = [track for track in _spread() if track["track_number"] <= 3]
     assert album_folder_rows(one, source="musicbrainz", exceptions={}) == []

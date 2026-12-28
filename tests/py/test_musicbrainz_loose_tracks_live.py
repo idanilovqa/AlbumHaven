@@ -252,3 +252,30 @@ def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written
     assert scanned("Salt Roads") == ("Salt Roads", True), "every later scan"
     assert watched("Salt Roads") == ("Salt Roads", True), "no tag of the file says it is loose"
     assert watched("My Harbour Songs") == ("My Harbour Songs", False)
+
+
+def test_live_the_time_of_a_loose_tracks_stored_match_is_printed(watcher_repair_inventory, capsys):
+    """What storing a track's match takes, with a change that moves to another state and with nothing new, for a
+    comparison between commits; it asserts their effect only."""
+    import time
+
+    tracks = _seeded(watcher_repair_inventory, *["review"] * 40)
+    (library,) = _run(watcher_repair_inventory, "select library_id from library.local_tracks where id = %s", (tracks[0],))
+    jobs = _jobs(watcher_repair_inventory)
+    rounds = []
+    for _round in range(2):
+        taken = []
+        for track in tracks:
+            change = dict(zip(("field", "current_value", "proposed_value", "state"), _title(track, f"Harbour Glass {track}!")))
+            started = time.perf_counter()
+            jobs.store({"library_id": library["library_id"], "track_id": track, "title": f"Harbuor Glass {track}",
+                        "artist": "Copper Tide", "album": "", "year": "", "duration_seconds": 200},
+                       {"state": "certain"}, [change], reason="matched", observed_at=DUE)
+            taken.append(time.perf_counter() - started)
+        rounds.append(sorted(taken))
+    with capsys.disabled():
+        print("\n[loose-save] " + "; ".join(
+            f"{name}: median {taken[len(taken) // 2] * 1000:.2f} ms, slowest {taken[-1] * 1000:.2f} ms"
+            for name, taken in zip(("a changed match", "the same match again"), rounds)) + f", {len(tracks)} saves each",
+            flush=True)
+    assert all(_kept(watcher_repair_inventory, track)["title"][0] == f"Harbour Glass {track}!" for track in tracks)

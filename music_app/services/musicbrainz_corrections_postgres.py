@@ -705,6 +705,23 @@ _CHECK_RUNS_SQL = """
 _CLEAR_MARKS_SQL = """
     delete from library.musicbrainz_correction_refresh_marks where id = any(%(mark_ids)s::bigint[]);
 """
+# The albums a decision is for, held before any row that follows their key is written. A scan that changes album keys
+# holds its albums first, by id, and then rewrites their decisions ("on update cascade"): in the same order neither
+# waits for the other. "For key share" waits for nothing but such a change or the album's removal. Returns the keys
+# changed while it waited: rows picked before are of the album under its new key.
+_HOLD_ALBUMS_SQL = _active_library_cte() + """
+    , picked as materialized (
+      select id, album_key from library.local_albums
+      where library_id = coalesce(%(library_id)s::bigint, (select library_id from active_library))
+        and album_key = any(%(album_keys)s::text[])
+    ), held as materialized (
+      select picked.album_key as picked_key, albums.album_key
+      from picked join library.local_albums albums on albums.id = picked.id
+      order by albums.id
+      for key share of albums
+    )
+    select picked_key, album_key from held where album_key <> picked_key;
+"""
 _ALBUM_IDS_SQL = """
     select id from library.local_albums where library_id = %(library_id)s and album_key = any(%(album_keys)s::text[]);
 """
@@ -712,7 +729,10 @@ _ALBUM_KEYS_SQL = _active_library_cte() + """
     select albums.album_key
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
-    where albums.id = any(%(album_ids)s::bigint[]);
+    where albums.id = any(%(album_ids)s::bigint[])
+    -- A comparison rewrites rows that follow the key, too: held as a decision's albums are (_HOLD_ALBUMS_SQL).
+    order by albums.id
+    for key share of albums;
 """
 
 # The "Remote info update needed" reasons the comparison finds in a release, each its own
@@ -2728,13 +2748,13 @@ class MusicBrainzCorrectionsPostgresRepository:
         tail = {None: _CLEAR_DECISION_SQL, "redo": _REDO_SQL}.get(decision, _RECORD_DECISION_SQL)
         params = {"decision": decision, "from_states": list(from_states), "account_id": actor_account_id,
                   "now": _aware_utc(observed_at), "approving": decision == "approved",
-                  "rows": json.dumps([dict(row) for row in rows]),
-                  "album_keys": sorted({str(row["album_key"]) for row in rows}),
                   **{key: (plan or {}).get(key) for key in _APPROVED_PLAN_KEYS}}
         statement = _CHOSEN_ROWS_SQL + tail
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 connection.execute(_LOCK_SQL)
+                rows = _of_held_albums(connection, rows)
+                params |= {"rows": json.dumps(rows), "album_keys": sorted({str(row["album_key"]) for row in rows})}
                 result = _row_mapping(connection.execute(statement, params).fetchone())
                 decided = int(result.get("decided") or 0)
                 decided_keys = sorted(str(key) for key in result["album_keys"])
@@ -2754,11 +2774,11 @@ class MusicBrainzCorrectionsPostgresRepository:
         recorded."""
         if not rows:
             return 0
-        params = {"library_id": int(library_id), "account_id": actor_account_id, "now": _aware_utc(observed_at),
-                  "rows": json.dumps([dict(row) for row in rows])}
+        params = {"library_id": int(library_id), "account_id": actor_account_id, "now": _aware_utc(observed_at)}
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 connection.execute(_LOCK_SQL)
+                params["rows"] = json.dumps(_of_held_albums(connection, rows, library_id=library_id))
                 result = _row_mapping(connection.execute(_UNDO_WRITTEN_SQL, params).fetchone())
                 decided = int(result.get("decided") or 0)
                 decided_keys = sorted(str(key) for key in result["album_keys"])
@@ -2966,6 +2986,20 @@ class MusicBrainzCorrectionsPostgresRepository:
 def lock_corrections(connection: Any) -> None:
     """The corrections' lock, until the transaction ends: taken before any row a recount or Clear applied writes."""
     connection.execute(_LOCK_SQL)
+
+
+def hold_albums(connection: Any, album_keys: Iterable[str], *, library_id: int | None = None) -> dict[str, str]:
+    """Hold the albums of ``album_keys`` until the transaction ends, in a scan's own order, before their decisions are
+    written. Returns the new key of each whose key changed while this waited."""
+    return {str(row["picked_key"]): str(row["album_key"]) for row in map(_row_mapping, connection.execute(
+        _HOLD_ALBUMS_SQL, {"library_id": library_id, "album_keys": sorted(set(album_keys))}).fetchall())}
+
+
+def _of_held_albums(connection: Any, rows: list[Mapping[str, object]], *,
+                    library_id: int | None = None) -> list[dict[str, object]]:
+    """The picked ``rows``, their albums held, each naming its album by the key it has now."""
+    renamed = hold_albums(connection, (str(row["album_key"]) for row in rows), library_id=library_id)
+    return [{**row, "album_key": renamed.get(str(row["album_key"]), row["album_key"])} for row in rows]
 
 
 def recount_albums(connection: Any, album_keys: list[str]) -> None:

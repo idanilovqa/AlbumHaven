@@ -18,7 +18,7 @@ from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
     _DECIDED_AT_SQL, _KEEP_BONUS_DISCS_APART_SQL, _LISTED_SQL, _LOCK_SQL, _NO_FOLDER_NAMED_SQL, _QUEUE_STATE_SQL,
     _RECORD_DECISION_SQL, MusicBrainzCorrectionsPostgresRepository, _active_library_cte, _aware_utc, _leaves_at_sql,
-    _row_mapping, _transaction)
+    _row_mapping, _transaction, hold_albums)
 from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_loose_track_edits import KIND as LOOSE_KIND
 from music_app.services.musicbrainz_loose_track_edits_postgres import (
@@ -212,6 +212,8 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
 
     def _decide_albums(self, connection, album_keys: list[str], now: datetime, *, run: Mapping[str, object],
                        decision: str | None, passed_by: list[str], from_states: list[str]) -> tuple[int, tuple[str, ...]]:
+        renamed = hold_albums(connection, album_keys, library_id=run["library_id"])
+        album_keys = [renamed.get(key, key) for key in album_keys]
         params = {"decision": decision, "from_states": from_states, "account_id": run["account_id"], "now": now,
                   "album_keys": album_keys, "last_row_id": run["last_row_id"], "passed_by": passed_by,
                   "rests": _rests_json(run["rests"]), "seen_at": _seen_at(run), **dict.fromkeys(_APPROVED_PLAN_KEYS)}

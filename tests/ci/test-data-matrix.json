@@ -127181,6 +127181,96 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
+    "case": "a long title ends after a whole word, shows itself whole on hover, and its edition is a label",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-long-title-ends-after-a-whole"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a data correction changed by its own button shows the new state without \"Loading\"",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-data-correction-changed-by-its-own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a data correction found past the first page stays open while the number of such albums moves",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-data-correction-found-past-the-first"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a data correction found past the first page stays open while the number of such albums stays",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-data-correction-found-past-the-first"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a searched album stays open, untouched, while other albums change",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-searched-album-stays-open-untouched-while"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a searched album whose own row changed is read again behind the detail shown",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-searched-album-whose-own-row-changed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/compactProgressAlert.spec.js",
     "case": "a compact alert with progress is as wide as the table below it, its label on one line over a full-width bar",
     "profile": null,

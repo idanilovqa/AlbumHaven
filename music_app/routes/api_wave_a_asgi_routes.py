@@ -1517,7 +1517,8 @@ def _postgres_repair_album_state(request: Request, track_paths: Iterable[str]) -
     over the runtime state (whose own mirror a worker-run scan never fills)."""
     library_state = _library_state(request)
     repository = PostgresLibraryBrowseRepository(_app_config(request))
-    entries = repository.build_track_file_entries_by_paths(set(track_paths))
+    # As the tags hold them: Problematic Files offers a repair of what the files say, not of what the library shows.
+    entries = repository.build_track_file_entries_by_paths(set(track_paths), as_scanned=True)
     aliases = repository.alias_to_canonical_for_names({
         str(entry.get("album_artist") or "").strip()
         for entry in entries.values() if isinstance(entry, dict) and str(entry.get("album_artist") or "").strip()

@@ -305,6 +305,11 @@ def test_separate_release_only_repair_path_still_succeeds_and_invalidates_projec
         "separate_release_keys": ["artist::album::deluxe"],
     })
 
+    nothing_repaired, status = run({
+        "selected_rows": [f"{track_path}::title"], "ignored_rows": [], "separate_release_keys": [],
+    })
+
+    assert (status, nothing_repaired["ok"]) == (409, False) and nothing_repaired["error"]
     assert no_selected_result["ok"] is True
     assert no_selected_result["changed_count"] == 0
     assert zero_changed_result["ok"] is True

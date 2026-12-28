@@ -785,6 +785,8 @@ def handle_repair_album_request(
     if job_error is not None:
         return job_error, 500
     skipped_files.extend(job_skipped_files)
+    if not changed_files and not separate_release_keys_to_save:
+        return {"ok": False, "error": "Nothing was repaired. No file was changed."}, 409
 
     separate_release_keys = set(st.get("separate_release_keys") or load_separate_release_keys(config))
     if separate_release_keys_to_save:

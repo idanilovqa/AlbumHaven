@@ -220,11 +220,11 @@ def test_approve_all_never_approves_a_split_row_and_it_is_approved_alone(monkeyp
     service.decide_rows(action="approve", section="review", rows=[split, title], actor_account_id=None)
     assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "pending", \
         "a selection of several rows never approves it"
-    # Album details read an approved row "applied" (the queue's own listing reads it "approved").
+    # Nothing is split before its write: album details read it approved, as the queue does.
     assert service.decide_rows(action="approve", section="review", rows=[split], actor_account_id=None) == 1
-    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "applied"
+    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "approved"
     decide_all(service, action="unapprove", section="review")
-    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "applied", \
+    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "approved", \
         "nor does Approve all's unapprove clear it"
 
 

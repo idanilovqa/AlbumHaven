@@ -180,6 +180,9 @@ _STATE_SQL = f"""
     end
 """
 
+# The changes only a write does: a song's folder, a bonus disc joined, a CUE sheet, a split, a conversion.
+_FILE_CHANGE_FIELDS_SQL = f"'folder', 'bonus_disc', '{CUE_FIELD}', '{CUE_REPLACE_FIELD}', '{SPLIT_FIELD}', '{CONVERT_FIELD}'"
+
 # The values that wait with their album's match, the album's own and its songs': shown before approval on a certain
 # match alone.
 _MATCH_VALUE_FIELDS_SQL = f"{_ALBUM_OWN_FIELDS_SQL}, 'title', 'artist', 'track_number', 'disc_number'"
@@ -1047,7 +1050,8 @@ _DISMISS_NOTICE_SQL = _active_library_cte() + """
     returning notice.library_id;
 """
 
-# One album's rows with their state, in album then track order.
+# One album's rows with their state, in album then track order. An approved name is applied, as the app shows it; an
+# approved change to the files (_FILE_CHANGE_FIELDS_SQL) stays approved until its write did it.
 _ALBUM_ROWS_SQL = _active_library_cte() + f"""
     , album_tracks as (
       select tracks.track_number, tracks.title,
@@ -1060,7 +1064,9 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
       where local.album_key = %(album_key)s and {COMPARED_TRACK_SQL}
     )
     select correction.field, correction.disc_number, correction.track_number, correction.current_value,
-           correction.proposed_value, correction.kind, correction.mode, correction.extra, {_STATE_SQL} as state,
+           correction.proposed_value, correction.kind, correction.mode, correction.extra,
+           case when own.state = 'applied' and correction.mode = 'review'
+                     and correction.field in ({_FILE_CHANGE_FIELDS_SQL}) then 'approved' else own.state end as state,
            (select stored.source from library.local_album_musicbrainz_corrections stored
             where stored.library_id = correction.library_id and stored.album_key = correction.album_key) as source,
            (select min(album_tracks.title) from album_tracks
@@ -1069,6 +1075,7 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
            {_WRITES_AUTOMATIC_SQL} as writes_automatic
     from library.local_album_musicbrainz_correction_rows correction
     join active_library on active_library.library_id = correction.library_id
+    cross join lateral (select {_STATE_SQL} as state offset 0) own
     where correction.album_key = %(album_key)s
     order by correction.disc_number, correction.track_number, correction.field;
 """

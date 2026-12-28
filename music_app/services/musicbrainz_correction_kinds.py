@@ -749,7 +749,10 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
             remote = by_position.get((first_medium + local_medium(disc, disc_tags), number))
             if remote is not None and pairing is None and not same_track_title(local.get("title"), remote.get("title")):
                 remote = None
-        if remote is not None and number and len(titles[(disc, number)]) > 1 and not _one_song(titles[(disc, number)]):
+        # A file the stored pairing names is that release song whatever its title (a second copy titled its own way);
+        # between two different titles at one place, the title decides only for a file the pairing does not name.
+        if remote is not None and entry is None and number and len(titles[(disc, number)]) > 1 \
+                and not _one_song(titles[(disc, number)]):
             release_song = {title for title in titles[(disc, number)] if same_track_title(title, remote.get("title"))}
             if len(release_song) != 1 or comparable(local.get("title")).casefold() not in release_song:
                 remote = None
@@ -819,6 +822,33 @@ def _shared_renumbers(album: Mapping[str, object], paired: set[int],
                 last += 1
                 found.append((disc, number, last, track_id))
     return found
+
+
+def _hold_taken_numbers(rows: list[dict[str, object]], album: Mapping[str, object], pairs) -> None:
+    """An automatic track number that another file of the album keeps on that disc waits for approval: two files
+    would hold one number. A copy of the same release song may share it."""
+    disc_tags = [local.get("disc_number") for local in album.get("tracks") or ()]
+    untagged = untagged_disc(disc_tags)
+    song = {id(local): id(remote) for _disc, _number, local, remote in pairs}
+    placed = [(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0), local)
+              for local in album.get("tracks") or ()]
+    moves = {(row["disc_number"], row["track_number"], int(row.get("local_track_id") or 0)): row
+             for row in rows if row["field"] in ("track_number", "disc_number")}
+    discs = {key: str(row["proposed_value"]) for key, row in moves.items() if row["field"] == "disc_number"}
+    for row in rows:
+        if row["field"] != "track_number" or row.get("mode") != "auto" or not str(row["proposed_value"]).isdigit():
+            continue
+        place, track_id = (row["disc_number"], row["track_number"]), int(row.get("local_track_id") or 0)
+        disc = discs.get((*place, track_id), discs.get((*place, 0), str(place[0])))
+        own = [local for *at, local in placed
+               if (int(local.get("track_id") or 0) == track_id if track_id else tuple(at) == place)]
+        songs = {song[id(local)] for local in own if id(local) in song}
+        if any(str(other_disc) == disc and number == int(row["proposed_value"])
+               and not any(local is held for held in own)
+               and (other_disc, number, int(local.get("track_id") or 0)) not in moves
+               and (other_disc, number, 0) not in moves and song.get(id(local)) not in songs
+               for other_disc, number, local in placed):
+            row["mode"] = "review"
 
 
 def _gap_renumbers(album: Mapping[str, object], paired: set[tuple[int, int]]) -> list[tuple[int, list[tuple[int, int]]]]:
@@ -1318,7 +1348,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # The album's own songs numbered again at a release song's place (1, 2 after the last track) follow the last
         # track; only with a certain pairing.
     if quality in ("order_exact", "reordered"):
-        paired_ids = {int(local.get("track_id") or 0) for _disc, _number, local, _remote in pairs}
+        paired_ids = {int(local.get("track_id") or 0) for _disc, _number, local, _remote in pairs} | set(
+            pairing_by_file(album))
         held = shared & {(disc, number) for disc, number, _local, _remote in pairs}
         for disc, number, proposed, track_id in _shared_renumbers(album, paired_ids, held):
             add("track_number", disc, number, str(number), str(proposed), "disc_track_number", track_id=track_id)
@@ -1366,6 +1397,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             # An ambiguous pairing does not tell which song a song's change is for.
             row["mode"] = "auto" if not kept and (row["kind"] in automatic and not review_whole or _is_small_fix(row)
                                                   and quality != "ambiguous") else "review"
+    _hold_taken_numbers(rows, album, pairs)
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
     # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.
     review_whole = review_whole and any(row["mode"] == "review" and row["kind"] != "original_year" for row in rows)

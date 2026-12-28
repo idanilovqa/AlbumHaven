@@ -1349,6 +1349,47 @@ def test_two_tracks_at_one_place_neither_the_release_songs_stay_unpaired():
     assert [row for row in compare_album(album)["rows"] if row["track_number"] == 1] == []
 
 
+def _two_copies():
+    """Six release songs held twice under one album, the second copy numbering two of its titles its own way; the
+    stored pairing names every file at its release song."""
+    songs = [f"Tide Hymn {index}" for index in range(1, 7)]
+    again = ["Tide Hymn II" if title.endswith(" 2") else "Tide Hymn III" if title.endswith(" 3") else title
+             for title in songs]
+    album = _album(songs + again, songs, pairing=ORDER_EXACT)
+    for track_id, track in enumerate(album["tracks"], start=101):
+        track.update(disc_number=None, track_id=track_id, track_number=(track_id - 101) % 6 + 1)
+    album["pairing_entries"] = [_entry((track_id - 101) % 6 + 1, (track_id - 101) % 6 + 1, track_id)
+                                for track_id in range(101, 113)]
+    return album
+
+
+def test_two_copies_of_an_album_keep_their_numbers_where_their_titles_differ():
+    # A file the stored pairing names is that release song: never the album's own song numbered after the last track.
+    assert _renumbers(_two_copies()) == []
+
+
+def test_an_extra_song_at_a_copys_place_still_follows_the_last_track():
+    album = _two_copies()
+    album["tracks"].append({"disc_number": None, "track_number": 2, "title": "Night One (Bonus Track)",
+                            "artist": "Band", "track_id": 120})
+    assert _renumbers(album) == [(1, 2, "2", "7", 120, "disc_track_number", "auto")]
+
+
+def test_an_automatic_number_another_file_keeps_waits_for_approval():
+    # A flat album of a two-disc release: its fourth song is the first of disc 2, where the album's own song,
+    # tagged disc 2 track 1 and on no release, keeps that number.
+    pairing = {"match_quality": "reordered",
+               "pairing": {(1, number): (1 if number <= 3 else 2, number if number <= 3 else number - 3) for number in range(1, 6)}}
+    titles = ["One", "Two", "Three", "Four", "Five"]
+    album = {**_album(titles, [], pairing=pairing),
+             "media": [{"position": medium, "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                                       for index, title in enumerate(songs, start=1)]}
+                       for medium, songs in ((1, titles[:3]), (2, titles[3:]))]}
+    album["tracks"].append({"disc_number": 2, "track_number": 1, "title": "Harbour Talk", "artist": "Band"})
+    assert sorted((number, proposed, mode) for _disc, number, _current, proposed, _id, _kind, mode in _renumbers(album)) == [
+        (4, "1", "review"), (5, "2", "auto")]
+
+
 def _entry(place, release_position, track_id, **extra):
     """One track_pairing entry as the matcher stores it: the track's place, its release track, and its file."""
     return {"disc_number": 1, "track_number": place, "release_disc": 1, "release_position": release_position,

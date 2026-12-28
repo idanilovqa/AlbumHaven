@@ -433,25 +433,18 @@ for (const mode of ['create']) {
   });
 }
 
-test('completed session revocation retries navigation without revoking sessions again', async () => {
+test('session revocation says it is done on the page it was asked from', async () => {
   const destinations = [];
-  const runtime = loadRuntime({
-    mode: 'edit',
-    navigate: async (url) => { destinations.push(url); return destinations.length > 1; },
-  });
-  await runtime.revoke.click();
-  assert.equal(runtime.fetches.length, 1);
-  assert.equal(runtime.fetches[0][0], '/admin/accounts/41/sessions/revoke');
-  assert.equal(runtime.revoke.disabled, false);
-  assert.equal(runtime.revoke.textContent, 'Retry navigation');
-  assert.equal(runtime.status.hidden, false);
-  assert.match(runtime.status.textContent, /could not be loaded/);
-
+  const runtime = loadRuntime({ mode: 'edit', navigate: async (url) => { destinations.push(url); return true; } });
   await runtime.revoke.click();
 
-  assert.deepEqual(destinations, ['/admin/accounts/41', '/admin/accounts/41']);
-  assert.equal(runtime.fetches.length, 1);
+  assert.deepEqual(runtime.fetches.map(([url]) => url), ['/admin/accounts/41/sessions/revoke']);
   assert.equal(runtime.confirmations.length, 1);
+  assert.equal(runtime.status.hidden, false);
+  assert.equal(runtime.status.textContent, 'This user is signed out everywhere.');
+  assert.equal(runtime.revoke.disabled, false);
+  // Settings loads nothing for the page it already shows.
+  assert.deepEqual(destinations, []);
 });
 
 test('admin mail actions use distinct endpoints and show ambiguous delivery status', async () => {
@@ -748,7 +741,7 @@ test('request capture: account editor mutations reach only account endpoints, on
       await submit(edit);
       await edit.reset.click();
       await edit.welcome.click();
-      for (let attempt = 0; attempt <= retries; attempt += 1) await edit.revoke.click();
+      await edit.revoke.click();
       const requests = [...create.fetches.slice(before[0]), ...edit.fetches.slice(before[1])]
         .map(([url, options]) => ({ url, method: options?.method }));
       if (pass === 1) {

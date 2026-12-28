@@ -13,6 +13,7 @@ test('FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line un
   galleryActions,
   settingsModalAppBarActions,
   stepLogger,
+  trackModalActions,
   utilityProblematicFilesActions,
   utilityTabBarActions,
 }) => {
@@ -48,6 +49,15 @@ test('FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line un
     await expectMusicBrainzTags(nowhere, [NOT_FOUND]);
     await expect(tab.detailMetaLines.filter({ hasText: 'MusicBrainz' })).toHaveText(['Not on MusicBrainz.']);
     await expect(tab.musicBrainzAlbumLookupButton).toBeVisible();
+  });
+
+  await stepLogger.step('The album name in that detail is the link that opens the album in Album Details', async () => {
+    await tab.detailTitle.getByRole('button', { name: nowhere, exact: true }).click();
+    await trackModalActions.waitForReady();
+    await expect(trackModalActions.trackModal.header).toContainText(nowhere);
+    await expect(trackModalActions.trackModal.trackRows.first()).toBeVisible();
+    await trackModalActions.closeForegroundWithEscape();
+    await expect(tab.detailTitle).toHaveText(nowhere);
     await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
   });
 

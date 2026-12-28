@@ -297,7 +297,7 @@ test('the album entry shows its label and the album lookup for its own album key
     'POST /api/musicbrainz/lookups': { status: 202, body: { request_id: 3, state: 'running' } } } });
   context.buildUtilityAlbumArtbox = (_album, { label }) => `<span class="album-artbox" aria-label="${label}"></span>`;
   const html = context.buildMusicBrainzAlbumProblemDetail(ALBUM_ROW);
-  assert.match(html, /utility-detail-title">…Фонарь Ветров…</);
+  assert.match(html, /utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">…Фонарь Ветров…</);
   assert.match(html, /MBID: Album not found/);
   assert.match(html, /data-musicbrainz-lookup-album="lantern"[^>]*data-musicbrainz-lookup="album"[^>]*>.*Search MusicBrainz for the album/s);
   assert.doesNotMatch(html, /Queue MusicBrainz|next MusicBrainz sync/);

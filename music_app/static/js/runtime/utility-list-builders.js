@@ -832,12 +832,7 @@ function buildProblematicAlbumDetail(album) {
     deferPreview: true,
   });
   return `
-    <div class="utility-detail-header">
-      <div class="utility-detail-cover">${cover}</div>
-      <div class="utility-detail-summary">
-        <h3 class="utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">${escapeHtml(displayName)}</button></h3>
-        <div class="utility-detail-meta">${escapeHtml(displayArtist)}</div>
-        <div class="utility-detail-meta">Year: ${escapeHtml(album.year ?? 'Unknown')}</div>
+    ${buildUtilityAlbumDetailHeaderHtml({ cover, title: displayName, artist: displayArtist, year: album.year, meta: `
         <div class="utility-detail-meta">Tracks: ${Array.isArray(album.tracks) ? album.tracks.length : 0}</div>
         ${album.edition ? `<div class="utility-detail-meta">Edition: ${escapeHtml(album.edition)}</div>` : ''}
         <div class="utility-detail-meta">File types: ${escapeHtml(fileTypeText)}</div>
@@ -846,9 +841,7 @@ function buildProblematicAlbumDetail(album) {
           <button class="utility-repair-toggle ${showRepairedDisplay ? 'is-active' : ''}" type="button" data-toggle-problematic-display-repair="1" aria-pressed="${showRepairedDisplay ? 'true' : 'false'}">
             ${showRepairedDisplay ? 'Displaying: converted tags' : 'Displaying: original tags'}
           </button>
-        ` : ''}
-      </div>
-      <div class="utility-detail-header-actions">
+        ` : ''}`, actions: `
         <div class="utility-detail-service-actions">
           ${buildDetailServiceLinksHtml(album, { search: true })}
         </div>
@@ -856,14 +849,35 @@ function buildProblematicAlbumDetail(album) {
           ${buildProblematicOpenFolderButtonHtml(!album.allowed_actions?.['library.files.open_location'])}
           ${hasCoverProblemReason ? ButtonComponent.renderActionButton({ ariaLabel: 'Fetch cover', title: 'Fetch cover', icon: 'cover', presentation: 'bare', className: 'album-details-header__action', disabled: !album.allowed_actions?.['library.covers.fetch'], attributes: { 'data-fetch-problematic-cover': '1' } }) : ''}
           ${ButtonComponent.renderActionButton({ ariaLabel: 'Edit Tags', title: 'Edit Tags', presentation: 'bare', className: 'track-modal-edit-tags album-details-header__action', iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit', disabled: !album.allowed_actions?.['library.files.edit_tags'], attributes: { 'data-open-tag-editor': '1' } })}
-        </div>
-      </div>
-    </div>
+        </div>` })}
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
     ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album),
     buildDuplicateCopyReviewHtml(album) + buildAlbumFolderReviewHtml(album))}
     ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;
+}
+
+// The header every album detail of Problematic Files starts with: the cover, the album's name as the link that opens
+// Album Details, its artist and its year. `meta` holds the detail's further lines, `actions` its header buttons.
+function buildUtilityAlbumDetailHeaderHtml({ cover, title, artist, year, meta = '', actions = '' }) {
+  return `<div class="utility-detail-header">
+      <div class="utility-detail-cover">${cover}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">${escapeHtml(title)}</button></h3>
+        <div class="utility-detail-meta">${escapeHtml(artist)}</div>
+        <div class="utility-detail-meta">Year: ${escapeHtml(year ?? 'Unknown')}</div>
+        ${meta}
+      </div>
+      ${actions ? `<div class="utility-detail-header-actions">${actions}</div>` : ''}
+    </div>`;
+}
+
+// The album a detail's name opens in Album Details: an item listed by a MusicBrainz label or a correction alone is
+// no album of the list's own, so it opens by its album's key.
+function problematicAlbumDetailsTarget(item) {
+  const albumKey = String(item?.musicbrainz_album_key || item?.musicbrainz_correction?.album_key || '');
+  const listedByKey = albumKey && (isMusicBrainzAlbumProblem(item) || item?.entity_kind === 'musicbrainz_correction');
+  return listedByKey ? { album_key: albumKey, key: albumKey, title: item.name || '', preview_only: true, tracks: [] } : item;
 }
 
 function getSelectedProblematicAlbum() {
@@ -4420,9 +4434,10 @@ function buildMusicBrainzExternalLinkHtml(url, label, {
   return ButtonComponent.renderActionButton({
     ariaLabel: label,
     title: disabled ? disabledTitle : title,
-    icon: 'external',
+    // The service's badge, as the header's Find on MusicBrainz button draws it; never the generic external icon.
     presentation: 'bare',
-    className,
+    className: `${className} ui-external-link--musicbrainz`.trim(),
+    iconClass: 'ui-external-link__icon',
     disabled,
     attributes: { 'data-open-musicbrainz-url': disabled ? '' : url },
   });
@@ -4890,16 +4905,12 @@ function buildMusicBrainzAlbumProblemDetail(item) {
   const title = String(item.name || 'Unknown Album');
   const undecided = item.musicbrainz_artist_undecided;
   const links = buildDetailServiceLinksHtml(item);
-  return `<div class="utility-detail-header">
-      <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}`, interactive: true })}</div>
-      <div class="utility-detail-summary">
-        <h3 class="utility-detail-title">${escapeHtml(title)}</h3>
-        <div class="utility-detail-meta">${escapeHtml(item.album_artist || 'Unknown Artist')}</div>
-        <div class="utility-detail-meta">Year: ${escapeHtml(item.year ?? 'Unknown')}</div>
-        ${undecided?.track_count ? `<div class="utility-detail-meta">Tracks: ${escapeHtml(undecided.track_count)}</div>` : ''}
-      </div>
-      ${links ? `<div class="utility-detail-header-actions"><div class="utility-detail-service-actions">${links}</div></div>` : ''}
-    </div>
+  return `${buildUtilityAlbumDetailHeaderHtml({
+    cover: buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}`, interactive: true }),
+    title, artist: item.album_artist || 'Unknown Artist', year: item.year,
+    meta: undecided?.track_count ? `<div class="utility-detail-meta">Tracks: ${escapeHtml(undecided.track_count)}</div>` : '',
+    actions: links ? `<div class="utility-detail-service-actions">${links}</div>` : '',
+  })}
     <div class="utility-album-problem-labels">${buildMusicBrainzLabelRowHtml(item)}</div>
     <h4 class="utility-detail-section-title">Detected problems</h4>
     ${buildMusicBrainzAlbumSectionsHtml(item)}`;

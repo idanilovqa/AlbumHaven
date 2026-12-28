@@ -75,7 +75,7 @@ test('the favoured artist is marked Suggested and pre-selected, with the reason 
   const item = arkItem();
   const html = loadContext(item).context.buildMusicBrainzAlbumProblemDetail(item);
 
-  assert.match(html, /utility-detail-title">Ark</);
+  assert.match(html, /utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">Ark</);
   assert.match(html, />Year: 1999</);
   assert.match(html, />Tracks: 7</);
   assert.match(html, /alert-label--warning"[^>]*>MBID: Artist undecided</);

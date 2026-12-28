@@ -639,6 +639,41 @@ test('a release without track lengths names the field, with its label in the sta
   assert.doesNotMatch(html, /Not on MusicBrainz/);
 });
 
+test('every album detail draws its name as the link that opens Album Details, from one header', () => {
+  const item = { key: 'musicbrainz-album:a', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'a',
+    name: 'Example <One>', album_artist: 'Example Artist', year: 1999, problem_reasons: ['MBID: Album not found'] };
+  const { context } = loadContext({ item });
+  context.buildUtilityAlbumArtbox = () => '<span class="artbox"></span>';
+  const link = '<h3 class="utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">Example &lt;One&gt;</button></h3>';
+
+  assert.ok(context.buildMusicBrainzAlbumProblemDetail(item).includes(link), 'a detail listed by a MusicBrainz label alone');
+  const header = context.buildUtilityAlbumDetailHeaderHtml({ cover: '<i></i>', title: 'Example <One>', artist: 'A & B', year: null });
+  assert.ok(header.includes(link));
+  assert.match(header, /<div class="utility-detail-meta">A &amp; B<\/div>\s*<div class="utility-detail-meta">Year: Unknown<\/div>/);
+  assert.doesNotMatch(header, /utility-detail-header-actions/, 'no empty actions box');
+
+  // The label-only item is no album of the list's own: it opens by its album's key; an ordinary album opens as it is.
+  const target = context.problematicAlbumDetailsTarget(item);
+  assert.deepEqual({ ...target }, { album_key: 'a', key: 'a', title: 'Example <One>', preview_only: true, tracks: [] });
+  const ordinary = { key: 'album-key', name: 'Plain', musicbrainz_album_key: 'album-key', problem_reasons: ['Missing year'] };
+  assert.equal(context.problematicAlbumDetailsTarget(ordinary), ordinary);
+});
+
+test('a button that opens MusicBrainz shows the MusicBrainz badge, never the generic external icon', () => {
+  const { context } = loadContext({});
+
+  const enabled = context.buildMusicBrainzExternalLinkHtml('https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000001', 'Open Example on MusicBrainz');
+  const disabled = context.buildMusicBrainzExternalLinkHtml('', 'Open entered artist on MusicBrainz', { disabled: true, className: 'search-field-button' });
+
+  for (const html of [enabled, disabled]) {
+    assert.match(html, /ui-external-link--musicbrainz/);
+    assert.match(html, /<span class="action-button__icon ui-external-link__icon" aria-hidden="true"><\/span>/);
+    assert.doesNotMatch(html, /ui-icon--external|<svg/);
+  }
+  assert.match(disabled, /search-field-button/);
+  assert.match(disabled, /disabled/);
+});
+
 test('an opened album shows its MusicBrainz label with its other problems, never under Detected problems', () => {
   const { context } = loadContext({});
   context.state.utility.problemExclusionSelections = {};

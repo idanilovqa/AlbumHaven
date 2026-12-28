@@ -1,6 +1,8 @@
 """Which file at a path is still the song a tag edit was made for (`edited_songs`)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from music_app.services import edited_songs, metadata
@@ -14,13 +16,13 @@ PATH = "X:/Fictional/01.mp3"
 def disk(monkeypatch):
     """One path: the number and the tags of the file lying there, and how often it was read."""
     monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "a made-up key of a test, long enough to sign with")
-    state = {"identity": (7, 100), "tags": SONG, "reads": 0}
+    state = {"identity": (7, 100), "tags": SONG, "reads": 0, "stat": Path(__file__).stat()}
 
     def read(_path):
         state["reads"] += 1
         return state["tags"]
 
-    monkeypatch.setattr(edited_songs.os, "stat", lambda _path: None)
+    monkeypatch.setattr(edited_songs.os, "stat", lambda _path: state["stat"])
     monkeypatch.setattr(edited_songs, "file_identity", lambda _path, _stat: state["identity"])
     monkeypatch.setattr(metadata, "read_metadata_for_file", read)
     return state
@@ -103,6 +105,13 @@ def test_a_missing_file_is_left_to_its_write(disk, monkeypatch):
 
     monkeypatch.setattr(edited_songs.os, "stat", gone)
     assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, [])
+
+
+def test_a_folder_in_the_files_place_is_left_to_its_write(disk, tmp_path):
+    """The write then says that the file cannot be written. "Replaced" would send the user to reopen for nothing."""
+    disk.update(identity=(7, 200), stat=tmp_path.stat())
+    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, lambda _path: (7, 100), workers=1) == (
+        {}, [])
 
 
 def test_without_a_reservation_only_marked_songs_are_checked(disk):

@@ -4428,6 +4428,8 @@ function formatMusicBrainzNextRetry(value) {
   return formatMusicBrainzAttemptTime(value);
 }
 
+// A field's button that opens the MusicBrainz page of what is typed: it keeps its place, switched off, while the
+// field names no page. A link to a known page is ButtonComponent.renderExternalServiceLink instead.
 function buildMusicBrainzExternalLinkHtml(url, label, {
   disabled = false, className = '', title = 'Open artist page', disabledTitle = 'Enter a valid artist URL or MBID first',
 } = {}) {
@@ -4460,7 +4462,8 @@ function buildMusicBrainzIdentityTableHtml({
       cells: {
         target: `<label class="musicbrainz-identity-choice"><input class="musicbrainz-identity-radio" type="radio" name="${escapeHtml(inputName)}" value="${escapeHtml(row.mbid)}" data-musicbrainz-select-identity="${escapeHtml(row.mbid)}"${selected ? ' checked' : ''} aria-label="Select ${escapeHtml(name)}"><span class="musicbrainz-identity-copy"><span class="musicbrainz-identity-line"><strong>${escapeHtml(name)}</strong>${row.facts ? `<small>${escapeHtml(row.facts)}</small>` : ''}</span><span class="musicbrainz-identity-mbid">${escapeHtml(row.mbid)}</span></span></label>`,
         reason: `<span class="musicbrainz-identity-evidence">${escapeHtml(row.evidence || '')}</span>`,
-        action: buildMusicBrainzExternalLinkHtml(row.url, `Open ${row.name} on MusicBrainz`, { title: linkTitle }),
+        // The service's badge link; a row without a valid page shows none.
+        action: ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: row.name, href: row.url, title: linkTitle }),
       },
     };
   });

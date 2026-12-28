@@ -831,6 +831,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0949_keep_what_a_selection_or_an_undo_covers.sql",
         "0950_store_the_flat_order_of_the_edits_queue.sql",
         "0951_let_a_join_follow_its_renamed_main_album.sql",
+        "0955_look_up_songs_by_their_sound.sql",
         "0956_mark_albums_of_proposed_folder_moves.sql",
         "0957_show_one_edition_of_an_album_in_a_series.sql",
         "0959_index_albums_with_selected_covers.sql",

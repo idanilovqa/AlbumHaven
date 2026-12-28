@@ -111,10 +111,11 @@ _STORE_SQL = """
           matcher_version = excluded.matcher_version, observed_at = excluded.observed_at
 """
 # A change no longer found goes, unless it was written or undone: those stay for their Undo and their days in the queue.
+# One found by the song's sound (0955) goes only for a certain match.
 _DROP_CHANGES_SQL = """
     delete from library.local_track_musicbrainz_corrections
     where library_id = %(library_id)s and track_id = %(track_id)s and field <> all(%(fields)s::text[])
-      and written_at is null and decision is distinct from 'undone'
+      and written_at is null and decision is distinct from 'undone' and (found_by = 'names' or %(state)s = 'certain')
 """
 # A track is one item of the queue, so all its changes sort alike.
 _FLAT_NAMES = FLAT_NAMES_SQL.format(artist="%(artist)s::text", title="%(album)s::text")
@@ -148,7 +149,7 @@ _STORE_CHANGES_SQL = f"""
           leaves_at = case when {_AFTER_UNDO} then 'infinity' else excluded.leaves_at end,
           current_value = excluded.current_value, proposed_value = excluded.proposed_value,
           sort_title = excluded.sort_title, flat_artist = excluded.flat_artist, flat_title = excluded.flat_title,
-          decision = null, decided_at = null,
+          decision = null, decided_at = null, found_by = 'names',
           decided_by_account_id = null, written_at = null, put_back_at = null
       -- The same change found again keeps its decision and its time in the queue; an undone one is not proposed again,
       -- a written one the file shows stays for its Undo, and an old value still owed to the file is put back first.

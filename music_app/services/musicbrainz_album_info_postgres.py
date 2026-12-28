@@ -81,15 +81,19 @@ class MusicBrainzAlbumInfoPostgresRepository:
             return bool(connection.execute(_KNOWN_ARTIST_SQL, {"artist_mbid": artist_mbid}).fetchone())
 
     def save(self, *, album_key: str, actor_account_id: int, revision: str, verified: dict[str, object] | None,
-             artist: dict[str, object] | None, observed_at: datetime, request_ref: str) -> str:
+             artist: dict[str, object] | None, observed_at: datetime, request_ref: str,
+             still_wanted: Callable[[Any], bool] | None = None) -> str:
         """``verified`` (``verify_reference``'s answer) becomes the album's manual release and identity;
         None clears both through the unlink service. "saved"; "unchanged" when the album already holds
-        it (nothing is written); "changed" when the album changed since ``revision``; "not_found"."""
+        it (nothing is written); "changed" when the album changed since ``revision``; "not_found".
+        ``still_wanted`` is asked first in the transaction; where it says no, nothing is written: "withdrawn"."""
         observed = _aware_utc(observed_at)
         params = {"album_key": album_key, "actor_account_id": _positive_id(actor_account_id),
                   "observed_at": observed, "request_ref": request_ref}
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
+                if still_wanted is not None and not still_wanted(connection):
+                    return "withdrawn"
                 album = _row_mapping(connection.execute(_LOCK_SQL, params).fetchone())
                 if not album:
                     return "not_found"

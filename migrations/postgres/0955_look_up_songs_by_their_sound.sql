@@ -95,8 +95,9 @@ create trigger sound_lookup_suggestion_delete
 create or replace function library.note_sound_release_decision()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 declare
-  decided library.local_album_musicbrainz_correction_decisions := case when TG_OP = 'DELETE' then old else new end;
+  decided library.local_album_musicbrainz_correction_decisions;
 begin
+  if TG_OP = 'DELETE' then decided := old; else decided := new; end if;
   update library.sound_lookups
   set approved_at = case when TG_OP <> 'DELETE' and decided.decision = 'approved' then decided.decided_at end
   where library_id = decided.library_id and album_key = decided.album_key and result = 'suggested'

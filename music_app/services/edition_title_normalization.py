@@ -59,7 +59,14 @@ def _names_edition(phrase: str) -> bool:
     return bool(_IS_NAMED.search(phrase) or _IS_WORD.search(phrase) and _ONLY_WORDS.fullmatch(phrase))
 
 
+# An edition named for its new mix: "20th Anniversary Edition Remix". The mix is part of the edition's own name there.
+_MIXED_EDITION = re.compile(rf"(?P<edition>.*\b{_NAMED})\s+(?:\d{{4}}\s+)?(?:re-?)?mix(?:ed)?", re.IGNORECASE)
+
+
 def _keeps(phrase: str) -> bool:
+    mixed = _MIXED_EDITION.fullmatch(phrase)
+    if mixed and _IS_WORD.search(mixed["edition"]):
+        phrase = mixed["edition"]
     return bool(_versions_named(phrase) or _STAYS.search(phrase))
 
 

@@ -266,6 +266,20 @@ def test_musicbrainz_wins_over_cutlet(fallbacks):
     assert track_transliterations(_tracks(["桜花抄"]), stored=JAPANESE)[(1, 1)] == "Ouka shou"
 
 
+def test_a_title_cutlet_fails_on_is_unreadable_and_stops_nothing(monkeypatch):
+    def romaji(text):
+        raise KeyError(text)
+
+    monkeypatch.setitem(sys.modules, "cutlet", types.SimpleNamespace(
+        Cutlet=lambda: types.SimpleNamespace(romaji=romaji, add_exception=lambda word, latin: None)))
+    module._cutlet.cache_clear()
+    try:
+        assert module._romaji("夢の港") is None
+        assert module.romaji_reads_as("夢の港", "Yume no minato") is False
+    finally:
+        module._cutlet.cache_clear()
+
+
 def test_without_musicbrainz_japanese_falls_back_to_cutlet_when_installed(fallbacks):
     shown = track_transliterations(_tracks(["桜花抄", "Hello 世界", "Kiss", "カナエの気持ち"]), stored=JAPANESE)
     assert shown == {(1, 1): "Ouka shou", (1, 2): "Hello sekai", (1, 4): "Kanae no kimochi"}

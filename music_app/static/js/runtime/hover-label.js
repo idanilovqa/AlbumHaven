@@ -6,7 +6,7 @@ let hoverLabelElement = null;
 let hoverLabelAnchor = null;
 
 function hoverLabelClipped(anchor) {
-  return anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
+  return anchor.hasAttribute('data-text-shortened') || anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
 }
 
 function hideHoverLabel() {

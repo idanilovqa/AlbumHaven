@@ -307,6 +307,13 @@ test('the Series mode switches only the tree; the gallery header, URL and histor
   // Each subsection heading carries the artist tree's fold arrow, pointing down while its group is open.
   const arrows = list.locator('.navigation-tree-group-heading__chevron svg');
   await expect(arrows).toHaveCount(2);
+  // A section title is a little smaller than its entries and starts left of them.
+  const looks = await list.locator('.navigation-tree-item').evaluateAll((items) => items.map((item) => ({
+    heading: item.matches('.navigation-tree-group-heading'), size: parseFloat(getComputedStyle(item).fontSize),
+    left: item.querySelector('.artist-name-label').getBoundingClientRect().left })));
+  const [title, entry] = [looks.find((item) => item.heading), looks.find((item) => !item.heading)];
+  expect(title.size / entry.size).toBeCloseTo(0.875, 2);
+  expect(entry.left - title.left).toBeGreaterThanOrEqual(6);
   expect(await arrows.first().evaluate((svg) => getComputedStyle(svg).transform)).not.toBe('none');
 
   await page.evaluate(() => setLibraryNavigationMode('artists'));

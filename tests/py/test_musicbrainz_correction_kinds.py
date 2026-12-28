@@ -1774,6 +1774,7 @@ def _moved(title, edition, plain="Quiet Harbour", *, held="", mode="auto"):
 
 @pytest.mark.parametrize("title, edition", [
     ("Quiet Harbour (Deluxe Edition)", "Deluxe Edition"), ("Quiet Harbour [2011 Remaster]", "2011 Remaster"),
+    ("Quiet Harbour (20th Anniversary Edition Remix)", "20th Anniversary Edition Remix"),
     ("Quiet Harbour - Limited Edition", "Limited Edition"), ("Quiet Harbour 30th Anniversary Edition", "30th Anniversary Edition"),
 ])
 def test_an_edition_in_an_albums_title_moves_to_its_edition_tag(title, edition):

@@ -761,13 +761,17 @@ var TrackSelectionController = class {
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
     this.setOrder(this.rowOrder ? [] : [...this.rowByPath.keys()]);
     const rootHandlers = {
-      pointerdown: event => this.handlePointerDown(event),
+      pointerdown: event => { this.markInput(true); this.handlePointerDown(event); },
       pointermove: event => this.handlePointerMove(event),
       pointerup: event => this.handlePointerUp(event),
       pointercancel: event => this.handlePointerCancel(event),
       click: event => this.handleClick(event),
       dblclick: event => this.handleDoubleClick(event),
-      keydown: event => this.handleKeyDown(event),
+      keydown: event => {
+        // Shift or Ctrl held for a click is no keyboard use.
+        if (!['Shift', 'Control', 'Alt', 'Meta'].includes(event?.key)) this.markInput(false);
+        this.handleKeyDown(event);
+      },
     };
     // A local handler, so discovery resolves the scroll listener to handleScroll.
     const onScroll = () => this.handleScroll();
@@ -783,6 +787,12 @@ var TrackSelectionController = class {
 
   rows() {
     return this.rowList;
+  }
+
+  // A row picked with the pointer shows its selection alone; the keyboard's focus frame returns with the next key.
+  // (With Shift held the browser takes the click for keyboard use and would draw the frame.)
+  markInput(pointer) {
+    if (this.root?.dataset) this.root.dataset.trackInput = pointer ? 'pointer' : 'keyboard';
   }
 
   setOrder(paths) {

@@ -8,6 +8,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 // automatically, each row showing its own state. A row keeps the server
 // section it belongs to (`section`), which its decisions name.
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
+const EDITS_QUEUE_LOADING_TEXT = 'Loading the Edits Queue…';
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, loading: null, outdated: false, failed: false,
   busy: false, deciding: null, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
@@ -41,14 +42,22 @@ function isMusicBrainzCorrectionRowShown(item, selectedFilters = state.utility.s
 // A reloaded list (a new summary request) reads page 1 again and replaces them when it answers.
 const MUSICBRAINZ_CORRECTION_PAGE_SIZE = 100;
 const MUSICBRAINZ_CORRECTION_PAGE_AHEAD = 20;
-const musicBrainzCorrectionPages = { items: [], nextOffset: 0, nextAfter: '', loading: null, token: 0, failed: null, shown: null };
+const musicBrainzCorrectionPages = { items: [], nextOffset: 0, nextAfter: '', loading: null, token: 0, failed: null, shown: null,
+  readRows: 0, keepsRows: false, count: null };
 
 function syncMusicBrainzCorrectionRows() {
   const pages = musicBrainzCorrectionPages;
   const token = Number(state.utility.problematicSummaryRequestToken || 0);
   if (pages.token !== token && !pages.loading) {
+    // A background refresh (another album changed) reads the pages again only when the number of albums needing a
+    // correction moved; else only the open one.
+    const background = Number(state.utility.problematicBackgroundSince) || 0;
+    const count = Number(state.utility.musicBrainzCorrectionAlbumCount || 0);
+    pages.keepsRows = background > 0 && pages.token >= background - 1;
     pages.token = token;
-    pages.nextOffset = 0;
+    if (pages.keepsRows && pages.items.length && pages.count === count) rereadShownMusicBrainzCorrection(pages.items);
+    else pages.nextOffset = 0;
+    pages.count = count;
   }
   if (pages.nextOffset === 0) void loadNextMusicBrainzCorrectionPage();
 }
@@ -78,8 +87,35 @@ function removeMusicBrainzCorrectionListItem(key) {
   const pages = musicBrainzCorrectionPages;
   const items = pages.items.filter((item) => item.key !== key);
   if (items.length === pages.items.length) return;
+  if (pages.items.findIndex((item) => item.key === key) < pages.readRows) pages.readRows -= 1;
   pages.items = items;
   state.utility.musicBrainzCorrectionAlbumCount = Math.max(0, Number(state.utility.musicBrainzCorrectionAlbumCount || 0) - 1);
+}
+
+// The rows with a page just read. A list read again behind an unchanged view (keepsRows) keeps the rows after the
+// page's last album until their own page is read: dropped, a search emptied and refilled at every refresh. A row
+// that showed its changes keeps them, and the open one's are read again behind them.
+function mergeMusicBrainzCorrectionPage(page, { first, more }) {
+  const pages = musicBrainzCorrectionPages;
+  const read = first ? [] : pages.items.slice(0, pages.readRows);
+  const before = first ? pages.items : pages.items.slice(pages.readRows);
+  const shown = new Map(before.map((row, index) => [row.key, { row, index }]));
+  const lastRead = Math.max(-1, ...page.map((item) => shown.get(item.key)?.index ?? -1));
+  const listed = new Set(page.map((item) => item.key));
+  const rows = page.map((item) => {
+    const row = pages.keepsRows ? shown.get(item.key)?.row : null;
+    return row?.musicbrainz_correction?.corrections ? { ...row, ...item, musicbrainz_correction_loading: null,
+      musicbrainz_correction: { ...item.musicbrainz_correction, ...row.musicbrainz_correction } } : item;
+  });
+  const later = pages.keepsRows && more ? before.slice(lastRead + 1).filter((row) => !listed.has(row.key)) : [];
+  pages.items = [...read, ...rows, ...later];
+  pages.readRows = read.length + rows.length;
+  rereadShownMusicBrainzCorrection(rows);
+}
+
+function rereadShownMusicBrainzCorrection(rows) {
+  const open = rows.find((row) => row.key === state.utility.selectedProblematicKey);
+  if (open?.musicbrainz_correction?.corrections) void loadMusicBrainzCorrectionDetail(open);
 }
 
 function loadNextMusicBrainzCorrectionPage() {
@@ -99,7 +135,7 @@ function loadNextMusicBrainzCorrectionPage() {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !Array.isArray(payload.items)) throw new Error('unavailable');
       pages.failed = null;
-      pages.items = offset === 0 ? payload.items : [...pages.items, ...payload.items];
+      mergeMusicBrainzCorrectionPage(payload.items, { first: offset === 0, more: payload.next_offset != null });
       pages.nextOffset = payload.next_offset ?? null;
       pages.nextAfter = payload.next_after || '';
       return true;
@@ -230,9 +266,19 @@ function buildMusicBrainzCorrectionProblemDetail(item) {
     ${buildMusicBrainzCorrectionHtml(item, { heading: true })}`;
 }
 
-async function loadMusicBrainzCorrectionDetail(item) {
-  if (!isMusicBrainzCorrectionProblem(item) || item.musicbrainz_correction_loading) return;
-  item.musicbrainz_correction_loading = true;
+async function loadMusicBrainzCorrectionDetail(item, { changed = false } = {}) {
+  if (!isMusicBrainzCorrectionProblem(item)) return;
+  if (item.musicbrainz_correction_loading) {
+    // A read already out can hold the rows from before the change just made.
+    if (!changed) return;
+    await item.musicbrainz_correction_loading;
+  }
+  item.musicbrainz_correction_loading = readMusicBrainzCorrectionDetail(item);
+  await item.musicbrainz_correction_loading;
+  if (state.utility.activeTab === 'problematic-files') renderProblematicFiles({ preserveProblematicTree: true });
+}
+
+async function readMusicBrainzCorrectionDetail(item) {
   try {
     const response = await fetch(`/api/musicbrainz/corrections?album_key=${encodeURIComponent(item.musicbrainz_correction.album_key)}`,
       { headers: { Accept: 'application/json' } });
@@ -241,11 +287,11 @@ async function loadMusicBrainzCorrectionDetail(item) {
     Object.assign(item, { musicbrainz_correction: { ...item.musicbrainz_correction, ...payload.correction },
       musicbrainz_correction_failed: false });
   } catch {
-    item.musicbrainz_correction_failed = true;
+    // Rows already shown stay when reading them again fails.
+    item.musicbrainz_correction_failed = !item.musicbrainz_correction?.corrections;
   } finally {
-    item.musicbrainz_correction_loading = false;
+    item.musicbrainz_correction_loading = null;
   }
-  if (state.utility.activeTab === 'problematic-files') renderProblematicFiles({ preserveProblematicTree: true });
 }
 
 function formatEditsQueueTime(value) {
@@ -928,7 +974,7 @@ function buildEditsQueueHtml() {
     // The device's unsaved Edit Tags saves need no corrections read: they still show.
     if (editsQueue.kinds?.length) body += buildEditsQueueCorrectionsHtml();
   } else if (!editsQueue.kinds) {
-    body = '<div class="utility-empty-state">Loading the Edits Queue…</div>';
+    body = `<div class="utility-empty-state">${EDITS_QUEUE_LOADING_TEXT}</div>`;
   } else {
     body = buildEditsQueueCorrectionsHtml();
   }

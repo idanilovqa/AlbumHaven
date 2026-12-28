@@ -107,7 +107,8 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # 19: a track titled as its album keeps a spelling the release's album title shares, and a lone disc of a larger release
 # takes no disc number, while a disc that takes one takes it whole; and an album matched to one disc of a Discogs
 # release is compared with that disc.
-COMPARE_RULES_VERSION = 19
+# 20: an edition named for its new mix ("20th Anniversary Edition Remix") goes to the edition tag whole.
+COMPARE_RULES_VERSION = 20
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a

@@ -175,6 +175,8 @@ test.describe('desktop library navigation inactivity', () => {
       page.waitForResponse(response => response.request().isNavigationRequest() && response.ok()),
       page.getByRole('button', { name: 'Sign in' }).click(),
     ]);
+    // Owner (2026-12-26): sign-in opens Home.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
 
     const navigation = navigationPanelActions.navigationPanel;
@@ -220,6 +222,8 @@ test.describe('desktop library navigation inactivity', () => {
       page.waitForResponse(response => response.request().isNavigationRequest() && response.ok()),
       page.getByRole('button', { name: 'Sign in' }).click(),
     ]);
+    // Owner (2026-12-26): sign-in opens Home.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
     // The Artist Tree fold is saved per account; this case needs the expanded tree whatever an earlier test left.
     const navigation = navigationPanelActions.navigationPanel;
@@ -264,6 +268,8 @@ test.describe('desktop library navigation inactivity', () => {
       page.waitForResponse(response => response.request().isNavigationRequest() && response.ok()),
       page.getByRole('button', { name: 'Sign in', exact: true }).click(),
     ]);
+    // Owner (2026-12-26): sign-in opens Home.
+    await galleryActions.switchToAllArtistsFromHome();
     await galleryActions.waitForGalleryReady();
 
     // All Loose Tracks shows its track count in its name (owner 2026-11-16), so the POM finds the row itself.

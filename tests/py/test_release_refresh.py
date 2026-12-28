@@ -1,18 +1,21 @@
 """The release feeds' reading rules: which albums are kept, their genre, one identity per album, shop editions."""
 from __future__ import annotations
 
+import base64
 import logging
-from datetime import date
+from datetime import date, timedelta
 from email.message import EmailMessage
+from urllib.parse import parse_qs
 
 import pytest
 
-from music_app.services import release_refresh
+from music_app.services import release_newsletters, release_refresh
 from music_app.services.release_catalog import GENRES
 from music_app.services.release_feeds import FEEDS, feed_posts
 from music_app.services.release_identity import release_identity_key
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import SENDERS, Mail, newsletter_mailbox, parse_mail, read_new_mail
+from scripts import connect_release_mailbox
 
 TODAY = date(2026, 12, 26)
 
@@ -136,24 +139,38 @@ def test_feed_posts_read_rss_and_atom_and_refuse_a_document_type():
         feed_posts(feed, '<!DOCTYPE x [<!ENTITY a "b">]><rss/>')
 
 
-def _mail(sender: str, body: str, *, subject: str = "News", kind: str = "html") -> bytes:
+def _mail(sender: str, body: str, *, subject: str = "News", kind: str = "html", mailing_list: bool = False) -> bytes:
     message = EmailMessage()
-    message["From"], message["Subject"], message["Message-ID"] = sender, subject, "<one@example.test>"
+    if mailing_list:
+        message["List-Unsubscribe"] = "<https://list.example/leave>"
+    message["From"], message["Subject"] = sender, subject
     message["Date"] = "Fri, 25 Dec 2026 10:00:00 +0000"
     message.set_content(body, subtype=kind)
     return message.as_bytes()
 
 
-def test_only_registered_senders_are_read_and_a_mail_names_its_titles():
-    assert parse_mail(_mail("Shop <news@thebandwagonusa.com.evil.example>", "x")) is None
+def test_a_mail_that_is_no_newsletter_is_not_read_and_a_newsletter_names_its_titles():
+    assert parse_mail(_mail("Shop <news@thebandwagonusa.com.evil.example>", "x"), "one") is None
     # The host M-Theory Audio mails through serves other labels too.
-    assert parse_mail(_mail("Someone Else <noreply@sitezoogle.com>", "x")) is None
-    assert parse_mail(_mail("M-Theory Audio <noreply@sitezoogle.com>", "x")).sender == "M-Theory Audio"
+    assert parse_mail(_mail("Someone Else <noreply@sitezoogle.com>", "x"), "one") is None
+    assert parse_mail(_mail("M-Theory Audio <noreply@sitezoogle.com>", "x"), "one").sender == "M-Theory Audio"
     mail = parse_mail(_mail(
         "The Band Wagon USA <rita@thebandwagonusa.com>",
-        "<style>b{}</style><p>Northlight - Harbour of Glass (CD, LP)</p><p>It follows \u2018Old Rope\u2019.</p><p>January 16 Release</p>"))
+        "<style>b{}</style><p>Northlight - Harbour of Glass (CD, LP)</p><p>It follows \u2018Old Rope\u2019.</p><p>January 16 Release</p>"), "one")
     assert mail.post.genre == "Prog"
     assert candidate_titles(mail.post.text) == ["Old Rope", "Harbour of Glass"]
+
+
+def test_any_newsletter_about_music_is_read_and_another_names_nothing():
+    """Owner (2026-12-27): the app finds the music newsletters itself; nobody lists the senders."""
+    body = '<p>New metal album: Northlight - Harbour of Glass (2LP)</p><p>More metal and one rock record.</p>'
+    mail = parse_mail(_mail("Some Unknown Label <hi@label.example>", body, mailing_list=True), "one")
+    assert (mail.sender, mail.post.genre, mail.post.artist) == ("Some Unknown Label", "Metal", "")
+    assert candidate_titles(mail.post.text) == ["Harbour of Glass"]
+    # Recorded as read, but nothing of it is asked of MusicBrainz.
+    other = parse_mail(_mail("Shoes <hi@shoes.example>", '<p>Winter sale: "Popular Boots" are progressing</p>', mailing_list=True), "one")
+    assert other.post.text == "" and candidate_titles(other.post.text) == []
+    assert parse_mail(_mail("A friend <friend@example.test>", 'Listen to the album "Harbour of Glass"'), "one") is None
 
 
 def test_every_newsletter_has_a_genre_for_albums_musicbrainz_has_not_tagged():
@@ -172,7 +189,7 @@ def test_everyday_words_are_an_album_only_when_written_as_names_side_by_side():
 
 
 def test_a_newsletter_line_with_the_surname_first_still_names_its_artist():
-    mail = parse_mail(_mail("Just For Kicks <info@justforkicks.de>", "<p>DEMO, HANS</p><p>“Long Road Home ltd CD+Blu-ray”</p>"))
+    mail = parse_mail(_mail("Just For Kicks <info@justforkicks.de>", "<p>DEMO, HANS</p><p>“Long Road Home ltd CD+Blu-ray”</p>"), "one")
     assert names_artist(mail.post, "Hans Demo")
     assert candidate_titles(mail.post.text) == ["Long Road Home"]
 
@@ -194,7 +211,7 @@ def _group(title, artist, day, **changes):
 
 
 def test_a_newsletter_title_is_an_album_only_when_musicbrainz_dates_it_new_by_an_artist_the_mail_names():
-    mail = parse_mail(_mail("Radiant Records <info@radiantrecords.com>", '<p>Northlight present "Harbour of Glass"</p>'))
+    mail = parse_mail(_mail("Radiant Records <info@radiantrecords.com>", '<p>Northlight present "Harbour of Glass"</p>'), "one")
     def answer(*groups):
         return release_refresh.newsletter_release(mail, "Harbour of Glass", lambda _query: {"release-groups": list(groups)}, TODAY)
     found = answer(_group("Harbour of Glass", "Somebody Else", "2027-01-16"), _group("Harbour of Glass", "Northlight", "2027-01-16"))
@@ -205,32 +222,46 @@ def test_a_newsletter_title_is_an_album_only_when_musicbrainz_dates_it_new_by_an
     assert answer(_group("Harbour of Glass", "Northlight", "2027-01-16", tags=[{"name": "hip hop", "count": 3}])) is None
 
 
-def test_the_mailbox_is_opened_read_only_and_a_known_mail_is_not_fetched_again():
-    calls = []
-    class Client:
-        def __init__(self, host, timeout):
-            calls.append(("connect", host))
-        def login(self, user, password):
-            calls.append(("login", user))
-        def select(self, box, readonly):
-            calls.append(("select", box, readonly))
-        def uid(self, command, *arguments):
-            calls.append((command, *arguments))
-            if command == "search":
-                return "OK", [b"1 2" if "radiantrecords" in arguments[-1] else b""]
-            uid, what = arguments
-            if "HEADER" in what:
-                return "OK", [(b"", b"Message-ID: <mail-" + uid + b"@example.test>\r\n\r\n"), b")"]
-            return "OK", [(b"", _mail("Radiant Records <info@radiantrecords.com>", "Hello")), b")"]
-        def logout(self):
-            calls.append(("logout",))
-    mails = read_new_mail(("imap.example", "me", "secret"), unread_of=lambda ids: set(ids) - {"<mail-1@example.test>"},
-                          today=TODAY, connect=Client)
-    assert len(mails) == 1 and ("select", "INBOX", True) in calls and calls[-1] == ("logout",)
-    fetched = [call for call in calls if call[0] == "fetch" and "PEEK[]" in call[2]]
-    assert [call[1] for call in fetched] == [b"2"]
-    assert not [call for call in calls if call[0] == "fetch" and "PEEK" not in call[2]]
-    assert newsletter_mailbox({"ALBUM_HAVEN_RELEASE_MAIL_USER": "me"}) is None
+MAILBOX = {"client_id": "id", "client_secret": "secret", "refresh_token": "token"}
+MAIL_CONFIG = {f"ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_{name.upper()}": value for name, value in MAILBOX.items()}
+
+
+def test_only_new_newsletters_are_opened_newest_first_and_no_other_mail():
+    asked = []
+    def read(url, access):
+        assert access == "short-lived"
+        path, _, query = url.removeprefix(release_newsletters.GMAIL_API + "/").partition("?")
+        query = parse_qs(query)
+        asked.append((path, query.get("format", [""])[0]))
+        if path == "messages":
+            assert query["q"] == [f"after:{TODAY - timedelta(days=45):%Y/%m/%d}"]
+            return {"messages": [{"id": "1"}]} if query.get("pageToken") else {
+                "messages": [{"id": n} for n in "432"], "nextPageToken": "next"}
+        if query["format"] == ["metadata"]:  # mail 3 is a person's letter
+            return {"payload": {"headers": [{"name": "From", "value": "a@b.example"}] + (
+                [] if path.endswith("3") else [{"name": "List-Unsubscribe", "value": "<https://list.example/leave>"}])}}
+        return {"raw": base64.urlsafe_b64encode(_mail("Label <a@b.example>", "New album", mailing_list=True)).decode()}
+    def token(**form):
+        assert form == {"grant_type": "refresh_token", **MAILBOX}
+        return {"access_token": "short-lived"}
+    mails = read_new_mail(MAILBOX, unread_of=lambda names: set(names) - {"gmail:1"}, today=TODAY, token=token, read=read)
+    assert [mail.message_id for mail in mails] == ["gmail:4", "gmail:2"]
+    assert [path for path, kind in asked if kind == "raw"] == ["messages/4", "messages/2"]
+    assert ("messages/1", "metadata") not in asked
+
+
+def test_no_mail_is_read_before_the_google_sign_in():
+    assert newsletter_mailbox(MAIL_CONFIG) == MAILBOX
+    assert newsletter_mailbox({**MAIL_CONFIG, "ALBUM_HAVEN_RELEASE_MAIL_GOOGLE_REFRESH_TOKEN": ""}) is None
+
+
+def test_the_sign_in_adds_its_line_and_keeps_every_other_setting(tmp_path):
+    settings = tmp_path / "settings"
+    settings.write_text("# note\nA=1\nB = 'two'\n", encoding="utf-8")
+    for token in ("first", "second"):
+        connect_release_mailbox.save_setting(settings, "TOKEN", token)
+    assert settings.read_text(encoding="utf-8") == "# note\nA=1\nB = 'two'\nTOKEN=second\n"
+    assert connect_release_mailbox.read_settings(settings) == {"A": "1", "B": "two", "TOKEN": "second"}
 
 
 def _product(artist, name, released, handle="album-cd"):
@@ -266,7 +297,7 @@ def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(
     text = " ".join(f'"Title number {n}"' for n in range(80))
     mails = [Mail(f"<{n}>", "Radiant Records", None, Post("Radiant Records", text, "Prog")) for n in range(3)]
     release_refresh.refresh_releases(
-        {"ALBUM_HAVEN_RELEASE_MAIL_USER": "me", "ALBUM_HAVEN_RELEASE_MAIL_PASSWORD": "x"}, logger=logging.getLogger("test"),
+        MAIL_CONFIG, logger=logging.getLogger("test"),
         catalog=Catalog(), fetch=lambda _url, body=None: {}, fetch_text=lambda url: (texts.append(url), "<rss/>")[1],
         read_mail=lambda *_args, **_kwargs: mails, today=TODAY, pause=lambda _seconds: None)
     assert len(texts) == len(set(texts)) == len(FEEDS) + 2
@@ -290,7 +321,7 @@ def test_a_refused_newsletter_waits_for_the_next_run_and_three_refusals_end_the_
             (None, {"status": "http_503"}) if any(f"mail+{n}" in url for n in refused) else ({}, {"status": "ok"})))
         mails = [Mail(f"<{n}>", "Shop", None, Post("Shop", f'"Mail {n}"', "Prog")) for n in range(5)]
         release_refresh.refresh_releases(
-            {"ALBUM_HAVEN_RELEASE_MAIL_USER": "me", "ALBUM_HAVEN_RELEASE_MAIL_PASSWORD": "x"}, logger=logging.getLogger("test"),
+            MAIL_CONFIG, logger=logging.getLogger("test"),
             catalog=Catalog(), fetch=lambda _url, body=None: {}, fetch_text=lambda _url: "<rss/>",
             read_mail=lambda *_args, **_kwargs: mails, today=TODAY, pause=lambda _seconds: None)
     run({1})

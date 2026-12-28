@@ -22,14 +22,16 @@ def _stored(track_id=7, state="applied", *more, **changes):
 
 
 def test_a_loose_track_is_one_queue_item_named_by_its_track():
-    item = edits.queue_item(_stored())
+    item = edits.queue_item({**_stored(), "asked_at": "2026-12-27T10:00:00+00:00"})
 
     assert item["album_key"] == "loose-track:7"
     assert (item["artist_name"], item["album_title"]) == ("Copper Tide", "")
     assert item["rows"] == [{
         "field": "title", "disc_number": 0, "track_number": 0, "current_value": "Harbuor Glass",
         "proposed_value": "Harbour Glass", "kind": "loose_track", "mode": "auto", "state": "applied",
-        "source": "musicbrainz", "track_title": "Harbuor Glass", "local_track_id": 7}]
+        "source": "musicbrainz", "track_title": "Harbuor Glass", "local_track_id": 7,
+        # When its change was found: a Shift-click covers none found after the list was read.
+        "asked_at": "2026-12-27T10:00:00+00:00"}]
 
 
 def test_each_corrected_tag_is_a_row_of_its_own_in_one_order():

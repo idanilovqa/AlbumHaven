@@ -256,6 +256,18 @@ def misread_text_reading(text: str) -> str | None:
     return _cyrillic_read_as_western(reading or text) or reading
 
 
+def earlier_text_readings(text: str) -> set[str]:
+    """What a misread ``text`` may have been shown as before its certain reading was known: itself or one re-reading."""
+    readings = {text}
+    for source_encoding in ("latin-1", "cp1252"):
+        for target_encoding in ("utf-8", "cp1251"):
+            try:
+                readings.add(text.encode(source_encoding).decode(target_encoding).strip())
+            except UnicodeError:
+                continue
+    return readings
+
+
 @lru_cache(maxsize=16384)
 def looks_like_mojibake(text: str | None, *, require_repair_improvement: bool = True) -> bool:
     if not text:

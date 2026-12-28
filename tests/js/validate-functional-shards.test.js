@@ -955,20 +955,21 @@ validatorTest('cover baseline-sensitive cases use separate app processes after o
     "FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search",
     "FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cover inside the selected release folder",
     "FTC-COVERS-043 differently tagged CD siblings expose only their own local cover",
+    "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
     "SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files",
   ]);
   const isolatedInvocations = waves.flatMap((wave) => wave.invocations).filter(
     (invocation) => invocation.baselineMode === 'isolated-app-process',
   );
 
-  assert.equal(isolatedInvocations.length, 11);
+  assert.equal(isolatedInvocations.length, 12);
   assert.deepEqual(
     new Set(isolatedInvocations.flatMap((invocation) => invocation.cases.map(({ case: name }) => name))),
     expectedCases,
   );
   assert.deepEqual(
     isolatedInvocations.map((invocation) => invocation.cases.length),
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
   );
   const secondWaveInvocations = waves
     .filter((wave) => wave.wave === 2)
@@ -987,6 +988,7 @@ validatorTest('cover baseline-sensitive cases use separate app processes after o
       "FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search",
       "FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cover inside the selected release folder",
       "FTC-COVERS-043 differently tagged CD siblings expose only their own local cover",
+      "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
       "SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files",
     ].sort(),
   );

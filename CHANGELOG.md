@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.12.233 - 2026-12-27
+
+- Android: when you come back to the app after music played in the background, the player shows the current song and time at once. Before, it ran through every song and position played in the meantime. If the album has ended, its last song stands there as finished.
+- If the app could not reach its database right after a start, it stopped looking for changes in your music folders until the next restart. It now goes on.
+- Android: coming back after a long time away no longer freezes the page or loads it again because of those old positions.
+
+## 0.12.232 - 2026-12-27
+
+- Server: FastAPI 0.168.5 and Starlette 1.11.2, the current versions of the web framework.
+- Server: a request whose Host header is not one plain name or address is refused, and access is always decided from the page that answers.
+- Server: very long lists of byte ranges are ignored, and the size of a JSON request is limited: 64 KB before sign-in, 48 MB after.
+- Covers: images from the web are fetched from public addresses only and shown only when they are real pictures (JPEG, PNG, GIF, WebP, AVIF and similar). SVG files are no longer accepted.
+- Covers: a proxy set only in the Windows settings is no longer used for these images; one set in the environment still is. A proxy or image server on your own network must be named in `ALBUM_HAVEN_OUTBOUND_PRIVATE_HOSTS` (see `.env.example`).
+- Server: every page tells the browser that no other site may show it in a frame. `ALBUM_HAVEN_HSTS_SECONDS` can also tell browsers to use only HTTPS; it is off by default.
+- Last.fm: with `ALBUM_HAVEN_SECRETS_KEY` set, connections are saved encrypted, and those saved earlier are encrypted at the next start. Keep the key: without it, accounts must connect Last.fm again.
+- Settings: where the server names the folders open to the library (`ALBUM_HAVEN_LIBRARY_BROWSE_BASES`), a new library folder must be inside one of them. Folders saved earlier stay.
+- Sign-in: wrong passwords from one IPv6 connection are counted together.
+- Server: `MUSIC_APP_HOST` sets the address it listens on, and the sign-in secret can be replaced without breaking open pages (`ALBUM_HAVEN_AUTH_HMAC_PREVIOUS_SECRET`).
+- Server: the old address `/refresh`, which started a scan when opened, is gone. The app's own scan buttons are unchanged.
+- Android: the page inside the Sandbox app can no longer be inspected over USB. Debug builds still allow it.
+- Server: the Python packages are pinned to the versions the tests run on.
+- Start of the app: a memory clean-up a few seconds after a start no longer holds up a page opened at that moment.
+
 ## 0.12.231 - 2026-12-27
 
 - Galleries: when nothing in the library has changed for a day, an open page no longer loads its whole view again on opening and every 25 seconds after that.

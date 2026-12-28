@@ -41,3 +41,13 @@ def test_a_slow_test_report_inside_the_counting_window_is_not_counted(monkeypatc
 
     assert slow_test_report._current["next_report"] == slow_test_report.REPEAT_EVERY_SECONDS
     assert counts.stat_calls == 0, counts.__dict__.get("by_thread")
+
+
+def test_a_descriptor_given_a_file_object_is_one_open(monkeypatch, tmp_path):
+    path = tmp_path / "track.flac"
+    path.write_bytes(b"audio")
+    counts = OperationCounts()
+    with count_filesystem_and_media(monkeypatch, counts):
+        with open(os.open(path, os.O_RDONLY), "rb") as file:
+            assert file.read() == b"audio"
+    assert counts.open_calls == 1

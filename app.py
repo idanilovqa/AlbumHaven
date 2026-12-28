@@ -63,7 +63,7 @@ def _run_asgi_server(*, port: int, reload: bool) -> None:
         )
     uvicorn.run(
         _ASGI_APP_FACTORY_TARGET,
-        host=tls_options.pop("host", "0.0.0.0"),
+        host=tls_options.pop("host", os.getenv("MUSIC_APP_HOST", "").strip() or "0.0.0.0"),
         port=port,
         reload=reload,
         factory=True,

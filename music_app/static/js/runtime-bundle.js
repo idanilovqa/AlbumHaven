@@ -6761,14 +6761,17 @@ function galleryArtistGenrePillsHtml(artistMusicBrainz) {
 
 
 
-const METADATA_PILL_LIST_MAX = 4;
+
+
+const METADATA_PILL_LIST_MAX = 20;
 const metadataPillSize = (size) => (size === 'label' ? 'label' : 'compact');
 
 
-function metadataPillHtml(value, tone, size, { rest = 0, opens = false, total = rest + 1, shortened = false } = {}) {
+
+function metadataPillHtml(value, tone, size, { rest = 0, opens = false, total = rest + 1, shortened = false, named = shortened } = {}) {
   const name = escapeHtml(value);
   const count = rest ? ` <span class="ui-metadata-pill__count">+${rest}</span>` : '';
-  const label = count || shortened ? `<span class="ui-metadata-pill__name">${name}</span>${count}` : name;
+  const label = count || named ? `<span class="ui-metadata-pill__name">${name}</span>${count}` : name;
   const classes = `ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre${shortened ? ' ui-metadata-pill--shortened' : ''}`;
   return opens
     ? `<button type="button" data-metadata-pill-counted aria-expanded="false" aria-label="${name}${rest ? ` +${rest}` : ''}, show all ${total} genre${total === 1 ? '' : 's'}" class="${classes}">${label}</button>`
@@ -6786,49 +6789,100 @@ function buildMetadataPillListHtml(values, { className = '', countRest = false, 
     return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-fit="count"${reveal ? ' data-metadata-pill-reveal' : ''} data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${metadataPillHtml(names[0], tone, 'compact', { rest, opens })}</div>`;
   }
 
-  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
+
+  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}">…</button>`;
   return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-size="${metadataPillSize(size)}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone, size)).join('')}${more}</div>`;
+}
+
+
+const METADATA_PILL_MIN_WIDTH = 28;
+
+function fitMetadataPillLists(root) {
+  if (!root?.querySelectorAll) return;
+  if (typeof fitGalleryCardGenres === 'function') fitGalleryCardGenres(root);
+  const lists = Array.from(root.querySelectorAll('[data-metadata-pill-list]:not([data-metadata-pill-fit])'));
+  fitMetadataPillLines(lists.filter((list) => list.dataset.metadataPillShown === undefined));
+  lists.forEach(watchMetadataPillLine);
 }
 
 
 
 
-const METADATA_PILL_MIN_WIDTH = 28;
-function fitMetadataPillLists(root) {
-  if (!root?.querySelectorAll) return;
-  if (typeof fitGalleryCardGenres === 'function') fitGalleryCardGenres(root);
-  const plans = Array.from(root.querySelectorAll('[data-metadata-pill-list]:not([data-metadata-pill-fit]):not([data-metadata-pill-shown])')).map((list) => {
+const metadataPillRefitOnClose = new WeakSet();
+function fitMetadataPillLines(lists) {
+  const due = lists.filter((list) => {
+    if (!list.dataset.metadataPillOpen) return true;
+    metadataPillRefitOnClose.add(list);
+    return false;
+  });
+  due.forEach((list) => {
+    if (list.dataset.metadataPillShown === undefined) return;
+    delete list.dataset.metadataPillShown;
+    delete list.dataset.metadataPillTruncated;
+    Array.from(list.children).forEach((pill) => { pill.hidden = false; });
+  });
+  const plans = due.map((list) => {
+    metadataPillLineParts(list).forEach((part) => metadataPillLineWidths.set(part, part.clientWidth));
 
 
     const width = list.getBoundingClientRect().width;
     if (!width && !list.getClientRects().length) return null;
-    const pills = Array.from(list.children).filter((child) => child.classList.contains('ui-metadata-pill') && !child.hasAttribute('data-metadata-pill-more'));
-    const more = list.querySelector(':scope > [data-metadata-pill-more]');
-    const total = JSON.parse(list.dataset.metadataPillValues || '[]').length;
-    const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
-    const moreWidth = more ? (more.hidden ? 0 : more.getBoundingClientRect().width) : 0;
-    const widths = pills.map((pill) => pill.getBoundingClientRect().width);
-    return { list, pills, more, total, gap, moreWidth: moreWidth || (more ? 18 : 0), widths, width };
+    const drawn = Array.from(list.children);
+    const more = drawn.pop();
+    return {
+      list, pills: drawn, more, width, gap: parseFloat(getComputedStyle(list).columnGap) || 0,
+      total: JSON.parse(list.dataset.metadataPillValues).length,
+      moreWidth: more.getBoundingClientRect().width,
+      widths: drawn.map((pill) => pill.getBoundingClientRect().width),
+    };
   }).filter(Boolean);
   plans.forEach(({ list, pills, more, total, gap, moreWidth, widths, width }) => {
-    let shown = 1;
-    let used = widths[0] || 0;
-    for (let index = 1; index < widths.length; index += 1) {
-      used += gap + widths[index];
-      const restWidth = index + 1 < total ? gap + moreWidth : 0;
-      if (used + restWidth > width + 0.5) break;
-      shown = index + 1;
-    }
+
+    let end = -gap;
+    const ends = widths.map((pillWidth) => { end += gap + pillWidth; return end; });
+    const all = total === pills.length && end <= width + 0.5;
+    let shown = all ? total : ends.filter((pillEnd) => pillEnd + gap + moreWidth <= width + 0.5).length;
 
 
 
-    const truncated = shown === 1 && (widths[0] || 0) + (total > 1 ? gap + moreWidth : 0) > width + 0.5;
-    if (truncated && width - gap - moreWidth < METADATA_PILL_MIN_WIDTH) shown = 0;
+    const truncated = shown === 0 && width - gap - moreWidth >= METADATA_PILL_MIN_WIDTH;
+    if (truncated) shown = 1;
     pills.forEach((pill, index) => { pill.hidden = index >= shown; });
-    if (more) more.hidden = (shown >= total && !truncated) || (shown === 0 && moreWidth > width + 0.5);
-    if (truncated && shown) list.dataset.metadataPillTruncated = '';
+    more.hidden = all || (shown === 0 && moreWidth > width + 0.5);
+    if (truncated) list.dataset.metadataPillTruncated = '';
     list.dataset.metadataPillShown = String(shown);
     bindMetadataPillListReveal(list, more);
+  });
+}
+
+
+
+function metadataPillLineParts(list) {
+  const header = list.closest('.album-details-header');
+  if (header) return [header, header.querySelector('.album-details-header__actions')].filter(Boolean);
+  return [list.closest('[data-album-details-genres]')?.parentElement || list.parentElement].filter(Boolean);
+}
+
+
+
+let metadataPillLineObserver = null;
+const metadataPillLineWidths = new WeakMap();
+const metadataPillLineLists = new WeakMap();
+function watchMetadataPillLine(list) {
+  if (typeof ResizeObserver !== 'function') return;
+  metadataPillLineObserver ??= new ResizeObserver((entries) => {
+    const lists = new Set();
+    entries.forEach(({ target }) => {
+      const width = target.clientWidth;
+      if (!width || metadataPillLineWidths.get(target) === width) return;
+      metadataPillLineWidths.set(target, width);
+      lists.add(metadataPillLineLists.get(target));
+    });
+    if (lists.size) fitMetadataPillLines([...lists]);
+  });
+  metadataPillLineParts(list).forEach((part) => {
+    if (!metadataPillLineLists.has(part)) metadataPillLineObserver.observe(part);
+    metadataPillLineLists.set(part, list);
   });
 }
 
@@ -6849,6 +6903,7 @@ function closeMetadataPillPopover(list) {
     metadataPillDismissal = null;
   }
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(popover);
+  if (metadataPillRefitOnClose.delete(list)) fitMetadataPillLines([list]);
 }
 
 
@@ -7900,6 +7955,7 @@ function fitGalleryCardEditions(root) {
 
 
 
+
 const GALLERY_CARD_GENRE_LIST_SELECTOR = '.gallery-card__genre > [data-metadata-pill-fit="count"]';
 const galleryCardGenreFits = new WeakMap();
 
@@ -7979,7 +8035,7 @@ function galleryCardGenrePillsHtml(values, shown, { width, shortens, reveal }) {
     const rest = last && !alone ? values.length - shown : 0;
     const shortened = shortens && names.get(name) > width;
     return metadataPillHtml(name, 'gold', 'compact', {
-      rest, shortened, total: values.length, opens: reveal && last && (rest > 0 || shortened || (alone && values.length > 1)),
+      rest, shortened, named: true, total: values.length, opens: reveal && last && (rest > 0 || shortened || (alone && values.length > 1)),
     });
   }).join('');
 }
@@ -8025,18 +8081,19 @@ function fitGalleryCardGenres(root) {
     if (phone) list.innerHTML = '<span style="flex:none;width:100vw"></span>';
   });
   const probe = probeGalleryGenrePills(lists[0].list, lists)();
-  const { names, counts, height, gap } = galleryGenrePillSizes;
+  const { names, height, gap } = galleryGenrePillSizes;
   const lineGap = parseFloat(getComputedStyle(lists[0].chips).getPropertyValue('--gallery-genre-line-gap')) || 0;
   stale.forEach((row) => {
     row.cards.forEach((entry) => {
       const scale = galleryCardDrawnScale(entry.card);
       const chips = entry.chips.getBoundingClientRect();
       entry.lineWidth = entry.list ? galleryGenreLineWidth(entry, phone) / scale : 0;
-      entry.cardWidth = chips.width / scale;
+
+      entry.cardWidth = (phone ? entry.card.querySelector('.album-title').getBoundingClientRect() : chips).width / scale;
       entry.bottom = (chips.bottom - entry.card.getBoundingClientRect().top) / scale;
     });
-    row.own = !phone && row.cards.some(({ list, values, lineWidth }) => (
-      list && names.get(values[0]) + (counts.get(values.length - 1) || 0) > lineWidth + 0.5));
+    row.own = !(phone && row.cards[0].card.dataset.galleryDisplay === 'list') && row.cards.some(({ list, values, lineWidth }) => (
+      list && !countGalleryGenrePills(values, lineWidth, 1, false)));
     row.bottom = Math.max(...row.cards.map(({ list, bottom }) => bottom + (row.own && list ? lineGap + height : 0)));
   });
 
@@ -8047,11 +8104,11 @@ function fitGalleryCardGenres(root) {
     if (!list) return;
     const reveal = list.hasAttribute('data-metadata-pill-reveal');
     const width = own ? cardWidth : lineWidth;
-    const lines = own ? 1 + Math.max(0, Math.floor((bottom - entry.bottom - lineGap - height + 0.5) / (height + gap))) : 1;
+    const lines = own && !phone ? 1 + Math.max(0, Math.floor((bottom - entry.bottom - lineGap - height + 0.5) / (height + gap))) : 1;
     const shown = own || phone ? countGalleryGenrePills(values, width, lines, own) : 1;
     if (own) chips.setAttribute('data-gallery-genre-line', '');
 
-    list.innerHTML = !shown && phone && names.get(values[0]) > width + 0.5 ? '' : galleryCardGenrePillsHtml(values, shown, { width, shortens: own, reveal });
+    list.innerHTML = !shown && phone && !own && names.get(values[0]) > width + 0.5 ? '' : galleryCardGenrePillsHtml(values, shown, { width, shortens: own, reveal });
     list.dataset.metadataPillShown = String(list.children.length);
     bindMetadataPillListReveal(list, list.querySelector('[data-metadata-pill-counted]'));
   }));
@@ -73434,8 +73491,11 @@ class VirtualArtistGrid {
       return `static:${block?.kind || 'unknown'}:${block?.title || ''}`;
     }
 
-    const genreKey = ({ musicbrainz_genres: genres } = {}) => (
-      Array.isArray(genres) && genres.length ? `~${genres[0]}+${genres.length - 1}` : '');
+
+    const genreKey = (album = {}) => {
+      const genres = album.musicbrainz_genres;
+      return Array.isArray(genres) && genres.length ? `~${genres[0]}+${genres.length - 1}*${getAlbumCardRating(album) || ''}` : '';
+    };
     const albumKey = Array.isArray(block.albums)
       ? block.albums.map((album) => `${getAlbumIdentity(album)}${genreKey(album)}`).join('|')
       : '';

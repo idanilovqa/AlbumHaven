@@ -117,6 +117,8 @@ function buildOnPageAlertHtml(config = {}) {
   const className = [
     config.actionsPlacement === 'inline' ? 'on-page-alert--inline-actions' : '',
     config.flat === true ? 'on-page-alert--flat' : '',
+    // dialog: among a dialog's fields, at their text size (alert-components.css).
+    config.dialog === true ? 'on-page-alert--dialog' : '',
     String(config.className || '').trim(),
   ]
     .filter(Boolean).join(' ');

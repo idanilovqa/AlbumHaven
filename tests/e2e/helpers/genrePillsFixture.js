@@ -1,4 +1,4 @@
-// MusicBrainz genres for the genre pill cases (compact pills, at most four then "…", genre-like
+// MusicBrainz genres for the genre pill cases (a card's first genre and the number of the others, genre-like
 // tags shown only when a stored class says so), seeded into the run's own isolated database. The functional-core
 // release has no MusicBrainz data and is never changed: every row here is owned by the "Genre Pills Fixture" title,
 // its md5-derived identifier or the "genre pills fixture" tag prefix, and removed afterwards, even on failure.
@@ -9,7 +9,7 @@ const TAG_PREFIX = 'genre pills fixture';
 export const GENRE_PILLS_ARTIST = 'Functional Balance Artist 03';
 // The first album's genres, most votes first, then the tags: one classed as a genre (shown last, by its votes), one
 // mood and one never classified (neither shown).
-export const MANY_GENRES = ['progressive rock', 'art rock', 'symphonic rock', 'jazz fusion', 'krautrock',
+export const MANY_GENRES = ['art rock', 'progressive rock', 'symphonic rock', 'jazz fusion', 'krautrock',
   'space rock', 'psychedelic rock'];
 export const GENRE_TAG = `${TAG_PREFIX} neo-prog`;
 export const MOOD_TAG = `${TAG_PREFIX} wistful`;

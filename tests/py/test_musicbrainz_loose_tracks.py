@@ -278,11 +278,70 @@ def test_a_named_album_that_is_not_found_goes_on_to_the_artists_recordings(group
 
 
 @pytest.mark.parametrize(("changes", "reason"), [
-    ({"known_copy": True}, "known_copy"), ({"set_apart": True}, "set_apart"), ({"artist": ""}, "missing_tags"),
+    ({"known_copy": True}, "known_copy"), ({"set_apart": True}, "set_apart"),
+    ({"known_copy": True, "set_apart": True, "originals": [{"title": "Harbour Glass"}]}, "set_apart"), ({"artist": ""}, "missing_tags"),
     ({"artist_mbid": None}, "artist_not_matched")])
 def test_a_track_that_is_not_asked_about_keeps_its_reason_and_costs_no_request(changes, reason):
     stored, finished, asked = _process(_stored_track(**changes))
     assert stored == [("none", None, None, reason)] and finished == [("succeeded", reason)] and asked == []
+
+
+def _original(**changes):
+    return {"title": "Harbour Glass", "album": "Salt Roads", "local_album": "Salt Roads", "year": 1994, "certain": True,
+            "group": "group", "release": "release", "artists": [ARTIST], **changes}
+
+
+def _copy(*originals, **tags):
+    """What is stored for a copy of ``originals``, its match and its changes; it asks nothing."""
+    track = _stored_track(**{"known_copy": True, "originals": list(originals), "artist_name": "Copper Tide",
+                             "artist": "Copper Tide", "title": "Harbour Glass", "album": "Salt Roads", "year": "1994",
+                             **tags})
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_loose_tracks import LooseTrackProcessor
+
+    jobs, client = _Jobs(track), _Client()
+    LooseTrackProcessor(jobs=jobs, client=client, now=lambda: datetime(2026, 12, 27, tzinfo=timezone.utc)
+                        ).process_next(worker_id="w")
+    assert client.asked == [], "a copy costs no request"
+    [(state, _title, _album, reason)] = jobs.stored
+    return state, reason, jobs.changes
+
+
+def test_a_copy_takes_the_song_and_release_of_its_original():
+    assert _copy(_original()) == ("certain", "original_matched", {})
+    assert _copy(_original(), title="Harbuor Glass", year="2003", artist="copper tide") == (
+        "certain", "original_matched", {"title": "Harbour Glass", "year": "1994", "artist": "Copper Tide"})
+
+
+def test_a_copy_asked_before_is_compared_again_as_its_original_may_have_changed():
+    assert _copy(_original(), title="Harbuor Glass", compared=True)[2] == {"title": "Harbour Glass"}
+
+
+@pytest.mark.parametrize("changes", [{"certain": False}, {"title": "Low Water"}, {"title": "Harbour Glass (live)"},
+                                     {"title": "Harbour Glass and the Long Way Home"}])
+def test_a_copy_waits_for_a_person_where_its_original_is_less_than_certain_or_named_otherwise(changes):
+    state, reason, _changes = _copy(_original(**changes))
+    assert (state, reason) == ("review", "original_matched")
+
+
+def test_a_copy_without_an_album_takes_the_one_its_original_is_on():
+    assert _copy(_original(), album="", year="")[2] == {"album": "Salt Roads", "year": "1994"}
+    hits = _original(album="Copper Tide Hits", local_album="Copper Tide Hits", group="hits", year=2001)
+    assert _copy(_original(), hits, album="", year="")[2] == {}, "which of two albums is not known"
+
+
+def test_a_copy_keeps_the_album_it_names_and_takes_the_original_there():
+    hits = _original(title="Harbour glass", album="Copper Tide Hits", local_album="Copper Tide Hits", group="hits",
+                     year=2001)
+    assert _copy(hits, _original(), year="") [2] == {"year": "1994"}
+    assert _copy(hits, album="Salt Roads", year="")[2] == {"title": "Harbour glass"}, "another album's year is not its"
+    assert _copy(_original(), album="Salt Raods")[2] == {"album": "Salt Roads"}
+
+
+def test_a_copy_whose_original_carries_the_same_local_album_name_is_of_that_release():
+    """The album is matched under another title than its tags say: the copy's year is that release's."""
+    assert _copy(_original(album="Sea Music", local_album="Salt Roads"), year="")[2] == {"year": "1994"}
 
 
 @pytest.mark.parametrize(("changes", "classification"), [({"compared": True}, "unchanged"), ({"loose": False}, "not_loose")])
@@ -462,3 +521,60 @@ def test_a_matched_artists_waiting_loose_tracks_are_queued_by_the_chain():
 
     MusicBrainzEnrichmentChain(Artists(), Albums(), loose_tracks_processor=Loose()).process_next(worker_id="w")
     assert queued == [7]
+
+
+@pytest.mark.parametrize(("done", "expected"), [
+    ({"local_artist_id": 7}, [("artist", 7)]), ({"local_album_id": 9}, [("album", 9)])])
+def test_copies_are_compared_again_once_their_originals_albums_are_decided(done, expected):
+    from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+    queued = []
+
+    class Artists:
+        def process_next(self, **_options):
+            return {"processed": False}
+
+        def match_from_album_credits(self, **_artist):
+            return False
+
+    class Albums:
+        def process_next(self, **_options):
+            return {"processed": True, "state": "succeeded", **done}
+
+    class Loose:
+        def queue_artist(self, artist):
+            queued.append(("artist", artist))
+
+        def queue_album(self, album):
+            queued.append(("album", album))
+
+    MusicBrainzEnrichmentChain(Artists(), Albums(), loose_tracks_processor=Loose()).process_next(worker_id="w")
+    assert queued == expected
+
+
+def test_a_manual_only_claim_of_loose_tracks_queues_nothing():
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_loose_tracks import LooseTrackProcessor
+
+    claims = []
+
+    class Jobs:
+        def claim_due_job(self, **claim):
+            claims.append(claim["min_priority"])
+
+        def queue_due(self, **_due):
+            raise AssertionError("a look up never queues the tracks asked longest ago")
+
+    assert LooseTrackProcessor(jobs=Jobs(), client=None, now=lambda: datetime.now(timezone.utc)).process_next(
+        worker_id="w", min_priority=100) == {"processed": False}
+    assert claims == [100]
+
+
+@pytest.mark.parametrize("words", ["(Live)", "(Demo)", "(Acoustic Version)", "(Instrumental)"])
+def test_a_tag_with_version_words_that_stays_is_no_change(words):
+    from music_app.services.musicbrainz_loose_tracks import tag_changes
+
+    track = _stored_track(title=f"Harbour Glass {words}", album=f"Salt Roads {words}")
+    decision = {"state": "certain", "title": None, "album": None, "year": None, "group": None, "credited": False}
+    assert tag_changes(track, decision) == []

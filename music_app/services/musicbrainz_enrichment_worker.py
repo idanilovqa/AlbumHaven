@@ -213,6 +213,11 @@ class MusicBrainzEnrichmentChain:
             result = self._albums.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
             if result.get("processed"):
                 return self._after_albums(result)
+            if self._loose_tracks is not None:
+                # The songs of a looked up album of loose tracks, once its artist's albums are decided.
+                result = self._loose_tracks.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
+                if result.get("processed"):
+                    return result
         if self._album_discogs is not None and worker_id == self._discogs_lane \
                 and not (self._lone_lane and self._discogs_was_last):
             result = self._album_discogs.process_next(worker_id=worker_id)
@@ -265,7 +270,8 @@ class MusicBrainzEnrichmentChain:
 
     def _after_albums(self, result: dict[str, object]) -> dict[str, object]:
         """Albums that all credit one MusicBrainz artist match their artist, whose albums are
-        then compared again under that match, as after any artist check."""
+        then compared again under that match, as after any artist check. The copies among the loose tracks take their
+        originals' new matches."""
         local_artist_id, local_album_id = result.get("local_artist_id"), result.get("local_album_id")
         if result.get("state") == "succeeded" and self._album_discogs is not None:
             if local_artist_id:
@@ -275,7 +281,9 @@ class MusicBrainzEnrichmentChain:
         if result.get("state") == "succeeded" and local_artist_id:
             if self._artists.match_from_album_credits(local_artist_id=int(local_artist_id)):
                 self._albums.queue_artist(int(local_artist_id))
-                self._queue_loose_tracks(local_artist_id)
+            self._queue_loose_tracks(local_artist_id)
+        elif result.get("state") == "succeeded" and local_album_id and self._loose_tracks is not None:
+            self._loose_tracks.queue_album(int(local_album_id))
         return result
 
 

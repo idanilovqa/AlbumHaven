@@ -1331,6 +1331,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/quietLibraryPage.functional.spec.js",
+      "case": "FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks for its view once and never again at rest",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
       "case": "FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a search opened before the gallery is published read its tree once each",
       "area": "gallery-search",
@@ -3728,7 +3736,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/genrePills.functional.spec.js",
-      "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"\u2026\" opening the rest over the page",
+      "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then \"\u2026\" opening the rest over the page",
       "area": "gallery",
       "suite": "metadata-mutations"
     },
@@ -4001,6 +4009,14 @@
       "project": "functional",
       "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
       "case": "FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
+      "case": "FTC-MBID-053 a look up of an album of loose tracks shows the release its songs are copies of",
       "area": "album-details",
       "suite": "metadata-mutations"
     }

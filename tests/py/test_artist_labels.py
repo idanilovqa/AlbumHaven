@@ -117,7 +117,7 @@ def test_the_page_itself_carries_the_labels_of_its_first_rows(monkeypatch):
     monkeypatch.setattr(web_asgi, "_request_targets_root_albums_surface", lambda *_args: True)
     monkeypatch.setattr(web_asgi, "_build_postgres_root_startup_view", lambda **_kwargs: (
         {"artists_sidebar": [{"artist": "星門", "count": 1}], "artist_count": 1, "album_count": 1}, None, 1.0))
-    monkeypatch.setattr(artist_labels, "pooled_connection",
+    monkeypatch.setattr(artist_labels, "gallery_addition_connection",
                         lambda _url: Connection([matched("星門", "Seimon", "JP")]))
     payload, _elapsed, _preview = web_asgi._build_bootstrap_payload(
         query_args=web_asgi.QueryParams(""), config=CONFIG, logger=logging.getLogger(__name__), library_state={},
@@ -148,7 +148,7 @@ def test_the_recent_albums_answer_carries_the_labels(monkeypatch):
     monkeypatch.setattr(client_layout_asgi, "_policy_config", lambda _request: CONFIG)
     monkeypatch.setattr(client_layout_asgi, "allowed_actions_for_request",
                         lambda *_args: SimpleNamespace(as_payload=lambda: {}))
-    monkeypatch.setattr(artist_labels, "pooled_connection",
+    monkeypatch.setattr(artist_labels, "gallery_addition_connection",
                         lambda _url: Connection([matched("星門", "Seimon", "JP")]))
     request = SimpleNamespace(state=SimpleNamespace(current_actor=actor),
                               app=SimpleNamespace(state=SimpleNamespace(recent_albums_repository=repository)))

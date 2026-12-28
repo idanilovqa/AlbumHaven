@@ -37,7 +37,7 @@ Deployment status alone does not prove the authenticated application flows.
    | Region | Ohio, matching the new database |
    | Compute plan | Free |
    | Root directory | Empty / repository root |
-   | Build command | `python -m pip install -r requirements.txt && node scripts/build-runtime-bundle.cjs && python scripts/capabilities_demo_database.py` |
+   | Build command | `python -m pip install -r requirements.txt && npm ci --ignore-scripts && node scripts/build-runtime-bundle.cjs && python scripts/capabilities_demo_database.py` |
    | Start command | `python scripts/render_capabilities_demo.py` |
    | Health check | `/health` |
    | Auto-deploy | Off during initial acceptance |

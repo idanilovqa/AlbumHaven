@@ -542,6 +542,8 @@ def one_tag_change(field: str, current: object, proposed: object) -> str | None:
     """What one tag of a file with no album of its own (a loose track) is corrected to, by the rules an album's tags
     follow: version words, accents and richer titles kept, no other script. None for no change."""
     value = str(proposed or "").strip()
+    if not value:
+        return None  # Else the tag's own version words would be all that is left of it.
     if field in _TAG_FIELDS:
         value = _proposed_value(field, current, value, {}, None)
         value = _settled_text(field, current, value, None, trusted=True, suite=False) if value is not None else None

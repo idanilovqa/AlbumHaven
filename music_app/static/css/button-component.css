@@ -372,19 +372,25 @@ color: var(--ui-metadata-pill-gold-ink);
 --ui-metadata-pill-gold-ink: var(--library-source-hoard, #865b13);
 }
 
-/* Compact: the denser pill of a card's genre list. */
-.ui-metadata-pill.ui-metadata-pill--compact { box-sizing: border-box; min-height: 15px; padding: 0 5px; font-size: .62rem; line-height: 13px; }
+/* Compact: the denser pill of a card's genre list, denser still on a phone's narrower cards. */
+.ui-metadata-pill.ui-metadata-pill--compact { box-sizing: border-box; min-height: 17px; padding: 0 6px; font-size: .68rem; line-height: 15px; }
+@media (max-width: 900px) {
+.ui-metadata-pill.ui-metadata-pill--compact { min-height: 15px; padding: 0 5px; font-size: .62rem; line-height: 13px; }
+}
+/* The number of a card's further genres, a word space after the name; its digits are of one width, so the fit knows
+   the width of any number from one. */
+.ui-metadata-pill__count { margin-left: 4px; font-weight: 800; font-variant-numeric: tabular-nums; }
 /* Label: a pill beside the Album Details header's own labels ("Album", the edition), in their box and type size
    (.album-details-header__release-type), its tone unchanged. */
 .ui-metadata-pill.ui-metadata-pill--label { box-sizing: border-box; min-height: 24px; padding: 2px 8px; font-size: .74rem; font-weight: 750; line-height: 18px; }
 /* Pill list: pills on one line (fitMetadataPillLists hides what does not fit). Album Details shows at most four whole
    ones, then a "…" pill (a lone first pill ellipsizes) that opens the rest below in a popover anchored to that pill
-   in the surface's own colour, over its neighbours, so the header never changes size. A card's list shows only the
-   pills its line holds whole, with no "…". */
+   in the surface's own colour, over its neighbours, so the header never changes size. A card's list shows one pill,
+   its first genre and the number of the others, with no "…". */
 .ui-metadata-pill-list { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
-/* A card's list takes its line's free width and fits whole pills into it; a header list sits among other header
+/* A card's list takes its line's free width and fits its pill into it; a header list sits among other header
    items at its own width. */
-.ui-metadata-pill-list[data-metadata-pill-fit="whole"] { flex: 1 1 0; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] { flex: 1 1 0; }
 .ui-metadata-pill-list > .ui-metadata-pill { flex: none; }
 /* Shrinks only once fitted, so the fit reads every pill's own width. */
 .ui-metadata-pill-list[data-metadata-pill-shown] > .ui-metadata-pill:first-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

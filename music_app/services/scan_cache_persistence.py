@@ -3278,6 +3278,7 @@ class PostgresScanCacheAdapter:
                     connection.execute(
                         _persist_structural_album_tag_edit_sql(
                             updates_release_year=updates_release_year,
+                            writes_disc=any("disc_number" in row["file_entry"] for row in input_rows),
                         ),
                         {
                             "changed_paths": normalized_paths,
@@ -9526,7 +9527,10 @@ def _same_release_sql(album: str, destination_artist_id: str, source_year: str) 
 def _persist_structural_album_tag_edit_sql(
     *,
     updates_release_year: bool = False,
+    writes_disc: bool = True,
 ) -> str:
+    # Only a new disc of an image is passed on; a save that writes no disc leaves the whole step out.
+    follow_image_disc = f"{_cue_tracks_follow_image_disc_cte('updated_tracks')}," if writes_disc else ""
     renamed_album_metadata_sql = """
               , metadata = case
                   when validated_source_album.has_display_year_override
@@ -10116,7 +10120,7 @@ def _persist_structural_album_tag_edit_sql(
             and exists (select 1 from destination_album)
           returning library.local_tracks.id, library.local_tracks.library_id, library.local_tracks.disc_number
         ),
-        """ + _cue_tracks_follow_image_disc_cte("updated_tracks") + """,
+        """ + follow_image_disc + """
         updated_track_files as (
           update library.local_track_files
           set private_path = coalesce(
@@ -11224,6 +11228,24 @@ def _load_file_entries_sql(
             " and (library.local_track_files.metadata ->> 'cover_mutation_revision')::bigint"
             " > %(cover_changed_after)s::bigint"
         )
+    # A song a bonus-only join put on its main album (album_bonus_joins): the record of the track's album, by
+    # album_bonus_joins_main_album_idx, that lists the track (a track is in one record). A read of named albums
+    # looks it up per song: planning one more join there costs a tag save about a millisecond, reading it nothing.
+    bonus_record = """bonus_joins.library_id = library.local_tracks.library_id
+             and bonus_joins.main_album_key = library.local_albums.album_key
+             and bonus_joins.state = 'joined'
+             and library.local_tracks.id = any(bonus_joins.bonus_track_ids)"""
+    if targeted_albums:
+        bonus_album_key = f"""(
+            select bonus_joins.bonus_album_key from library.album_bonus_joins bonus_joins
+            where {bonus_record}
+            limit 1)"""
+        bonus_join = ""
+    else:
+        bonus_album_key = "bonus_joins.bonus_album_key"
+        bonus_join = f"""        left join library.album_bonus_joins bonus_joins
+          on {bonus_record}
+"""
     # Every read hydrates an ordered cover selection's primary (_hydrate_ordered_album_cover);
     # only a targeted read carries every album's metadata.
     album_metadata_selection = (
@@ -11281,7 +11303,7 @@ def _load_file_entries_sql(
           library.local_albums.metadata ->> 'cover_selection_origin' as cover_selection_origin,
           library.local_albums.metadata ->> 'cover_selection_provenance' as cover_selection_provenance,
           track_artists.name as track_artist,
-          bonus_joins.bonus_album_key as album_join_bonus_key
+          __BONUS_ALBUM_KEY__ as album_join_bonus_key
         from library.local_track_files
         join library.local_tracks on library.local_tracks.id = library.local_track_files.track_id
         join bootstrap_context on bootstrap_context.library_id = library.local_tracks.library_id
@@ -11292,13 +11314,7 @@ def _load_file_entries_sql(
         left join library.local_albums on library.local_albums.id = library.local_tracks.album_id
         left join library.local_artists album_owner on album_owner.id = library.local_albums.artist_id
         left join library.local_artists track_artists on track_artists.id = library.local_tracks.artist_id
-        -- A song a bonus-only join put on its main album (album_bonus_joins): the record of the track's album, by
-        -- album_bonus_joins_main_album_idx, that lists the track (a track is in one record).
-        left join library.album_bonus_joins bonus_joins
-          on bonus_joins.library_id = library.local_tracks.library_id
-         and bonus_joins.main_album_key = library.local_albums.album_key
-         and bonus_joins.state = 'joined'
-         and library.local_tracks.id = any(bonus_joins.bonus_track_ids)
+        __BONUS_JOIN__
         where library.local_track_files.metadata #>> '{scan_cache,source}' = %(source)s
           and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
           __TARGETED_ALBUM_FILTER__
@@ -11307,6 +11323,10 @@ def _load_file_entries_sql(
         "__TARGETED_ALBUM_FILTER__", album_filter
     ).replace(
         "__TARGETED_ALBUM_METADATA_SELECTION__", album_metadata_selection
+    ).replace(
+        "__BONUS_ALBUM_KEY__", bonus_album_key
+    ).replace(
+        "        __BONUS_JOIN__\n", bonus_join
     )
     if not targeted_albums:
         return sql

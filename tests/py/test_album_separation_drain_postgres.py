@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from music_app.services import album_separation_drain as separation
+from music_app.services.album_separation_postgres import matching_parameters
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_album_separation_postgres import _family, library  # noqa: F401 - fixture
 from tests.py.test_album_separation_release_order_postgres import MATCHING_ON, _job, _jobs, _musicbrainz_release
@@ -416,3 +417,37 @@ def test_a_file_dated_in_the_future_never_keeps_its_album_waiting(library):  # n
         connection.commit()
         _drain(connection, MATCHING_ON)
         assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]
+
+
+def test_the_queues_marks_are_read_once_however_old_its_statistics_are(library):  # noqa: F811
+    """The server may have analyzed the queue while it held a mark or two: the planner then takes it for tiny. The
+    write's read of its own marks joined the queue to itself and read it whole for every mark."""
+    setup_url, library_id, _root_id, _albums = library
+    read = {}
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.album_separation_due")
+        connection.execute("insert into library.album_separation_due (library_id, album_id) values (%s, 1000000)", (library_id,))
+        connection.execute("analyze library.album_separation_due")
+    for marks in (200, 800):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("delete from library.album_separation_due")
+            connection.execute("""insert into library.album_separation_due (library_id, album_id)
+                select %s, 1000000 + number from generate_series(1, %s) number""", (library_id, marks))
+
+            def rows():
+                return connection.execute("""select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as read
+                    from pg_stat_xact_user_tables where relname = 'album_separation_due'""").fetchone()["read"]
+
+            for what, statement, parameters in (
+                    ("the write's own", separation._own_families_sql(),
+                     {"limit": 1001, **matching_parameters(OFF)}),
+                    ("of albums that are gone", separation._DROP_GONE_SQL, {}),
+                    ("a batch of the pass", separation._TAKE_SQL, {"library_id": library_id, "limit": 500})):
+                before = rows()
+                with connection.transaction(force_rollback=True):
+                    connection.execute(statement, parameters)
+                    read[what, marks] = rows() - before
+            connection.rollback()
+    print(read)
+    for what in {what for what, _marks in read}:
+        assert read[what, 800] <= 5 * 800, (what, read)

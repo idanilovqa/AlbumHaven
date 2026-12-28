@@ -31,7 +31,7 @@ from music_app.services.discogs_album_matches_postgres import discogs_edition_sq
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows, artist_not_shown_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _connect, _row_mapping
-from music_app.services.postgres_connections import pooled_connection
+from music_app.services.postgres_connections import gallery_addition_connection
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 from music_app.services.track_transliteration import latin_form_language
 
@@ -216,7 +216,7 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     if not albums or not database_url:
         return payload
     try:
-        with (connect or pooled_connection)(database_url) as connection:
+        with (connect or gallery_addition_connection)(database_url) as connection:
             rows = {str(row["album_key"]): row for row in map(_row_mapping, connection.execute(
                 _PAYLOAD_SQL, {"album_keys": sorted({str(album["key"]) for album in albums})}).fetchall())}
     except Exception:

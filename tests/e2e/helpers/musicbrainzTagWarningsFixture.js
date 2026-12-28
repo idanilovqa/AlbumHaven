@@ -83,6 +83,53 @@ export async function seedMatchedRelease({ artist, album, year = '2026', differi
   return { albumKey: seeded };
 }
 
+// Pairs each of a matched album's songs with its place on the release (seedMatchedRelease lists them in order).
+async function seedTrackPairing({ artist, album }) {
+  const paired = await sql(`
+    with picked as ${ALBUM(artist, album)}
+    update library.local_album_musicbrainz_releases decisions
+    set track_pairing = (
+      select jsonb_agg(jsonb_build_object('local_track_id', tracks.id, 'track_number', tracks.track_number,
+        'disc_number', coalesce(tracks.disc_number, 1), 'release_disc', 1, 'release_position', tracks.track_number,
+        'length_delta_s', 0, 'joined', false) order by tracks.track_number)
+      from library.local_tracks tracks where tracks.album_id = picked.id)
+    from picked where decisions.library_id = picked.library_id and decisions.album_key = picked.album_key
+    returning decisions.album_key`);
+  if (!paired) throw new Error(`No match of ${artist} / ${album} to pair.`);
+}
+
+// Sets every file of ``album`` apart, as a scan does that finds them to be copies of ``original``'s songs outside its
+// folder: the same titles and lengths. Returns the release the original is matched to.
+export async function setAlbumApartAsCopies({ artist, album, original }) {
+  const release = await sql(`
+    with copied as ${ALBUM(artist, album)}, held as ${ALBUM(artist, original)},
+    songs as (
+      select tracks.title, tracks.duration_seconds, row_number() over (order by tracks.track_number, tracks.id) as place,
+             count(*) over () as total
+      from library.local_tracks tracks join held on tracks.album_id = held.id
+    ), copies as (
+      select tracks.id, row_number() over (order by tracks.track_number, tracks.id) as place
+      from library.local_tracks tracks join copied on tracks.album_id = copied.id
+    ), pairs as (
+      select copies.id, songs.title, songs.duration_seconds
+      from copies join songs on songs.place = (copies.place - 1) % songs.total + 1
+    ), renamed as (
+      update library.local_tracks tracks set title = pairs.title, duration_seconds = pairs.duration_seconds
+      from pairs where tracks.id = pairs.id returning tracks.id
+    ), apart as (
+      update library.local_track_files files
+      set metadata = jsonb_set(files.metadata, '{scan_cache,file_entry}', (files.metadata #> '{scan_cache,file_entry}')
+        || jsonb_build_object('title', pairs.title,
+                              'local_album_membership_problem', 'Duplicate track outside album folder'))
+      from pairs where files.track_id = pairs.id returning files.id
+    )
+    select decisions.release_mbid from library.local_album_musicbrainz_releases decisions, held
+    where decisions.library_id = held.library_id and decisions.album_key = held.album_key
+      and (select count(*) from apart) > 0 and (select count(*) from renamed) > 0`);
+  if (!release) throw new Error(`No files of ${artist} / ${album} to set apart, or no release of ${original}.`);
+  return release;
+}
+
 // The band's other albums, each matched to a release group titled ``title``: what row 11 knows about the band.
 export async function seedKnownReleaseGroups({ artist, albums }) {
   for (const { album, title } of albums) {
@@ -155,4 +202,9 @@ export const TAG_WARNING_CASES = {
   'FTC-MBTW-005': matched,
   // Look ups from the album menu (musicbrainzLookup.functional.spec.js): one album matched, its others not.
   'FTC-MBID-049': matched,
+  // A look up of an album whose files are all copies of the matched album's songs.
+  'FTC-MBID-053': async (fixture) => {
+    await matched(fixture);
+    await seedTrackPairing({ artist: TAG_WARNINGS.artist, album: TAG_WARNINGS.album });
+  },
 };

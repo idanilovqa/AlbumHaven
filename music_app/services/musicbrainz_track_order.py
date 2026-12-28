@@ -358,6 +358,16 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
                 _TITLED_OFF_SECONDS, _TITLED_OFF_SHARE * float(remote[index].get("length") or 0) / 1000)
             for index in range(len(local_tracks))):
         pairs, misnamed = {index: index for index in range(len(local_tracks))}, set()
+    # Every title the release's at its own place and no length more than 30 s off: a file is the song at its place,
+    # though its length fits another song better and would leave one over. Not where two songs' lengths are exchanged:
+    # their names are on the wrong files.
+    if over and len(local_tracks) == len(remote) and all(
+            index in titled[index] and gap(index, index) <= _TITLED_OFF_SECONDS for index in range(len(remote))):
+        far = [index for index in range(len(remote)) if gap(index, index) >= _EXCHANGED_SECONDS]
+        if not any(_fits(local_tracks[one], remote[two], offset) and _fits(local_tracks[two], remote[one], offset)
+                   for one in far for two in far if one < two):
+            pairs, misnamed, over = {index: index for index in range(len(remote))}, set(), []
+            splits, covered = {}, set()
     # Where most titles are not the release's (a translation, the album's own name on every file), lengths in place
     # that prove the release (matcher 18) say which track each file left is. One odd title among the release's own
     # names stays unpaired.

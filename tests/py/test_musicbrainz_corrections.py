@@ -950,7 +950,7 @@ def test_a_gallery_response_reads_its_album_cards_alone_wherever_they_are(monkey
     primary, family, plain = card("a"), card("b"), card("c")
     connection = _Connection([{"album_key": key, "corrected_title": f"New {key}"} for key in "abc"])
     leases = []
-    monkeypatch.setattr(display, "pooled_connection", lambda *args, **kwargs: leases.append((args, kwargs)) or connection)
+    monkeypatch.setattr(display, "gallery_addition_connection", lambda *args, **kwargs: leases.append((args, kwargs)) or connection)
     monkeypatch.setattr(display, "_connect", lambda _url: pytest.fail("background work's connections are not used"))
     songs = _UnreadList([{"key": "t", "name": "Song", "album_artist": "Band"}])
     payload = {
@@ -966,7 +966,7 @@ def test_a_gallery_response_reads_its_album_cards_alone_wherever_they_are(monkey
 
     assert [entry["display_title"] for entry in (primary, family, plain)] == ["New a", "New b", "New c"]
     assert connection.queries == [{"album_keys": ["a", "b", "c"]}], "one read per response"
-    assert leases == [(("postgresql://x",), {})], "the request pool, as every request repository"
+    assert leases == [(("postgresql://x",), {})], "a connection requests use"
     assert _CountedCard.walks == 0, "a card's own fields are not walked"
 
 

@@ -8,7 +8,7 @@ tag, for a person to approve. The track stays a loose track whatever is found
 (``album_local_membership.keeps_loose_album``); no album decision is stored for it.
 
 ``decide_loose_track`` reads nothing: it is given the artist's recordings of the title, or the editions of the album
-the file names.
+the file names. A copy of an album's song asks nothing: it is the song its original is matched to (``decide_copy``).
 """
 from __future__ import annotations
 
@@ -69,6 +69,32 @@ def decide_loose_track(track: Mapping[str, object], *, recordings: Iterable[Mapp
     return {"state": "certain" if certain else "review", "title": _one_spelling(track, chosen), "album": filled,
             "year": None, "group": found,
             "credited": all(_credited_alone(track, recording.get("artist_mbids")) for recording in chosen)}
+
+
+def decide_copy(track: Mapping[str, object]) -> dict[str, object]:
+    """A copy as the song its original is matched to, as ``decide_loose_track`` says it: "none" where no original has
+    a match. ``originals``: the matched release track of each (``title``, ``artists``, ``certain``), with its ``album``,
+    ``year`` and ``group`` and the ``local_album`` holding it. The original on the album the copy names comes first; a
+    copy naming none takes the album of its originals where they are of one."""
+    originals, album = track.get("originals") or [], str(track.get("album") or "").strip()
+    if not originals:
+        return dict(_NOTHING)
+    how = [_names_album(album, original["album"]) for original in originals] if album else []
+    same = [album.casefold() == str(original["local_album"]).strip().casefold() for original in originals]
+    named = [original for original, name, held in zip(originals, how, same) if name == "exact" or held] \
+        or [original for original, name in zip(originals, how) if name]
+    if not album and len({original["group"] for original in originals}) == 1:
+        named = originals
+    chosen = named or originals
+    near = not album or not any(_names_album(album, original["album"]) == "exact" for original in named)
+    titles = [original["album"] for original in named if not album or _names_album(album, original["album"])]
+    years = {original["year"] for original in named if original["year"]}
+    certain = all(original["certain"] and version_kinds(track.get("title")) == version_kinds(original["title"])
+                  and (same_track_title(track.get("title"), original["title"])
+                       or title_agreement(track.get("title"), original["title"]) == "typo") for original in chosen)
+    return {"state": "certain" if certain else "review", "title": _one_spelling(track, chosen),
+            "album": _one_text(titles) if near else None, "year": str(years.pop()) if len(years) == 1 else None,
+            "group": None, "credited": all(_credited_alone(track, original["artists"]) for original in chosen)}
 
 
 def _credited_alone(track: Mapping[str, object], artists: Iterable[object] | None) -> bool:
@@ -285,13 +311,13 @@ def _named_editions(track: Mapping[str, object], client) -> tuple[str, list[dict
 
 
 def skipped_reason(track: Mapping[str, object]) -> str | None:
-    """Why a track is not asked about at all: it is a known copy, a person set it apart (an interview, a rarity, a
-    collection), its tags name no title, or no artist with a certain MusicBrainz match and no album to know the song
-    by."""
-    if track.get("known_copy"):
-        return "known_copy"
+    """Why a track is not asked about at all: a person set it apart (an interview, a rarity, a collection), it is a
+    copy whose original has no match, its tags name no title, or no artist with a certain MusicBrainz match and no
+    album to know the song by."""
     if track.get("set_apart"):
         return "set_apart"
+    if track.get("known_copy"):
+        return None if track.get("originals") else "known_copy"
     if not str(track.get("title") or "").strip():
         return "missing_tags"
     if _names_a_song(track):
@@ -309,18 +335,25 @@ class LooseTrackProcessor:
         self._jobs, self._client, self._now = jobs, client, now
 
     def queue_artist(self, local_artist_id: int) -> None:
-        """The artist has a MusicBrainz match now: its loose tracks that waited for one are asked about."""
+        """The artist or its albums were matched: its loose tracks that waited for its match are asked about, and its
+        copies compared with their originals."""
         self._jobs.queue_artist(local_artist_id, observed_at=self._now())
 
-    def process_next(self, *, worker_id: str) -> dict[str, object]:
+    def queue_album(self, local_album_id: int) -> None:
+        """As ``queue_artist``, for the artist of one album matched by itself."""
+        self._jobs.queue_album(local_album_id, observed_at=self._now())
+
+    def process_next(self, *, worker_id: str, min_priority: int | None = None) -> dict[str, object]:
+        """With ``min_priority`` only the songs of an album a person looks up, and nothing is queued."""
         from music_app.services.enrichment_job_leases import RENEWED_LEASE
         from music_app.services.musicbrainz_enrichment import retry_delay
 
         def claim():
-            return self._jobs.claim_due_job(worker_id=worker_id, now=self._now(), lease_duration=RENEWED_LEASE)
+            return self._jobs.claim_due_job(worker_id=worker_id, now=self._now(), lease_duration=RENEWED_LEASE,
+                                             min_priority=min_priority)
 
         job = claim()
-        if not job and self._jobs.queue_due(observed_at=self._now()):
+        if not job and min_priority is None and self._jobs.queue_due(observed_at=self._now()):
             job = claim()
         if not job:
             return {"processed": False}
@@ -336,12 +369,18 @@ class LooseTrackProcessor:
             if track:
                 self._jobs.asked(track, observed_at=self._now())
             return finish("succeeded", "not_loose")
-        if track.get("compared"):
+        copy = bool(track.get("known_copy"))
+        if track.get("compared") and not copy:  # A copy costs no request, and its original's match may have changed.
             return finish("succeeded", "unchanged")
         reason = skipped_reason(track)
         if reason:
             self._jobs.store(track, dict(_NOTHING), [], reason=reason, observed_at=self._now())
             return finish("succeeded", reason)
+        if copy:
+            decision = decide_copy(track)
+            self._jobs.store(track, decision, tag_changes(track, decision), reason="original_matched",
+                             observed_at=self._now())
+            return finish("succeeded", str(decision["state"]))
         classification, decision = match_loose_track(track, self._client)
         if classification != "complete":
             delay = retry_delay(classification, attempt_count=int(job.get("attempt_count") or 1))

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
 from music_app.services.musicbrainz_lookup_queue_postgres import MANUAL_LOOKUP_PRIORITY, start_album_lookup
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
@@ -51,6 +53,20 @@ def test_each_step_advances_the_lookups_and_runs_a_manual_album_lookup_before_th
 
     assert calls == [("advance", NOW), ("album", MANUAL_LOOKUP_PRIORITY),
                      ("advance", NOW), ("album", MANUAL_LOOKUP_PRIORITY), "artist"]
+
+
+def test_the_songs_of_a_looked_up_loose_album_run_right_after_the_manual_albums():
+    calls = []
+
+    class Loose:
+        def process_next(self, *, worker_id, min_priority=None):
+            calls.append(("loose", min_priority))
+            return {"processed": True, "state": "certain"}
+
+    chain = MusicBrainzEnrichmentChain(Artists(calls), Albums(calls), lookups=Lookups(calls), now=lambda: NOW,
+                                       loose_tracks_processor=Loose())
+    assert chain.process_next(worker_id="w")["processed"]
+    assert calls == [("advance", NOW), ("album", MANUAL_LOOKUP_PRIORITY), ("loose", MANUAL_LOOKUP_PRIORITY)]
 
 
 def test_without_a_lookup_queue_the_chain_keeps_its_order():
@@ -117,6 +133,30 @@ class Connection:
         assert sql % {name: "null" for name in params}, "each statement binds what it names"
         self.statements.append(sql)
         return Rows({"id": 7, "state": self.state, "batch_id": 3})
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_worker_step_asks_and_settles_only_where_a_running_lookups_job_ended(ended):
+    from contextlib import nullcontext
+
+    from music_app.services import musicbrainz_lookup_queue_postgres as module
+
+    statements = []
+
+    class Step:
+        def execute(self, sql, _params=None):
+            statements.append(sql)
+            return Rows({"ended": ended})
+
+        def transaction(self):
+            return nullcontext()
+
+    module.MusicBrainzLookupQueuePostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=lambda _url: nullcontext(Step())
+    ).advance(observed_at=NOW)
+
+    assert ((module._ASK_SONGS_SQL in statements), (module._SETTLE_SQL in statements)) == (ended, ended)
+    assert len(statements) == (6 if ended else 4)
 
 
 def test_a_lookup_reads_the_active_library_once():

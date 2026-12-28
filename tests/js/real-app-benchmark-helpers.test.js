@@ -515,6 +515,16 @@ test('FTC-GALLERY-STARTUP-005R warms the root and waits for the startup warmup b
   assert.ok(warm > 0 && ready > warm && ready < firstSearch);
 });
 
+// Run 52141207691: the warmup ended inside the cold read, which took 225 ms against 77 on the same processor.
+test('FTC-UTIL-PROBLEMS-009 waits for the startup warmup before its cold Problematic Files read', () => {
+  const source = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'e2e', 'utilityProblematicFiles', 'utilitiesResponsiveness.spec.js'), 'utf8');
+  const opened = source.indexOf('await galleryActions.goto();');
+  const ready = source.indexOf('await waitForStartupWarmupComplete(galleryActions.galleryPage);', opened);
+  const coldRead = source.indexOf('await measureProblematicFilesSettingsOpenWithNetworkEvidence(', opened);
+  assert.ok(opened > 0 && ready > opened && ready < coldRead);
+});
+
 test('FTC-TAGS-032P waits for the startup warmup before its first measured save', () => {
   const source = require('node:fs').readFileSync(
     require('node:path').join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'editTagsApiConsecutivePerformance.spec.js'), 'utf8');

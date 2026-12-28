@@ -24,7 +24,7 @@ _NO_ARTIST_LABEL = "\u05d0 albumhavenwarmupnone (none)"
 def first_request_warmers(config: Mapping[str, object]) -> dict[str, Callable[[Callable[..., object]], None]]:
     """Per pool workload: the warm-up `postgres_connections.prewarm_connection_pool` runs on its connections."""
     return {
-        "browse": lambda connect: _run(_browse_reads(config, connect)),
+        "browse": lambda connect: _run((*_page_reads(config, connect), *_browse_reads(config, connect))),
         "default": lambda connect: _run((*_cover_lookup_reads(config, connect), *_page_reads(config, connect))),
         "cover-references": lambda connect: _run(_cover_reference_reads(config, connect)),
         "cover_inventory": lambda connect: _run(_cover_inventory_reads(config, connect)),
@@ -83,7 +83,7 @@ def _page_reads(config, connect):
     from music_app.services.musicbrainz_correction_display import project_correction_display
 
     # What every gallery page adds to its albums and artists after it is built: the stored corrections its cards
-    # show and its artists' labels.
+    # show and its artists' labels. An idle gallery connection serves them, else a request connection.
     return (
         lambda: project_correction_display(
             config, {"key": _NO_PATH, "name": _NO_MATCH_QUERY, "album_artist": _NO_MATCH_QUERY}, connect=connect,

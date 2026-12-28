@@ -1211,6 +1211,66 @@ def test_a_song_on_two_discs_pairs_with_the_copy_at_its_own_place_before_a_close
     assert (paired["quality"], _places(paired)[5]) == ("order_exact", (6, 1, 6))
 
 
+def _side_by_side(*songs):
+    """Files and a release of one disc, song by song: the file's title and seconds, the release's title and seconds."""
+    local = [{"title": song[0], "duration_seconds": song[1], "disc_number": 1, "track_number": number}
+             for number, song in enumerate(songs, start=1)]
+    return pair_tracks(local, {"media": [{"position": 1, "tracks": [
+        {"position": number, "title": song[-2], "length": song[-1] * 1000} for number, song in enumerate(songs, start=1)]}]})
+
+
+def _longer(titles, seconds, by):
+    """An album titled as its release, whose songs are ``by`` seconds longer."""
+    return [(title, length + more, title, length) for title, length, more in zip(titles, seconds, by, strict=True)]
+
+
+SEA_SONGS = ["Seventh Tide", "Oar Song", "Child of Salt", "Bell Rope", "Mooring", "Gale", "Kelp", "Fair Weather", "Anchor",
+             "Paper Boat", "Low Lamp"]
+# "Child of Salt" is as long as the release's "Seventh Tide".
+AS_LONG_AS_THE_FIRST = _longer(SEA_SONGS, [212, 230, 205, 173, 219, 240, 262, 197, 331, 155, 281],
+                               [9, 22, 10, 8, 17, 8, 5, 12, 5, 5, 20])
+# Every title stands at its own place, and a length fits another song better.
+IN_THEIR_PLACES = {
+    "titles said twice, every song longer": _longer(
+        ["Tin Overture", "Crossing", "Low Lamp", "Weathervane", "Paper Boat", "Last Orders", "Low Lamp (instrumental)",
+         "Crossing", "Low Lamp", "Weathervane", "Paper Boat", "Last Orders", "Tin Finale"],
+        [94, 278, 181, 257, 155, 197, 257, 285, 181, 257, 155, 198, 89], [2, 9, 6, 12, 8, 9, 10, 8, 6, 11, 8, 8, 6]),
+    "one title said twice, some songs longer": _longer(
+        ["Sonnet", "Oar Song", "Mooring", "Gale", "La La", "Harvest", "Kelp", "Anchor", "Sonnet"],
+        [245, 230, 212, 301, 190, 270, 221, 331, 253], [8, -3, 2, 9, 10, 18, -5, 4, 0]),
+    "a song as long as one before it": AS_LONG_AS_THE_FIRST,
+    "a song as long as one well before it": _longer(
+        SEA_SONGS[:10], [300, 240, 184, 260, 332, 205, 221, 177, 273, 190], [5, 10, 7, 9, 2, 9, 10, 10, 12, 13]),
+    "a song and its demo": [
+        ("Lantern", 180, "Lantern", 180), ("(Call In) The Ferry", 217, "(Call In) The Ferry", 227),
+        ("Gale", 240, "Gale", 240), ("(Call In) The Ferry (Demo)", 213, "(Call In) The Ferry (demo)", 213)],
+    "two songs in one file and each again by itself": [
+        ("Mooring", 200, "Mooring", 200), ("The Weld / A Good Tide", 337, "The Weld / A Good Tide", 337),
+        ("Gale", 240, "Gale", 240), ("The Weld [Film Version]", 196, "The Weld (film version)", 196),
+        ("A Good Tide [Discrete]", 147, "A Good Tide (discrete)", 147)],
+}
+
+
+@pytest.mark.parametrize("songs", IN_THEIR_PLACES.values(), ids=IN_THEIR_PLACES)
+def test_songs_titled_as_the_release_at_their_own_places_are_those_songs(songs):
+    paired = _side_by_side(*songs)
+    assert [(number, position) for number, _disc, position in _places(paired)] == [
+        (number, number) for number in range(1, len(songs) + 1)]
+    assert (paired["quality"], paired["missing"], paired["unpaired"]) == ("order_exact", [], [])
+
+
+@pytest.mark.parametrize("changed", [
+    # The lengths of two songs exchanged: their names are on the wrong files.
+    {9: ("Paper Boat", 281, "Paper Boat", 255), 10: ("Low Lamp", 255, "Low Lamp", 281)},
+    # One title is not the release's at its place.
+    {3: ("Harbour Dog", 181, "Bell Rope", 173)},
+    # One length more than 30 s off.
+    {1: ("Oar Song", 262, "Oar Song", 230)}], ids=["exchanged", "another title", "more than 30 s"])
+def test_songs_are_not_put_in_their_places_where_a_title_or_a_length_speaks_against_it(changed):
+    paired = _side_by_side(*(changed.get(index, song) for index, song in enumerate(AS_LONG_AS_THE_FIRST)))
+    assert (3, 1, 1) in _places(paired) and paired["unpaired"], "paired by length, as before"
+
+
 def test_of_editions_in_the_files_order_the_one_whose_numbers_are_the_files_own_wins():
     # The first chosen edition opens with an intro no file holds, so every track sits one place on.
     def with_intro(release):

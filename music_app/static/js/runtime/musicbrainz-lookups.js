@@ -185,7 +185,8 @@ function buildMusicBrainzLookupResultRowHtml(item) {
     : buildAlbumArtboxHtml({ state: 'missing', label: artworkLabel });
   const mbid = String(item.result_mbid || '');
   const result = item.outcome === 'matched'
-    ? `<span class="musicbrainz-lookup-result-mbid">${mbid ? `MBID ${escapeHtml(`${mbid.slice(0, 8)}…${mbid.slice(-4)}`)}` : 'MBID per album'}</span>`
+    ? `<span class="musicbrainz-lookup-result-mbid">${mbid ? `MBID ${escapeHtml(`${mbid.slice(0, 8)}…${mbid.slice(-4)}`)}`
+      : item.target_kind === 'album' ? 'MBID found' : 'MBID per album'}</span>`
     : item.outcome === 'not_matched'
       ? buildAlertLabelHtml({ severity: 'warning', message: item.problem_label || 'Not matched' })
       : '<span class="musicbrainz-lookup-result-mbid">Looking up…</span>';

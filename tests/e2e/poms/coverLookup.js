@@ -265,6 +265,15 @@ export class CoverLookup extends BasePage {
     return { root, status: root.locator(this.taskStatusWithinCardSelector) };
   }
 
+  // The results popup a MusicBrainz look up's card opens, and its row for one album.
+  get musicBrainzLookupResults() {
+    return this.page.locator('#musicbrainz-lookup-results-modal');
+  }
+
+  musicBrainzLookupResult(title) {
+    return this.musicBrainzLookupResults.locator('.musicbrainz-lookup-result').filter({ hasText: title });
+  }
+
   get taskElapsedWithinCardSelector() {
     return '.cover-lookup-task-elapsed';
   }

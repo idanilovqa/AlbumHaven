@@ -46215,7 +46215,7 @@
       "job": "utility-problematic-files",
       "target": "utility-problematic-files",
       "profile": "utility-problematic-files",
-      "coldWarm": "cold = the first Problematic Files summary request after the target's own app start with utility projection prewarm disabled (ALBUM_HAVEN_UTILITY_PROJECTION_PREWARM_ENABLED=0, scripts/run-performance-playwright.cjs:288-305), asserted to read the persisted index (utilitiesResponsiveness.spec.js:53-86); then search/filter and cached re-entry timings",
+      "coldWarm": "first open = the page's first Problematic Files summary request once the app's start-up warm-up has ended (the server is warm, the page is not), asserted to read the persisted index; then search/filter and cached re-entry timings; cold = the last step: the case restarts its app and opens Problematic Files before the warm-up has ended (duringStartupProblematicApiMs, recorded and not judged yet)",
       "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
       "writes": {
         "database": [
@@ -46246,10 +46246,10 @@
         "evidence": "no server-side state changes; utility-problematic-files is followed by problematic-files-focused in its own app without restore, which is correct for this case"
       },
       "integrity": "case asserts indexed persisted reads, compact payloads and timing budgets (utilitiesResponsiveness.spec.js:53-120)",
-      "processGroup": "config:playwright.utility-problematic-files.config.cjs own app per target; first PF read after app start is the measured cold read",
+      "processGroup": "config:playwright.utility-problematic-files.config.cjs own app per target; its last step calls managedAppLifecycle.restart()",
       "boundary": {
         "kind": "cold-start",
-        "reason": "the benchmark names its first PF summary request cold and disables prewarm so it is the first PF read of a freshly started app process; data itself is read-only"
+        "reason": "the benchmark measures the first PF read of a page on a freshly started app, and in its last step the first PF read during a start; data itself is read-only"
       },
       "evidence": [
         "tests/e2e/utilityProblematicFiles/utilitiesResponsiveness.spec.js:32-120,380-420",
@@ -77541,22 +77541,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a card shows only the whole compact genre pills its tracks line holds, no \"…\", keeping its height",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "genre-pills-card-whole-only",
-      "genre-row-keeps-card-height"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/metadataPillList.spec.js",
     "case": "cards in a row line their genre lines up at the bottom, a taller card beside them or not",
     "profile": null,
     "setupScope": "suite",
@@ -77640,21 +77624,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-pills-phone-rows-aligned"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/metadataPillList.spec.js",
-    "case": "a genre wider than its card line shows no pill rather than a cut one, and the order stays",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "genre-pills-card-none-rather-than-cut"
     ],
     "ownerApproval": "approved"
   },
@@ -77823,6 +77792,96 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "album-details-labels-one-centre"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card shows its first genre and the number of the others in one label on its tracks line, keeping its height",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a card shows its first genre and the number of the others in one label on its tracks line, keeping its height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the number has the label's own readable colour (dark, solid-black)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the number has the label's own readable colour (dark, solid-black)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the number has the label's own readable colour (dark, no palette)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the number has the label's own readable colour (dark, no palette)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the number has the label's own readable colour (light, solid-white)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the number has the label's own readable colour (light, solid-white)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the number has the label's own readable colour (light, no palette)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the number has the label's own readable colour (light, no palette)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 390 px a card whose line cannot hold the whole label gives up the number, then the name, and never cuts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "at 390 px a card whose line cannot hold the whole label gives up the number, then the name, and never cuts it"
     ],
     "ownerApproval": "approved"
   },
@@ -87577,6 +87636,29 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
+    "case": "FTC-MBID-053 a look up of an album of loose tracks shows the release its songs are copies of",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:lookups-053"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-album-lookup-asks-each-song",
+      "lookup-card-and-results-show-the-originals-release",
+      "manual-match-kept-by-a-new-lookup"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-lookups-053"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
     "case": "FTC-MBID-005 Album Details links the Discogs release an album lookup found",
     "profile": "functional-core",
@@ -90360,6 +90442,30 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:gallery-sidebar-catch-up"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/quietLibraryPage.functional.spec.js",
+    "case": "FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks for its view once and never again at rest",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "live-events:change-log-emptied-after-a-quiet-day"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "quiet-library-page-loads-its-view-once",
+      "keepalive-at-rest-asks-for-no-view"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:quiet-library-page"
     },
     "ownerApproval": "approved"
   },
@@ -124766,7 +124872,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
-    "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"…\" opening the rest over the page",
+    "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then \"…\" opening the rest over the page",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -124779,7 +124885,7 @@
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "genre-pills-compact-four-then-more",
+      "genre-pills-card-count-details-four-then-more",
       "genre-pills-overlay-moves-nothing",
       "genre-row-keeps-card-height",
       "classed-tags-only-as-genres"
@@ -126092,6 +126198,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "with every track selected the album hint shows and Use this writes every track"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "the panel is no larger than the dialog's own text",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the panel is no larger than the dialog's own text"
     ],
     "ownerApproval": "approved"
   },

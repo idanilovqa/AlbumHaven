@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.12.232 - 2026-12-27
+
+- Android: when you come back to the app after music played in the background, the player shows the current song and time at once. Before, it ran through every song and position played in the meantime. If the album has ended, its last song stands there as finished.
+- Android: coming back after a long time away no longer freezes the page or loads it again because of those old positions.
+
+## 0.12.231 - 2026-12-27
+
+- Galleries: when nothing in the library has changed for a day, an open page no longer loads its whole view again on opening and every 25 seconds after that.
+- Start of the app: the browser loads about 160 KB less, because the script it gets no longer carries comments.
+- Cover previews: moving them to another folder can no longer delete them when the old and new folder are really the same place, or when one lies inside the other.
+- Android: music goes on when the network changes just as the app sends a request, and a seek or the next song pressed at that moment is no longer lost.
+
+## 0.12.230 - 2026-12-27
+
+- Full rescan: at its end only the albums that changed are written into the gallery. Before, one change wrote every album again, so the app answers sooner while a rescan finishes.
+- Full rescan: the artist connections are saved in small portions, so searches and pages beside it wait less.
+- Full rescan: an artist's album count in the gallery is corrected if it was wrong.
+- Saving the playback position and opening Problematic Files no longer wait while the app catches up on the changes of a whole library folder.
+- Edit Tags: a save no longer sets off a recalculation of the whole gallery while an earlier change is still being worked in.
+- Covers: an album without a cover is also searched without the edition in its title, such as "Deluxe Edition". A manual lookup asks for that title last.
+- Covers: the Bandcamp search opens only pages that can be the album, and keeps a cover it has found when a later page takes too long.
+- Covers: the first automatic search after a start no longer loses seconds of its search time to preparing the secure connection.
+- Covers: a search with nothing found is tried again after 12 hours, or after one hour when a provider failed.
+- Covers: an album folder without a picture takes the front cover from its "Scans" folder when that picture is nearly square. Albums whose files did not change get it with the next Full Rescan.
+- Start: old album exclusions are looked up directly. Before, every album was read for them.
+- Android: an app update that Android saved under another name installs, and an unfinished download left behind is removed.
+- Playback: a song you start right after reloading the page goes on where it stopped, also when you press Play very early.
+
+## 0.12.229 - 2026-12-27
+
+- Phones: the header's title and the line under it stand in the same place on every screen.
+
+## 0.12.228 - 2026-12-27
+
+- Full rescan: the scan lets pages and presses go first while it loads the stored files, groups them into albums and saves what it found. Before, a small request could wait about a second for it. A few single waits of up to about six tenths of a second remain in each rescan.
+- Covers: a cover you choose while the app is saving an automatic one for the same album stays. Before, the automatic one could replace it.
+- Full rescan in the separate background worker: the scan steps aside for pages again and reads the stored files once.
+- Full rescan in the separate background worker: the app knows that a scan has ended also when the worker's message about it does not arrive, and galleries and searches no longer take over part of the scan's work while it runs.
+- Tests: the time a small request takes during a full rescan now has limits of its own, one set for each step of the scan.
+
 ## 0.12.227 - 2026-12-26
 
 - Edit Tags: a save now waits about three seconds for a file that another program holds, such as a virus scanner. Before, it failed at once.

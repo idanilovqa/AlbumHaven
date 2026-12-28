@@ -356,7 +356,11 @@ test('isolates the Studio Records scenario before and after its mutations', () =
     spec,
     /import \{ restoreDdtStudioRecordsFixture \} from '\.\.\/helpers\/ddtStudioRecordsFixture\.js';/,
   );
-  for (const hook of ['beforeEach', 'afterEach']) {
+  // After a case the app starts again only when another case follows (libraryForNextCase.js).
+  for (const [hook, start] of [
+    ['beforeEach', 'await managedAppLifecycle.restart();'],
+    ['afterEach', 'await restartForNextCase(managedAppLifecycle);'],
+  ]) {
     const body = spec.match(
       new RegExp(`test\\.${hook}\\(async \\(\\{ managedAppLifecycle \\}\\) => \\{([\\s\\S]*?)\\n\\}\\);`),
     )?.[1];
@@ -369,7 +373,7 @@ test('isolates the Studio Records scenario before and after its mutations', () =
     );
     assert.ok(
       body.indexOf('await restoreDdtStudioRecordsFixture();')
-        < body.indexOf('await managedAppLifecycle.restart();'),
+        < body.indexOf(start),
       `${hook} must restore the authoritative fixture before restarting the app`,
     );
   }

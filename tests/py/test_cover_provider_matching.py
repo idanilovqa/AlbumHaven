@@ -1022,3 +1022,91 @@ def test_fake_adapter_rows_can_use_shared_scoring_dedupe_and_primary_ranking():
         ("deezer", "https://images.example/near-year.jpg", 1.45),
     ]
     assert selected is ranked[1]
+
+
+@pytest.mark.parametrize("title, bare", [
+    ("Harbour Lights [Limited Digipack Edition]", "Harbour Lights"),
+    ("Harbour Lights (Deluxe Edition) [CD 1]", "Harbour Lights"),
+    ("Harbour Lights (2011 Remaster)", "Harbour Lights"),
+    ("Harbour Lights (25th Anniversary Edition)", "Harbour Lights"),
+    ("Harbour Lights {Japanese Edition}", "Harbour Lights"),
+    ("Harbour Lights [Vinyl]", "Harbour Lights"),
+    ("Harbour Lights (iTunes Store Bonus Tracks)", "Harbour Lights"),
+    ("Гавань [Limited Edition]", "Гавань"),
+    ("Гавань (Юбилейное издание)", "Гавань"),
+    ("Гавань (Ремастер 2011)", "Гавань"),
+    ("Harbour Lights (Digitally Remastered 24 Bit)", "Harbour Lights"),
+    ("Harbour Lights [Cloth Bound Edition]", "Harbour Lights"),
+    ("Harbour Lights (German Edition)", "Harbour Lights"),
+    ("Harbour Lights (Both Editions)", "Harbour Lights"),
+    ("Гавань (Подарочное переиздание с открытками)", "Гавань"),
+    ("Harbour Lights - Deluxe Edition", "Harbour Lights"),
+    ("Harbour Lights – 10-Year Fan Edition [CD 1]", "Harbour Lights"),
+    ("Harbour Lights: Anniversary Edition", "Harbour Lights"),
+    ("Harbour - Lights - Gold Edition", "Harbour - Lights"),
+])
+def test_a_trailing_edition_note_is_not_part_of_the_bare_title(title, bare):
+    assert matching.album_title_without_edition(title) == bare
+
+
+@pytest.mark.parametrize("title", [
+    "Harbour Lights", "Harbour Lights (Live)", "Harbour Lights (Live Deluxe Edition)", "Harbour Lights [Demo Edition]",
+    "Harbour Lights (Remixes)", "Harbour Lights (Remix Edition)", "Harbour Lights (Single)", "Harbour Lights [Limited EP]",
+    "Harbour Lights (Part 2)", "Harbour Lights (Volume 2)", "Harbour Lights (Acoustic Edition)",
+    "Harbour Lights (Instrumental Edition)", "Harbour Lights (Original Soundtrack)", "Harbour Lights (Covers)",
+    "Harbour Lights (feat. Someone)", "Harbour Lights (Japanese Version)", "Harbour Lights (Japanese Version Edition)",
+    "Harbour Lights (Fan E.P. Edition)", "Harbour Lights (Singles Edition)", "Harbour Lights (Studio Sessions Edition)",
+    "Harbour Lights (Special Guest Edition)", "Harbour Lights (Fan Edition Vol. II)", "Harbour Lights (Covers Edition)",
+    "Harbour Lights (Soundtrack Edition)", "Гавань (Акустическое издание)", "Гавань (Издание, часть вторая)", "Гавань (Издание, том 2)",
+    "Harbour Lights - Deluxe Live Edition", "Harbour Lights - Part Two", "Harbour Lights: Part Two, Deluxe Edition",
+    "Harbour Lights - Deluxe", "Harbour Lights: Vinyl", "Harbour Lights-Deluxe Edition",
+    "Harbour Lights (LP 2)", "Harbour Lights (デモ Edition)", "Гавань (Концертное издание)", "Harbour Lights (2011)", "[Limited Edition]", "",
+])
+def test_a_note_of_another_recording_stays_in_the_title(title):
+    assert matching.album_title_without_edition(title) == title
+
+
+@pytest.mark.parametrize("album, edition, bare", [
+    ("Harbour Lights [Limited Digipack Edition]", None, "Harbour Lights"),
+    ("Harbour Lights [Limited Digipack Edition]", "Japanese Pressing", "Harbour Lights"),
+    ("Harbour Lights", "Limited Digipack Edition", "Harbour Lights"),
+    ("Harbour Lights", "[Deluxe Edition] (2011 Remaster)", "Harbour Lights"),
+    ("Harbour Lights", "2011", "Harbour Lights"),
+    ("Harbour Lights", "Legacy Edition", "Harbour Lights"),
+    ("Harbour Lights - Deluxe Edition", None, "Harbour Lights"),
+    ("Harbour Lights", "Acoustic Edition", None),
+    ("Harbour Lights", "Legacy", None),
+    ("Harbour Lights (Live)", "Limited Edition", "Harbour Lights (Live)"),
+    ("Harbour Lights", None, None),
+    ("Harbour Lights", " ", None),
+    ("Harbour Lights", "Live", None),
+    ("Harbour Lights", "Deluxe Live Edition", None),
+    ("Harbour Lights", "Demo", None),
+    ("Harbour Lights", "2011 Remix", None),
+    ("Harbour Lights", "Концерт", None),
+    ("Гавань", "Специальное издание", "Гавань"),
+    ("Harbour Lights", "ライブ", None),
+    ("Harbour Lights [Limited Edition]", "Acoustic", None),
+    ("[Limited Edition]", None, None),
+    ("", "Limited Edition", None),
+])
+def test_the_bare_title_leaves_out_an_edition_in_the_title_or_in_its_own_tag(album, edition, bare):
+    assert matching.bare_album_title(album, edition) == bare
+
+
+@pytest.mark.parametrize("artist, album, year, accepted", [
+    ("Example Band", "Harbour Lights", 2010, True),
+    ("Example Band", "Harbour Lights", None, True),
+    ("Example Band", "Harbour Lights (Remastered)", 2010, True),
+    ("Example Band", "Harbour Lights", 2013, True),
+    ("Example Band", "Harbour Lights", 2014, False),
+    ("Example Band", "Harbour Lights (Live)", 2010, False),
+    ("Example Band", "Harbour Lights II", 2010, False),
+    ("Other Quartet", "Harbour Lights", 2010, False),
+])
+def test_the_bare_title_matches_the_same_album_only(artist, album, year, accepted):
+    score = matching.bare_title_match_score(
+        target_artist="Example Band", target_album="Harbour Lights", target_edition=None, target_year=2010,
+        candidate_artist=artist, candidate_album=album, candidate_year=year, enforce_year=False,
+    )
+    assert (score > 0) is accepted

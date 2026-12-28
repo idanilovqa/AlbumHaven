@@ -260,7 +260,7 @@ export class MobilePolishPage extends MobileLayoutPage {
     expect(actions.x + actions.width).toBeCloseTo(bar.x + bar.width, 0);
     expect(nameMetrics.natural, 'the name is never ellipsized').toBeLessThanOrEqual(nameMetrics.shown + 1);
     if (artistHeader) {
-      expect(actions.y + actions.height, 'an artist header never gets a third line').toBeLessThanOrEqual(count.y + count.height + 8);
+      expect(actions.y, 'an artist header never gets a third line').toBeLessThanOrEqual(count.y + 4.5);
     }
     if (!artistHeader && nameWraps && actions.y >= name.y + nameMetrics.lineHeight) {
       expect(name.x + name.width, 'the buttons move down only when the name takes their room').toBeGreaterThan(actions.x);
@@ -270,8 +270,9 @@ export class MobilePolishPage extends MobileLayoutPage {
       expect(name.x + name.width, 'a wrapped name beside the buttons stops before them').toBeLessThanOrEqual(actions.x + 0.5);
     } else if (controlsBelow) {
       expect(name.x + nameMetrics.natural, 'the buttons move down only when the name needs their room').toBeGreaterThan(actions.x);
-      expect(Math.abs((actions.y + actions.height / 2) - (count.y + count.height / 2)), 'moved buttons sit on the count line')
-        .toBeLessThanOrEqual(2);
+      // The text keeps its place: the buttons start beside the count, which stays right under the name.
+      expect(Math.abs(actions.y - count.y), 'moved buttons start beside the count line').toBeLessThanOrEqual(4.5);
+      expect(count.y - name.y - name.height, 'the count stays right under the name').toBeLessThanOrEqual(0.5);
       expect(count.x + count.width).toBeLessThanOrEqual(actions.x + 0.5);
     } else {
       expect(actions.y, 'the buttons stay on the title line').toBeLessThan(name.y + nameMetrics.lineHeight);

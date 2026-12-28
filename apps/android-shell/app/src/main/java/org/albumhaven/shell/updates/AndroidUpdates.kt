@@ -79,7 +79,7 @@ object Updates {
     }
 }
 
-private class PreferencesUpdateStore(context: Context) : UpdateStore, RebuildStore {
+private class PreferencesUpdateStore(context: Context) : UpdateStore, RebuildStore, DownloadIdStore {
     private val preferences = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
 
     // Written synchronously: the package replacement that follows ends this process.
@@ -95,10 +95,16 @@ private class PreferencesUpdateStore(context: Context) : UpdateStore, RebuildSto
         get() = preferences.getString(KEY_REBUILDS, null)
         set(value) = preferences.edit { if (value == null) remove(KEY_REBUILDS) else putString(KEY_REBUILDS, value) }
 
+    // Written synchronously: Android can end the process while the download runs.
+    override var downloadId: Long?
+        get() = preferences.getLong(KEY_DOWNLOAD, -1).takeIf { it >= 0 }
+        set(value) = preferences.edit(commit = true) { if (value == null) remove(KEY_DOWNLOAD) else putLong(KEY_DOWNLOAD, value) }
+
     private companion object {
         const val KEY_CHECKED = "last_checked_at_ms"
         const val KEY_STAGED = "staged_manifest"
         const val KEY_REBUILDS = "pending_rebuilds"
+        const val KEY_DOWNLOAD = "download_id"
     }
 }
 
@@ -125,8 +131,10 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
     private val storage = context.getSystemService(StorageManager::class.java)
     private var downloadId: Long? = null
 
-    // The finished download's row, removed once its file has been moved into private storage.
-    @Volatile private var completedId: Long? = null
+    /** Used on [io] only. */
+    private val ownDownload = OwnDownload(PreferencesUpdateStore(context), ::isUpdate) { id ->
+        downloadManagerOrNull { downloads.remove(id) }
+    }
     private var poll: Runnable? = null
 
     private val downloadDir get() = File(context.getExternalFilesDir(null), UPDATES_DIR)
@@ -184,7 +192,7 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
                 .setMimeType(APK_MIME)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationInExternalFilesDir(context, null, "$UPDATES_DIR/$APK_NAME")
-            downloads.enqueue(request)
+            downloads.enqueue(request).also(ownDownload::enqueued)
         }) { id -> if (id == null) done(DownloadResult.Failed) else watch(id, manifest, onProgress, done) }
 
     private fun watch(id: Long, manifest: UpdateManifest, onProgress: (Long) -> Unit, done: (DownloadResult) -> Unit) {
@@ -206,7 +214,6 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
                     status == DownloadManager.STATUS_SUCCESSFUL -> {
                         onProgress(bytes)
                         downloadId = null
-                        completedId = id
                         done(DownloadResult.Completed)
                     }
                     status == DownloadManager.STATUS_FAILED -> finish(id, downloadFailure(reason), done)
@@ -238,6 +245,12 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
         }
     }
 
+    private fun isUpdate(id: Long): Boolean = downloadManagerOrNull {
+        downloads.query(DownloadManager.Query().setFilterById(id))?.use { cursor ->
+            cursor.moveToFirst() && cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_MEDIA_TYPE)) == APK_MIME
+        }
+    } ?: false
+
     private fun remove(id: Long) = io.execute { downloadManagerOrNull { downloads.remove(id) } }
 
     override fun cancelDownload() {
@@ -247,21 +260,14 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
         remove(id)
     }
 
-    override fun inspect(done: (DownloadInspection) -> Unit) {
+    override fun inspect(manifest: UpdateManifest, done: (DownloadInspection) -> Unit) {
         io.execute {
-            val downloaded = File(downloadDir, APK_NAME)
             val target = verifiedApk
             val (size, sha256) = try {
-                target.parentFile?.mkdirs()
-                downloaded.inputStream().use { input ->
-                    target.outputStream().use { output -> copyHashing(input, output, policy.maxApkBytes + 1) }
-                }
-            } catch (_: IOException) {
-                -1L to ""
+                takeDownloadedApk(downloadDir, APK_NAME, manifest, target, policy.maxApkBytes)
             } finally {
-                downloaded.delete()
-                completedId?.let { downloadManagerOrNull { downloads.remove(it) } }
-                completedId = null
+                downloadDir.deleteRecursively()
+                ownDownload.removeLeftover()
             }
             val inspection = DownloadInspection(
                 size = size,
@@ -307,6 +313,7 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
 
     override fun discardFiles() {
         io.execute {
+            ownDownload.removeLeftover()
             downloadDir.deleteRecursively()
             verifiedApk.parentFile?.deleteRecursively()
         }

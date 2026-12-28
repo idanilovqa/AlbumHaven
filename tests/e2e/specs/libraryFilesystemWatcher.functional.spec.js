@@ -16,6 +16,7 @@ import { recordAlbumCardFrames } from '../helpers/libraryRootFrames.js';
 import {
   observeCoverRequests, recordArtboxPictureFrames, recordCoverStackFrames, recordLightboxFrames,
 } from '../helpers/albumDetailsArtFrames.js';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 const ARTIST = 'Watcher Reconciliation Artist';
 const TARGET_ALBUM = 'Watcher Reconciliation Album';
@@ -4004,7 +4005,7 @@ test('FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the res
       if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
       else if (originalFailure) throw originalFailure;
     } finally {
-      if (catchUpTurnedOn) await managedAppLifecycle.restart();
+      if (catchUpTurnedOn) await restartForNextCase(managedAppLifecycle);
     }
   }
 });

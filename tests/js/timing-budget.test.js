@@ -79,7 +79,7 @@ test('timing budgets preserve explicit owner-approved grace within 200-400 ms', 
 
 test('cold Problematic Files API preserves the 1000 ms target and 1200 ms ceiling', async () => {
   const { defineTimingBudget, evaluateTimingBudget } = await import('../../tests/e2e/helpers/timingBudget.js');
-  const metricId = 'utility-problematic-files-isolated-postgres.coldProblematicApiMs';
+  const metricId = 'utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs';
   const contract = { metricId, targetMaximum: 1000, graceMs: 200, hardCeiling: 1200 };
   for (const contractName of ['local', 'ci']) {
     for (const [actual, status, passed] of [

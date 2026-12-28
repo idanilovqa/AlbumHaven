@@ -530,10 +530,10 @@ test.describe('FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows', () => {
       await expect(ui.galleryContextName).toHaveText(target.artist);
       await navigationPanelActions.waitForActiveSelectionInViewport();
 
-      // A reload on that artist reveals its row at its rank, whole and unobscured, with the tree's total.
+      // A reload on that artist reveals its row at its rank, whole and unobscured, with the tree's total. The page
+      // may be there before the test's first look, so only its end state is waited for, not the start-up loader.
       const selectedUrl = new URL(page.url());
       await galleryActions.goto(`${selectedUrl.pathname}${selectedUrl.search}`);
-      await waitForLibraryStartupEntryVisible(page, galleryActions, navigationPanelActions, { timeout: 120000 });
       await navigationPanelActions.waitForSidebarSelection(target.artist, { timeout: 60000 });
       await galleryActions.waitForSelectedArtistGallery(target.artist, { requireArtistQuery: true, timeout: 60000 });
       await expect(ui.galleryContextName).toHaveText(target.artist);

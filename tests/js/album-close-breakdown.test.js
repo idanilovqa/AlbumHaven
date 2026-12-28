@@ -12,11 +12,12 @@ function pageFixture() {
   let frames = [];
   let layoutReads = 0;
   const observers = [];
+  const listeners = {};
   const dialog = { hidden: false };
   const title = { childNodes: ['title'] };
   const control = { getBoundingClientRect() { layoutReads += 1; return { left: 0, top: 0, width: 10, height: 10 }; }, contains: () => true };
   const browser = vm.createContext({
-    window: { addEventListener() {}, removeEventListener() {} },
+    window: { addEventListener(type, listener) { listeners[type] = listener; }, removeEventListener() {} },
     performance: { now: () => now, timeOrigin: 0, getEntriesByType: () => [] },
     document: { querySelector: (selector) => ({ '#dialog': dialog, '#title': title, '#close': control })[selector] || null, elementFromPoint: () => control },
     requestAnimationFrame: (callback) => frames.push(callback),
@@ -38,6 +39,7 @@ function pageFixture() {
     },
     layoutReads: () => layoutReads,
     frame(at, calledAt = at) { now = calledAt; const due = frames; frames = []; due.forEach((callback) => callback(at)); },
+    press(sentAt, at) { now = at; listeners.mousedown({ type: 'mousedown', timeStamp: sentAt }); },
     hide(at) { now = at; dialog.hidden = true; changed(dialog); },
     cleanUp(at) { now = at; title.childNodes = []; changed(title); },
     retitle(at) { now = at; title.childNodes = ['another']; changed(title); },
@@ -63,6 +65,18 @@ test('a close breakdown says when the dialog was hidden, when the clean-up ended
   ]);
   assert.equal(timeline.controlLongestFrameGapMs, 67);
   assert.equal(f.layoutReads(), 0, 'without a control to watch, no layout is read while the close is timed');
+});
+
+test('a breakdown says how long after the clock began the press was sent, once it is told when that was', async (t) => {
+  const { observeInteractionBreakdown } = await import('../e2e/helpers/performanceHelpers.js');
+  t.mock.method(Date, 'now', () => 30);
+  for (const [noted, pressed, expected] of [[true, true, 882], [false, true, undefined], [true, false, undefined]]) {
+    const f = pageFixture();
+    const breakdown = await observeInteractionBreakdown(f.page);
+    if (noted) breakdown.noteClockStart();
+    if (pressed) f.press(912, 915);
+    assert.equal((await breakdown.stop()).pressAfterClockStartMs, expected);
+  }
 });
 
 test('a clean-up that has not ended yet is given the frames asked for, and no more', async () => {

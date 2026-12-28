@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from types import SimpleNamespace
 from typing import Any
@@ -268,7 +269,9 @@ class EventLoopWatchdog:
             reported = [stack for stack, reason in samples if reason is None] or [
                 stack for stack, reason in samples if reason == _IDLE
             ]
-            self._stack = reported[-1] if reported else None
+            # Where most samples were: the last one can fall just after the blocking call, in what came next.
+            frames = Counter(map(_innermost, reported))
+            self._stack = max(reversed(reported), key=lambda stack: frames[_innermost(stack)], default=None)
         self._last_beat = now
         self._last_beat_cpu = now_cpu
         self._last_beat_collections = collections

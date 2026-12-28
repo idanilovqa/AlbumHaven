@@ -13,6 +13,7 @@ import pytest
 
 from music_app.services import scan_cache_persistence, storage_devices
 from tests.e2e.support import isolatedPostgres
+from tests.py.bounded_interactions import scanned_table_rows
 from tests.py.test_file_alias_prevention_postgres import _publish, _with_identity
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
@@ -118,6 +119,7 @@ def test_live_an_uncertain_file_is_a_new_song(watcher_repair_inventory, changed)
     fixture = watcher_repair_inventory
     song = _song(fixture, "Owner/Album/first.flac")
     fixture.seed(song)
+    _rate(fixture, song["path"], 4)
     before = _records(fixture)[song["path"]]
 
     new = changed(fixture, song)
@@ -126,6 +128,8 @@ def test_live_an_uncertain_file_is_a_new_song(watcher_repair_inventory, changed)
     records = _records(fixture)
     assert (records[song["path"]]["song"], records[song["path"]]["missing"]) == (before["song"], True)
     assert records[new["path"]]["song"] != before["song"]
+    # A copy to another drive with the old file deleted looks the same: the rating stays stored with the old record.
+    assert _ratings(fixture) == {song["path"]: (before["song"], 4)}
 
 
 def _reported_rename(fixture, song, renamed):
@@ -300,3 +304,58 @@ def test_a_save_of_files_the_library_holds_asks_nothing(watcher_repair_inventory
     _publish_targeted(fixture, {**song, "title": "New Title"})
 
     assert asked == []
+
+
+_OTHER_ROWS = 3000
+_FILL_SQL = (
+    """insert into app.track_preferences (account_id, library_id, track_key, rating)
+       select %(account)s, %(library)s, 'other/' || n, 3 from generate_series(1, %(rows)s) n""",
+    """insert into integration.lastfm_loved_tracks (account_id, library_id, track_key)
+       select %(account)s, %(library)s, 'other/' || n from generate_series(1, %(rows)s) n""",
+    """insert into integration.listen_history (account_id, library_id, track_key, played_at)
+       select %(account)s, %(library)s, 'other/' || n, now() from generate_series(1, %(rows)s) n""",
+    """insert into integration.pending_scrobbles (account_id, library_id, track_key, played_at)
+       select %(account)s, %(library)s, 'other/' || n, now() from generate_series(1, %(rows)s) n""",
+    """insert into library.exception_overrides (library_id, track_key)
+       select %(library)s, 'other/' || n from generate_series(1, %(rows)s) n""",
+)
+
+
+@pytest.mark.parametrize("statistics", (False, True), ids=("no-statistics", "analyzed"))
+def test_live_carrying_a_songs_data_reads_only_that_songs_rows(watcher_repair_inventory, statistics):  # noqa: F811
+    """However much the user rated and played, one moved song reads its own rows by key."""
+    from music_app.services import moved_track_files
+
+    fixture = watcher_repair_inventory
+    song = _song(fixture, "Owner/Album/first.flac")
+    fixture.seed(song)
+    tables = [table for table in moved_track_files.SONG_PATH_COLUMNS if table != "library.ignored_repairs"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for table in tables:  # this disposable database only: no ANALYZE may run behind the test
+            connection.execute(f"alter table {table} set (autovacuum_enabled = false)")
+        owner = connection.execute(
+            """select b.account_id as account, l.id as library from app.bootstrap_owners b
+               join library.libraries l on l.owner_account_id = b.account_id
+               where b.owner_key = 'local-bootstrap-owner'""").fetchone()
+        for statement in _FILL_SQL:
+            connection.execute(statement, {**owner, "rows": _OTHER_ROWS})
+        if statistics:
+            connection.execute("analyze " + ", ".join(tables))
+    _rate(fixture, song["path"], 4)
+    record = _records(fixture)[song["path"]]["song"]
+    params = moved_track_files._carry_params([{
+        "track_id": record, "library_id": owner["library"], "old_path": song["path"], "new_path": "new/first.flac"}])
+
+    read = {}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for number, (statement, values) in enumerate((
+            *((statement, params) for statement in moved_track_files._CARRY_SQL),
+            (moved_track_files._WITH_USER_DATA_SQL, {"track_ids": [record]}),
+        )):
+            with connection.transaction(force_rollback=True):
+                plan = next(iter(connection.execute(
+                    "explain (analyze, format json) " + statement, values).fetchone().values()))
+                read[number] = scanned_table_rows(plan[0]["Plan"])
+        with_data = connection.execute(moved_track_files._WITH_USER_DATA_SQL, {"track_ids": [record]}).fetchall()
+    assert [row["track_id"] for row in with_data] == [record]
+    assert {number: rows for number, rows in read.items() if rows > 20} == {}, read

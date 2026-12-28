@@ -147,7 +147,14 @@ _UNIQUE_BY = {
 }
 
 
-def _same_library(row: str) -> str:
+# These statements name their paths as an array beside the join, and look a second row up through a limit: either
+# keeps the planner on the path's index, however large the table is and however fresh its statistics.
+_AT_OLD_PATH = "kept.track_key = any(%(old_paths)s::text[]) and kept.track_key = moved.old_path"
+
+
+def _same_library(table: str, row: str) -> str:
+    if table == "library.exception_overrides":  # never null there, and its index starts with it
+        return f"{row}.library_id = moved.library_id"
     return f"coalesce({row}.library_id, moved.library_id) = moved.library_id"
 
 
@@ -167,15 +174,16 @@ def _carry_unique(table: str, owner: str) -> tuple[str, str]:
         f"""with {_MOVED}
         update {table} aside set track_key = 'superseded:' || aside.id || ':' || aside.track_key
         from moved
-        where aside.track_key = moved.new_path and {_same_library("aside")}
-          and exists (select 1 from {table} own where own.track_key = moved.old_path
-                      and own.{owner} is not distinct from aside.{owner} and {_same_library("own")})""",
+        where aside.track_key = any(%(new_paths)s::text[]) and aside.track_key = moved.new_path
+          and {_same_library(table, "aside")}
+          and (select true from {table} own where own.track_key = moved.old_path and own.{owner} = aside.{owner}
+               and {_same_library(table, "own")} limit 1)""",
         f"""with {_MOVED}
-        update {table} own set track_key = moved.new_path, track_id = coalesce(own.track_id, moved.track_id)
+        update {table} kept set track_key = moved.new_path, track_id = coalesce(kept.track_id, moved.track_id)
         from moved
-        where own.track_key = moved.old_path and {_same_library("own")}
-          and not exists (select 1 from {table} other where other.track_key = moved.new_path
-                          and other.{owner} is not distinct from own.{owner})""",
+        where {_AT_OLD_PATH} and {_same_library(table, "kept")}
+          and (select true from {table} other where other.track_key = moved.new_path
+               and other.{owner} = kept.{owner} limit 1) is null""",
     )
 
 
@@ -186,25 +194,27 @@ _CARRY_SQL = (
       set track_key = moved.new_path, track_id = coalesce(kept.track_id, moved.track_id),
           metadata = case when kept.metadata ? 'source_payload' then jsonb_set(kept.metadata, '{{source_payload}}',
             {_payload_with_new_path("kept.metadata -> 'source_payload'")}) else kept.metadata end
-      from moved where kept.track_key = moved.old_path and {_same_library("kept")}""",
+      from moved where {_AT_OLD_PATH} and {_same_library("integration", "kept")}""",
     f"""with {_MOVED}
       update integration.pending_scrobbles kept
       set track_key = moved.new_path, track_id = coalesce(kept.track_id, moved.track_id),
           payload = {_payload_with_new_path("kept.payload")}
-      from moved where kept.track_key = moved.old_path and {_same_library("kept")}""",
+      from moved where {_AT_OLD_PATH} and {_same_library("integration", "kept")}""",
     f"""with {_MOVED}
       update library.local_mbid_assertions kept set target_key = moved.new_path from moved
-      where kept.track_id = moved.track_id and kept.target_kind = 'track' and kept.target_key = moved.old_path""",
+      where kept.track_id = any(%(track_ids)s::bigint[]) and kept.track_id = moved.track_id
+        and kept.target_kind = 'track' and kept.target_key = moved.old_path""",
     f"""with {_MOVED}
       update app.saved_loops kept set source_private_path = moved.new_path from moved
-      where kept.track_id = moved.track_id and kept.source_private_path = moved.old_path""",
+      where kept.track_id = any(%(track_ids)s::bigint[]) and kept.track_id = moved.track_id
+        and kept.source_private_path = moved.old_path""",
     # A rule's key starts with the file's path. One pass over the few rules the user made, however many files moved.
     f"""with {_MOVED}
       update library.ignored_repairs kept
       set repair_key = moved.new_path || substr(kept.repair_key, length(moved.old_path) + 1) from moved
       where kept.library_id = moved.library_id and split_part(kept.repair_key, '::', 1) = moved.old_path
-        and not exists (select 1 from library.ignored_repairs newer where newer.library_id = kept.library_id
-          and newer.repair_key = moved.new_path || substr(kept.repair_key, length(moved.old_path) + 1))""",
+        and (select true from library.ignored_repairs newer where newer.library_id = kept.library_id
+             and newer.repair_key = moved.new_path || substr(kept.repair_key, length(moved.old_path) + 1) limit 1) is null""",
 )
 
 # Which of these songs carry anything of the user's, by path or by track.
@@ -214,15 +224,17 @@ _WITH_USER_DATA_SQL = """
       from library.local_tracks tracks where tracks.id = any(%(track_ids)s::bigint[])
     )
     select track_id from songs where """ + "\n      or ".join([
-    *(f"exists (select 1 from {table} kept where kept.{column} = songs.path)"
+    *(f"(select true from {table} kept where kept.{column} = songs.path"
+      f"{' and kept.library_id = songs.library_id' if table == 'library.exception_overrides' else ''} limit 1)"
       for table, column in SONG_PATH_COLUMNS.items() if column == "track_key"),
-    *(f"exists (select 1 from {table} kept where kept.track_id = songs.track_id)"
+    *(f"(select true from {table} kept where kept.track_id = songs.track_id limit 1)"
       for table in SONG_PATH_COLUMNS if table != "library.ignored_repairs"),
-    """exists (select 1 from library.ignored_repairs kept
-                 where kept.library_id = songs.library_id and split_part(kept.repair_key, '::', 1) = songs.path)""",
-    """exists (select 1 from library.local_track_files files
-                 join library.local_track_file_text_correction_writes writes on writes.track_file_id = files.id
-                 where files.track_id = songs.track_id)""",
+    """(select true from library.local_track_files files
+          join library.local_track_file_text_correction_writes writes on writes.track_file_id = files.id
+          where files.track_id = songs.track_id limit 1)""",
+    # The user's rules once, not once per song.
+    """(songs.library_id, songs.path) in (
+          select kept.library_id, split_part(kept.repair_key, '::', 1) from library.ignored_repairs kept)""",
 ])
 
 # A record that gives way leaves its path and album first, marked as the deleted file it is no longer; the library's
@@ -315,12 +327,19 @@ def _repoint(connection: Any, moves: Iterable[Mapping[str, object]]) -> list[Map
 
         # A rule or exception saved while a publication ran still waits under the old path: it is stored first.
         apply_pending_intents(connection)
-        params = {"moved": json.dumps([
-            {key: row[key] for key in ("track_id", "library_id", "old_path", "new_path")} for row in moved])}
         for statement in _CARRY_SQL:
-            connection.execute(statement, params)
+            connection.execute(statement, _carry_params(moved))
         _move_chosen_covers(connection, moved)
     return moved
+
+
+def _carry_params(moved: list[Mapping[str, Any]]) -> dict[str, object]:
+    return {
+        "moved": json.dumps([
+            {key: row[key] for key in ("track_id", "library_id", "old_path", "new_path")} for row in moved]),
+        "old_paths": [row["old_path"] for row in moved], "new_paths": [row["new_path"] for row in moved],
+        "track_ids": [row["track_id"] for row in moved],
+    }
 
 
 def adopt_moved_files(

@@ -265,6 +265,46 @@ def misread_utf8_reading(text: str) -> str | None:
     return None if reading and any(unicodedata.category(char) == "Cc" for char in reading) else reading
 
 
+# Windows-1252 punctuation that Latin-1 reads as an invisible control character, by where it may stand.
+_APOSTROPHES = {"\x91": "‘", "\x92": "’"}
+_OPENING_MARKS = {"\x82": "‚", "\x84": "„", "\x8b": "‹", "\x91": "‘", "\x93": "“"}
+_CLOSING_MARKS = {"\x92": "’", "\x94": "”", "\x9b": "›"}
+_DASHES = {"\x96": "–", "\x97": "—"}
+_DOTS = {"\x85": "…"}
+
+
+def _windows_punctuation(before: str, char: str, after: str) -> str | None:
+    """The punctuation mark ``char`` stands for between its neighbours ("" at an end), or None where it does not fit."""
+    if char in _APOSTROPHES and before.isalnum() and after.isalnum():
+        return _APOSTROPHES[char]
+    if char in _OPENING_MARKS and (not before or before in " ([/-") and after.isalnum():
+        return _OPENING_MARKS[char]
+    if char in _CLOSING_MARKS and (before.isalnum() or before and before in ".,!?)") and not (
+            after.isalnum() or after in ("'", '"')):
+        return _CLOSING_MARKS[char]
+    if char == "\x92" and (not before or before == " ") and after.isalnum():
+        return _APOSTROPHES[char]  # "’Round", "’90s"
+    if char in _DASHES and (before == after == " " or before.isalnum() and after.isalnum()):
+        return _DASHES[char]
+    if char in _DOTS and (before.isalnum() or before == " " or not before):
+        return _DOTS[char]
+    return None
+
+
+def _punctuation_read_as_latin(text: str) -> str | None:
+    """``text`` with its control characters as the Windows punctuation they were; None unless each one fits its place."""
+    if not any("\x80" <= char <= "\x9f" for char in text) or _has_strong_mojibake_signal(text):
+        return None
+    reading = []
+    for index, char in enumerate(text):
+        if "\x80" <= char <= "\x9f":
+            char = _windows_punctuation(text[index - 1:index], char, text[index + 1:index + 2])
+            if char is None:
+                return None
+        reading.append(char)
+    return "".join(reading)
+
+
 def misread_text_reading(text: str) -> str | None:
     """The one certain reading of a text shown in the wrong encoding, or None."""
     if text.isascii():
@@ -272,14 +312,14 @@ def misread_text_reading(text: str) -> str | None:
     reading = misread_utf8_reading(text)
     if reading and (_breaks_a_latin_word(reading) or _has_only_lone_cyrillic_letters(reading)):
         return None
-    return _cyrillic_read_as_western(reading or text) or reading
+    return _cyrillic_read_as_western(reading or text) or reading or _punctuation_read_as_latin(text)
 
 
 def earlier_text_readings(text: str) -> set[str]:
     """What ``text`` may have been shown as by an earlier version: itself or one re-reading; empty for a text that never
     looked misread."""
     if not _has_strong_mojibake_signal(text):
-        return set()
+        return {text} if _punctuation_read_as_latin(text) else set()
     readings = {text}
     for source_encoding in ("latin-1", "cp1252"):
         for target_encoding in ("utf-8", "cp1251"):
@@ -343,10 +383,10 @@ def repair_display_text(text: str | None) -> str | None:
     if text is None:
         return None
     normalized = str(text)
-    if not looks_like_mojibake(normalized):
-        return normalized
     if certain := misread_text_reading(normalized):
         return certain
+    if not looks_like_mojibake(normalized):
+        return normalized
 
     for candidate in _repair_text_candidates(normalized):
         if _is_plausible_utf16_swap_repair(normalized, candidate):

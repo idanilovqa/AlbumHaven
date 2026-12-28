@@ -109,6 +109,26 @@ def test_western_text_misread_as_cyrillic_and_then_as_western_is_not_offered_as_
     assert _offered("title", stored) is None
 
 
+@pytest.mark.parametrize("field", FIELDS)
+@pytest.mark.parametrize("meant", [
+    "The Baker’s Day", "I’m Not Here, It’s Late", "Hits From 80’s", "The Players’ Song", "’Round Noon", "North – South – West",
+    "1970–1975", "Stories… Again", "Return … (Again)", "“Quoted” Song", "L’Été – Fin",
+])
+def test_windows_punctuation_read_as_latin_1_is_offered_as_written(meant, field):
+    stored = meant.encode("cp1252").decode("latin-1")
+    assert _offered(field, stored) == meant
+    assert repair_display_text(stored) == meant
+    assert collect_text_repairs(stored) == [meant]
+
+
+@pytest.mark.parametrize("text", [
+    "One\x81Two", "One\x8dTwo", "Baker\x92s\x90 Day", "One \x92 Two", "One\x96 Two", "One\x80", "It\x92's One", "\x83e\x83X\x83g",
+])
+def test_a_control_character_that_is_no_fitting_punctuation_stays(text):
+    assert _offered("title", text) is None
+    assert repair_display_text(text) == text
+
+
 def test_the_scan_reads_an_artist_credit_misread_twice():
     stored = _western(_western("Клин".encode("utf-8"), "latin-1").encode("utf-8"), "latin-1")
     credits = derive_readable_artist_credits({"artist": stored, "album_artist": stored})

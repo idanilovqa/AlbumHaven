@@ -686,9 +686,24 @@ def _service(request: Request):
 async def _call(request: Request, method_name: str, **kwargs):
     try:
         return await run_in_threadpool(getattr(_service(request), method_name), **kwargs)
-    except Exception:
-        _logger(request).warning("MusicBrainz correction request failed safely.")
+    except Exception as error:
+        _logger(request).warning("MusicBrainz correction request failed safely: %s in %s.", _failure(error), method_name)
         raise _unavailable() from None
+
+
+def _failure(error: BaseException) -> str:
+    """An error's class and SQLSTATE, the line that raised it and the app's own line it came through. Never its message,
+    which can quote a statement or a tag."""
+    raised = own = ""
+    trace = error.__traceback__
+    while trace is not None:
+        module = str(trace.tb_frame.f_globals.get("__name__") or "?")
+        raised = f"{module}:{trace.tb_lineno}"
+        own = raised if module.startswith("music_app.") else own
+        trace = trace.tb_next
+    state = getattr(error, "sqlstate", None)
+    return (type(error).__name__ + (f" ({state})" if state else "") + f" at {raised}"
+            + (f", from {own}" if own and own != raised else ""))
 
 
 def _logger(request: Request) -> logging.Logger:

@@ -1115,3 +1115,22 @@ def test_with_file_writes_off_no_cue_sheet_is_removed(monkeypatch):
     status, _payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
                                json_body={"album_key": "harbor"})
     assert status == 409 and undone == []
+
+
+def test_a_failed_request_logs_its_errors_class_and_place_and_never_its_words(caplog):
+    class Refused(RuntimeError):
+        sqlstate = "57014"
+
+    class Failing:
+        def edits_queue_page(self, **_kwargs):
+            raise Refused("select secret_title from library.local_albums")
+
+    with caplog.at_level(logging.WARNING):
+        status, body = request(app(corrections=Failing()), "GET",
+                               "/api/musicbrainz/corrections/edits/case?section=review")
+    assert (status, body["detail"]) == (503, "MusicBrainz corrections are unavailable.")
+    [line] = [record.getMessage() for record in caplog.records if "failed safely" in record.getMessage()]
+    assert re.fullmatch(r"MusicBrainz correction request failed safely: Refused \(57014\) at "
+                        r"[\w.]*test_musicbrainz_corrections_asgi:\d+, from music_app\.routes\.musicbrainz_corrections_asgi:\d+"
+                        r" in edits_queue_page\.", line), line
+    assert "secret_title" not in caplog.text

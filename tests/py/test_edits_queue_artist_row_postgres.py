@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import threading
+import time
 from contextlib import contextmanager
 
 import pytest
@@ -155,3 +156,84 @@ def test_an_artist_and_album_artist_changing_alike_are_marked_one_change_in_ever
     for path in whole:
         apart = _artists(built, path)
         assert len(apart) == songs + 1 and not any("artists_joined" in row for row in apart), path
+
+
+def _at_once(count, work):
+    """``work`` on ``count`` threads that start together: the errors, by their thread's number."""
+    start, errors = threading.Barrier(count), {}
+
+    def run(number):
+        start.wait(30)
+        try:
+            work(number)
+        except Exception as error:  # noqa: BLE001 - what each one met is the test's subject
+            errors[number] = error
+
+    threads = [threading.Thread(target=run, args=(number,), daemon=True) for number in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert not any(thread.is_alive() for thread in threads)
+    return errors
+
+
+@pytest.fixture
+def cold_pools():
+    postgres_connections.close_pools()
+    yield
+    postgres_connections.close_pools()
+
+
+@pytest.mark.parametrize("round_number", range(10))
+def test_thirty_kind_pages_at_once_on_cold_pools_are_all_answered_beside_waiting_background_work(
+        monkeypatch, cold_pools, round_number):
+    """A pool refuses a caller at once, without a wait, while 32 wait for its connections. Twelve background jobs and
+    thirty pages in one pool of four are more than that; the queue's reads have a pool of their own."""
+    _built, _songs, database_url = _renamed_album(monkeypatch, certain=False)
+    service = build_musicbrainz_correction_service({"ALBUM_HAVEN_APP_DATABASE_URL": database_url})
+    release = threading.Event()
+
+    def background():
+        with postgres_connections.pooled_connection(database_url, workload="background"):
+            release.wait(30)
+
+    jobs = [threading.Thread(target=background, daemon=True) for _ in range(12)]
+    for job in jobs:
+        job.start()
+    pool = postgres_connections._pools
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not any(
+            key[1] == "background" and held.get_stats().get("requests_waiting", 0) >= 8 for key, held in list(pool.items())):
+        time.sleep(0.01)
+    # The jobs end while the pages wait, as real ones do: a page only waiting for a connection is no failure.
+    threading.Timer(1.0, release.set).start()
+    try:
+        errors = _at_once(30, lambda _number: service.edits_queue_page(
+            section="review", kind="album_artist_renamed", after=None, limit=50))
+    finally:
+        release.set()
+        for job in jobs:
+            job.join(30)
+    assert {type(error).__name__ for error in errors.values()} == set(), f"{len(errors)} of 30 pages failed"
+
+
+def test_a_pool_refuses_the_caller_after_its_thirty_second_waiting_one_at_once(monkeypatch, cold_pools):
+    """What the queue's reads met: every connection lent and 32 callers waiting, the next one is refused without a wait."""
+    _built, _songs, database_url = _renamed_album(monkeypatch, certain=False)
+    callers = postgres_connections._MAX_SIZE + 32 + 1
+    release, refused_after = threading.Event(), []
+
+    def lease(_number):
+        started = time.monotonic()
+        try:
+            with postgres_connections.pooled_connection(database_url, workload="background"):
+                release.wait(30)
+        except Exception:
+            refused_after.append(time.monotonic() - started)
+            release.set()
+            raise
+
+    errors = _at_once(callers, lease)
+    assert [type(error).__name__ for error in errors.values()] == ["TooManyRequests"]
+    assert refused_after[0] < 5, "refused, not timed out"

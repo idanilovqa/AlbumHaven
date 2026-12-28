@@ -46,14 +46,17 @@ from music_app.services.musicbrainz_track_order import pair_tracks, same_track_t
 
 # A song of the bonus album this close to a main song of the same title is that recording again.
 SAME_RECORDING_SECONDS = 2.0
-# What MusicBrainz calls a joined disc (``joins``), read once for the join: ``title``, the disc's on the join's
-# edition, else on the release its own album is matched to (one joined by its name has no edition); and ``before``,
-# the titles of the edition's discs before it, in order.
-JOINED_DISC_TITLES_SQL = """left join lateral (
+
+
+def joined_disc_titles_sql(decisions: str = "library.local_album_musicbrainz_releases") -> str:
+    """What MusicBrainz calls a joined disc (``joins``), read once for the join as ``medium``: ``title``, the disc's on
+    the join's edition, else on the release its own album is matched to (one joined by its name has no edition); and
+    ``before``, the titles of the edition's discs before it, in order. ``decisions`` holds the bonus albums' matches."""
+    return f"""left join lateral (
           select coalesce(
                    max(edition_disc.title) filter (where edition_disc.place = joins.bonus_disc),
                    (select nullif(btrim(own_name.item ->> 'name'), '')
-                    from library.local_album_musicbrainz_releases own
+                    from {decisions} own
                     cross join lateral jsonb_array_elements(own.disc_names) as own_name(item)
                     where own.library_id = joins.library_id and own.album_key = joins.bonus_album_key
                       and own.state = 'release' and own_name.item ->> 'position' = own.disc_position::text
@@ -68,6 +71,8 @@ JOINED_DISC_TITLES_SQL = """left join lateral (
               and joins.bonus_places @> jsonb_build_array(jsonb_build_object('disc', joins.bonus_disc))
           ) edition_disc
         ) medium on true"""
+
+
 # An album title, edition tag or disc title that calls its songs a bonus.
 _BONUS_NAME = re.compile(r"\b(?:bonus|extras?)\b", re.IGNORECASE)
 # The bonus words a disc's own name carries in brackets: "Lantern Sessions (Bonus Disc)".

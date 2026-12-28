@@ -23,7 +23,7 @@ function openPage(neighbours) {
   const anchor = {
     isConnected: true, parentElement: parent, scrollWidth: 90, clientWidth: 40, scrollHeight: 30, clientHeight: 30, textContent: 'A label cut off',
     getBoundingClientRect: () => { counter.count('itemsVisited'); return box(); },
-    getAttribute: () => '', closest: () => anchor, contains: () => false,
+    getAttribute: () => '', hasAttribute: () => false, closest: () => anchor, contains: () => false,
   };
   const row = Array.from({ length: neighbours }, () => ({ isConnected: true }));
   row.push(anchor);

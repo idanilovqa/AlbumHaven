@@ -42,7 +42,8 @@ create table if not exists library.series_hidden_editions (
   shown_album_id bigint not null,
   -- The sources of the nearer editions, sorted: where one of them is shown, this one is not.
   behind text[] not null,
-  primary key (library_id, album_id, series_mbid)
+  -- By album first: a deleted album finds its rows here by key.
+  primary key (album_id, library_id, series_mbid)
 );
 create index if not exists series_hidden_editions_shown_idx
   on library.series_hidden_editions (library_id, shown_album_id);

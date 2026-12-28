@@ -234,7 +234,7 @@ def test_a_view_without_the_shown_editions_source_shows_the_nearest_one_it_has(l
     north = library.north(source="hoard")
     library.south()
     third = library.album("third", "Harbour Lights (Demo)", SOUTH_SONGS[:2], edition="Demo", source="new_arrivals")
-    copy = library.album("copy", "Harbour Lights (Demo)", SOUTH_SONGS[:2], edition="Demo", source="new_arrivals")
+    copy = library.album("copy", "Harbour Lights - Demo", SOUTH_SONGS[:2], edition="Demo", source="new_arrivals")
     library.store_original()
     _expect_shown(library, "north")
     views = {("hoard",): "north", ("main_library",): "south", ("new_arrivals",): "third",
@@ -259,7 +259,7 @@ def test_a_view_without_the_shown_editions_source_shows_the_nearest_one_it_has(l
 
 def test_two_copies_of_the_same_edition_show_one_and_the_other_after_it(library):
     first = library.album("north-a", "Harbour Lights (North Version)", SONGS, edition="North Version", release=NORTH_RELEASE)
-    library.album("north-b", "Harbour Lights (North Version)", SONGS, edition="North Version", release=NORTH_RELEASE)
+    library.album("north-b", "Harbour Lights - North Version", SONGS, edition="North Version", release=NORTH_RELEASE)
     library.south()
     library.store_original()
     _expect_shown(library, "north-a")
@@ -285,7 +285,7 @@ def test_the_groups_listed_twice_wait_for_their_original_until_it_is_stored(libr
 @pytest.mark.parametrize("albums", [3, 60])
 def test_a_drain_sends_as_many_statements_for_many_editions_as_for_few(library, albums):
     for index in range(albums):
-        library.album(f"copy-{index:02d}", "Harbour Lights", SONGS[:2], release=NORTH_RELEASE)
+        library.album(f"copy-{index:02d}", f"Harbour Lights {index}", SONGS[:2], release=NORTH_RELEASE)
     library.browse()
     library.run("insert into library.series_tree_dirty_albums (library_id, album_id)"
                 " select library_id, id from library.local_albums on conflict do nothing")
@@ -329,7 +329,7 @@ def _listed_before(library, albums):
             "insert into library.series_tree_albums (library_id, album_id, series_mbid, categories, place_year,"
             " place_number, place_date, place_title, place_key)"
             " select albums.library_id, albums.id, %(list)s, '{}', '1971',"
-            "        case when n <= 440 then (n / 20 + 1) / 2 when n <= 480 then 5000 else n end, '1971',"
+            "        case when n <= 440 then (n / 20 + 1) / 2 when n <= 480 then 0 else n end, '1971',"
             "        albums.title, albums.album_key"
             " from generate_series(20, %(albums)s::int, 20) n join library.local_albums albums"
             "   on albums.library_id = %(library)s and albums.album_key = 'many-' || lpad(n::text, 6, '0')", params)

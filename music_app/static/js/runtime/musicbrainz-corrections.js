@@ -13,7 +13,7 @@ const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writ
   selected: new Set(), selection: null, settings: null, loading: null, outdated: false, failed: false,
   // What holds buttons while a change is on its way: the controls ('controls'), the controls and every row's ('queue'),
   // or only the changes a decision names, by their ids.
-  busy: '', waiting: new Set(), countsAsked: 0, drawn: null,
+  busy: '', waiting: new Set(), countsAsked: 0, drawn: null, updateWaits: false,
   // The albums whose track order row is opened to its moves: a row drawn again stays open.
   openOrders: new Set(),
   deciding: null, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
@@ -101,11 +101,12 @@ function musicBrainzCorrectionListItems() {
 }
 
 // An album that no longer needs its correction leaves the list and its count.
-function removeMusicBrainzCorrectionListItem(key) {
+function removeMusicBrainzCorrectionListItem(albumKey) {
   const pages = musicBrainzCorrectionPages;
-  const items = pages.items.filter((item) => item.key !== key);
-  if (items.length === pages.items.length) return;
-  if (pages.items.findIndex((item) => item.key === key) < pages.readRows) pages.readRows -= 1;
+  const left = pages.items.findIndex((item) => item.musicbrainz_correction?.album_key === albumKey);
+  if (left < 0) return;
+  const items = pages.items.filter((_item, index) => index !== left);
+  if (left < pages.readRows) pages.readRows -= 1;
   pages.items = items;
   state.utility.musicBrainzCorrectionAlbumCount = Math.max(0, Number(state.utility.musicBrainzCorrectionAlbumCount || 0) - 1);
 }
@@ -636,10 +637,11 @@ function buildConvertChangeHtml(row) {
 }
 
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
-// An album's files outside its folder: from that folder to "New folder" (the row's Move to line holds the folder).
+// An album's files outside its folder: that folder alone, as the one they go to exists and its Move to line names it.
 // A row that cannot be approved yet, for want of a folder, says so.
 function buildFolderChangeHtml(row, from) {
-  const change = window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
+  const change = row.kind === 'album_folder' ? `<span>${escapeHtml(from)}</span>`
+    : window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
   return withStayedReasonHtml(row, editsQueueLacksFolder(row)
     ? `<span class="edits-queue-change">${change}${buildStatusBadgeHtml({ label: 'Choose a folder first', size: 'small' })}</span>`
     : change);
@@ -1230,11 +1232,22 @@ function pruneEditsQueueSelection() {
   if (kept.length !== shown.length || shown.some((id) => !editsQueue.selected.has(id))) selection.sync(kept);
 }
 
+function updateEditsQueueAfterRelease() {
+  editsQueue.updateWaits = false;
+  if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
+}
+
 // The drawn queue takes in what changed: a row that did not change keeps its node, its buttons and its place. False
 // when there is no drawn queue to update.
 function updateEditsQueueInPlace() {
   const tables = editsQueueDrawnTables();
   if (!tables) return false;
+  // While the scroll bar is held nothing on the page moves: what changed shows once it is let go.
+  if (editsQueueVirtualList().barHeld?.(tables)) {
+    if (!editsQueue.updateWaits) editsQueueVirtualList().afterBarReleased(updateEditsQueueAfterRelease);
+    editsQueue.updateWaits = true;
+    return true;
+  }
   const flat = editsQueue.view === 'flat';
   const place = flat ? editsQueueFlatPlace() : null;
   pruneEditsQueueSelection();
@@ -1284,6 +1297,11 @@ function renderUtilityEditsQueue() {
     if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
     // The kinds below it come up with the click, before the toggle event.
     if (heading) moveEditsQueueLists();
+    // A track order's moves are kept open or closed from the click on: a list drawn before the toggle event shows it.
+    const order = event.target.closest?.('[data-edits-queue-order] > summary')?.parentElement;
+    if (order && !event.defaultPrevented) {
+      editsQueue.openOrders[order.open ? 'delete' : 'add'](order.getAttribute('data-edits-queue-order'));
+    }
   });
   // A "Move to" box is saved when it changes (leaving it, or Enter).
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
@@ -1459,7 +1477,9 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     // Rows read ahead at the end of the page's last list have nothing below to push.
     const last = key === 'flat' || editsQueue.kinds?.at(-1)?.kind === kind;
     const rows = editsQueueListRows(key);
-    list.render(rows, '', { ahead, pushes: !last });
+    // While the scroll bar is held every change of the list waits, not only rows read ahead.
+    const held = editsQueueVirtualList()?.barHeld?.(editsQueue.drawn?.tables) === true;
+    list.render(rows, '', { ahead: ahead || held, pushes: ahead && !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueFlatCount(rows));
     moveEditsQueueLists(list);
@@ -2153,6 +2173,15 @@ async function fillEditsQueueFlat({ asked = false } = {}) {
       }
       page = { rows: joinEditsQueueFlatRows(page.rows, next.rows), nextAfter: next.nextAfter };
       if (page.nextAfter === null || !place || next.reached) break;
+    }
+    // These rows take the place of others: not while the scroll bar is held.
+    const api = editsQueueVirtualList();
+    if (api?.barHeld?.(editsQueue.drawn?.tables)) {
+      await new Promise((released) => { api.afterBarReleased(released); });
+      if (!wanted()) {
+        filled.delete(key);
+        return;
+      }
     }
     const place = editsQueueFlatPlace();
     editsQueue.pages[key] = page;

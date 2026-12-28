@@ -13,7 +13,7 @@ const readBar = (scroller) => scroller.evaluate((node) => {
     track: node.clientHeight, content: node.scrollHeight, at: node.scrollTop };
 });
 
-// Every animation frame from now on: where the area stands, how tall its content is, the first row on screen and its
+// Every painted frame from now on: where the area stands, how tall its content is, the first row on screen and its
 // top, and at how many of ten heights of the area an unmounted part of a list is seen instead of a row. And the page's
 // long tasks. `take` hands over what was seen since the last call.
 export async function watchList(page, { scroller, row, controls = null }) {
@@ -35,7 +35,11 @@ export async function watchList(page, { scroller, row, controls = null }) {
         first: first ? first.getAttribute('data-edits-queue-row') || first.getAttribute('data-problematic-album-key') : null,
         firstTop: first ? first.getBoundingClientRect().top : null });
     };
-    let frame = requestAnimationFrame(function tick() { sample(); frame = requestAnimationFrame(tick); });
+    // A message sent from a frame is handled once that frame was painted: the list mounts its rows in the same frame,
+    // after this callback, which would see the scrolled list without them.
+    const painted = new MessageChannel();
+    painted.port1.onmessage = sample;
+    let frame = requestAnimationFrame(function tick() { painted.port2.postMessage(null); frame = requestAnimationFrame(tick); });
     return {
       take: () => ({ now: performance.now(), frames: frames.splice(0), tasks: tasks.splice(0) }),
       stop: () => { cancelAnimationFrame(frame); observer.disconnect(); },

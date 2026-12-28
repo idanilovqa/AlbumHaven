@@ -296,7 +296,7 @@ test('a stale access revision reports the conflict without a password popup or a
   assert.equal(runtime.assigned(), '');
 });
 
-test('roster menu is clamped above its last-row trigger and closes on scroll or disposal', async () => {
+test('roster menu is clamped above its last-row trigger and closes on layout change or disposal', async () => {
   const runtime = loadRosterRuntime();
   const { menuButton, menu } = runtime.row;
   await menuButton.click();
@@ -306,7 +306,9 @@ test('roster menu is clamped above its last-row trigger and closes on scroll or 
   assert.equal(menu.hidden, true);
   assert.equal(menuButton.getAttribute('aria-expanded'), 'false');
   await menuButton.click();
-  assert.equal(runtime.windowListeners.has('resize'), false, 'the shared follower places an open menu again');
+  runtime.windowListeners.get('resize')({ type: 'resize' });
+  assert.equal(menu.hidden, true);
+  await menuButton.click();
   runtime.cleanup();
   assert.equal(menu.hidden, true);
   assert.equal(runtime.windowListeners.size, 0);

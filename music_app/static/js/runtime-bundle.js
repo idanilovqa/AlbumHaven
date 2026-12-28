@@ -41725,7 +41725,7 @@ async function reloadProblematicCorrectionAlbum(album) {
   if (isMusicBrainzCorrectionProblem(album)) {
     await loadMusicBrainzCorrectionDetail(album, { changed: true });
     const rows = album.musicbrainz_correction.corrections;
-    if (rows && !rows.some((row) => row.mode === 'review' || row.state === 'undone')) removeMusicBrainzCorrectionListItem(album.key);
+    if (rows && !rows.some((row) => row.mode === 'review' || row.state === 'undone')) removeMusicBrainzCorrectionListItem(album.musicbrainz_correction.album_key);
   } else {
     const named = album.musicbrainz_correction;
     const loaded = await loadProblematicAlbumDetail(album.key, true);
@@ -41738,6 +41738,8 @@ async function reloadProblematicCorrectionAlbum(album) {
         state.utility[owner] = (state.utility[owner] || []).flatMap((item) => (item?.key !== album.key ? [item]
           : settled.problem_reasons.length ? [settled] : []));
       });
+
+      if (named) removeMusicBrainzCorrectionListItem(named.album_key);
     }
   }
   renderProblematicFiles();
@@ -43692,6 +43694,14 @@ function mountAlertsAppearanceEditor(detail) {
   const barReleased = new Set();
   let afterRelease = [];
 
+  function takeInWaiting() {
+    const changes = afterRelease;
+    afterRelease = [];
+    changes.forEach((change) => change());
+    barReleased.forEach((released) => released());
+  }
+
+
   function releaseBar(event) {
     if (event.type === 'pointermove' && event.buttons) return;
     if (event.type === 'scrollend' && event.target !== heldBar && event.target !== heldBar.ownerDocument) return;
@@ -43700,10 +43710,7 @@ function mountAlertsAppearanceEditor(detail) {
     global.removeEventListener('pointercancel', releaseBar, true);
     global.removeEventListener('pointermove', releaseBar, true);
     global.removeEventListener('scrollend', releaseBar, true);
-    const changes = afterRelease;
-    afterRelease = [];
-    changes.forEach((change) => change());
-    barReleased.forEach((released) => released());
+    global.requestAnimationFrame(takeInWaiting);
   }
 
   function pressBar(event) {
@@ -44062,7 +44069,7 @@ function mountAlertsAppearanceEditor(detail) {
       list.removeEventListener('keydown', handleKeydown);
       global.removeEventListener?.('resize', schedule);
       resizeObserver?.disconnect();
-      barReleased.delete(schedule);
+      barReleased.delete(renderNow);
       if (frame) global.cancelAnimationFrame(frame);
       delete list.dataset.problematicMountedCount;
       delete list.dataset.problematicVirtualStart;
@@ -44076,7 +44083,7 @@ function mountAlertsAppearanceEditor(detail) {
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
-    barReleased.add(schedule);
+    barReleased.add(renderNow);
     global.addEventListener?.('resize', schedule, { passive: true });
 
     const sync = () => renderNow();
@@ -60469,7 +60476,7 @@ const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writ
   selected: new Set(), selection: null, settings: null, loading: null, outdated: false, failed: false,
 
 
-  busy: '', waiting: new Set(), countsAsked: 0, drawn: null,
+  busy: '', waiting: new Set(), countsAsked: 0, drawn: null, updateWaits: false,
 
   openOrders: new Set(),
   deciding: null, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
@@ -60557,11 +60564,12 @@ function musicBrainzCorrectionListItems() {
 }
 
 
-function removeMusicBrainzCorrectionListItem(key) {
+function removeMusicBrainzCorrectionListItem(albumKey) {
   const pages = musicBrainzCorrectionPages;
-  const items = pages.items.filter((item) => item.key !== key);
-  if (items.length === pages.items.length) return;
-  if (pages.items.findIndex((item) => item.key === key) < pages.readRows) pages.readRows -= 1;
+  const left = pages.items.findIndex((item) => item.musicbrainz_correction?.album_key === albumKey);
+  if (left < 0) return;
+  const items = pages.items.filter((_item, index) => index !== left);
+  if (left < pages.readRows) pages.readRows -= 1;
   pages.items = items;
   state.utility.musicBrainzCorrectionAlbumCount = Math.max(0, Number(state.utility.musicBrainzCorrectionAlbumCount || 0) - 1);
 }
@@ -61095,7 +61103,8 @@ function buildConvertChangeHtml(row) {
 
 
 function buildFolderChangeHtml(row, from) {
-  const change = window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
+  const change = row.kind === 'album_folder' ? `<span>${escapeHtml(from)}</span>`
+    : window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
   return withStayedReasonHtml(row, editsQueueLacksFolder(row)
     ? `<span class="edits-queue-change">${change}${buildStatusBadgeHtml({ label: 'Choose a folder first', size: 'small' })}</span>`
     : change);
@@ -61686,11 +61695,22 @@ function pruneEditsQueueSelection() {
   if (kept.length !== shown.length || shown.some((id) => !editsQueue.selected.has(id))) selection.sync(kept);
 }
 
+function updateEditsQueueAfterRelease() {
+  editsQueue.updateWaits = false;
+  if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
+}
+
 
 
 function updateEditsQueueInPlace() {
   const tables = editsQueueDrawnTables();
   if (!tables) return false;
+
+  if (editsQueueVirtualList().barHeld?.(tables)) {
+    if (!editsQueue.updateWaits) editsQueueVirtualList().afterBarReleased(updateEditsQueueAfterRelease);
+    editsQueue.updateWaits = true;
+    return true;
+  }
   const flat = editsQueue.view === 'flat';
   const place = flat ? editsQueueFlatPlace() : null;
   pruneEditsQueueSelection();
@@ -61740,6 +61760,11 @@ function renderUtilityEditsQueue() {
     if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
 
     if (heading) moveEditsQueueLists();
+
+    const order = event.target.closest?.('[data-edits-queue-order] > summary')?.parentElement;
+    if (order && !event.defaultPrevented) {
+      editsQueue.openOrders[order.open ? 'delete' : 'add'](order.getAttribute('data-edits-queue-order'));
+    }
   });
 
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
@@ -61915,7 +61940,9 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
 
     const last = key === 'flat' || editsQueue.kinds?.at(-1)?.kind === kind;
     const rows = editsQueueListRows(key);
-    list.render(rows, '', { ahead, pushes: !last });
+
+    const held = editsQueueVirtualList()?.barHeld?.(editsQueue.drawn?.tables) === true;
+    list.render(rows, '', { ahead: ahead || held, pushes: ahead && !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueFlatCount(rows));
     moveEditsQueueLists(list);
@@ -62609,6 +62636,15 @@ async function fillEditsQueueFlat({ asked = false } = {}) {
       }
       page = { rows: joinEditsQueueFlatRows(page.rows, next.rows), nextAfter: next.nextAfter };
       if (page.nextAfter === null || !place || next.reached) break;
+    }
+
+    const api = editsQueueVirtualList();
+    if (api?.barHeld?.(editsQueue.drawn?.tables)) {
+      await new Promise((released) => { api.afterBarReleased(released); });
+      if (!wanted()) {
+        filled.delete(key);
+        return;
+      }
     }
     const place = editsQueueFlatPlace();
     editsQueue.pages[key] = page;

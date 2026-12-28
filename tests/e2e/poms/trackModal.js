@@ -314,12 +314,15 @@ export class TrackModal extends BasePage {
       const titleStyle = getComputedStyle(title);
       const titleText = document.createRange();
       titleText.selectNodeContents(title);
+      // The words a fitted title leaves out are drawn without size and are no line of it.
+      const rest = title.querySelector('.album-details-header__rest');
+      if (rest) titleText.setEndBefore(rest);
       return {
         header: box(title.closest(selectors.header)),
         dialog: box(document.querySelector(selectors.dialogBox)),
         close: box(document.querySelector(selectors.close)),
         title: {
-          clipped: title.scrollWidth > title.clientWidth,
+          clipped: title.hasAttribute('data-text-shortened') || title.scrollWidth > title.clientWidth,
           ellipsis: titleStyle.textOverflow,
           lineBoxes: new Set([...titleText.getClientRects()].filter((rect) => rect.width > 0)
             .map((rect) => Math.round(rect.top))).size,

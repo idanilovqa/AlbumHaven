@@ -643,7 +643,7 @@ async function handleUtilityBootstrapClick(event) {
 
   if (event.target.closest('[data-open-problematic-album-details="1"]')) {
     event.preventDefault();
-    openTrackModal(getSelectedProblematicAlbum(), { foreground: true });
+    openTrackModal(problematicAlbumDetailsTarget(getSelectedProblematicAlbum()), { foreground: true });
     return;
   }
 

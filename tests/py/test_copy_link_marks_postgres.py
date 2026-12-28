@@ -2,13 +2,18 @@
 links of marked albums only, uses up the marks it read in its own transaction, and leaves them when it fails."""
 from __future__ import annotations
 
+import json
+
 import psycopg
 import pytest
 
 from music_app.services import copy_folder_links as links
 from tests.e2e.support import isolatedPostgres
+from tests.py import test_bulk_save_statistics_postgres as bulk
+from tests.py.test_bulk_save_statistics_postgres import still_library  # noqa: F401 (fixture)
 from tests.py.test_copy_link_pairing_postgres import _LIBRARY_SQL
 from tests.py.test_copy_links_after_each_change_postgres import _library_of_copies, _state
+from tests.py.test_edits_always_save_postgres import library  # noqa: F401 (fixture)
 from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
     _finish_live_reconciliation, watcher_repair_inventory)
 
@@ -129,19 +134,34 @@ def test_live_a_publication_uses_up_the_marks_it_read_and_a_failed_one_leaves_th
         assert connection.execute(linked).fetchone()["linked"] is False
 
 
-def test_live_a_mark_made_after_the_read_stays(copies):
+def test_live_a_mark_another_writer_makes_while_a_batch_is_worked_out_stays_for_the_next(copies, monkeypatch):
+    """Two connections: one write lands after the batch read its marks, one after it worked the links out and before it
+    commits. Neither waits for the batch, and neither mark is used up by it."""
     from music_app.services import scoped_relation_projection as scoped
 
+    def write(year):
+        with isolatedPostgres._connect(copies.setup_url) as writer:
+            writer.execute("set local lock_timeout = '5s'")
+            writer.execute(f"update library.local_albums set release_year = {year} where id = {_SOURCE}")
+            return writer.execute("select pg_current_xact_id()::text as xid").fetchone()["xid"]
+
+    first = write(1950)
+    with isolatedPostgres._connect(copies.setup_url) as batch:
+        album = batch.execute(f"select library_id, id from library.local_albums where id = {_SOURCE}").fetchone()
+        read = [dict(row) for row in batch.execute(
+            "select album_id, marked_xid::text as marked_xid from library.copy_link_marks").fetchall()]
+        assert read == [{"album_id": album["id"], "marked_xid": first}]
+        during = write(1951)
+        scoped._refresh_marked_copy_links(batch, album["library_id"], [album["id"]], read)
+        before_commit = write(1952)
     with isolatedPostgres._connect(copies.setup_url) as connection:
-        library = connection.execute(f"select library_id, id from library.local_albums where id = {_SOURCE}").fetchone()
-        connection.execute(f"update library.local_albums set release_year = 1950 where id = {_SOURCE}")
-        connection.commit()
-        read = connection.execute("select album_id, marked_xid::text as marked_xid from library.copy_link_marks").fetchall()
-        with isolatedPostgres._connect(copies.setup_url) as other:
-            other.execute(f"update library.local_albums set release_year = 1951 where id = {_SOURCE}")
-        scoped._refresh_marked_copy_links(connection, library["library_id"], [library["id"]], [dict(row) for row in read])
-        left = connection.execute("select marked_xid::text as marked_xid from library.copy_link_marks").fetchall()
-    assert len(read) == 1 and len(left) == 1 and left[0]["marked_xid"] != read[0]["marked_xid"]
+        left = {row["xid"] for row in connection.execute("select marked_xid::text as xid from library.copy_link_marks").fetchall()}
+    assert left == {during, before_commit}
+    sent = _relinked(monkeypatch)
+    _finish_live_reconciliation(copies.config)
+    assert [album["id"]] in sent
+    with isolatedPostgres._connect(copies.setup_url) as connection:
+        assert _marked(connection) == set()
 
 
 def _mark_every_album(connection) -> int:
@@ -195,3 +215,61 @@ def test_live_a_library_wide_replay_marks_its_albums_and_works_them_off_in_batch
     with isolatedPostgres._connect(copies.setup_url) as connection:
         assert _marked(connection) == set()
         assert any(row["copy_of"] for row in _state(connection)[0] if row["title"] == "Suites Only")
+
+
+def test_live_a_first_scan_marks_each_album_once_and_the_one_time_pass_uses_the_marks_up(still_library):
+    """However many songs an album has. The pass works every link out, so no replay does it again."""
+    fixture = still_library
+    bulk._save(fixture, bulk._entries(fixture, 200, tracks=4))
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        library_id = connection.execute(_LIBRARY_SQL).fetchone()["id"]
+        found = connection.execute("""select (select count(*) from library.copy_link_marks) as marks,
+            (select count(*) from library.local_albums) as albums""").fetchone()
+        print(f"a first scan of {found['albums']} albums of 4 songs leaves {found['marks']} marks")
+        assert found["albums"] > 200 and found["marks"] <= found["albums"]
+        connection.execute("""insert into library.copy_link_marks (library_id, album_id)
+            select library_id, id from library.local_albums on conflict do nothing""")
+        links.refresh_all_copy_folders_and_links(connection, library_id)
+        assert connection.execute("select count(*) as marks from library.copy_link_marks").fetchone()["marks"] == 0
+
+
+def _named_albums_read(connection, library_id, albums, journaled, with_journal) -> dict[str, int]:
+    """The rows the look-up of a save's albums reads from each table, in a library of ``albums`` albums of which
+    ``journaled`` wait in the journal. Written in this transaction, so the planner has no statistics of them."""
+    from music_app.services.scoped_relation_projection import _NAMED_ALBUMS
+
+    with connection.transaction(force_rollback=True):
+        connection.execute("""insert into library.local_albums (library_id, album_key, title)
+            select %s, 'many::' || n, 'Many ' || n from generate_series(1, %s) n""", (library_id, albums))
+        ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key like 'many::%%' order by id", ()).fetchall()]
+        connection.execute("delete from library.local_relation_dirty_albums where album_id <> all(%s)", (ids[:journaled],))
+        document = next(iter(connection.execute("explain (analyze, format json) " + _NAMED_ALBUMS, {
+            "library_id": library_id, "with_journal": with_journal, "album_ids": [ids[-1]], "album_keys": ["many::1"],
+            "paths": []}).fetchone().values()))
+    read: dict[str, int] = {}
+
+    def add(node):
+        if table := node.get("Relation Name"):
+            rows = node["Actual Rows"] + node.get("Rows Removed by Filter", 0) + node.get("Rows Removed by Index Recheck", 0)
+            read[table] = read.get(table, 0) + round(rows * node["Actual Loops"])
+        for child in node.get("Plans", ()):
+            add(child)
+
+    add((json.loads(document) if isinstance(document, str) else document)[0]["Plan"])
+    return read
+
+
+def test_live_a_saves_album_look_up_reads_the_journal_and_its_albums_never_the_library(still_library):
+    """A rescan leaves thousands of journaled albums, and nothing is analyzed yet."""
+    with isolatedPostgres._connect(still_library.setup_url) as connection:
+        library_id = connection.execute(_LIBRARY_SQL).fetchone()["id"]
+        small = _named_albums_read(connection, library_id, 4000, 3000, True)
+        large = _named_albums_read(connection, library_id, 16000, 3000, True)
+        replay = _named_albums_read(connection, library_id, 16000, 3000, False)
+    print(f"a save's look-up with 3,000 journaled albums, of 4,000 and 16,000: {small}, {large}; a replay's: {replay}")
+    # Each journaled album by its id and by its key, and the save's own.
+    assert large["local_albums"] <= 2 * 3000 + 10 and large["local_albums"] <= small["local_albums"] + 10
+    assert large["local_relation_dirty_albums"] <= 3000 + 10
+    # A replay has read its journal rows itself.
+    assert replay.get("local_relation_dirty_albums", 0) == 0 and replay["local_albums"] <= 4

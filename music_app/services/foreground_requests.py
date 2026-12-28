@@ -24,7 +24,8 @@ from time import monotonic, perf_counter, process_time, sleep, thread_time
 from typing import TypeVar
 
 import anyio.to_thread
-from starlette.routing import Match
+
+from music_app.services.route_templates import matched_route_path
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -94,10 +95,9 @@ def current_request():
 def request_route(scope) -> str:
     """A request's method and route template for a log line. Its path is not for one: it can carry an album's
     key, which names the album or its folder, or a download token."""
-    for route in getattr(scope.get("app"), "routes", ()):
-        if route.matches(scope)[0] is Match.FULL:
-            return f"{scope.get('method')} {route.path}"
-    return f"{scope.get('method')} (no route)"
+    app, method = scope.get("app"), scope.get("method")
+    template = matched_route_path(app, method, scope["path"]) if hasattr(app, "routes") else None
+    return f"{method} {template or '(no route)'}"
 
 
 def _log_slow_request(scope, steps: dict, status: int) -> None:

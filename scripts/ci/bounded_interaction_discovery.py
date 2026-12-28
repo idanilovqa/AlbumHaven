@@ -110,6 +110,7 @@ BLOCKING_CALLS = {
     **{f"subprocess.{name}": "subprocess" for name in ("run", "Popen", "call", "check_call", "check_output")},
     "time.sleep": "sleep",
     "urllib.request.urlopen": "http",
+    "music_app.services.public_http.open_public_url": "http",
     **{f"{client}.{verb}": "http" for client in ("requests", "httpx") for verb in ("get", "post", "put", "patch", "delete", "head", "request", "stream")},
     "httpx.Client": "http",
     "PIL.Image.open": "image",
@@ -1126,6 +1127,8 @@ def _filesystem_operation(node: ast.Call) -> str | None:
         _path_valued(node.func.value) or any(keyword.arg == "strict" for keyword in node.keywords)
     ):
         return "Path.resolve"
+    if attribute and name == "open" and any(keyword.arg == "timeout" for keyword in node.keywords):
+        return None  # A network opener: `Path.open` takes no timeout.
     if attribute and name in PROBE_METHODS and base != "os":
         return PROBE_METHODS[name]
     if isinstance(node.func, ast.Name) and name == "open":
@@ -2657,7 +2660,9 @@ TEMP_FILES = frozenset({
     "tempfile.NamedTemporaryFile", "tempfile.TemporaryFile", "tempfile.SpooledTemporaryFile", "tempfile.mkstemp",
 })
 IN_MEMORY_FILES = frozenset({"io.StringIO", "io.BytesIO"})
-HTTP_RESPONSES = frozenset({"urllib.request.urlopen", "urllib.request.Request"})
+HTTP_RESPONSES = frozenset({
+    "urllib.request.urlopen", "urllib.request.Request", "music_app.services.public_http.open_public_url",
+})
 # `<receiver>.open(...)` that is not a file: images are bytes, URLs are HTTP.
 NON_FILE_OPEN_RECEIVERS = ("PIL.", "webbrowser", "urllib.")
 # The build manifest (the Android sandbox build index): a file the deployment synchronizer writes and

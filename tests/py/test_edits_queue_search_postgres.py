@@ -44,7 +44,7 @@ def test_a_comparison_stores_what_each_change_is_found_by(monkeypatch):
     assert stored and all(stored.values()), "every stored change has its search text"
     # The album's artist and title, the song as its tag names it, and the new value; each once.
     assert stored[("rel-cedar", "title", 1)] == "amberline\nambercedar\ndontwander"
-    assert stored[("rel-harbor", "album", 0)] == "amberline\nharborfield\nharbourfield"
+    assert stored[("rel-harbor", "album", 0)] == "amberline\nharborfield\ntheharbourfield"
 
 
 def test_a_search_lists_and_counts_only_the_changes_it_finds(monkeypatch):

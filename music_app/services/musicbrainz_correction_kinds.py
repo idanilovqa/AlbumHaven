@@ -22,11 +22,13 @@ from music_app.services.edition_title_normalization import split_added_edition, 
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
-from music_app.services.musicbrainz_evidence import collaboration_participants, mojibake_repair, name_keys, part_numbers
+from music_app.services.musicbrainz_evidence import (
+    collaboration_participants, mojibake_repair, name_keys, near_title, part_numbers)
 from music_app.services.musicbrainz_file_conversion import conversion_rows
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
+from music_app.services.musicbrainz_waiting_values import shows_waiting
 from music_app.services.release_versions import (
     album_loses_part, is_instrumental, song_loses_part, with_version_words, without_added_marker)
 from music_app.services.shared_songs import duplicate_card_text
@@ -70,11 +72,15 @@ def bonus_disc_value(release_mbid: object, disc_position: object) -> str:
 PERFECT_MATCH_AUTO_KINDS = frozenset({"track_artist_joined", "track_artist_renamed", "album_artist_joined",
                                       "album_artist_renamed"})
 # An album's own fields are corrected together: every one applies, with Undo, on a certain match (the matcher's
-# stored certainty, ``certain_match``), and every one waits on any other match, whatever its kind. A song's fields
-# keep their own rule.
+# stored certainty, ``certain_match``), and every one waits on any other match but for a small fix (SMALL_FIX_KINDS).
+# A song's fields keep their own rule.
 ALBUM_OWN_FIELDS = frozenset({"album", "edition", "year", "album_artist"})
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
+# The same name written otherwise: applied, with Undo, on every match, certain or not, whichever provider it is from and
+# also on an album whose other changes wait whole.
+SMALL_FIX_KINDS = _SPELLING_KINDS | {"leading_the"}
+_TRACK_NUMBER = re.compile(r"\s*(\d{1,3})\s*[.\-_)]\s*")
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
 # placeholder filled from a certain match. The matcher's own kinds (a title from a numbered
 # sequence, a disc of a split release or a bonus disc of the edition) never come from classify();
@@ -86,6 +92,8 @@ AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", 
 REVIEW_KINDS = frozenset(KINDS) - AUTO_KINDS
 # The Edits Queue review group of albums the guard (or an ambiguous pairing) sends to review whole.
 WHOLE_ALBUM_GROUP = "whole_album"
+# The group of the empty disc numbers filled in (disc_split rows).
+DISC_MISSING_GROUP = "disc_missing"
 SUBSTANTIAL_TITLE_KINDS = frozenset({"track_title", "album_title"})
 # More than this share of an album's titles changing substantially sends it to review whole.
 GUARD_SHARE = 0.30
@@ -132,6 +140,23 @@ def is_proposable(field: str, current: object, proposed: object) -> bool:
 def _placeholder(field: str, value: str) -> bool:
     """An empty tag, or the placeholders the matcher reads past ("[unknown]", "Unknown Album", "Track 01")."""
     return is_placeholder("artist" if field in ("artist", "album_artist") else field, value)
+
+
+# Marks of another script drawn like a Latin one, by the Latin mark each looks like.
+_LOOKALIKE_MARKS = {"\u05be": "-", "\u058a": "-", "\u1400": "-", "\u05f3": "'", "\u055a": "'", "\u05f4": '"',
+                    "\u05c3": ":", "\u0589": ":", "\u060c": ",", "\u061b": ";", "\u061f": "?", "\u066a": "%"}
+LOOKALIKE_MARKS = "".join(_LOOKALIKE_MARKS)
+
+
+def _own_marks(current: object, proposed: str) -> str:
+    """``proposed`` with the marks of a script it has no letter of ("Lantern\u05beGate", its hyphen Hebrew) as the Latin
+    ones they look like, so that such a mark alone is no change. One the tag itself has stays."""
+    def plain(match: re.Match[str]) -> str:
+        script = unicodedata.name(match[0]).split()[0]
+        return match[0] if match[0] in str(current or "") or any(
+            char.isalpha() and unicodedata.name(char, "").startswith(script) for char in proposed
+        ) else _LOOKALIKE_MARKS[match[0]]
+    return re.sub(f"[{LOOKALIKE_MARKS}]", plain, proposed)
 
 
 def comparable(value: object) -> str:
@@ -223,6 +248,36 @@ def classify(field: str, current: object, proposed: object) -> str:
 def _components(text: str) -> set[str]:
     """The artists a credit names, split on its join words and folded."""
     return {plain_letters(part) for part in _JOINED.split(text) if part and plain_letters(part)}
+
+
+def _is_small_fix(row: Mapping[str, object]) -> bool:
+    """Whether a changed name is the same one written otherwise, so it applies whatever the match. A letter or two off
+    is that only in a title long enough to tell ("No Day" is not "No Way") and never in a part number, which a song's
+    own track number before its title ("05. Sail Out") is not; a title that names an edition moves with it
+    (edition_rows). Writing in another script is no spelling."""
+    current, proposed = row["current_value"], row["proposed_value"]
+    if (row["kind"] not in SMALL_FIX_KINDS or row["field"] == "album" and split_edition(current)[1]
+            or _latin_only(current) and not _latin_only(proposed)):
+        return False
+    if row["field"] == "title" and (own := _TRACK_NUMBER.match(current)) and int(own[1]) == row["track_number"]:
+        current = current[own.end():]
+    return row["kind"] != "small_edit" or bool(near_title(current, proposed))
+
+
+# What a tag of a fixed length holds of a longer name (ID3v1: 30 characters, spaces at its end lost), or one that says
+# so with an ellipsis.
+_CUT_OFF_LENGTHS = range(28, 31)
+_ELLIPSIS = re.compile(r"\s*(?:…|\.{3})$")
+
+
+def completes_cut_off(current: object, proposed: object) -> bool:
+    """Whether the proposed name is the tag's own, which stops where the tag had no room for the rest. A tag that ends
+    in a number inside a longer one ("Part 1" of "Part 12") tells nothing."""
+    current = str(current or "").strip()
+    start, whole = plain_letters(_ELLIPSIS.sub("", current)), plain_letters(proposed)
+    if not (len(current) in _CUT_OFF_LENGTHS or _ELLIPSIS.search(current) and len(start) >= 8):
+        return False
+    return len(whole) > len(start) and whole.startswith(start) and not (start[-1:] + whole[len(start)]).isdigit()
 
 
 def _joined_credit(current: str, proposed: str) -> bool:
@@ -511,7 +566,7 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
                     suite: bool = False) -> str | None:
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
     is no change outside a suite (whose bare number reads Roman, ``suite_title``), nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it. An album title is proposed as the release has it, series words or not."""
-    proposed = str(proposed or "").strip()
+    proposed = _own_marks(current, str(proposed or "").strip())
     if field in ("album", "title") and (repaired := mojibake_repair(current, proposed)):
         # Letters misread in another code page ("Prelśdio"): repaired, a richer local title kept whole
         # ("Prelúdio - Vidro" for the release's "Prelúdio", matcher 12).
@@ -794,8 +849,19 @@ _SENT_KIND_FIELDS = {"original_year": {"year"}, "sequence_title": {"title", "tra
                      "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"},
                      "track_order": {"track_number", "disc_number"}}
 _TAG_FIELDS = frozenset({"album", "album_artist", "title", "artist"})
+_SHOWN_FIELDS = ALBUM_OWN_FIELDS | {"title", "artist", "track_number", "disc_number"}
 # What one song says of the file it is in.
 _SONG_FIELDS = frozenset({"title", "artist", "track_number"})
+
+
+def _own_proposals(album: Mapping[str, object]) -> list[tuple[Mapping[str, object], str]]:
+    """The matcher's proposals with their kinds. A track order that moves nothing and only fills the empty disc number
+    of songs already in place is the disc they are on, not an order."""
+    proposals = [(proposal, kind) for proposal in album.get("proposals") or () if (kind := _proposal_kind(proposal))]
+    order = [proposal for proposal, kind in proposals if kind == "track_order"]
+    if not all(proposal["field"] == "disc_number" and str(proposal.get("current_value") or "0") == "0" for proposal in order):
+        return proposals
+    return [(proposal, "disc_split" if kind == "track_order" else kind) for proposal, kind in proposals]
 
 
 def _proposal_kind(proposal: Mapping[str, object]) -> str | None:
@@ -952,6 +1018,25 @@ def edition_rows(rows: list[dict[str, object]], *, title: object, proposed: obje
     return [*rows[:at], added, *rows[at:]]
 
 
+def _mark_shown(rows: list[dict[str, object]], album: Mapping[str, object]) -> None:
+    """Mark (``pair_proven``) the waiting values that show although the match is not certain (shows_waiting), or whose
+    name only completes a cut-off tag. Where more than half of the album's songs would take a name of something else,
+    none of its song titles shows; an edition taken out of an album title shows with that title alone."""
+    waiting = [row for row in rows if row["mode"] == "review" and row["field"] in _SHOWN_FIELDS]
+    shown = {id(row) for row in waiting if row["field"] in _TAG_FIELDS and completes_cut_off(
+                 row["current_value"], row["proposed_value"])
+             or shows_waiting(row, album.get("artist_name"), placeholder=row["field"] in _TAG_FIELDS and _placeholder(
+                 str(row["field"]), str(row["current_value"] or "")))}
+    titles = [row for row in waiting if row["field"] == "title"]
+    if 2 * sum(id(row) not in shown for row in titles) > len(album.get("tracks") or ()):
+        shown -= {id(row) for row in titles}
+    if any(row["field"] == "album" and id(row) not in shown for row in waiting):
+        shown -= {id(row) for row in waiting if row["field"] == "edition"}
+    for row in waiting:
+        if id(row) in shown:
+            row["pair_proven"] = True
+
+
 def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     """Every difference between an album's tags and its certain release, classified.
 
@@ -975,8 +1060,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     approved = album.get("approved") or frozenset()
     seen_changes: set[tuple[object, ...]] = set()
 
-    proposals = [(proposal, kind) for proposal in album.get("proposals") or ()
-                 if (kind := _proposal_kind(proposal))]
+    proposals = _own_proposals(album)
     proposed_places = {(proposal["field"], int(proposal.get("disc_number") or 0),
                         int(proposal.get("track_number") or 0)) for proposal, _kind in proposals}
 
@@ -1266,16 +1350,19 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     for row in rows:
         kept, marker = row.pop("kept"), row.pop("marker")
         if row["field"] in ALBUM_OWN_FIELDS:
-            # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier.
+            # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier. A small
+            # fix is the same name on any of them.
             # The original year is the release group's: known, it needs no certain release.
             # A person who saved the release already chose its artist (``artist_chosen``): that never waits again.
             chosen = row["field"] == "album_artist" and album.get("artist_chosen")
             row["mode"] = "auto" if not kept and (chosen or not review_whole and (
-                certain or row["field"] == "year" and album.get("group_known"))) else "review"
+                certain or row["field"] == "year" and album.get("group_known")) or _is_small_fix(row)) else "review"
         elif marker and certain and not review_whole and not kept:
             row.update(kind="edition_suffix", mode="auto")
         else:
-            row["mode"] = "auto" if row["kind"] in automatic and not review_whole and not kept else "review"
+            # An ambiguous pairing does not tell which song a song's change is for.
+            row["mode"] = "auto" if not kept and (row["kind"] in automatic and not review_whole or _is_small_fix(row)
+                                                  and quality != "ambiguous") else "review"
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
     # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.
     review_whole = review_whole and any(row["mode"] == "review" and row["kind"] != "original_year" for row in rows)
@@ -1337,4 +1424,6 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                      "current_value": str(bonus["album_key"]),
                      "proposed_value": bonus_disc_value(bonus["release_mbid"], bonus["disc_position"]),
                      "kind": BONUS_DISC_KIND, "source": source, "extra": False, "mode": "review"})
+    if album.get("certain_match") is not True:  # Every waiting value of a certain match shows.
+        _mark_shown(rows, album)
     return {"rows": rows, "review_whole": review_whole}

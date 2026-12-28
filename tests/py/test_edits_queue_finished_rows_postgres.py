@@ -57,7 +57,7 @@ def test_an_automatic_change_leaves_seven_days_after_it_was_applied_and_a_new_co
     service = MusicBrainzCorrectionService(repository, now=clock)
     repository.refresh(observed_at=NOW)
     shown, waiting = _listed(service, "applied"), _listed(service, "review")
-    assert shown and waiting == {"small_edit": (1, 1), "track_artist_joined": (1, 1)}
+    assert shown and waiting == {"album_title": (1, 1), "track_artist_joined": (1, 1)}
     to_write = service.write_count()
 
     # Three days on the albums are compared again: the changes are the same ones.
@@ -121,7 +121,7 @@ def test_an_album_no_longer_compared_leaves_the_queue_but_for_its_finished_split
     repository.refresh(observed_at=NOW)
     before = _counts(setup_url, "rel-cedar")
     assert {"applied", "review", "needed"} <= {section for section, _grouping in before}
-    assert _listed(service, "review") == {"small_edit": (1, 1), "track_artist_joined": (1, 1)}
+    assert _listed(service, "review") == {"album_title": (1, 1), "track_artist_joined": (1, 1)}
     assert repository.list_summaries()["total"] == 2
 
     # Its release goes; the album is marked by that change alone.
@@ -129,7 +129,7 @@ def test_an_album_no_longer_compared_leaves_the_queue_but_for_its_finished_split
         connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'")
     repository.refresh(observed_at=NOW)
     assert _counts(setup_url, "rel-cedar") == ({("applied", "one_file_split"): 1} if finished else {})
-    assert _listed(service, "review") == {"small_edit": (1, 1)}, "the other album's row still waits"
+    assert _listed(service, "review") == {"album_title": (1, 1)}, "the other album's row still waits"
     assert repository.list_summaries()["total"] == 1
     applied = _listed(service, "applied")
     assert "case" not in applied and applied.items() >= split.items()

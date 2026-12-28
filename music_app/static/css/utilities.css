@@ -609,7 +609,8 @@
 .utility-section-toggle:hover .utility-section-chevron {
   color: var(--text);
 }
-.utility-detail-section.is-collapsed .utility-section-chevron {
+.utility-detail-section.is-collapsed .utility-section-chevron,
+details:not([open]) > .utility-section-toggle > .utility-section-chevron {
   transform: rotate(0deg);
 }
 .utility-problem-list {

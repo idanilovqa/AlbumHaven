@@ -1533,6 +1533,22 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/album-details-components.js#watchAlbumDetailsTitle",
+      "action": "fit the open album's title again when its header gets another width: one title, one observer",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-details-components.js#watchAlbumDetailsTitle:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-details-components.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/album-track-table-scale.js#initAlbumTrackTableScale",
       "action": "A two-finger pinch on a phone's track table: each move stores the size and asks for one frame; the frame writes one root custom property and reads the touched row once to keep it under the fingers; release saves one layout preference",
       "entrypoints": [
@@ -6960,9 +6976,8 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#decideEditsQueueRows",
-      "action": "readEditsQueueJson/sendEditsQueueChange requests installed by decideEditsQueueRows",
+      "action": "sendEditsQueueChange requests installed by decideEditsQueueRows",
       "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#decideEditsQueueRows:request:readEditsQueueJson",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#decideEditsQueueRows:request:sendEditsQueueChange"
       ],
       "owners": [
@@ -6976,8 +6991,7 @@
       "proof": "static",
       "requestOwnership": {
         "allowed": [
-          "/api/musicbrainz/corrections/rows/*",
-          "/api/musicbrainz/corrections/edits"
+          "/api/musicbrainz/corrections/rows/*"
         ],
         "forbidden": []
       }
@@ -7082,28 +7096,6 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/corrections/edits/*"
-        ],
-        "forbidden": []
-      }
-    },
-    {
-      "id": "js:runtime/musicbrainz-corrections.js#loadMusicBrainzCorrectionDetail",
-      "action": "fetch requests installed by loadMusicBrainzCorrectionDetail",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#loadMusicBrainzCorrectionDetail:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-corrections.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/corrections"
         ],
         "forbidden": []
       }
@@ -7261,8 +7253,45 @@
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#readEditsQueuePage",
+      "action": "A page read of the Edits Queue that failed waits once per retry (at most two), then reads the same page again",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueuePage:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#readMusicBrainzCorrectionDetail",
+      "action": "read one album's waiting changes for its open detail",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readMusicBrainzCorrectionDetail:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue",
-      "action": "Opening or collapsing an Edits Queue kind: an opened kind not yet read reads its first page, once; a changed New folder saves that one row",
+      "action": "Opening or collapsing an Edits Queue kind: a kind the user opens reads its first page, once; the toggle of every open kind a render puts on the page reads nothing, and two of the queue's reads are on their way at most; a changed New folder saves that one row",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:change",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:click",
@@ -7275,7 +7304,22 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 19
+      },
+      "budgets": {
+        "requests": 2
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: the open kinds a render puts on the page, and one the user opens beside them, have two reads on their way at most, however many kinds are open",
+      "performanceTargets": [],
+      "rollback": "Remove the two-at-once limit (editsQueueTurns) and the closed-kind check in toggleEditsQueueKind, and make this entry static again."
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#saveEditsQueueMoveTarget",
@@ -7375,6 +7419,30 @@
       },
       "testIdentity": "request capture: Edits Queue changes reach only their own endpoints, once per action",
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#sendEditsQueueDecisions",
+      "action": "The decisions on given rows, then the queue's counts read once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:readEditsQueueJson",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:sendEditsQueueChange"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/rows/*",
+          "/api/musicbrainz/corrections/edits"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#setEditsQueueAutoSubmit",
@@ -9454,6 +9522,40 @@
         "problematic-files-focused"
       ],
       "rollback": "Test-only registration; removing the contract returns the entry to static proof, which the validator rejects while helper hazards remain reachable."
+    },
+    {
+      "id": "js:runtime/problematic-files-virtual-list.js#pressBar",
+      "action": "While a scroll bar is held: four listeners tell when it is let go, once; the lists then draw in their next frame",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointercancel",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointermove",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointerup",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:scrollend"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/problematic-files-virtual-list.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/problematic-files-virtual-list.js#registerProblematicFilesVirtualList",
+      "action": "A press on the page: whether it is on a scroll bar, from the pressed element's own box",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#registerProblematicFilesVirtualList:event:pointerdown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/problematic-files-virtual-list.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/problematic-files-virtual-list.js#schedule",

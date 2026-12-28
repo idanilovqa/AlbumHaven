@@ -483,7 +483,9 @@ const CASES = {
   'FTC-MBID-031': seedsItself,
   'FTC-MBID-051': seedsItself,
   'FTC-MBID-052': seedsItself,
+  'FTC-MBID-061': seedsItself,
   'FTC-MBID-036': seedsItself,
+  'FTC-MBID-063': seedsItself,
   'FTC-MBID-043': seedsItself,
   // Delivery 2 tag warnings: each case's album matched to its release.
   ...TAG_WARNING_CASES,

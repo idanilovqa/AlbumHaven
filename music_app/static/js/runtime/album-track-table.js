@@ -811,7 +811,8 @@ var TrackSelectionController = class {
   }
 
   rowFromEvent(event) {
-    if (event?.target?.closest?.('button, a, input, textarea, select, [contenteditable=true]')) return null;
+    // What a row holds to press, a disclosure too, answers its own click and never selects the row.
+    if (event?.target?.closest?.('button, a, input, textarea, select, summary, [contenteditable=true]')) return null;
     const row = event?.target?.closest?.(this.rowSelector);
     return row && this.root?.querySelectorAll ? row : null;
   }

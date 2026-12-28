@@ -491,7 +491,7 @@ def _marked_store(monkeypatch, fails, count=5, run_id=None, counted=None):
                     marks.pop(key, None)
             elif sql is store._CHECK_RUNS_SQL and counted is not None:
                 counted.append(params["run_ids"])
-            return type("Result", (), {"fetchall": lambda _self: rows})()
+            return type("Result", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: next(iter(rows), None)})()
 
     repository = store.MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://s4"}, connect=lambda _url: Connection())
@@ -919,8 +919,8 @@ def test_the_original_year_applies_when_only_the_release_group_is_known():
     modes = lambda state, **more: [(item["field"], item["mode"]) for item in compare_stored_album(
         {**row, "state": state, **more})["rows"]]
     assert modes("release_group") == [("year", "auto")]
-    # A Discogs release found for it, uncertain itself, changes nothing about the group's year.
-    found = {"discogs_release_id": 7, "discogs_title": "Embers", "discogs_artists": [], "discogs_tracks": []}
+    # A Discogs release found for it, uncertain itself, changes nothing about the group's year. Its other name waits.
+    found = {"discogs_release_id": 7, "discogs_title": "Lantern Gate", "discogs_artists": [], "discogs_tracks": []}
     assert dict(modes("release_group", **found)) == {"year": "auto", "album": "review"}
     assert dict(modes(None, **found))["year"] == "review"
 

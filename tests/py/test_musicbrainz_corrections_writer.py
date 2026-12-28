@@ -1112,13 +1112,45 @@ def test_an_outside_folders_files_move_into_the_album_folder_keeping_their_names
     assert album_folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
 
 
-def test_an_outside_folder_named_as_the_album_folder_moves_into_it():
+@pytest.mark.parametrize("custom", [False, True])
+def test_the_folder_a_found_tracks_row_shows_is_the_one_its_file_goes_to(custom):
+    from music_app.services.musicbrainz_corrections_postgres import _page_album
+
+    album = _found_album()
+    album["rows"][0].update(move_folder="2019 - - Northern Tales", move_folder_custom=custom, folder_year=2019,
+                            folder_artist=None, folder_album="Northern Tales", folder_edition=None, folder_compilation=True)
+    page = _page_album({"album_title": "Northern Tales", **album["rows"][0], "rows": album["rows"]}, None)
+    [row] = page["rows"]
+    shown = row["move_folder"] if row["move_folder_custom"] else page["folder_name"]
+    assert shown == ("2019 - - Northern Tales" if custom else "2019 - Various Artists - Northern Tales")
+    assert folder_moves(album)[0]["folder_name"] == shown, "a name stored before is not the user's own"
+
+
+@pytest.mark.parametrize("current", ["Ember extra", "Ember"])
+def test_the_folder_an_outside_folders_row_shows_is_the_one_its_files_go_to(current):
+    # Two folders may have one name: they are told apart by the folders above them, and the smaller one's files move.
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
     album = _spread_album()
     for track in album["tracks"][3:]:
-        track.update(folder=track["folder"].replace("Ember extra", "Ember"), path=track["path"].replace("Ember extra", "Ember"))
-    album["rows"][0]["current_value"] = "Ember"
-    assert [(move["source"], move["parent_path"]) for move in album_folder_moves(album)] == [
-        ("X:/Inbox/Ember/04 - Song 4.flac", "X:/Music/Ember"), ("X:/Inbox/Ember/CD2/05 - Song 5.flac", "X:/Music/Ember")]
+        track.update(folder=track["folder"].replace("Ember extra", current), path=track["path"].replace("Ember extra", current))
+    album["rows"][0]["current_value"] = current
+    moves = album_folder_moves(album)
+    assert [(move["source"], move["parent_path"]) for move in moves] == [
+        (f"X:/Inbox/{current}/04 - Song 4.flac", "X:/Music/Ember"), (f"X:/Inbox/{current}/CD2/05 - Song 5.flac", "X:/Music/Ember")]
+
+    class Files:
+        def execute(self, _statement, _params):
+            return self
+
+        def fetchall(self):
+            return [{"album_key": "lumor", **track} for track in album["tracks"]]
+
+    repository = MusicBrainzCorrectionsPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "unused"}, connect=lambda _url: None)
+    repository._add_move_homes(Files(), [{"album_key": "lumor", "rows": album["rows"]}])
+    [row] = album["rows"]
+    assert row["move_home"] == moves[0]["parent_path"]
+    assert row["move_from"] == ("Inbox/Ember" if current == "Ember" else current)
 
 
 def test_an_outside_folder_already_moved_or_renamed_moves_nothing():

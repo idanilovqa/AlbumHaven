@@ -1256,6 +1256,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueOneFileSplit.spec.js|FTC-MB-SPLIT-002 a split Write to files cannot make says why in Log History and leaves the original file untouched": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueFailedKind.spec.js|FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by itself without a message, and one that keeps failing says so in its place with Try again, which brings its changes once they can be read": [
+      120
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueSearch.spec.js|FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else": [
       16.6
     ],
@@ -1267,6 +1270,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueShiftClick.spec.js|FTC-MBID-052 a Shift-click across two kinds takes the changes the page has not read: Undo names their number, shows its progress and undoes each, and leaves a deselected change and one that came later as they are": [
       60
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueJumps.spec.js|FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the middle, the end and back shows rows at once, in Grouped and in Flat: no empty area stays, and nothing moves while it is held still; a click on a heading, at the top and deep in the queue, opens or closes it in the next frame": [
+      240
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy": [
       16.6

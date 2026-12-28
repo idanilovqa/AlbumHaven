@@ -151,9 +151,10 @@ def broken_files(album: Mapping[str, object],
 def folder_moves(album: Mapping[str, object],
                  picked: Iterable[Mapping[str, object]] | None = None) -> list[dict[str, object]]:
     """The found tracks the album's approved folder rows (the picked ones, when given) move, each with the folder
-    the user named: its file into ``<parent>/<folder name>``, named as the release's track ("07 - Title.flac"). A
-    row with no folder named moves nothing."""
-    from music_app.services.musicbrainz_release_folders import moved_file_name
+    the user named: its file into ``<parent>/<folder name>``, named as the release's track ("07 - Title.flac"). Until
+    the user changes the album folder's name it is the one the row shows (album_folder_name). A row with no folder
+    named moves nothing."""
+    from music_app.services.musicbrainz_release_folders import album_folder_name, moved_file_name
 
     wanted = None if picked is None else {row_identity(row) for row in picked}
     files = {int(track["track_id"]): track for track in album.get("tracks") or () if track.get("path")}
@@ -166,7 +167,8 @@ def folder_moves(album: Mapping[str, object],
         source = str(track["path"])
         position = int(str(row["proposed_value"]).rsplit(":", 1)[-1])
         moves.append({"track_id": int(track["track_id"]), "source": source, "parent_path": str(row["move_parent"]),
-                      "folder_name": str(row["move_folder"]),
+                      "folder_name": str(row["move_folder"]) if row.get("move_folder_custom") is not False
+                      else album_folder_name(row),
                       "file_name": moved_file_name(position, str(track.get("title") or ""), os.path.splitext(source)[1])})
     return moves
 

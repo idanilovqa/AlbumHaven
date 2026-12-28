@@ -1,6 +1,6 @@
-"""MusicBrainz data corrections, shown in place of tag values (Delivery 2, S4): every applied change, and a
-waiting one of a song on a certain match. An album's own title, edition, artist and year, and every value on a match
-that is not certain, stay the tags until approved (musicbrainz_corrections_postgres._SHOWN_SQL).
+"""MusicBrainz data corrections, shown in place of tag values (Delivery 2, S4): every applied change, and
+every waiting one on a certain match, the album's own title, edition, artist and year too. Every value on a match that is
+not certain stays the tag until approved (musicbrainz_corrections_postgres._SHOWN_SQL).
 
 Where a shown correction reaches a payload: album details and its track table, and gallery
 cards, get ``display_title`` and ``display_artist`` beside the unchanged tag fields, only where
@@ -120,7 +120,8 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
               for track in listed}
     # A row naming its track (two songs at one place) shows on that track alone.
     named = {str(track["key"]): track for track in listed if track.get("key")}
-    for correction in shown:
+    # A change that names its track goes last: it shows there over one that names only the track's place.
+    for correction in sorted(shown, key=lambda row: bool(row.get("track_key"))):
         field, proposed = correction["field"], correction["proposed_value"]
         if correction.get("shown") is False:  # The album artist alone: the tag's, over the credit and the main name.
             album["display_artist"] = album.get("album_artist")

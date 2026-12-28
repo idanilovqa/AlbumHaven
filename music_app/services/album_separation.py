@@ -96,6 +96,14 @@ def _nested(left: str, right: str) -> bool:
     return a.startswith(b) or b.startswith(a)
 
 
+def folder_above_album(folder: str) -> str:
+    """The folder that holds the album folder a file stands in: above the album folder, and so two above a disc or part
+    folder of it ("CD 2"). "" for a path with none."""
+    path = folder.rstrip("\\/")
+    parent = path[:max(path.rfind("/"), path.rfind("\\"), 0)]
+    return folder_above_album(parent) if path and not _unmarked_name(_parent_and_name(path)[1]) else parent
+
+
 def _parts_of_one_folder(left: str, right: str) -> bool:
     (left_parent, left_name), (right_parent, right_name) = _parent_and_name(left), _parent_and_name(right)
     if left_parent != right_parent or left_name.casefold() == right_name.casefold():

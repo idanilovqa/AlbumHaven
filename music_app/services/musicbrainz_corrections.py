@@ -16,6 +16,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.foreground_requests import mark_request_step
 from music_app.services.musicbrainz_corrections_search import SEARCH_ROW_LIMIT, search_patterns
 from music_app.services.replaced_file_texts import old_files_text
 
@@ -104,10 +105,11 @@ class MusicBrainzCorrectionService:
         self._song_starts = song_starts
 
     def list_correction_summaries(self, *, album_keys=None, offset: int = 0, limit: int | None = None,
-                                  after: tuple[str, str] | None = None) -> dict[str, object]:
+                                  after: tuple[str, str] | None = None, holding: str = "") -> dict[str, object]:
         """Stored counts for Problematic Files (no comparison): the listed albums' labels, or
-        a page of the albums needing a correction, with the total."""
-        return self._repository.list_summaries(album_keys=album_keys, offset=offset, limit=limit, after=after)
+        a page of the albums needing a correction, with the total; ``holding`` searches them by title and artist."""
+        return self._repository.list_summaries(album_keys=album_keys, offset=offset, limit=limit, after=after,
+                                               **({"holding": holding} if holding else {}))
 
     def get_correction(self, *, album_key: str) -> dict[str, object] | None:
         """One album's stored rows with their kind, mode and state (album detail)."""
@@ -150,12 +152,17 @@ class MusicBrainzCorrectionService:
         first), the first page of the kinds its first screen shows (:func:`_first_screen_kinds`), and the settings
         and Write to files count once. Every other kind's first page is read when it comes into view. With a
         ``query``, only the changes it finds, all of them."""
+        mark_request_step("edits_queue_started")
         settings, seen = self._opening()
+        mark_request_step("edits_queue_settings_read")
         found = self._found(("review", "applied"), query)
+        mark_request_step("edits_queue_searched")
         counted, write_count, loose = {}, 0, self._loose_counts()
+        mark_request_step("edits_queue_loose_tracks_counted")
         for section in ("review", "applied"):
             # Write to files writes the whole queue, searched or not: its count is the stored one.
             counted[section], write_count = self._kinds(section, loose)
+            mark_request_step(f"edits_queue_{section}_counted")
         first = _first_screen_kinds(counted["review"] + counted["applied"], collapsed)
         sections = {}
         for section in ("review", "applied"):
@@ -165,6 +172,7 @@ class MusicBrainzCorrectionService:
             shown = [group["kind"] for group in counted[section] if group["kind"] in first]
             sections[section] = {"kinds": counted[section], "pages": self._pages(
                 section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
+            mark_request_step(f"edits_queue_{section}_page_read")
         return {"sections": sections, "seen": seen, **self._queue_state(settings, write_count, found)}
 
     def _found(self, sections: tuple[str, ...], query: str) -> Found | None:

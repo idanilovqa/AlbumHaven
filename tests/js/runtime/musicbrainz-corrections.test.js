@@ -859,7 +859,7 @@ test('a row of an album track order decides and updates the whole order, under i
       body: { albums: [{ ...ALBUM, rows: [order(1, '1', '2'), order(2, '2', '1')] }], next_after: null } },
     'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 2 } } });
   await context.loadUtilityEditsQueue(true);
-  assert.match(text(detail.innerHTML), /MusicBrainz: track order differs 1 album, 2 changes/);
+  assert.match(text(detail.innerHTML), /MBID: Track order differs 1 album, 2 changes/);
   const rows = () => vm.runInContext("editsQueueListedRows().filter((entry) => entry.kind === 'track_order')", context);
   const before = requests.length;
 
@@ -897,6 +897,22 @@ test('undoing one applied field of an album undoes its other applied album field
   assert.equal(JSON.stringify(states()), JSON.stringify({ case: 'applied', original_year: 'undone', album_title: 'undone' }));
   assert.equal(JSON.stringify(requests[before].slice(0, 3)), JSON.stringify(['POST', '/api/musicbrainz/corrections/rows/undo',
     { section: 'applied', rows: [picked(year), picked(title)] }]));
+});
+
+test('empty disc numbers filled in are one row of the album, from none', async () => {
+  const fill = (track) => ({ id: `d${track}`, field: 'disc_number', disc_number: 0, track_number: track, current_value: '0',
+    proposed_value: '2', kind: 'disc_split', mode: 'review', state: 'pending', track_title: `Song ${track}`, track_count: 9 });
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'disc_missing', albums: 1, rows: 3 }] } },
+    'GET /api/musicbrainz/corrections/edits/disc_missing?section=review&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, rows: [1, 2, 3].map(fill) }], next_after: null } } });
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /Disc number missing 1 album, 3 changes/);
+  const html = detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-disc_missing"')).split('</details>')[0];
+  assert.equal(html.match(/data-edits-queue-row="/g).length, 1);
+  assert.match(text(html), /tracks 1–3 Disc number none → 2/);
+  assert.doesNotMatch(text(html), /move/);
 });
 
 test('an album track order is one row with one Approve, its summary and an expandable old-to-new list', async () => {
@@ -1190,8 +1206,8 @@ test('the next page is read by key, after the last album of the page before', as
   assert.equal(pagedKeys(context).length, 199);
 });
 
-const pagedKeys = (context) => context.getAllProblematicItems()
-  .filter((item) => item.entity_kind === 'musicbrainz_correction').map((item) => item.key);
+const pagedKeys = (context) => Array.from(context.getAllProblematicItems()
+  .filter((item) => item.entity_kind === 'musicbrainz_correction'), (item) => item.key);
 
 test('choosing the filter fetches page 1 only, and an already listed album keeps its own row', async () => {
   const { context, requests } = pagingContext();
@@ -1219,6 +1235,56 @@ test('correction-only rows page in while the paged Problematic Files list is sti
 
   assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100']);
   assert.equal(pagedKeys(context).length, 99);
+});
+
+test('a search reads the albums it finds from the first page, once the typing has paused, and clearing it lists all again', async () => {
+  const found = { status: 200, body: { items: [pageOf(1500, 1, 1).body.items[0]], total: 250, next_offset: null } };
+  const { context, requests } = pagingContext({
+    'GET /api/musicbrainz/corrections/albums?offset=0&limit=100&query=album%201500': found });
+  const { utility } = context.state;
+  const read = async () => {
+    context.syncMusicBrainzCorrectionRows();
+    await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  };
+  utility.selectedProblemFilters = ['Data Correction Needed'];
+  await read();
+  requests.length = 0;
+
+  utility.searchQuery = 'album 15';
+  utility.problematicServerSearchPendingQuery = 'typing';
+  await read();
+  // The list shows nothing while the typing goes on, so its end is on screen.
+  context.loadMoreMusicBrainzCorrectionRows(0, 0);
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.deepEqual(requests, [], 'a keystroke reads nothing');
+
+  utility.searchQuery = 'album 1500';
+  utility.problematicServerSearchPendingQuery = '';
+  await read();
+  await context.loadNextMusicBrainzCorrectionPage();
+  assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100&query=album%201500'],
+    'one read, not every page');
+  assert.deepEqual(pagedKeys(context), ['musicbrainz-correction:a1500']);
+
+  utility.searchQuery = '';
+  await read();
+  assert.equal(requests.at(-1)[1], '/api/musicbrainz/corrections/albums?offset=0&limit=100');
+  assert.equal(pagedKeys(context).length, 99);
+});
+
+test('an answer for a search that changed meanwhile is dropped, and the new search is read', async () => {
+  const { context } = pagingContext({
+    'GET /api/musicbrainz/corrections/albums?offset=0&limit=100&query=nine': pageOf(9, 1, 1) });
+  const { utility } = context.state;
+  utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.syncMusicBrainzCorrectionRows();
+  const first = vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  utility.searchQuery = 'nine';
+  context.syncMusicBrainzCorrectionRows();
+  await first;
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.deepEqual(pagedKeys(context), ['musicbrainz-correction:a9']);
 });
 
 test('a page of the list, appended or restarted, keeps the correction rows and fetches nothing again', async () => {
@@ -1357,6 +1423,61 @@ test('request capture: the Edits Queue opens in one read of its corrections, wit
       return { requests: sent };
     },
   });
+});
+
+test('a second row is decided while the first is on its way, and the first one\'s counts, answered last, are dropped', async () => {
+  const { context, requests } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+  const run = (code) => vm.runInContext(code, context);
+  const rows = run('editsQueueListedRows()');
+  const [one, two] = [rows.find((row) => row.current_value === 'sail out'), rows.find((row) => row.current_value === 'Lumor (Live)')];
+  const real = context.fetch;
+  const answers = [];
+  const counts = [];
+  context.fetch = (url, options = {}) => (options.method === 'POST' ? new Promise((resolve) => {
+    requests.push(['POST', url, JSON.parse(options.body)]);
+    answers.push(() => resolve({ ok: true, status: 200, json: async () => ({ decided: 1 }) }));
+  }) : new Promise((resolve) => { counts.push(async (written) => {
+    const answer = await real(url, options);
+    resolve({ ...answer, json: async () => ({ ...await answer.json(), write_count: written }) });
+  }); }));
+  const state = (row) => run('editsQueueListedRows()').find((entry) => entry.id === row.id)?.state;
+
+  const first = context.decideEditsQueueRows('undo', [one]);
+  const second = context.decideEditsQueueRows('approve', [two]);
+  await settleEditsQueue();
+  assert.equal(answers.length, 2, 'the second is sent before the first is answered');
+  const off = (row, action) => run('editsQueueRowActionOff')({ ...row, members: [row] }, action);
+  assert.deepEqual([off(one, 'undo'), off(two, 'approve')], [true, true], 'each waits for its own answer');
+  assert.equal(rows.filter((row) => row.id !== one.id && row.id !== two.id).some((row) => off(row, 'undo')), false, 'no other row waits');
+
+  answers[1]();
+  await settleEditsQueue();
+  assert.deepEqual([state(one), state(two)], ['applied', 'approved']);
+  assert.deepEqual([off(one, 'undo'), off(two, 'approve')], [true, false]);
+  answers[0]();
+  await settleEditsQueue();
+  assert.deepEqual([state(one), state(two)], ['undone', 'approved'], 'neither answer takes the other back');
+
+  assert.equal(counts.length, 2);
+  await counts[1](7);
+  await settleEditsQueue();
+  await counts[0](3);
+  await Promise.all([first, second]);
+  assert.equal(run('editsQueue.writeCount'), 7);
+  assert.equal(run('editsQueue.waiting.size'), 0);
+});
+
+test('a refused decision gives its rows back as they were and says why', async () => {
+  const { context, toasts } = queueContext({ 'POST /api/musicbrainz/corrections/rows/undo': { status: 503, body: { detail: 'Not now.' } } });
+  await context.loadUtilityEditsQueue(true);
+  const before = vm.runInContext('JSON.stringify(editsQueueListedRows())', context);
+
+  await context.decideEditsQueueRows('undo', [vm.runInContext('editsQueueListedRows()[0]', context)]);
+
+  assert.deepEqual(toasts, [['error', 'Not now.']]);
+  assert.equal(vm.runInContext('JSON.stringify(editsQueueListedRows())', context), before);
+  assert.equal(vm.runInContext('editsQueue.waiting.size', context), 0);
 });
 
 test('request capture: Edits Queue changes reach only their own endpoints, once per action', async () => {
@@ -1742,13 +1863,13 @@ test('without the right to move files the row shows, but no "Move to" line', asy
   assert.doesNotMatch(detail.innerHTML, /Move to|compact-data-table-row--attached/);
 });
 
-test('a named folder is saved by its track; a refusal says why and the box keeps the text', async () => {
+test('a named folder is saved by its track; a refusal says why', async () => {
   const url = 'PUT /api/musicbrainz/corrections/move-target';
   const { context, requests, toasts } = loadContext({ activeTab: 'edits-queue', allowed: [MOVE_ACTION], responses: {
     [url]: { status: 200, body: { saved: true, folder_name: '2019 - Various Artists - Northern Tales' } } } });
 
   assert.equal(await context.saveEditsQueueMoveTarget({ albumKey: 'northern', trackId: 41, parentPath: ' X:/Library/Scores ',
-    folderName: '2019 - Various Artists - Northern Tales', custom: false }), true);
+    folderName: '2019 - Various Artists - Northern Tales', custom: false }), '');
   assert.deepEqual(requests.at(-1), ['PUT', '/api/musicbrainz/corrections/move-target', { album_key: 'northern',
     local_track_id: 41, parent_path: 'X:/Library/Scores', folder_name: '2019 - Various Artists - Northern Tales',
     folder_name_custom: false }]);
@@ -1756,8 +1877,7 @@ test('a named folder is saved by its track; a refusal says why and the box keeps
   const refused = loadContext({ activeTab: 'edits-queue', allowed: [MOVE_ACTION], responses: {
     [url]: { status: 400, body: { detail: "That folder doesn't exist" } } } });
   assert.equal(await refused.context.saveEditsQueueMoveTarget({ albumKey: 'northern', trackId: 41, parentPath: 'X:/Nope',
-    folderName: 'Name', custom: true }), false);
-  assert.deepEqual(refused.toasts, [['error', "That folder doesn't exist"]]);
+    folderName: 'Name', custom: true }), "That folder doesn't exist");
 });
 
 function moveLineEvent(rowId, value, { adopted = false } = {}) {
@@ -1789,22 +1909,83 @@ test('a "Move to" box is saved when it changes: the album folder\'s name follows
     'a later render keeps what was saved');
 });
 
-test('an album\'s files outside its folder are listed as moving from that folder into the album folder', async () => {
+test('a "Move to" folder that can\'t be used says so at its box, which keeps the text, and nothing moves to the one before it', async () => {
+  const url = 'PUT /api/musicbrainz/corrections/move-target';
+  const { context, detail, requests, toasts } = foundTrackQueue({ ...FOLDER_ROW, move_parent: 'X:/Library/Scores',
+    move_folder: 'an older name', move_folder_custom: false });
+  await context.loadUtilityEditsQueue(true);
+  assert.match(shownRow(detail.innerHTML, 'Move to'), /value="X:\/Library\/Scores"[\s\S]*>\/2019 - Various Artists - Northern Tales</,
+    'the proposed folder, and the name the app gives now');
+  const real = context.fetch;
+  context.fetch = async (address, options) => (JSON.parse(options?.body || '{}').parent_path === 'X:/Nope'
+    ? { ok: false, status: 400, json: async () => ({ detail: "That folder doesn't exist" }) } : real(address, options));
+  const rowId = context.editsQueueShownListedRows().find((row) => row.field === 'folder').id;
+  assert.equal(await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Nope')), false);
+  const line = shownRow(detail.innerHTML, 'Move to');
+  assert.match(line, /ui-path-input--invalid[\s\S]*value="X:\/Nope"[^>]*aria-invalid="true"[\s\S]*role="alert">That folder doesn(&#39;|')t exist</);
+  assert.deepEqual(toasts, [], 'at the box, not in an alert');
+  assert.deepEqual(requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body.parent_path), [''],
+    'the folder saved before is cleared');
+
+  // Approve sends nothing while no folder is named.
+  const [row] = context.editsQueueShownListedRows().filter((entry) => entry.id === rowId);
+  await context.decideEditsQueueRows('approve', row.members);
+  assert.equal(requests.filter(([method]) => method === 'POST').length, 0);
+  assert.equal(await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Library/Scores')), true);
+  assert.doesNotMatch(detail.innerHTML, /ui-path-input--invalid|doesn(&#39;|')t exist/);
+});
+
+test('a found track with no folder named cannot be approved, and its box says so; other changes picked with it are', async () => {
+  const { context, detail, requests } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const rows = context.editsQueueShownListedRows().filter((row) => row.section === 'review');
+  const folder = rows.find((row) => row.kind === 'release_folder');
+  const other = rows.find((row) => row.kind !== 'release_folder' && row.state === 'pending');
+  await context.decideEditsQueueRows('approve', [...folder.members, ...other.members]);
+  const [sent] = requests.filter(([method]) => method === 'POST').map(([, , body]) => body.rows);
+  assert.ok(sent.length && sent.every((row) => row.field !== 'folder'));
+  await context.loadUtilityEditsQueue(true);
+  await context.decideEditsQueueRows('approve', context.editsQueueShownListedRows().find((row) => row.kind === 'release_folder').members);
+  assert.match(shownRow(detail.innerHTML, 'Move to'), /role="alert">Name the folder to hold the album folder first\.</);
+  assert.equal(requests.filter(([method]) => method === 'POST').length, 1);
+});
+
+test('an album\'s files outside its folder are listed as moving from that folder, named so that two of one name are told apart', async () => {
   const row = { field: 'folder', disc_number: 0, track_number: 0, current_value: 'Ember extra', proposed_value: 'Ember',
-    kind: 'album_folder', mode: 'review', state: 'pending', local_track_id: 44 };
+    kind: 'album_folder', mode: 'review', state: 'pending', local_track_id: 44, move_from: 'Inbox/Ember', move_home: 'X:/Music/Ember' };
   const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
     ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
     pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...ALBUM, album_title: 'Ember', rows: [row] }],
-      next_after: null } } } } });
+      next_after: null } } } } }, { allowed: [MOVE_ACTION] });
   await context.loadUtilityEditsQueue(true);
   const html = detail.innerHTML;
 
   assert.match(text(html), /Album in multiple folders 1 album, 1 change/);
-  const shown = shownRow(html, 'Ember extra');
+  const shown = shownRow(html, 'Inbox/Ember');
   assert.match(shown, /data-cdt-column="field"[^>]*>Folder</);
-  // The blue label names no folder: the row's Move to line holds the folder; the label says only "New folder".
-  assert.match(text(shown), /Ember extra → New folder/);
-  assert.doesNotMatch(text(shown), /→ Ember/);
+  assert.match(text(shown), /Inbox\/Ember → New folder/);
+  assert.match(shownRow(html, 'Move to'), /value="X:\/Music\/Ember"/, 'the folder they go to');
+});
+
+test('a refused folder for an album\'s outside files moves nothing: no Approve until it is put right or emptied', async () => {
+  const row = { ...FOLDER_ROW, disc_number: 0, track_number: 0, current_value: 'Ember extra', proposed_value: 'Ember',
+    kind: 'album_folder', local_track_id: 44, move_home: 'X:/Library/Ember' };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...FOUND_ALBUM, rows: [row] }], next_after: null } } } },
+  'PUT /api/musicbrainz/corrections/move-target': { status: 200, body: { saved: true, folder_name: '.' } } },
+  { allowed: [MOVE_ACTION] });
+  await context.loadUtilityEditsQueue(true);
+  const real = context.fetch;
+  context.fetch = async (address, options) => (JSON.parse(options?.body || '{}').parent_path === 'X:/Nope'
+    ? { ok: false, status: 400, json: async () => ({ detail: "That folder doesn't exist" }) } : real(address, options));
+  const rowId = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder').id;
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Nope'));
+  assert.match(approveButton(shownRow(detail.innerHTML, 'Ember extra')), /\sdisabled/);
+  assert.match(shownRow(detail.innerHTML, 'Move to'), /value="X:\/Nope"[\s\S]*doesn(&#39;|')t exist/);
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, ''));
+  assert.doesNotMatch(approveButton(shownRow(detail.innerHTML, 'Ember extra')), /\sdisabled/);
+  assert.match(shownRow(detail.innerHTML, 'Move to'), /value="X:\/Library\/Ember"/);
 });
 
 test('while suggestions are being updated the queue says how many albums of how many are done, under its controls', async () => {
@@ -2577,6 +2758,14 @@ function kindPageTraffic(context, { hold = null } = {}) {
   return traffic;
 }
 const settleEditsQueue = async () => { for (let turn = 0; turn < 60; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+// Lets the pauses between a failed page read and its next try end, until none is left.
+const runEditsQueuePauses = async (context) => {
+  await settleEditsQueue();
+  for (let pause = 0; context.timers.length && pause < 10; pause += 1) {
+    context.timers.splice(0).forEach((run) => run());
+    await settleEditsQueue();
+  }
+};
 const kindPage = (key) => ({ albums: [{ ...ALBUM, album_key: key, album_title: `Album ${key}`, rows: [{ ...CASE_ROW, kind: key }] }], next_after: null });
 const kindPageUrl = (kind) => `/api/musicbrainz/corrections/edits/${kind}?section=applied&limit=50`;
 const openedWithKinds = (kinds) => ({ section: 'all', write_count: 7, settings: APPLIED.settings, sections: { review: { kinds: [], pages: {} },
@@ -2814,6 +3003,16 @@ test('Write to files of a selection reads its unread changes first within its li
   await few.run('startEditsQueueWrite()');
   assert.equal(few.requests.find(([method, path]) => method === 'POST' && path.endsWith('/write'))[2].rows.length, 3);
 
+  // One of them cannot be read: nothing is written, and the pressed button says so.
+  const refused = partlyReadQueue({ applied: 3, routes: { [`GET ${url}`]: { status: 503, body: { detail: 'Refused' } } } });
+  refused.run("editsQueueWrite.enabled = true; editsQueue.collapsed.add('spacing')");
+  refused.run(`shiftClick(${refused.rows('applied:case')}[1], ${refused.rows('applied:accents')}[0])`);
+  const pressed = refused.run('startEditsQueueWrite()');
+  await runEditsQueuePauses(refused.context);
+  await pressed;
+  assert.equal(refused.requests.some(([method]) => method === 'POST'), false);
+  assert.match(refused.toasts.at(-1)[1], /could not be loaded, so nothing was written/);
+
   const many = partlyReadQueue();
   many.run('editsQueueWrite.enabled = true');
   many.run(`shiftClick(${many.rows('applied:case')}[1], ${many.rows('applied:accents')}[0])`);
@@ -2919,26 +3118,124 @@ test('a Flat list read again keeps its rows until the new pages are here, and on
   assert.deepEqual(flat.listed(), ['a', 'b']);
   await settleEditsQueue();
   assert.deepEqual(flat.listed(), ['b']);
-  // No answer is left: the read fails.
+  // No answer is left: the read fails, once more after a pause, and says so under the list, not in an alert.
   await flat.context.loadUtilityEditsQueue(true);
-  await settleEditsQueue();
+  await runEditsQueuePauses(flat.context);
   assert.deepEqual(flat.listed(), ['b']);
-  assert.equal(flat.asked.length, 3, 'a read that failed is not asked again until the queue is read again');
-  assert.equal(flat.toasts.length, 1);
+  assert.equal(flat.asked.length, 4, 'a read that failed to the last is not asked again until the queue is read again');
+  assert.equal(flat.toasts.length, 0);
+  assert.match(flat.context.buildEditsQueueFlatHtml(), /could not be loaded\.[\s\S]*data-edits-queue-read-again="flat"/);
+  // Try again reads it; what fails then says the same in its place, still in no alert.
+  void flat.context.readEditsQueueUnreadable('flat');
+  await runEditsQueuePauses(flat.context);
+  assert.equal(flat.asked.length, 6);
+  assert.equal(flat.toasts.length, 0);
+  assert.match(flat.context.buildEditsQueueFlatHtml(), /could not be loaded/);
+  flat.answers.pages.push([[['c', 'Beryl', 'Three']], null]);
+  await flat.context.readEditsQueueUnreadable('flat');
+  assert.deepEqual(flat.listed(), ['c']);
+  assert.doesNotMatch(flat.context.buildEditsQueueFlatHtml(), /could not be loaded/);
 });
 
-test('a kind whose read fails is not asked for again by the chain, and the kinds after it are still read', async () => {
+test('a kind whose read fails is asked for once more after a pause, without an alert, and the kinds after it are still read', async () => {
   const kinds = ['case', 'spacing', 'accents'];
-  const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) },
+  const { context, detail, requests, toasts } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) },
     [`GET ${kindPageUrl('spacing')}`]: { status: 500, body: { detail: 'The changes could not be read.' } }, ...kindPageRoutes(['accents']) });
   const tables = { querySelectorAll: () => [], addEventListener() {}, querySelector: () => null };
   detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
   context.installEditsQueueSelection = () => {};
   vm.runInContext("editsQueue.view = 'flat'", context);
   await context.loadUtilityEditsQueue(true);
-  await settleEditsQueue();
+  await runEditsQueuePauses(context);
   assert.equal(JSON.stringify(requests.map(([, url]) => url).filter((url) => /\/edits\/\w+\?/.test(url))),
-    JSON.stringify(['spacing', 'accents'].map(kindPageUrl)));
+    JSON.stringify(['spacing', 'spacing', 'accents'].map(kindPageUrl)));
+  assert.deepEqual(toasts, []);
+  // Reading on by itself leaves it alone; its own Try again is what asks once more.
+  await context.loadEditsQueueKindPage('applied', 'spacing');
+  assert.equal(requests.filter(([, url]) => url === kindPageUrl('spacing')).length, 2);
+  assert.match(context.buildEditsQueueKindTableHtml({ kind: 'spacing', sections: ['applied'] }),
+    /kind-loading hidden>[\s\S]*could not be loaded\.[\s\S]*data-edits-queue-read-again="spacing"/);
+});
+
+test('a page read ahead for a kind that left the screen is given up: it holds no turn, and the kind asks again when it is back', async () => {
+  const listed = ['left_one', 'left_two', 'shown'].map((kind) => ({ kind, albums: 90, rows: 90 }));
+  const next = '["album","album-49"]';
+  const pages = Object.fromEntries(listed.map(({ kind }) => [kind, { ...kindPage(kind), next_after: next }]));
+  const { context } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: { section: 'all', write_count: 0,
+    settings: APPLIED.settings, sections: { review: { kinds: listed, pages }, applied: { kinds: [], pages: {} } } } } });
+  const asked = [];
+  Object.assign(context, { AbortController, installEditsQueueSelection() {} });
+  await context.loadUtilityEditsQueue(true);
+  context.fetch = (url, { signal } = {}) => {
+    asked.push(String(url).match(/\/edits\/(\w+)\?/)[1]);
+    return new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(signal.reason)); });
+  };
+  const ahead = (kind) => { void context.loadEditsQueueKindMore(kind, { ahead: true }); };
+  ['left_one', 'left_two', 'shown'].forEach(ahead);
+  await settleEditsQueue();
+  assert.deepEqual(asked, ['left_one', 'left_two'], 'two reads at once');
+
+  context.editsQueueKindInView = (kind) => kind === 'shown';
+  context.giveUpEditsQueueReadsLeft();
+  await settleEditsQueue();
+  assert.deepEqual(asked, ['left_one', 'left_two', 'shown'], 'the kind on screen has its turn at once');
+
+  context.editsQueueKindInView = () => true;
+  ahead('left_one');
+  await settleEditsQueue();
+  assert.equal(asked.at(-1), 'left_one', 'no failure is kept for the page given up');
+});
+
+test('bounded interaction: the open kinds a render puts on the page, and one the user opens beside them, have two reads on their way at most, however many kinds are open', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const opened = async (openKinds) => {
+    const counter = createInteractionCounter();
+    const kinds = Array.from({ length: openKinds }, (_unused, index) => `kind_${index}`);
+    const listed = [...kinds, 'closed_kind'].map((kind) => ({ kind, albums: 1, rows: 1 }));
+    const { context, detail } = queueContext({ [`GET ${countsOnlyUrl('all', ['closed_kind'])}`]: { status: 200, body: { section: 'all',
+      write_count: 0, settings: APPLIED.settings, sections: { review: { kinds: listed, pages: {} }, applied: { kinds: listed, pages: {} } } } } });
+    const real = context.fetch;
+    const traffic = { flying: 0, most: 0, asked: [] };
+    context.fetch = async (url, options) => {
+      const [, kind, section] = String(url).match(/\/corrections\/edits\/(\w+)\?section=(\w+)/) || [];
+      if (!kind) return real(url, options);
+      traffic.asked.push(`${section}:${kind}`);
+      traffic.flying += 1;
+      traffic.most = Math.max(traffic.most, traffic.flying);
+      await new Promise((resolve) => setImmediate(resolve));
+      traffic.flying -= 1;
+      return { ok: true, status: 200, json: async () => kindPage(kind) };
+    };
+    let said = null;
+    // As a browser does: every open <details> a render puts on the page says "toggle".
+    const drawn = new Map(listed.map(({ kind }) => [kind, { open: kind !== 'closed_kind', getAttribute: () => kind,
+      toggle() { said(this); } }]));
+    const tables = { querySelectorAll: (selector) => (selector === '[data-edits-queue-kind-group]' ? [...drawn.values()] : []),
+      addEventListener(type, run) { if (type === 'toggle') said = (section) => run({ target: section }); }, querySelector: () => null };
+    detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
+    context.installEditsQueueSelection = () => {};
+    context.toggleEditsQueueKind('closed_kind', false);
+    await context.loadUtilityEditsQueue(true);
+    const measured = await counter.measure(async () => {
+      drawn.forEach((section) => { if (section.open) section.toggle(); });
+      const closed = drawn.get('closed_kind');
+      closed.open = true;
+      closed.toggle();
+      for (let turn = 0; turn < 4; turn += 1) await settleEditsQueue();
+      counter.count('requests', traffic.most);
+    });
+    assert.deepEqual([...traffic.asked].sort(), listed.flatMap(({ kind }) => [`applied:${kind}`, `review:${kind}`]).sort(), 'each page once');
+    assert.ok(traffic.asked.indexOf('applied:closed_kind') < 4 && traffic.asked.indexOf('review:closed_kind') < 4, 'what the user opened goes first');
+    return measured;
+  };
+  await measureScalePair({
+    id: 'js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue',
+    small: 1,
+    large: 19,
+    run: opened,
+    budgets: { requests: 2 },
+    growth: { metric: 'requests', largeMinusSmallMax: 0 },
+  });
 });
 
 test('bounded interaction: the background read of a kind draws only its own place and is the only read on its way, however many rows the queue lists', async () => {

@@ -77814,6 +77814,126 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
+    "case": "a desktop card keeps its no-genre height in Arial at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-desktop-arial-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card keeps its no-genre height in Arial at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-phone-arial-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a desktop card keeps its no-genre height in Times New Roman at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-desktop-times-new-roman-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card keeps its no-genre height in Times New Roman at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-phone-times-new-roman-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a desktop card keeps its no-genre height in Segoe UI at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-desktop-segoe-ui-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card keeps its no-genre height in Segoe UI at 16 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-phone-segoe-ui-16"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a desktop card keeps its no-genre height in Arial at 13 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-desktop-arial-13"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card keeps its no-genre height in Arial at 13 px, as a card and as a list row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-label-keeps-card-height-phone-arial-13"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
     "case": "the number has the label's own readable colour (dark, solid-black)",
     "profile": null,
     "setupScope": "suite",

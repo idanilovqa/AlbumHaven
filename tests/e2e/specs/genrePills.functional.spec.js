@@ -1,7 +1,7 @@
 // FTC-GENRE-PILLS-001/002: an album's MusicBrainz genres as genre pills, through the real UI.
 // - A card shows one compact label: its first genre and the number of the others ("art rock +7"), the genre alone
-//   when it is the only one. It has no "…" and is never cut: a line too narrow for both keeps the genre, then the
-//   number of all, then nothing.
+//   when it is the only one. It has no "…" and is never cut: a line too narrow for both keeps the genre, then
+//   nothing, never a number alone. On a desktop, pointing at a counted label lists every genre inside the card.
 // - The Album Details header and the phone block under the cover show at most four pills of their labels' size on one line, then a
 //   "…" pill. The "…" opens the rest as an overlay: nothing on the page moves.
 // - On a desktop a card's genres sit on its tracks line, between the track count and the length, so a card with
@@ -90,6 +90,22 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
           expectCardLine(single);
         });
 
+        await stepLogger.step('Pointing at the counted label lists every genre inside the card; leaving it closes the list', async () => {
+          const before = await pills.readCardLayout(manyCard);
+          await pills.counted(manyCard).hover();
+          await expect(pills.popover(manyCard)).toBeVisible();
+          const open = await pills.readList(manyCard);
+          expect(open.popover).toEqual(EVERY_GENRE);
+          const after = await pills.readCardLayout(manyCard);
+          expect(after, 'nothing on the card moves').toEqual(before);
+          expect(open.popoverBox.top).toBeGreaterThanOrEqual(after.card.top);
+          expect(open.popoverBox.bottom, 'above the label').toBeLessThanOrEqual(after.pill.top);
+          expect(open.popoverBox.left).toBeGreaterThanOrEqual(after.card.left);
+          expect(open.popoverBox.right).toBeLessThanOrEqual(after.card.right);
+          await manyCard.locator('.track-count').hover();
+          await expect(pills.popover(manyCard)).toHaveCount(0);
+        });
+
         await stepLogger.step('A card with genres is as tall as one without: its genres sit on the tracks line', async () => {
           const withGenres = await pills.readCardLayout(manyCard);
           const plain = await pills.readCardLayout(pills.cardsWithoutGenres.first());
@@ -168,7 +184,9 @@ test.describe('FTC-GENRE-PILLS-002 phone genre pills', () => {
           expectCardLine(manyLine);
           // What the label says, and nothing only where the line has no room for it (a three-column card).
           const lineWidth = (read) => read.box.right - read.box.left;
-          if (lineWidth(manyLine) >= 40) expect([`${EVERY_GENRE[0]} +${EVERY_GENRE.length - 1}`, EVERY_GENRE[0], `+${EVERY_GENRE.length}`]).toContain(manyLine.pills[0]);
+          if (lineWidth(manyLine) >= 60 || manyLine.pills.length) {
+            expect([`${EVERY_GENRE[0]} +${EVERY_GENRE.length - 1}`, EVERY_GENRE[0]]).toContain(manyLine.pills[0]);
+          }
           const single = await pills.readList(oneCard);
           expectCardLine(single);
           expect(single.pills).toEqual(lineWidth(single) >= 60 || single.pills.length ? ONE_GENRE : []);

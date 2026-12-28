@@ -1,5 +1,6 @@
 // Genre pill lists. A card (web and phone) shows one compact label: the first genre and the number of the others,
-// "folk metal +5". Its line holds it whole or it gives up the number, then the name; it is never cut and has no "…".
+// "folk metal +5". Its line holds it whole or it gives up the number, then leaves; it is never cut, never a number
+// alone and has no "…". On a desktop, hover, focus or a press on it lists every genre above it, inside the card.
 // The Album Details header shows at most four, then a "…" pill that opens the rest below without moving or growing
 // anything. Phone cards line their genres up.
 const path = require('node:path');
@@ -27,7 +28,7 @@ async function mount(page, { width, height = 900, phone = false }) {
   }
   // The app's document click handler owns this delegation (bootstrap-gallery-event-handlers.js).
   await page.evaluate(() => document.addEventListener('click', (event) => {
-    const more = event.target.closest('[data-metadata-pill-more]');
+    const more = event.target.closest('[data-metadata-pill-more], [data-metadata-pill-counted]');
     if (more) toggleMetadataPillPopover(more);
   }));
 }
@@ -155,6 +156,83 @@ test('cards in a row line their genre lines up at the bottom, a taller card besi
   expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(0.5);
 });
 
+// The card clips what leaves it and the next row's cards cover what is below it, so the list opens inside the card.
+test('a card\'s counted genre lists every genre on hover, focus and a press, inside the card and moving nothing', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  const genres = ['folk metal', ...GENRES];
+  await mountCards(page, [{ title: 'Debut', artist: 'Avlen', year: '1993', genres }, { title: 'Utopia', artist: 'Avlen', year: '2017', genres: ['art pop'] }],
+    { columns: 2, cardWidth: 226, align: 'start' });
+  const card = page.locator('section.album-card').first();
+  const label = card.getByRole('button', { name: `folk metal +${GENRES.length}, show all ${genres.length} genres` });
+  const popover = card.locator('.ui-metadata-pill-popover');
+  await expect(label).toHaveText(`folk metal +${GENRES.length}`);
+  await expect(page.locator('section.album-card').nth(1).locator('[data-metadata-pill-counted]'), 'one genre has nothing more to list').toHaveCount(0);
+  const before = [await box(card), await box(label)];
+  const expectOpen = async () => {
+    await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(genres);
+    const [cardBox, labelBox, list] = [await box(card), await box(label), await box(popover)];
+    expect([cardBox, labelBox], 'nothing moves').toEqual(before);
+    expect(list.bottom, 'above the label').toBeLessThanOrEqual(labelBox.y);
+    expect(list.x).toBeGreaterThanOrEqual(cardBox.x);
+    expect(list.right).toBeLessThanOrEqual(cardBox.right);
+    expect(list.y).toBeGreaterThanOrEqual(cardBox.y);
+    // On top where it is drawn, not under the artwork or the card's text.
+    expect(await popover.evaluate((node) => [...node.children].every((pill) => {
+      const r = pill.getBoundingClientRect();
+      return pill.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })), 'every genre is in sight').toBe(true);
+  };
+  await label.hover();
+  await expectOpen();
+  await expect(label).toHaveAttribute('aria-expanded', 'true');
+  // The pointer may go up into the list, across the gap.
+  const [labelBox, listBox] = [await box(label), await box(popover)];
+  await page.mouse.move(labelBox.x + 10, (labelBox.y + listBox.bottom) / 2);
+  await page.mouse.move(listBox.x + 12, listBox.bottom - 12);
+  await expect(popover).toHaveCount(1);
+  await page.mouse.move(900, 800);
+  await expect(popover).toHaveCount(0);
+  await expect(label).toHaveAttribute('aria-expanded', 'false');
+  await page.keyboard.press('Tab');
+  await expect(label).toBeFocused();
+  await expectOpen();
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+  await label.click();
+  await page.mouse.move(900, 800);
+  await expectOpen();
+  await page.mouse.click(900, 800);
+  await expect(popover).toHaveCount(0);
+});
+
+test('a card\'s label without its number still lists every genre, and a phone card\'s label is text', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  const genres = ['folk metal', 'idm', 'house'];
+  await mountCards(page, [{ title: 'Debut', artist: 'Avlen', year: '1993', genres }], { columns: 1, cardWidth: 226 });
+  await page.evaluate((genres) => {
+    host.innerHTML = buildGalleryCardHtml({ trackCount: 1, lengthDisplay: '46m', title: 'Debut', artist: 'Avlen', year: '1993', genres,
+      artboxHtml: '<span class="album-artbox album-artbox--ready" style="display:block;aspect-ratio:1"></span>' });
+    const list = host.querySelector('.ui-metadata-pill-list');
+    const [name, label] = ['.ui-metadata-pill__name', '.ui-metadata-pill'].map((part) => list.querySelector(part).getBoundingClientRect());
+    host.querySelector('.gallery-card__genre').style.maxWidth = `${name.right - label.left + 10}px`;
+    fitMetadataPillLists(host);
+  }, genres);
+  const label = page.locator('[data-metadata-pill-counted]');
+  await expect(label).toHaveText('folk metal');
+  await label.hover();
+  await expect(page.locator('.ui-metadata-pill-popover .ui-metadata-pill--genre')).toHaveText(genres);
+
+  await page.evaluate((genres) => {
+    window.usesMobilePageLayout = () => true;
+    host.innerHTML = buildGalleryCardHtml({ trackCount: 1, lengthDisplay: '46m', title: 'Debut', artist: 'Avlen', year: '1993', genres, artboxHtml: '' });
+    fitMetadataPillLists(host);
+  }, genres);
+  await expect(page.locator(GENRE_LABEL)).toHaveText('folk metal +2');
+  await expect(page.locator('.ui-metadata-pill-list button')).toHaveCount(0);
+  await page.locator(GENRE_LABEL).click();
+  await expect(page.locator('.ui-metadata-pill-popover')).toHaveCount(0);
+});
+
 test('the Album Details header keeps its genres on one line; "…" opens the rest below without moving it', async ({ page }) => {
   await mount(page, { width: 1440 });
   await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/album-details-components.js') });
@@ -244,7 +322,6 @@ test('at 390 px a card whose line cannot hold the whole label gives up the numbe
   await mount(page, { width: 390, height: 844, phone: true });
   const NAME = 'atmospheric black metal';
   const six = [NAME, ...GENRES.slice(0, 5)];
-  const ten = [NAME, ...GENRES.slice(0, 9)];
   // The drawn width of a label nothing limits.
   const widthOf = (genres) => page.evaluate((names) => {
     const probe = document.createElement('div');
@@ -255,15 +332,13 @@ test('at 390 px a card whose line cannot hold the whole label gives up the numbe
     probe.remove();
     return width;
   }, genres);
-  const [whole, name, all, allOfTen] = [await widthOf(six), await widthOf([NAME]), await widthOf(['+6']), await widthOf(['+10'])];
+  const [whole, name, bareNumber] = [await widthOf(six), await widthOf([NAME]), await widthOf(['+6'])];
   expect(whole).toBeGreaterThan(name + 4);
-  expect(name).toBeGreaterThan(allOfTen + 9);
+  expect(name).toBeGreaterThan(bareNumber + 9);
   for (const [genres, lineWidth, shown] of [
     [six, whole + 1, [`${NAME} +5`]], [six, whole - 1, [NAME]],
-    [six, name + 1, [NAME]], [six, name - 1, ['+6']],
-    // The fit reckons with the number's own bolder, equally wide digits, so it asks a few pixels more.
-    [six, all + 6, ['+6']], [six, all - 2, []],
-    [ten, allOfTen + 8, ['+10']], [ten, allOfTen - 2, []],
+    // Room for a number alone shows nothing: "+6" says no genre.
+    [six, name + 1, [NAME]], [six, name - 1, []], [six, bareNumber + 6, []],
     [[NAME], name + 1, [NAME]], [[NAME], name - 1, []],
   ]) {
     await page.evaluate(({ genres, lineWidth }) => {

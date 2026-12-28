@@ -163,7 +163,8 @@ def test_a_change_that_could_not_be_written_says_why_until_a_write_saves_it_or_t
     write("The file is in use.")
     failed = _choice(service, "failed")
     assert set(_grouped(service, failed)) == set(_flat(service, failed)) == {key}
-    assert _states(service) == {**before, "state_applied": before["state_applied"] - 1, "state_failed_applied": 1}
+    expected = {**before, "state_applied": before["state_applied"] - 1, "state_failed_applied": 1}
+    assert _states(service) == {state: rows for state, rows in expected.items() if rows}
     [row] = [row for part in service.edits_queue_sections(wanted=failed)["sections"].values()
              for page in part["pages"].values() for album in page["albums"] for row in album["rows"]]
     assert row["reason"] == "The file is in use."

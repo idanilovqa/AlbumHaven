@@ -41,7 +41,7 @@ test('FTC-MBID-058 a release found by the songs\' sound waits in the Edits Queue
     await utilityTabBarActions.openTab('edits-queue');
     await utilityEditsQueueActions.expectLoaded();
     const rows = await utilityEditsQueueActions.readKindRows(KIND, { shows: FOUND, timeout: 120_000 });
-    expect(await utilityEditsQueueActions.readKindSummary(KIND)).toContain('Release found by sound');
+    expect(await utilityEditsQueueActions.readKindSummary(KIND)).toMatch(/release found by sound 1 album, 1 change/iu);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toContain(pasted.title);
     expect(rows[0]).toContain(FOUND);

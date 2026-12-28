@@ -211,7 +211,8 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
   };
 }
 
-async function openMusicBrainzAlbumInfo(albumKey) {
+// ``album``: the album whose menu opened this; its next menu names what was saved.
+async function openMusicBrainzAlbumInfo(albumKey, album = null) {
   let info;
   try {
     const response = await fetch(`/api/musicbrainz/albums/identity?album_key=${encodeURIComponent(albumKey)}`,
@@ -235,6 +236,7 @@ async function openMusicBrainzAlbumInfo(albumKey) {
   });
   if (saved === 'saved') {
     showToast('MusicBrainz Info saved.', 'success', 2400);
+    if (album) album.has_musicbrainz_id = !change?.clear;
     // An emptied field unlinks the album, which starts its look up.
     if (change?.clear) announceMusicBrainzLookup('album');
     else void refreshMusicBrainzLookupNotifications({ force: true });

@@ -100,6 +100,34 @@ test('F1: the album menu ends after its longest item, every item on its own row,
   await expect(page.locator('#album-card-context-menu .account-menu-separator')).toBeVisible();
 });
 
+test('the album menu holds MusicBrainz Info from its first frame, asks nothing and keeps its box', async ({ page }) => {
+  await mount(page, '<div id="album-card-context-menu" class="album-card-context-menu" style="left: 495px; top: 313px;"></div>');
+  const requests = [];
+  page.on('request', (request) => requests.push(request.url()));
+  const read = () => {
+    const menu = document.getElementById('album-card-context-menu');
+    const box = menu.getBoundingClientRect();
+    return { labels: [...menu.querySelectorAll('button')].map((item) => item.textContent),
+      box: [box.left, box.top, box.width, box.height] };
+  };
+  for (const [album, label] of [
+    [{ key: 'k1', has_musicbrainz_id: true }, 'Edit MusicBrainz ID'], [{ key: 'k2' }, 'Add MusicBrainz Release Group ID'],
+  ]) {
+    await page.evaluate((shown) => {
+      window.AlbumHavenCapabilities = { allows: (action) => action === 'library.album_identity.edit' };
+      document.getElementById('album-card-context-menu').innerHTML = [
+        '<button type="button" class="album-card-context-menu-item">Edit Tags</button>',
+        ...buildAlbumMenuMusicBrainzItems(), ...buildAlbumMenuMusicBrainzInfoItems(shown),
+      ].join('');
+    }, album);
+    const first = await page.evaluate(read);
+    expect(first.labels).toEqual(['Edit Tags', 'Search MusicBrainz for the artist', 'Search MusicBrainz for the album', label]);
+    await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+    expect(await page.evaluate(read)).toEqual(first);
+  }
+  expect(requests).toEqual([]);
+});
+
 test('G2: Problematic Files adds the lookups beside Assign MBID, and the pasted MBID uses the app field', async ({ page }) => {
   await mount(page, '<div id="utility-modal"><div id="utility-problematic-detail" style="width: 760px; padding: 16px;"></div></div>');
   await page.evaluate(() => {

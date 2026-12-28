@@ -123,6 +123,7 @@ function buildAlbumDesktopMenuItems(album) {
       : '',
     ...separateItems,
     ...(typeof buildAlbumMenuMusicBrainzItems === 'function' ? buildAlbumMenuMusicBrainzItems() : []),
+    ...(typeof buildAlbumMenuMusicBrainzInfoItems === 'function' ? buildAlbumMenuMusicBrainzInfoItems(album) : []),
   ];
 }
 
@@ -142,9 +143,6 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
-  }
-  if (!phone && typeof appendAlbumMenuMusicBrainzInfoItem === 'function') {
-    void appendAlbumMenuMusicBrainzInfoItem(menu, album);
   }
 }
 

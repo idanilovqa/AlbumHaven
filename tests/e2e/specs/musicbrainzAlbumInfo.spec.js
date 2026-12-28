@@ -26,6 +26,16 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
 }) => {
   await openArtist({ galleryActions, searchToolbarActions }, band.name);
 
+  await stepLogger.step('An album\'s menu is whole when it opens: MusicBrainz Info stands last, worded by its ID', async () => {
+    for (const [album, label] of [[scenes.stored, EDIT], [scenes.bare, ADD]]) {
+      const opening = await galleryActions.watchAlbumContextMenuOpen(album);
+      expect(opening.entries, 'no entry joins the open menu').toHaveLength(1);
+      expect(opening.entries[0].at(-1)).toBe(label);
+      expect(opening.sizes, 'the menu keeps its size').toHaveLength(1);
+      expect(opening.requests, 'opening the menu asks nothing').toEqual([]);
+    }
+  });
+
   await stepLogger.step('An album with a stored release shows it, its band and its Discogs release', async () => {
     await musicBrainzInfoActions.open(scenes.stored, EDIT);
     expect(await musicBrainzInfoActions.read()).toEqual({

@@ -51,29 +51,45 @@ const info = (extra = {}) => ({ album: { album_key: 'k1', title: 'Harbour Lights
   identity: null, release: null, unlinked: false, discogs_release: null, suggestions: [], revision: 'r1', ...extra });
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
-function menu() {
-  const inserted = [];
-  return { hidden: false, albumContext: { key: 'k1' }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
-}
-
 // MusicBrainz Info verifies with its own client, so it is offered while no lookup can run (enrichment off)
 // and the Search items, which start one, are not.
-test('the album menu offers MusicBrainz Info also while no lookup can run, worded by whether the album has an ID', async () => {
-  const target = (extra) => ({ 'GET /api/musicbrainz/lookups/target?album_key=k1': { status: 200, body: { target: {
-    album_key: 'k1', artist_has_mbid: true, album_has_mbid: false, identity_editable: true, ...extra } } } });
-  for (const [extra, expected] of [
-    [{}, 'Add MusicBrainz Release Group ID'], [{ album_has_mbid: true }, 'Edit MusicBrainz ID'], [{ identity_editable: false }, null],
+test('the album menu offers MusicBrainz Info also while no lookup can run, worded by what the page holds, asking nothing', () => {
+  for (const [album, editable, expected] of [
+    [{ key: 'k1' }, true, 'Add MusicBrainz Release Group ID'],
+    [{ key: 'k1', has_musicbrainz_id: true }, true, 'Edit MusicBrainz ID'],
+    // An opened album names its release; a card's own mark, set by a save, goes first.
+    [{ key: 'k1', musicbrainz_release: { release_group_mbid: GROUP } }, true, 'Edit MusicBrainz ID'],
+    [{ key: 'k1', has_musicbrainz_id: false, musicbrainz_release: { release_group_mbid: GROUP } }, true,
+      'Add MusicBrainz Release Group ID'],
+    [{ key: 'k1', has_musicbrainz_id: true }, false, null],
+    [{ has_musicbrainz_id: true }, true, null],
   ]) {
-    const { context } = loadContext({ responses: target(extra) });
-    const shown = menu();
-    await context.appendAlbumMenuMusicBrainzInfoItem(shown, shown.albumContext);
-    const html = shown.inserted.join('');
+    const { context, requests } = loadContext();
+    context.AlbumHavenCapabilities = { allows: (action) => editable && action === 'library.album_identity.edit' };
+    const html = [...context.buildAlbumMenuMusicBrainzInfoItems(album)].join('');
     assert.doesNotMatch(html, /musicbrainz-search/, 'no Search items while no lookup can run');
     if (expected) {
       assert.match(html, new RegExp(`data-album-card-action="musicbrainz-album-info">${expected}<`));
     } else {
-      assert.doesNotMatch(html, /musicbrainz-album-info/);
+      assert.equal(html, '');
     }
+    assert.deepEqual(requests, []);
+  }
+});
+
+test('a save from an album\'s menu words that album\'s next menu', async () => {
+  const album = { key: 'k1' };
+  for (const [change, expected] of [[{ reference: GROUP }, true], [{ clear: true }, false]]) {
+    const { context } = loadContext({ responses: {
+      'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info() } } });
+    context.wireMusicBrainzAlbumInfo = () => () => change;
+    context.showAppFormDialog = async (options) => {
+      options.onMount({}, {});
+      await options.onSubmit();
+      return 'saved';
+    };
+    await context.openMusicBrainzAlbumInfo('k1', album);
+    assert.equal(album.has_musicbrainz_id, expected);
   }
 });
 

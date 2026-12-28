@@ -89,29 +89,30 @@ function buildAlbumMenuMusicBrainzItems() {
   ];
 }
 
+// The page's own right to edit an album's identity, as the server gave it with the page.
+function canEditAlbumIdentity(album) {
+  return Boolean(album?.key) && window.AlbumHavenCapabilities?.allows?.('library.album_identity.edit') === true;
+}
+
+// Whether the album has a MusicBrainz ID, from what the page holds: its card's mark, else the opened album's release.
+function albumHasMusicBrainzId(album) {
+  return typeof album?.has_musicbrainz_id === 'boolean'
+    ? album.has_musicbrainz_id : Boolean(album?.musicbrainz_release?.release_group_mbid);
+}
+
 // MusicBrainz Info, worded by whether the album has an ID; it verifies with its own client, so it stays while no
-// lookup can run. Asked by the album's key, as its menu actions are (never by its track paths, which name no album here).
-async function appendAlbumMenuMusicBrainzInfoItem(menu, album) {
-  const albumKey = String(album?.key || '');
-  if (!mayRequestMusicBrainzLookups() || !albumKey) return;
-  try {
-    const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
-      { headers: { Accept: 'application/json' } });
-    const target = response.ok ? (await response.json())?.target : null;
-    if (!target?.identity_editable || menu.hidden || menu.albumContext !== album) return;
-    menu.insertAdjacentHTML('beforeend', `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
-      target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>`);
-    if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
-  } catch {
-    // Without the status the menu keeps its search items.
-  }
+// lookup can run. Built with the menu's other entries: opening a menu asks the server nothing.
+function buildAlbumMenuMusicBrainzInfoItems(album) {
+  if (!canEditAlbumIdentity(album)) return [];
+  return [`<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
+    albumHasMusicBrainzId(album) ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>`];
 }
 
 const ALBUM_MENU_MUSICBRAINZ_ACTIONS = { 'musicbrainz-search-artist': 'artist', 'musicbrainz-search-album': 'album' };
 
 function runAlbumMenuMusicBrainzAction(action, album) {
   if (action === 'musicbrainz-album-info') {
-    if (album?.key) void openMusicBrainzAlbumInfo(album.key);
+    if (album?.key) void openMusicBrainzAlbumInfo(album.key, album);
     return true;
   }
   const targetKind = ALBUM_MENU_MUSICBRAINZ_ACTIONS[action];

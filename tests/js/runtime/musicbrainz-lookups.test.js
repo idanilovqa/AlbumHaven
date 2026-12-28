@@ -68,11 +68,7 @@ test('no menu offers a lookup until the server says one can run, nor while enric
   const off = loadContext({ lookupsAvailable: false, responses: {
     'GET /api/musicbrainz/lookups': { status: 200, body: { batches: [], lookups_available: false } } } });
   assert.deepEqual([...off.context.buildAlbumMenuMusicBrainzItems()], []);
-  const shown = menu();
-  await off.context.appendAlbumMenuMusicBrainzInfoItem(shown, shown.albumContext);
-  assert.deepEqual(shown.inserted, []);
-  // Only MusicBrainz Info, which needs no lookup, asks for the album's target status.
-  assert.deepEqual(off.requests.map(([method, url]) => `${method} ${url}`), ['GET /api/musicbrainz/lookups/target?album_key=k1']);
+  assert.deepEqual(off.requests, [], 'building the menu asks nothing');
 
   await off.context.refreshMusicBrainzLookupNotifications({ force: true });
   assert.equal(off.context.canRequestMusicBrainzLookups(), false);
@@ -82,39 +78,12 @@ test('no menu offers a lookup until the server says one can run, nor while enric
   assert.equal(on.context.buildAlbumMenuMusicBrainzItems().length, 3);
 });
 
-function menu(albumKey = 'k1') {
-  const inserted = [];
-  return { hidden: false, albumContext: { key: albumKey }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
-}
-
 test('the album menu offers a search for the artist and for the album, matched or not, only to the library owner', () => {
   const owner = loadContext().context.buildAlbumMenuMusicBrainzItems().join('');
   assert.match(owner, /class="account-menu-separator"/);
   assert.match(owner, />Search MusicBrainz for the artist<.*>Search MusicBrainz for the album</s);
   assert.doesNotMatch(owner, /\bMB\b|Queue/);
   assert.equal(loadContext({ allowed: false }).context.buildAlbumMenuMusicBrainzItems().length, 0);
-});
-
-test('MusicBrainz Info joins only the menu still showing that album', async () => {
-  const responses = { 'GET /api/musicbrainz/lookups/target?album_key=k1': {
-    status: 200, body: { target: { album_has_mbid: true, identity_editable: true } } } };
-  let open = menu();
-  const loaded = loadContext({ responses });
-  // The entry makes the open menu taller: it is fitted again once it is in.
-  const refitted = [];
-  loaded.context.refitPointerMenu = (shown) => refitted.push([shown === open, shown.inserted.length]);
-  await loaded.context.appendAlbumMenuMusicBrainzInfoItem(open, open.albumContext);
-  assert.match(open.inserted.join(''), />Edit MusicBrainz ID</);
-  assert.doesNotMatch(open.inserted.join(''), /Search MusicBrainz/, 'the menu lists the searches itself');
-  assert.deepEqual(refitted, [[true, 1]]);
-
-  open = menu('k2');
-  await loadContext({ responses }).context.appendAlbumMenuMusicBrainzInfoItem(open, { key: 'k1' });
-  assert.deepEqual(open.inserted, [], 'another album\'s menu is left alone');
-
-  const { context, requests } = loadContext({ allowed: false });
-  await context.appendAlbumMenuMusicBrainzInfoItem(menu(), { key: 'k1' });
-  assert.deepEqual(requests, []);
 });
 
 test('each album menu action sends its own lookup for that album', async () => {

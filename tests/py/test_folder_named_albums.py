@@ -207,3 +207,35 @@ def test_what_a_scan_of_a_tagged_library_costs(record_property):
     record_property("scan_66000_tagged_400_untagged_songs_ms", round((perf_counter() - started) * 1000))
     assert _shown(named).count("Harbour") == 400
     assert len(database.asked) == 1, "the library roots, once; no folder is asked for one by one"
+
+
+def _signals(songs, seconds, titles, lengths):
+    from music_app.services.musicbrainz_evidence import album_level, album_signals
+
+    local = {"title": "Harbour", "year": None, "tracks": [{**song, "duration_seconds": seconds} for song in songs]}
+    signals = album_signals(local, {"tracks": [{"title": title, "length": length} for title, length in zip(
+        titles, lengths)]})
+    return signals, album_level("exact", signals)
+
+
+def test_an_album_of_placeholder_tags_is_its_release_also_in_another_order_and_without_lengths():
+    from music_app.services.musicbrainz_release_identity import certainty_marker
+
+    titles = [f"{colour} {place}" for colour in ("Amber", "Copper", "Silver", "Scarlet")
+              for place in ("Anchor", "Beacon", "Cove", "Drift", "Eddy", "Foam")]
+    songs = _named("New/Amberline - Harbour (1998)", [
+        f"{number:02d} - {title}.mp3" for number, title in enumerate(titles, start=1)],
+        title="Pista 5", artist="Intérprete desconocido", album_artist="Intérprete desconocido",
+        album="Álbum desconocido (3/15/2008 9:40:44 AM)")
+    signals, level = _signals(songs.values(), 200, titles[7:] + titles[:7], [None] * len(titles))
+    assert {"track_list", "track_count", "lengths_unknown"} <= signals and "durations" not in signals
+    assert level == "strong" and certainty_marker("release", signals) == (None, None), "every title, and their count"
+    _others, level = _signals(songs.values(), 200, [f"Other {n}" for n in range(24)], [None] * 24)
+    assert level != "strong"
+
+
+def test_one_long_file_named_by_its_folder_is_the_release_of_that_length_and_no_other():
+    songs = _named("New/Amberline - Harbour (1998)", ("Amberline - Harbour.flac",), seconds=48 * 60)
+    fitting, off = (_signals(songs.values(), 48 * 60, SONGS, [minutes * 60_000] * 4)[0] for minutes in (12, 13))
+    assert "whole_release_in_one_file" in fitting
+    assert "whole_release_in_one_file" not in off

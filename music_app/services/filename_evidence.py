@@ -41,9 +41,9 @@ UNKNOWN_ARTISTS = (
 _UNKNOWN_ALBUMS = (
     "unknown", "unknown album", "álbum desconocido", "álbum desconhecido", "album inconnu", "unbekanntes album",
     "album sconosciuto", "onbekend album", "okänt album", "nieznany album", "неизвестный альбом")
-# Question marks alone are a title no tag reader could read (matcher 12).
+# Question marks alone are a title no tag reader could read (matcher 12); "[29]" is the song's number.
 _PLACEHOLDER_TITLE = re.compile(
-    rf"^((?:{TRACK_WORDS})\s*\d+|untitled|unknown|audio\s*track\s*\d*|\?+)$", re.IGNORECASE)
+    rf"^((?:{TRACK_WORDS})\s*\d+|untitled|unknown|audio\s*track\s*\d*|\[\d+\]|\?+)$", re.IGNORECASE)
 _MAX_TRACK_NUMBER = 199
 # A player adds the day and time it read the disc: "Unknown Album (3/15/2008 9:40:44 AM)".
 _PLACEHOLDER_ALBUM = re.compile(

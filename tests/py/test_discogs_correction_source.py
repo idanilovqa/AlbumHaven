@@ -54,6 +54,19 @@ def test_a_discogs_comparison_proposes_like_musicbrainz_and_names_its_source():
         ("album", "Fixture Harbour", "auto", "discogs"), ("title", "Sail Out", "auto", "discogs")]
 
 
+def test_discogs_various_is_proposed_as_various_artists_and_the_songs_keep_their_artists():
+    release = {**RELEASE, "artists": [{"id": 194, "name": "Various", "anv": "V/A", "join": ""}],
+               "tracks": RELEASE["tracks"][:1]}
+    album = {**discogs_remote(release), "title": "Fixture Harbour", "artist_name": "Robin Example",
+             "pairing": {"match_quality": "order_exact", "pairing": {}},
+             "tracks": [{"disc_number": 1, "track_number": 1, "title": "Sail Out", "duration_seconds": 200,
+                         "artist": "Robin Example"}]}
+    assert album["release_credit"] == "Various Artists"
+    assert [(row["field"], row["proposed_value"]) for row in compare_album(album)["rows"]] == [
+        ("album_artist", "Various Artists")]
+    assert not compare_album({**album, "artist_name": "Various Artists"})["rows"]
+
+
 def test_a_musicbrainz_comparison_names_musicbrainz():
     album = {"title": "Album", "artist_name": "Band", "release_title": "ALBUM", "release_credit": "Band",
              "media": [], "tracks": []}

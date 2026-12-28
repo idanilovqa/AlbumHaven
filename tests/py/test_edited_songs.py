@@ -35,8 +35,9 @@ def _shown(number, song=SONG, **fields):
 
 
 def _check(track, *, entry=SONG, noted=(7, 100)):
-    checked, replaced = edited_songs.check_edited_songs({PATH: entry}, {PATH: track}, lambda _path: noted, workers=4)
-    assert replaced in ([], [PATH]) and bool(replaced) is (PATH not in checked)
+    checked, replaced, stale = edited_songs.check_edited_songs(
+        {PATH: entry}, {PATH: track}, lambda _path: noted, workers=4)
+    assert replaced in ([], [PATH]) and bool(replaced) is (PATH not in checked) and set(stale) <= set(checked)
     return not replaced
 
 
@@ -84,11 +85,34 @@ def test_after_the_key_was_replaced_the_shown_song_decides(disk, monkeypatch, ly
 
 @pytest.mark.parametrize("changed, written", [
     ({"title": "Renamed"}, True), ({"track_number": 2}, True), ({"title": "Renamed", "track_number": 2}, False),
-    ({"duration_seconds": 240}, False),
 ])
-def test_without_numbers_only_another_length_or_title_and_track_is_another_song(disk, changed, written):
+def test_without_numbers_only_another_title_and_track_is_another_song(disk, changed, written):
     disk.update(identity=None, tags={**SONG, **changed})
     assert _check(_shown(None), noted=None) is written
+
+
+@pytest.mark.parametrize("shown, lying_there, written", [
+    ({}, {}, True),  # the stored length alone was wrong
+    ({"genre": "Rock"}, {"genre": "Rock", "composer": "Not On The Page", "album_rating": 5}, True),
+    ({"genre": "Rock"}, {}, True),  # a tag one side does not hold cannot tell
+    ({"composer": "Only On The Page"}, {}, True),  # nor one the file is not read for
+    ({"year": 2026, "disc_number": "1"}, {"year": "2026", "disc_number": 1}, True),
+    ({}, {"title": "Renamed"}, False), ({}, {"track_number": 2}, False),
+    ({"genre": "Rock"}, {"genre": "Jazz"}, False), ({"year": 2026}, {"year": 2025}, False),
+    ({"album": "One Album"}, {"album": "Another Album"}, False),
+])
+def test_without_numbers_and_with_another_length_the_files_tags_decide(disk, shown, lying_there, written):
+    """The stored length may be wrong. The save is written when no tag the page showed has another value in the
+    file, and the library is asked to read the file again."""
+    disk.update(identity=None, tags={**SONG, "duration_seconds": 240, **lying_there})
+    checked, replaced, stale = edited_songs.check_edited_songs(
+        {PATH: SONG}, {PATH: _shown(None, **shown)}, lambda _path: None, workers=1)
+    assert (list(checked), replaced, stale) == (([PATH], [], [PATH]) if written else ([], [PATH], []))
+
+
+def test_a_file_with_another_number_is_never_written_for_its_tags_alone(disk):
+    disk.update(identity=(7, 200), tags={**SONG, "duration_seconds": 240})
+    assert not _check(_shown("7:100"))
 
 
 @pytest.mark.parametrize("track, entry, noted, written", [
@@ -106,7 +130,7 @@ def test_a_missing_file_is_left_to_its_write(disk, monkeypatch):
         raise FileNotFoundError
 
     monkeypatch.setattr(edited_songs.os, "stat", gone)  # the module's own stand-in of the fixture, not the real one
-    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, [])
+    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, [], [])
 
 
 def test_a_folder_in_the_files_place_is_left_to_its_write(disk, tmp_path):
@@ -118,8 +142,8 @@ def test_a_folder_in_the_files_place_is_left_to_its_write(disk, tmp_path):
 
 def test_without_a_reservation_only_marked_songs_are_checked(disk):
     disk.update(identity=(7, 200), tags=OTHER)
-    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: SONG}, None, workers=4) == ({}, [])
-    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, [PATH])
+    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: SONG}, None, workers=4) == ({}, [], [])
+    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, [PATH], [])
 
 
 def test_a_track_of_a_cue_sheet_shows_its_own_length_not_its_files(disk):

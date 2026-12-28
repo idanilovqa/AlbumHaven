@@ -394,18 +394,18 @@ def _refuse_replaced_songs(
 ) -> tuple[dict[str, tuple[int, int] | None], JsonDict | None]:
     """Before a save's first write: the checked files' numbers, and the logged refusal when any path holds another
     song than the one edited. Then nothing of the save is written: its values were made for the songs as they lay."""
-    checked, replaced = check_edited_songs(
+    checked, replaced, stale = check_edited_songs(
         entries, tracks, getattr(reservation, "stored_identity", None), workers=workers,
     )
+    read_again = getattr(reservation, "read_again", None)
+    if read_again is not None:
+        for path in replaced or stale:
+            read_again(path)
     if not replaced:
         songs_checked = getattr(reservation, "songs_checked", None)
         if songs_checked is not None:
             songs_checked(checked)
         return checked, None
-    read_again = getattr(reservation, "read_again", None)
-    if read_again is not None:
-        for path in replaced:
-            read_again(path)
     refusal = _record_tag_edit_failure(
         album=album, paths=replaced, error_text=REPLACED_ERROR,
         reasons=dict.fromkeys(replaced, ANOTHER_FILE_IN_ITS_PLACE), **failure_options,

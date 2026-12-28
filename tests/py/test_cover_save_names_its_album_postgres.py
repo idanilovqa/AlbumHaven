@@ -192,7 +192,7 @@ def test_the_covers_answer_leaves_out_an_unknown_album_and_one_of_another_librar
 
 
 def test_the_covers_answer_costs_one_read_whatever_the_number_of_albums(saved, monkeypatch):
-    from tests.py.live_route_scans import measure
+    from tests.py.test_library_route_scanned_rows_postgres import measure
 
     with isolatedPostgres._connect(saved.fixture.setup_url) as connection:
         album_ids = [row["id"] for row in connection.execute("select id from library.local_albums order by id").fetchall()]

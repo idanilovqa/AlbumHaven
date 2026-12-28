@@ -429,10 +429,12 @@ def _registered_groups() -> dict[tuple[str, int, int], list[str]]:
 
 
 @pytest.mark.parametrize("group", sorted(_registered_groups()), ids=lambda group: f"{group[0]}-{group[2]}")
-def test_live_library_routes_read_a_bounded_number_of_table_rows(published_library, monkeypatch, group):
+def test_live_library_routes_read_a_bounded_number_of_table_rows(published_library, monkeypatch, group,
+                                                                        record_property):
     """BI-20: each route reads no more table rows than its registered scanned_rows budget, and they grow no more
     than its registered growth, at the entry's own cardinalities on a real migrated database. Real-Postgres
-    contracts hold scanned_rows only; each route's other budgets are its fake-backed tests'."""
+    contracts hold scanned_rows only; each route's other budgets are its fake-backed tests'. The measured rows are
+    recorded as properties of the test in the run's JUnit XML, so a passing run shows them too."""
     from tests.py.bounded_interactions import _checked_in_entries
 
     unit, small, production = group
@@ -449,6 +451,7 @@ def test_live_library_routes_read_a_bounded_number_of_table_rows(published_libra
             print(f"{interaction_id} at {size} {unit}: scanned_rows={counts.scanned_rows} "
                   f"unmeasured_reads={counts.unmeasured_reads} sql_statements={counts.sql_statements}; "
                   f"largest reads: {largest_reads(counts)}")
+            record_property(f"scanned_rows {interaction_id} at {size} {unit}", counts.scanned_rows)
             results[size][interaction_id] = OperationCounts(
                 scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
             results[size][interaction_id].scanned_by_statement = getattr(counts, "scanned_by_statement", [])

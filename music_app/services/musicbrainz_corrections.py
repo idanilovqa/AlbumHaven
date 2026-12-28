@@ -131,15 +131,17 @@ class MusicBrainzCorrectionService:
         read, write_count = self._section_read(section, collapsed, found)
         return {"section": section, **read, "seen": seen, **self._queue_state(settings, write_count, found)}
 
-    def _kinds(self, section: str) -> tuple[list[dict[str, object]], int]:
+    def _loose_counts(self) -> tuple[Mapping[str, tuple[int, int]], int]:
+        """Every section's loose tracks and changes, and how many Write to files writes: one read for all sections."""
+        return self._loose_tracks.counts(now=self._now()) if self._loose_tracks is not None else ({}, 0)
+
+    def _kinds(self, section: str, loose: tuple[Mapping[str, tuple[int, int]], int]) -> tuple[list[dict[str, object]], int]:
         """The section's kinds with their counts and what Write to files writes: the albums' kinds, then the loose
-        tracks of the section as a kind of their own, each track counted once."""
-        kinds, write_count = self._repository.kinds(section=section)
-        if self._loose_tracks is None:
-            return kinds, write_count
+        tracks of the section (``loose``: _loose_counts) as a kind of their own, each track counted once."""
         from music_app.services.musicbrainz_loose_track_edits import KIND
 
-        counts, due = self._loose_tracks.counts(now=self._now())
+        kinds, write_count = self._repository.kinds(section=section)
+        counts, due = loose
         tracks, rows = counts.get(section) or (0, 0)
         return ([*kinds, {"kind": KIND, "albums": tracks, "rows": rows}] if tracks else kinds), write_count + int(due)
 
@@ -150,10 +152,10 @@ class MusicBrainzCorrectionService:
         ``query``, only the changes it finds, all of them."""
         settings, seen = self._opening()
         found = self._found(("review", "applied"), query)
-        counted, write_count = {}, 0
+        counted, write_count, loose = {}, 0, self._loose_counts()
         for section in ("review", "applied"):
             # Write to files writes the whole queue, searched or not: its count is the stored one.
-            counted[section], write_count = self._kinds(section)
+            counted[section], write_count = self._kinds(section, loose)
         first = _first_screen_kinds(counted["review"] + counted["applied"], collapsed)
         sections = {}
         for section in ("review", "applied"):
@@ -173,7 +175,7 @@ class MusicBrainzCorrectionService:
     def _section_read(self, section: str, collapsed: frozenset[str],
                       found: Found | None) -> tuple[dict[str, object], int]:
         # Write to files writes the whole queue, searched or not: its count is the stored one.
-        kinds, write_count = self._kinds(section)
+        kinds, write_count = self._kinds(section, self._loose_counts())
         if found is not None:
             # Everything a search found comes with this read, whichever kinds are closed: it has no further pages.
             return _found_section(found[0], section), write_count
@@ -197,7 +199,7 @@ class MusicBrainzCorrectionService:
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
-        return self._kinds("applied")[1]
+        return self._kinds("applied", self._loose_counts())[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
                          limit: int, through: str | None = None,

@@ -29,6 +29,8 @@ _WORDED = re.compile(
     r"(?i)\b(highly recommended|strongly recommended|essential listening|recommended|"
     r"очень рекомендую|настоятельно рекомендую|рекомендую)\b")
 VERDICT_LENGTH = 40
+ARTIST_WORDS = 6
+_LIST = re.compile(r"\b(?:best of|top \d+|albums of|of the (?:year|month|week)|year[- ]end)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -51,16 +53,21 @@ def review_subject(headline: str) -> tuple[str, str, bool] | None:
     """The artist and album a headline names, and whether the headline itself marks an album review."""
     line = " ".join(plain_text(headline).split())
     quoted = _QUOTED_REVIEW.match(line)
-    if quoted:
+    if quoted and len(quoted[1].split()) <= ARTIST_WORDS:
         return quoted[1].strip(), quoted[2].strip(), True
     said = bool(re.search(r"\breview", line, re.I))
     line = _TAIL.sub("", _LEAD.sub("", line))
     dated = bool(_YEAR.search(line))
     line = _YEAR.sub("", line).strip()
     named = _QUOTED.match(line) or _DASHED.match(line)
-    if not named or (_NEWS.search(line) and not said):
+    if not named or (_NEWS.search(line) and not said) or _LIST.search(line):
         return None
-    return named[1].strip(" -–—:"), named[2].strip(" '\"‘’“”"), said or dated
+    # A column's name before the artist ("Some Column: Artist") is not part of the name.
+    artist = named[1].rsplit(": ", 1)[-1].strip(" -–—:")
+    # A sentence about the album ("Artist finds a new voice on 'Title'") names no artist that can be trusted.
+    if not artist or len(artist.split()) > ARTIST_WORDS or re.search(r"\breviews?\b", artist, re.I):
+        return None
+    return artist, named[2].strip(" '\"‘’“”"), said or dated
 
 
 def review_verdict(text: str) -> str:

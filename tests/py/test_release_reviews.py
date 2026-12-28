@@ -29,6 +29,11 @@ def test_a_headline_names_the_reviewed_album_and_news_names_none():
     assert review_subject("Northlight – Low Water") == ("Northlight", "Low Water", False)
     assert review_subject("Northlight – announce 2027 tour") is None
     assert review_subject("Ten things we learned this week") is None
+    # A column's name is not the artist; a sentence or a list names no artist at all.
+    assert review_subject("Grumpy Column Reviews With Dave: Northlight – Low Water") == ("Northlight", "Low Water", True)
+    assert review_subject("Northlight Makes a Group Effort Out of Soul-Searching on ‘Low Water’") is None
+    assert review_subject("Best Of 2026 – Dave: Low Water") is None
+    assert review_subject("Rave reviews for Northlight singles – “Low” and “Water”") is None
 
 
 def test_the_verdict_is_the_reviewers_own_and_absent_when_none_is_given():

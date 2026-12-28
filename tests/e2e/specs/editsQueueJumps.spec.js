@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { seedMusicBrainzCorrections } from '../helpers/musicbrainzCorrectionsFixture.js';
+import { functionCosts } from '../helpers/functionCosts.js';
 import { runIsolatedSetupStatement } from '../helpers/postgresProjectionFixture.js';
 import { holdBar, readHeadingClick, readPull, watchList, watchSection } from '../helpers/scrollbarDrag.js';
 
@@ -43,6 +44,7 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
   const tab = utilityEditsQueueActions.utilityEditsQueueTab;
   const measured = [];
   const headings = [];
+  const costs = [];
   const reads = [];
   page.on('requestfinished', (request) => {
     const { pathname, search } = new URL(request.url());
@@ -109,7 +111,11 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
     });
     await stepLogger.step('A heading clicked deep in the queue, under the long kinds the pulls have read on, and the first one', async () => {
       await clickHeading('deep', tab.kindGroups.last());
+      costs.push({ run: 'four clicks on the first heading', ...await functionCosts(page, () => clickHeading('top', tab.kindGroups.first())) });
+      headings.length -= 4;
       await clickHeading('top', tab.kindGroups.first());
+      costs.push({ run: 'pulls in Grouped', ...await functionCosts(page, () => pullThrough('profile', tab.scrollArea, tab.selectors.row, tab.controls)) });
+      measured.length -= PULLS.length + 1;
     });
     await stepLogger.step('The Edits Queue in Flat, read in its stored order', async () => {
       await expect.poll(() => runIsolatedSetupStatement(`select
@@ -130,6 +136,7 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
   } finally {
     testArtifacts.queueJsonAttachment('scroll-bar-pulls.json', measured);
     testArtifacts.queueJsonAttachment('heading-clicks.json', headings);
+    console.log(`[function-costs] ${JSON.stringify(costs)}`);
     console.log(`[heading-clicks] ${JSON.stringify(headings)}`);
     console.log(`[scroll-bar-pulls] ${JSON.stringify(measured)}`);
   }

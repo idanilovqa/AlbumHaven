@@ -325,8 +325,8 @@ _CODEC_NAMES = {
 _AVERAGE_BITRATE_CODECS = frozenset({"WavPack", "TTA", "APE", "Opus"})
 
 
-# Why no audio was found in a file that opened and holds bytes (``audio_read_problem`` of its entry). Tag keys are
-# lower case, so no tag can carry this one.
+# Why no audio was found in a file that opened and holds bytes, for ``_settled_read_problem``. Tag keys are lower
+# case, so no tag can carry this one.
 _READ_PROBLEM = "AUDIO_READ_PROBLEM"
 # Whose errors are about a tag, met before the audio was looked at. By module: an APE stream's own error is a
 # subclass of its tag's.
@@ -337,10 +337,10 @@ _TAG_ERROR_MODULES = ("mutagen.apev2", "mutagen.id3")
 _SETTLED_AFTER_SECONDS = 0.1
 
 
-def _audio_read_problem(handle, path: Path, opened: os.stat_result, error: Exception | None) -> dict[str, object] | None:
+def _audio_read_problem(handle, opened: os.stat_result, error: Exception | None) -> dict[str, object] | None:
     """What a failed read says about the file; None when it says nothing: an empty file, a tag no reader
-    understands before audio nobody looked at, a drive or share that went away during the read, or a file still
-    being written, whose size or time differs from ``opened`` or moves on (its next change has it read again)."""
+    understands before audio nobody looked at, or a drive or share that went away during the read. It returns after
+    the pause a file still being written needs to show itself: ``_settled_read_problem`` looks at the file again."""
     if error is not None:
         cause: BaseException | None = error
         while cause is not None:
@@ -356,13 +356,20 @@ def _audio_read_problem(handle, path: Path, opened: os.stat_result, error: Excep
         handle.seek(0)
         if not handle.read(1):
             return None
-        time.sleep(_SETTLED_AFTER_SECONDS)
-        settled = path.stat()
-        if (opened.st_size, opened.st_mtime_ns) != (settled.st_size, settled.st_mtime_ns):
-            return None
     except (OSError, ValueError):
         return None
-    return {"cause": type(error).__name__ if error is not None else "UnknownFormat"}
+    time.sleep(_SETTLED_AFTER_SECONDS)
+    return {"cause": type(error).__name__ if error is not None else "UnknownFormat",
+            "opened": (opened.st_size, opened.st_mtime_ns)}
+
+
+def _settled_read_problem(tags: Mapping[str, object], settled: os.stat_result) -> dict[str, object] | None:
+    """The ``audio_read_problem`` of a file's entry. ``settled`` is the reader's own look at the file after its
+    tags: a size or time other than at the open is a file still being written, whose next change has it read again."""
+    problem = tags.get(_READ_PROBLEM)
+    if problem is None or problem["opened"] != (settled.st_size, settled.st_mtime_ns):
+        return None
+    return {"cause": problem["cause"], "tags_read": problem["tags_read"]}
 
 
 def read_tags(path: Path) -> dict[str, object]:
@@ -393,7 +400,7 @@ def read_tags(path: Path) -> dict[str, object]:
             source = view if view is not None else handle
         audio_full = MutagenFile(source)
         if audio_full is None and opened is not None:
-            read_problem = _audio_read_problem(handle, path, opened, None)
+            read_problem = _audio_read_problem(handle, opened, None)
         if audio_full is not None and getattr(audio_full, "tags", None):
             for key, value in audio_full.tags.items():
                 data[str(key).lower()] = value
@@ -414,7 +421,7 @@ def read_tags(path: Path) -> dict[str, object]:
             data["bit_depth"] = getattr(info, "bits_per_sample", None)
         if data.get("duration_seconds") == 0 and opened is not None:
             # Under a second of sound: stored as length 0, which the Edits Queue lists as a broken file too.
-            read_problem = _audio_read_problem(handle, path, opened, None)
+            read_problem = _audio_read_problem(handle, opened, None)
             if read_problem is not None:
                 read_problem["cause"] = "UnderOneSecond"
         for key, value in _apev2_tags(handle, path).items():
@@ -422,7 +429,7 @@ def read_tags(path: Path) -> dict[str, object]:
     except Exception as error:
         data = _apev2_tags(handle, path)
         if opened is not None:
-            read_problem = _audio_read_problem(handle, path, opened, error)
+            read_problem = _audio_read_problem(handle, opened, error)
     finally:
         if view is not None:
             view.close()  # non-owning: the handle stays open until the line below
@@ -440,9 +447,7 @@ def audio_read_problem_of(path: Path) -> dict[str, object] | None:
     ``OSError`` when the file cannot be reached, before or after the read."""
     with path.open("rb") as handle:
         handle.read(1)
-    problem = read_tags(path).get(_READ_PROBLEM)
-    path.stat()
-    return problem
+    return _settled_read_problem(read_tags(path), path.stat())
 
 
 def _wavpack_stream(path: Path) -> dict[str, object]:
@@ -1301,7 +1306,7 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
         "sample_rate": tags.get("sample_rate"),
         "bit_depth": tags.get("bit_depth"),
         "text_corrections": text_corrections,
-        "audio_read_problem": tags.get(_READ_PROBLEM),
+        "audio_read_problem": _settled_read_problem(tags, stat),
         "embedded_cue": embedded_cue,
         # A CD image's (``_cd_image_tags``): absent for every other file.
         **{key: tags[key] for key in CD_IMAGE_FIELDS if key in tags},

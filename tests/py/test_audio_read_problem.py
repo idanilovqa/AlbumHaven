@@ -101,9 +101,12 @@ def test_a_file_still_being_written_is_not_judged(tmp_path, monkeypatch, moment)
         monkeypatch.setattr(metadata.time, "sleep", lambda _seconds: None)
     else:
         monkeypatch.setattr(metadata.time, "sleep", lambda _seconds: grow())
-    assert metadata._READ_PROBLEM not in metadata.read_tags(path)
+    assert metadata.read_metadata_for_file(path)["audio_read_problem"] is None
+    path.write_bytes(bytes(5_000))
+    assert metadata.audio_read_problem_of(path) is None, "nor by the one-time pass"
     monkeypatch.undo()
-    assert metadata.read_tags(path)[metadata._READ_PROBLEM]["cause"] == "HeaderNotFoundError", "judged once it is whole"
+    assert metadata.audio_read_problem_of(path)["cause"] == "HeaderNotFoundError", "judged once it is whole"
+    assert metadata.read_metadata_for_file(path)["audio_read_problem"]["cause"] == "HeaderNotFoundError"
 
 
 def test_a_tag_that_cannot_be_read_says_nothing_about_the_audio(tmp_path, monkeypatch):

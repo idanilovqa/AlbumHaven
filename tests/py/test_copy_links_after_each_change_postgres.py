@@ -2,6 +2,8 @@
 renamed, renumbered, moved, missing, returned and deleted songs, files and albums, and each change undone."""
 from __future__ import annotations
 
+import psycopg
+
 from music_app.services import copy_folder_links as links
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_copy_folder_links_live import SONGS, _album, _refresh, _suites_case
@@ -14,6 +16,9 @@ _LINKS = """select title, metadata #>> '{incomplete_copy_of,album_key}' as copy_
 _CLASSES = """select regexp_replace(folder_key, '^.*/', '') as folder, file_count, album_count, copy_file_count, is_copy_container
     from library.local_folder_copy_classes order by library_root_id, folder_key"""
 
+# The missing state is computed from the scan's own mark (scan_cache_stale is a generated column).
+_MISSING = """metadata = jsonb_set(files.metadata, '{scan_cache}', coalesce(files.metadata -> 'scan_cache', '{}') || '{"stale": true}')"""
+_FOUND = "metadata = files.metadata #- '{scan_cache,stale}'"
 _FILES = "update library.local_track_files files set {} from library.local_tracks tracks, library.local_albums albums"
 _FILES += " where tracks.id = files.track_id and albums.id = tracks.album_id and albums.title = '{}'{}"
 # One change after another, each a write a save, a scan, an undo or the user's own choice makes: what it is, its
@@ -42,9 +47,9 @@ _CHANGES = (
     ("its year agrees again", "update library.local_albums set release_year = 2007 where title = 'Box Set'",
      {"Suites Again": False}),
     ("the second source is deleted", "delete from library.local_albums where title = 'Box Set'", {"Suites Again": True}),
-    ("a source's file goes missing", _FILES.format("scan_cache_stale = true", "Treasures Collection", " and tracks.track_number = 3"),
+    ("a source's file goes missing", _FILES.format(_MISSING, "Treasures Collection", " and tracks.track_number = 3"),
      {"Suites Again": False}),
-    ("the file comes back", _FILES.format("scan_cache_stale = false", "Treasures Collection", " and tracks.track_number = 3"),
+    ("the file comes back", _FILES.format(_FOUND, "Treasures Collection", " and tracks.track_number = 3"),
      {"Suites Again": True}),
     ("a song moves to another album", """update library.local_tracks set album_id =
         (select id from library.local_albums where title = 'Shared Title' order by album_key limit 1), track_number = 9
@@ -116,8 +121,12 @@ def test_live_each_change_leaves_the_links_and_classes_a_whole_refresh_finds(wat
     _library_of_copies(fixture)
     wrong = []
     for change, statement, expected in _CHANGES:
-        with isolatedPostgres._connect(fixture.setup_url) as connection:
-            assert connection.execute(statement).rowcount > 0, change
+        try:
+            with isolatedPostgres._connect(fixture.setup_url) as connection:
+                assert connection.execute(statement).rowcount > 0, "it changed no row"
+        except (AssertionError, psycopg.Error) as error:
+            wrong.append((change, "not made", type(error).__name__, str(error)))
+            continue
         _finish_live_reconciliation(fixture.config)
         with isolatedPostgres._connect(fixture.runtime_url) as connection:
             found = _state(connection)

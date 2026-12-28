@@ -12,7 +12,7 @@ from tests.e2e.support import isolatedPostgres
 from tests.py import test_bulk_save_statistics_postgres as bulk
 from tests.py.test_bulk_save_statistics_postgres import still_library  # noqa: F401 (fixture)
 from tests.py.test_copy_link_pairing_postgres import _LIBRARY_SQL
-from tests.py.test_copy_links_after_each_change_postgres import _library_of_copies, _state
+from tests.py.test_copy_links_after_each_change_postgres import _MISSING, _library_of_copies, _state
 from tests.py.test_edits_always_save_postgres import library  # noqa: F401 (fixture)
 from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
     _finish_live_reconciliation, watcher_repair_inventory)
@@ -34,7 +34,7 @@ _WRITES = (
     ("a song's length changes", f"update library.local_tracks set duration_seconds = 999 where id = {_SONG}", {"Treasures Collection"}),
     ("a song moves to another album", f"update library.local_tracks set album_id = (select id from library.local_albums where title = 'Box Set') where id = {_SONG}", {"Treasures Collection", "Box Set"}),
     ("a song is deleted", f"delete from library.local_tracks where id = {_SONG}", {"Treasures Collection"}),
-    ("a file goes missing", f"update library.local_track_files set scan_cache_stale = true where track_id = {_SONG}", {"Treasures Collection"}),
+    ("a file goes missing", f"update library.local_track_files files set {_MISSING} where track_id = {_SONG}", {"Treasures Collection"}),
     ("a file moves", f"update library.local_track_files set private_path = 'Z:/Apart/song.flac' where track_id = {_SONG}", {"Treasures Collection"}),
     ("a file is labelled a loose track", f"update library.local_track_files set metadata = jsonb_build_object('scan_cache', jsonb_build_object('file_entry', jsonb_build_object('local_album_membership_problem', '{links.LOOSE_TRACK_LABEL}'))) where track_id = {_SONG}", {"Treasures Collection"}),
     ("a file is deleted", f"delete from library.local_track_files where track_id = {_SONG}", {"Treasures Collection"}),
@@ -78,10 +78,13 @@ def test_live_only_a_write_that_can_change_a_link_marks_its_albums(copies):
     wrong = []
     with isolatedPostgres._connect(copies.setup_url) as connection:
         for write, statement, expected in _WRITES:
-            with connection.transaction(force_rollback=True):
-                assert connection.execute(statement).rowcount > 0, write
-                if (marked := _marked(connection)) != expected:
-                    wrong.append((write, marked, expected))
+            try:
+                with connection.transaction(force_rollback=True):
+                    assert connection.execute(statement).rowcount > 0, "it changed no row"
+                    if (marked := _marked(connection)) != expected:
+                        wrong.append((write, marked, expected))
+            except (AssertionError, psycopg.Error) as error:
+                wrong.append((write, "not made", type(error).__name__, str(error)))
         with connection.transaction(force_rollback=True):
             # The name of an artist, for the artist's albums that take their album artist from it.
             connection.execute("update library.local_albums set metadata = metadata - 'album_artist' where title = 'Box Set'")

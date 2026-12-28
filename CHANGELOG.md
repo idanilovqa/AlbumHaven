@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.231 - 2026-12-27
+## 0.12.232 - 2026-12-27
 
 - Server: FastAPI 0.168.5 and Starlette 1.11.2, the current versions of the web framework.
 - Server: a request whose Host header is not one plain name or address is refused, and access is always decided from the page that answers.
@@ -15,6 +15,13 @@
 - Server: the old address `/refresh`, which started a scan when opened, is gone. The app's own scan buttons are unchanged.
 - Android: the page inside the Sandbox app can no longer be inspected over USB. Debug builds still allow it.
 - Server: the Python packages are pinned to the versions the tests run on.
+
+## 0.12.231 - 2026-12-27
+
+- Galleries: when nothing in the library has changed for a day, an open page no longer loads its whole view again on opening and every 25 seconds after that.
+- Start of the app: the browser loads about 160 KB less, because the script it gets no longer carries comments.
+- Cover previews: moving them to another folder can no longer delete them when the old and new folder are really the same place, or when one lies inside the other.
+- Android: music goes on when the network changes just as the app sends a request, and a seek or the next song pressed at that moment is no longer lost.
 
 ## 0.12.230 - 2026-12-27
 

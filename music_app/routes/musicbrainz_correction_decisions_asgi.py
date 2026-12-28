@@ -22,9 +22,10 @@ _RETRY_SECONDS = 5.0
 
 class EditsQueueDecisionRunner:
     def __init__(self, runs, *, now=lambda: datetime.now(timezone.utc), retry_seconds: float = _RETRY_SECONDS,
-                 after_undo: Callable[[int], None] = lambda _account_id: None) -> None:
+                 after_undo: Callable[[int], None] = lambda _account_id: None,
+                 after_run: Callable[[], None] = lambda: None) -> None:
         self._runs = runs
-        self._after_undo = after_undo
+        self._after_undo, self._after_run = after_undo, after_run
         self._now = now
         self._retry_seconds = retry_seconds
         self._wake = asyncio.Event()
@@ -58,6 +59,7 @@ class EditsQueueDecisionRunner:
                 if undone_by is not None:
                     self._after_undo(undone_by)
                 if not more:
+                    self._after_run()
                     return
                 failures = 0
             except asyncio.CancelledError:

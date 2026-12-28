@@ -61,6 +61,15 @@ def test_the_writer_is_told_of_each_batch_that_undid_loose_tracks_also_when_the_
         assert accounts == told
 
 
+def test_the_look_ups_are_told_once_when_a_run_has_ended_and_not_when_it_failed():
+    error = RuntimeError("deadlock")
+    for runs, told in ((Runs(True, True, False), [1]), (Runs(True, error, error, error), [])):
+        ended = []
+        asyncio.run(EditsQueueDecisionRunner(runs, now=lambda: NOW, retry_seconds=0,
+                                             after_run=lambda: ended.append(1)).decide_open_run())
+        assert ended == told
+
+
 def test_a_start_goes_on_with_a_run_a_stop_left_open_and_a_request_wakes_the_worker():
     async def scenario():
         runs = Runs(True, False)

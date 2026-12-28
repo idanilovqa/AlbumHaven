@@ -31,6 +31,7 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
+from music_app.services.musicbrainz_correction_kinds import SOUND_FIELD
 from music_app.services.musicbrainz_corrections_search import QUERY_MAX_LENGTH, search_patterns
 from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
 from music_app.services.musicbrainz_loose_track_edits import KEY_PREFIX as LOOSE_KEY_PREFIX
@@ -39,6 +40,7 @@ from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
 from music_app.services.move_planner import safe_path_name
 from music_app.services.policy_asgi import allowed_actions_for_request
+from music_app.services.sound_lookups import wake_sound_lookup_worker
 
 router = APIRouter(prefix="/api/musicbrainz/corrections")
 
@@ -356,6 +358,8 @@ async def decide_rows(action: str, request: Request):
         writer.request_loose_put_backs(actor_account_id=actor.account_id)
     if action == "redo" and decided and sheets and writer is not None:
         writer.retry_sheets(list(sheets))
+    if action in ("approve", "redo") and decided and any(row["field"] == SOUND_FIELD for row in rows):
+        wake_sound_lookup_worker(request.app)
     return {"decided": decided}
 
 

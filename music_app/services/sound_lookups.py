@@ -26,7 +26,6 @@ from music_app.services.sound_suggestions import suggest_release_group, suggest_
 _LEASE = timedelta(minutes=10)
 _OFFLINE_RETRY = timedelta(minutes=30)
 _SERVICE_RETRY = timedelta(minutes=5)
-_APPROVED_READ_EVERY = timedelta(seconds=10)
 _REST_ASKED_AFTER = timedelta(days=1)
 _JUST_ASKED = timedelta(hours=1)
 _KEPT_RECORDINGS, _KEPT_GROUPS = 10, 100
@@ -51,15 +50,13 @@ class SoundLookupProcessor:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self._store, self._client, self._ffmpeg, self._asks_discogs = store, client, ffmpeg_executable, asks_discogs
         self._make, self._now, self._save_release, self._compare = make, now, save_release, compare
-        self._not_before = self._approved_read_at = datetime.min.replace(tzinfo=timezone.utc)
+        self._not_before = datetime.min.replace(tzinfo=timezone.utc)
         self._refused = False
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
-        if self._now() >= self._approved_read_at:
-            approved = self._store.claim_approved(now=self._now(), lease=_LEASE)
-            if approved:
-                return _done(self._save_approved(approved))
-            self._approved_read_at = self._now() + _APPROVED_READ_EVERY
+        approved = self._store.claim_approved(now=self._now(), lease=_LEASE)
+        if approved:
+            return _done(self._save_approved(approved))
         if self._client is None or self._refused or self._now() < self._not_before:
             return {"processed": False}
         lookup = self._store.claim(now=self._now(), lease=_LEASE)
@@ -284,6 +281,13 @@ def start_sound_lookup_worker(app):
     worker = build_sound_lookup_worker(config=config)
     app.state.sound_lookup_worker = worker
     worker.start()
+
+
+def wake_sound_lookup_worker(app) -> None:
+    """A change of the Edits Queue was approved: a release among them is saved now, not at the lane's next pass."""
+    worker = getattr(app.state, "sound_lookup_worker", None)
+    if worker is not None:
+        worker.wake()
 
 
 async def stop_sound_lookup_worker(app) -> None:

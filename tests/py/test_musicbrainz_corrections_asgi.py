@@ -234,6 +234,18 @@ def test_row_decisions_name_the_picked_changes_and_the_actor_comes_from_the_sess
                                                   "actor_account_id": 7, "split_format": chosen})]
 
 
+@pytest.mark.parametrize("action,field,woken", [
+    ("approve", "release", [1]), ("redo", "release", [1]), ("undo", "release", []), ("approve", "album_artist", [])])
+def test_an_approved_release_found_by_sound_wakes_the_look_ups_at_once(action, field, woken):
+    built, told = app(corrections=Corrections()), []
+    built.state.sound_lookup_worker = SimpleNamespace(wake=lambda: told.append(1))
+
+    status, _payload = request(built, "POST", f"/api/musicbrainz/corrections/rows/{action}", json_body={
+        "section": "applied" if action == "redo" else "review", "rows": [{**PICKED, "field": field}]})
+
+    assert (status, told) == (200, woken)
+
+
 @pytest.mark.parametrize("action,section", [("approve", "review"), ("unapprove", "review"), ("undo", "review"),
                                             ("undo", "applied"), ("undo", None), ("approve", None)])
 def test_all_records_a_run_wakes_the_worker_and_answers_at_once(action, section):

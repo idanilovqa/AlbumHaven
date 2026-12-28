@@ -584,7 +584,8 @@ def create_asgi_app():
     )
     from music_app.services.one_file_levels_jobs import start_one_file_levels_worker, stop_one_file_levels_worker
     from music_app.services.one_file_sheet_requests import request_sheets
-    from music_app.services.sound_lookups import start_sound_lookup_worker, stop_sound_lookup_worker
+    from music_app.services.sound_lookups import (
+        start_sound_lookup_worker, stop_sound_lookup_worker, wake_sound_lookup_worker)
 
     runtime = _create_asgi_runtime_state()
     _startup_timing(runtime.logger, "imports")
@@ -1044,7 +1045,8 @@ def create_asgi_app():
                 _app.state.edits_queue_decision_runner = EditsQueueDecisionRunner(
                     MusicBrainzCorrectionDecisionRuns(runtime.config),
                     after_undo=lambda account_id: _app.state.musicbrainz_corrections_writer.request_loose_put_backs(
-                        actor_account_id=account_id))
+                        actor_account_id=account_id),
+                    after_run=lambda: wake_sound_lookup_worker(_app))
                 _app.state.edits_queue_decision_runner.start()
             def after_targeted_reconciliation_commit(result) -> None:
                 invalidate_targeted_library_projections(

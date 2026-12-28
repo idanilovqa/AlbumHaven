@@ -195,14 +195,14 @@ _STORE_SOUND_SQL = """
 # A release group approved before, and found again, is approved.
 _FINISH_SQL = f"""
     update library.sound_lookups lookups
-    set result = %(result)s, release_group_mbid = %(release_group_mbid)s, release_group_title = %(release_group_title)s,
-        songs = %(songs)s, asked = %(asked)s, agreeing = %(agreeing)s, due_at = %(due_at)s, leased_until = null,
-        finished_at = %(now)s,
+    set result = %(result)s, release_group_mbid = %(release_group_mbid)s::uuid,
+        release_group_title = %(release_group_title)s, songs = %(songs)s, asked = %(asked)s, agreeing = %(agreeing)s,
+        due_at = %(due_at)s, leased_until = null, finished_at = %(now)s,
         approved_at = (
           select decision.decided_at from library.local_album_musicbrainz_correction_decisions decision
           where decision.library_id = lookups.library_id and decision.album_key = lookups.album_key
             and decision.field = '{SOUND_FIELD}' and decision.disc_number = 0 and decision.track_number = 0
-            and decision.current_value = '' and decision.proposed_value = %(release_group_mbid)s::text
+            and decision.current_value = '' and decision.proposed_value = %(release_group_mbid)s::uuid::text
             and decision.decision = 'approved')
     where id = %(id)s
 """

@@ -17,9 +17,10 @@ export class UtilityEditsQueueActions {
     await this.waitForUsable(kind, options);
   }
 
-  // The queue is usable: its kinds are listed and the given kind shows its first change, filled in.
+  // The queue is usable: its kinds are listed and the given kind shows its first change, filled in; ``shows`` is its
+  // text where it has no old and new value.
   async waitForUsable(kind, options = {}) {
-    await expect(this.utilityEditsQueueTab.kindRows(kind).first()).toContainText('→', { timeout: options.timeout || 60000 });
+    await expect(this.utilityEditsQueueTab.kindRows(kind).first()).toContainText(options.shows || '→', { timeout: options.timeout || 60000 });
   }
 
   // The queue's first change is on screen, filled in, whichever kind comes first.

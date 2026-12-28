@@ -1108,6 +1108,48 @@ test('FTC-MBID-060 the open search suggestions stay at the search box while the 
   });
 });
 
+test('FTC-MBID-070 an album\'s right-click menu stays where it is while its album is still under it after the side bar moves the page, and closes when it is not', { tag: '@area:gallery-search' }, async ({
+  galleryActions,
+  navigationPanelActions,
+  page,
+  stepLogger,
+}) => {
+  const { navigationPanel: sideBar } = navigationPanelActions;
+  const { contextMenu } = galleryActions.galleryPage.albumCard;
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+
+  await stepLogger.step('The side bar narrows under a menu opened near its album\'s left edge: the album is still under it, the menu has not moved', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await navigationPanelActions.setArtistTreeFolded(false);
+    // The pointer in the side bar starts its 30 s again.
+    await sideBar.sidebarList.hover();
+    const { point, key, menu } = await galleryActions.openFirstAlbumContextMenuAt(16);
+    const items = await contextMenu.getByRole('button').allTextContents();
+    expect(items.length).toBeGreaterThan(0);
+    // The wait is real, as in FTC-MBID-069.
+    await expect(sideBar.libraryViewsBar).toBeHidden({ timeout: 45_000 });
+    expect(await galleryActions.albumIsUnderPoint(key, point), 'the album moved left and is still under the point').toBe(true);
+    await expect(contextMenu).toBeVisible();
+    expect(await contextMenu.boundingBox(), 'the menu is exactly where it opened').toEqual(menu);
+    expect(await contextMenu.getByRole('button').allTextContents()).toEqual(items);
+    await page.keyboard.press('Escape');
+    await expect(contextMenu).toBeHidden();
+  });
+
+  await stepLogger.step('The side bar widens under a menu opened near its album\'s left edge: the album has left the point, the menu closes', async () => {
+    const { point, key } = await galleryActions.openFirstAlbumContextMenuAt(16);
+    await page.mouse.move(1, 300);
+    await expect(sideBar.libraryViewsBar).toBeVisible();
+    expect(await galleryActions.albumIsUnderPoint(key, point), 'the album moved right, away from the point').toBe(false);
+    await expect(contextMenu).toBeHidden();
+  });
+
+  expect(errors).toEqual([]);
+});
+
 test('FTC-MBID-069 the open artist panel stays open at its "i", unscrolled and uncovered, while the side bar folds, the window shrinks and the layout becomes the phone layout and back', { tag: '@area:gallery-search' }, async ({
   galleryActions,
   navigationPanelActions,

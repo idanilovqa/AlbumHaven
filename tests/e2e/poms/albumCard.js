@@ -48,6 +48,10 @@ export class AlbumCard extends BasePage {
     return this.versionPickerDialog.locator('#app-form-close');
   }
 
+  cardByKey(key) {
+    return this.cards.and(this.page.locator(`[data-gallery-card-key=${JSON.stringify(key)}]`)).first();
+  }
+
   contextMenuItem(label) {
     return this.contextMenu.getByRole('button', { name: label, exact: true });
   }

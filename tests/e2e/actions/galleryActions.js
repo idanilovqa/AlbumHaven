@@ -1977,6 +1977,37 @@ export class GalleryActions {
     }).toPass({ timeout: 10000 });
   }
 
+  // Right-clicks the gallery's first album `fromLeft` px inside its left edge. Returns the point, the album's card
+  // key and where the menu opened.
+  async openFirstAlbumContextMenuAt(fromLeft) {
+    const { albumCard, page } = this.galleryPage;
+    const card = albumCard.cards.first();
+    await expect(card).toBeVisible();
+    const box = await card.boundingBox();
+    const point = { x: Math.round(box.x + fromLeft), y: Math.round(box.y + box.height / 2) };
+    const key = await card.getAttribute('data-gallery-card-key');
+    await expect(async () => {
+      await page.mouse.click(point.x, point.y, { button: 'right' });
+      await expect(albumCard.contextMenu).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 10000 });
+    return { point, key, menu: await albumCard.contextMenu.boundingBox() };
+  }
+
+  // Whether the album with this card key is drawn under the point, once the gallery stands still.
+  async albumIsUnderPoint(key, point) {
+    const { albumCard } = this.galleryPage;
+    const card = albumCard.cardByKey(key);
+    let last = null;
+    await expect(async () => {
+      const box = await card.boundingBox();
+      const same = last && box && Math.abs(box.x - last.x) < 0.5 && Math.abs(box.width - last.width) < 0.5;
+      last = box;
+      expect(same, 'the gallery stands still').toBe(true);
+    }).toPass({ timeout: 10000, intervals: [150] });
+    return Boolean(last) && point.x >= last.x && point.x <= last.x + last.width
+      && point.y >= last.y && point.y <= last.y + last.height;
+  }
+
   async chooseAlbumContextMenuItem(albumName, label) {
     await this.openAlbumContextMenu(albumName);
     await this.galleryPage.albumCard.contextMenuItem(label).click();

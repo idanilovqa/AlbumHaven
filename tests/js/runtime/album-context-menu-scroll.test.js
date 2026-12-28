@@ -47,3 +47,59 @@ test('the album menu closes once the gallery, the page or any other scroller rea
     assert.equal(opened.menu.scrollOrigin, null);
   }
 });
+
+// A page shift: the side bar's edge moves, the gallery refits and scrolls to keep its place, then announces.
+function shiftUnderOpenMenu({ cardStillUnder }) {
+  const opened = openMenuOverScrolledGallery();
+  const { context, menu, gallery } = opened;
+  const card = { parentElement: gallery, scrollTop: 0, scrollLeft: 0, getAttribute: () => 'card-7', closest: () => card };
+  const frames = [];
+  let looks = 0;
+  let unsettled = true;
+  Object.assign(context, {
+    requestAnimationFrame: (run) => frames.push(run),
+    isArtistTreeShiftUnsettled: () => unsettled,
+  });
+  context.document.elementsFromPoint = () => { looks += 1; return cardStillUnder ? [menu, card] : [menu]; };
+  menu.closest = () => null;
+  menu.pointerOrigin = [120, 340];
+  menu.dataset.originCardKey = 'card-7';
+  return { ...opened, frames, looks: () => looks, settle: () => { unsettled = false; context.settleAlbumCardContextMenuAfterShift(); } };
+}
+
+test('a page shift leaves the album menu open while its card is still under the point it was opened at', () => {
+  const { context, menu, gallery, frames, looks, settle } = shiftUnderOpenMenu({ cardStillUnder: true });
+  gallery.scrollTop = 460;
+  context.hideAlbumCardContextMenuOnScroll({ target: gallery });
+  assert.equal(menu.hidden, false, 'the refit\'s own scroll does not close it');
+  settle();
+  settle();
+  assert.equal(frames.length, 1, 'one frame is asked for, whatever is announced twice');
+  context.hideAlbumCardContextMenuOnScroll({ target: gallery });
+  assert.equal(looks(), 0, 'nothing is read before that frame');
+  frames[0]();
+  assert.equal(looks(), 1);
+  assert.equal(menu.hidden, false);
+  context.hideAlbumCardContextMenuOnScroll({ target: gallery });
+  assert.equal(menu.hidden, false, 'the place the gallery settled at is the menu\'s new starting place');
+  gallery.scrollTop = 500;
+  context.hideAlbumCardContextMenuOnScroll({ target: gallery });
+  assert.equal(menu.hidden, true, 'a scroll after the shift closes it as before');
+});
+
+test('a page shift closes the album menu when its card is no longer under that point', () => {
+  const { menu, frames, looks, settle } = shiftUnderOpenMenu({ cardStillUnder: false });
+  settle();
+  frames[0]();
+  assert.equal(looks(), 1);
+  assert.equal(menu.hidden, true);
+  assert.equal(menu.pointerOrigin, null);
+});
+
+test('with no album menu open, a settled shift asks for no frame and reads nothing', () => {
+  const { menu, frames, looks, settle } = shiftUnderOpenMenu({ cardStillUnder: true });
+  menu.hidden = true;
+  settle();
+  assert.equal(frames.length, 0);
+  assert.equal(looks(), 0);
+});

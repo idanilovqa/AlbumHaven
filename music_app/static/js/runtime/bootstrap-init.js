@@ -549,6 +549,9 @@ window.addEventListener('resize', () => {
   hideAlbumCardContextMenu();
 });
 window.addEventListener('scroll', hideAlbumCardContextMenuOnScroll, true);
+window.addEventListener('album-haven:artist-tree-settled', () => {
+  settleAlbumCardContextMenuAfterShift();
+});
 
 if (typeof syncArtistsDrawerVisibility === 'function') {
   syncArtistsDrawerVisibility();

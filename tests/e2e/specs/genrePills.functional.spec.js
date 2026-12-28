@@ -1,4 +1,4 @@
-// FTC-GENRE-PILLS-001/002: an album's MusicBrainz genres as genre pills, through the real UI.
+// FTC-GENRE-PILLS-001/002/003: an album's MusicBrainz genres as genre pills, through the real UI.
 // - A card shows whole compact labels, the last with the number of the others ("art rock +7"), never a number alone
 //   and no "…" label. On a desktop its tracks line holds one; pointing at the counted label lists every genre inside
 //   the card. A phone card fills its line with the labels that fit, or shows none.
@@ -13,7 +13,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { GenrePills } from '../poms/genrePills.js';
 import {
-  GENRE_PILLS_ARTIST, GENRE_TAG, MANY_GENRES, MOOD_TAG, ONE_GENRE, UNCLASSIFIED_TAG,
+  GENRE_PILLS_ARTIST, GENRE_TAG, MANY_GENRES, MOOD_TAG, ONE_GENRE, SIX_SHORT_GENRES, UNCLASSIFIED_TAG,
   removeGenrePillsFixture, seedGenrePillsFixture,
 } from '../helpers/genrePillsFixture.js';
 
@@ -146,6 +146,40 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
           // A label's box and its text share the line's centre; the year is text alone.
           const centres = line.flatMap((item) => (item.kind === 'year' ? [item.textCentre] : [item.centre, item.textCentre]));
           expect(Math.max(...centres) - Math.min(...centres), `one centre for ${kinds.join(', ')}`).toBeLessThanOrEqual(1);
+        });
+      } finally {
+        await removeGenrePillsFixture();
+      }
+    });
+});
+
+test.describe('FTC-GENRE-PILLS-003 desktop genres that all fit', () => {
+  test('FTC-GENRE-PILLS-003 on a desktop Album Details shows six short genres whole on its header line, with no "…"', tag,
+    async ({ galleryActions, page, stepLogger, trackModalActions }) => {
+      test.setTimeout(300000);
+      const pills = new GenrePills(page);
+      try {
+        const { many: album } = await seedGenrePillsFixture({ firstGenres: SIX_SHORT_GENRES });
+
+        await stepLogger.step('Open Album Details of an album with six short genres', async () => {
+          await galleryActions.goto(ARTIST_URL);
+          await galleryActions.waitForGalleryReady();
+          await galleryActions.waitForAlbumVisible(album);
+          await galleryActions.clickAlbumDetailsByAlbumName(album);
+          await trackModalActions.waitForLoadedSummary();
+          await expect(pills.albumDetailsHeaderGenres).toBeVisible();
+        });
+
+        await stepLogger.step('Every genre stands whole on the header line, and no "…" is drawn', async () => {
+          const line = await pills.readList(pills.albumDetailsHeaderGenres);
+          expect(line.pills).toEqual(SIX_SHORT_GENRES);
+          expect(line.more, 'no "…"').toBeNull();
+          expectDetailsList(line, SIX_SHORT_GENRES);
+          await expect(pills.more(pills.albumDetailsHeaderGenres)).toBeHidden();
+          await expect(pills.popover(pills.albumDetailsHeaderGenres)).toHaveCount(0);
+          const kinds = (await pills.readAlbumDetailsLabelLine()).map((item) => item.kind);
+          expect(kinds.filter((kind) => kind === 'genre')).toHaveLength(SIX_SHORT_GENRES.length);
+          expect(kinds).not.toContain('more');
         });
       } finally {
         await removeGenrePillsFixture();

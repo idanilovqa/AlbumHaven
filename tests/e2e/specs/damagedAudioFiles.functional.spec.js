@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { expect, test } from '../support/baseFixtures.js';
 import { createDamagedFilesFixture, generatePlayableMp3Source } from '../helpers/libraryFilesystemWatcherFixture.js';
 
@@ -100,6 +101,8 @@ test('FTC-MBID-057 scanned files without readable sound are listed as damaged or
 
     await stepLogger.step('A playable file in its place is judged by its tags again', async () => {
       await settingsModalAppBarActions.closeSettings();
+      // The generator leaves a file that is already there as it is.
+      fs.rmSync(fixture.pathOf('zeros.mp3'));
       await generatePlayableMp3Source(fixture.pathOf('zeros.mp3'));
       await appBarActions.triggerFullRescanAndWait();
       await appBarActions.waitForScanAndCoverRefreshIdle();

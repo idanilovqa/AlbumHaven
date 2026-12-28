@@ -26,7 +26,8 @@ whatever their sizes:
   release is that whole disc in its order, no two of them are one disc, and their titles name one album (the same
   name before a disc's number, or each begins with the release's title). Each later disc joins the album of the
   earliest, as the release's disc it is. A set that is less than that stays as above; so do the albums of a box,
-  each under a title of its own.
+  each under a title of its own. A disc of the set the user took apart keeps the whole set apart (decided where
+  the decisions are stored, which knows the user's records).
 - The disc number in a title or folder ("CD2") puts the discs in order: a disc is never the bonus of a later one.
 - A copy of a song of M in another folder counts as that song: it neither hides M's folder nor lacks in an edition.
 - Exactly one M fits (``several_mains`` otherwise), an M that is itself another album's bonus not counted.
@@ -157,7 +158,8 @@ def _full_disc_sets(grouped: list[tuple[Mapping[str, object], Mapping[str, objec
                                               releases[mbid].get("title")):
             continue
         _first, main, _places = min(albums)
-        sets.update({index: (main, {"release_mbid": mbid, "bonus_places": places, "bonus_disc": position})
+        sets.update({index: (main, {"release_mbid": mbid, "bonus_places": places, "bonus_disc": position,
+                                    "whole_disc": True})
                      for position, index, places in albums if index != main})
     return sets
 

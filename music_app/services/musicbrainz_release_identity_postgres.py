@@ -1682,6 +1682,8 @@ _BONUS_JOIN_CANDIDATE_ARTISTS = _active_library_cte() + """
 # choice follows the songs, whatever key their album has: a decision for an album holding more than half of the
 # songs of a record the user took apart (album_bonus_joins_user_apart_songs_idx) is stored apart as the user's.
 # The record under the key the album had goes once no album has that key.
+# Whole discs of one release (album_bonus_joins._full_disc_sets, ``whole_disc``) join as a set or not at all: while
+# the user holds one of them apart, the others are stored apart as main discs.
 _STORE_BONUS_JOINS = """
     with incoming as (
       select bonus.library_id, bonus.album_key as bonus_album_key, main.album_key as main_album_key, rows.*,
@@ -1694,9 +1696,31 @@ _STORE_BONUS_JOINS = """
       from jsonb_to_recordset(%(rows)s::jsonb) as rows(
         bonus_album_id bigint, main_album_id bigint, state text, reason text, release_mbid uuid,
         bonus_track_ids bigint[], bonus_signature text, main_signature text, bonus_places jsonb, bonus_disc integer,
-        main_track_ids bigint[])
+        main_track_ids bigint[], whole_disc boolean)
       join library.local_albums bonus on bonus.id = rows.bonus_album_id
       left join library.local_albums main on main.id = rows.main_album_id and main.library_id = bonus.library_id
+    ), waiting_sets as (
+      select distinct disc.library_id, disc.main_album_key
+      from incoming disc
+      left join library.album_bonus_joins own
+        on own.library_id = disc.library_id and own.bonus_album_key = disc.bonus_album_key
+       and own.reason = 'user_apart'
+      where disc.whole_disc and disc.main_album_key is not null and (disc.user_apart or own.id is not null)
+    ), decided as (
+      select incoming.library_id, incoming.bonus_album_key, incoming.user_apart, incoming.bonus_track_ids,
+             incoming.bonus_signature,
+             case when waits.main_album_key is null then incoming.state else 'apart' end as state,
+             case when waits.main_album_key is null then incoming.reason else 'main_disc' end as reason,
+             case when waits.main_album_key is null then incoming.main_album_key end as main_album_key,
+             case when waits.main_album_key is null then incoming.release_mbid end as release_mbid,
+             case when waits.main_album_key is null then incoming.main_signature end as main_signature,
+             case when waits.main_album_key is null then incoming.bonus_places end as bonus_places,
+             case when waits.main_album_key is null then incoming.bonus_disc end as bonus_disc,
+             case when waits.main_album_key is null then incoming.main_track_ids end as main_track_ids
+      from incoming
+      left join waiting_sets waits
+        on incoming.whole_disc and waits.library_id = incoming.library_id
+       and waits.main_album_key = incoming.main_album_key
     ), left_key as (
       delete from library.album_bonus_joins apart
       using incoming
@@ -1716,7 +1740,7 @@ _STORE_BONUS_JOINS = """
              bonus_track_ids, bonus_signature, case when not user_apart then main_signature end, %(observed_at)s,
              case when not user_apart then bonus_places end, case when not user_apart then bonus_disc end,
              case when not user_apart then main_track_ids end
-      from incoming
+      from decided
       on conflict (library_id, bonus_album_key) do update
       set state = excluded.state, reason = excluded.reason, source = excluded.source,
           main_album_key = excluded.main_album_key, release_mbid = excluded.release_mbid,

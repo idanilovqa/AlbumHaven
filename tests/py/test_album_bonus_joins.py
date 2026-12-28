@@ -325,6 +325,20 @@ def test_discs_of_one_release_that_are_less_than_whole_discs_of_one_album_stay_a
     assert [item for item in decided if item["state"] == "joined"] == []
 
 
+def test_a_box_of_albums_stays_apart_unless_every_album_is_titled_as_the_box_is():
+    """A box is one release whose discs are albums of their own, each under its own title. Its albums are no discs
+    of one another, whole discs or not."""
+    box = {**_two_discs("00000000-0000-4000-8000-000000000026"), "title": "Orrin Vale: The First Years"}
+    assert _discs("Glasswork", "Marrow", edition=box) == {2: ("apart", None, "main_disc")}
+    # A box named like its first album: the second album's title does not begin with it, so the box stays apart.
+    named_like_first = {**box, "title": "Glasswork"}
+    assert _discs("Glasswork", "Marrow", edition=named_like_first) == {2: ("apart", None, "main_disc")}
+    # Only when every album's title begins with the release's title do the titles name one album: "Glasswork" and
+    # "Glasswork Sessions" on a release called "Glasswork" read as that album and a disc of it, and nothing in the
+    # titles says otherwise.
+    assert _discs("Glasswork", "Glasswork Sessions", edition=named_like_first) == {2: ("joined", 1, 2)}
+
+
 def test_three_whole_discs_of_one_release_join_the_album_of_the_first():
     third = _songs(17, 3)
     edition = {**_two_discs("00000000-0000-4000-8000-000000000036"), "title": "Glasswork"}

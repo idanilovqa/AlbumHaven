@@ -740,6 +740,39 @@ def test_live_a_song_of_a_join_taken_apart_does_not_keep_another_album_apart_whi
         connection.rollback()
 
 
+@pytest.mark.parametrize("taken_apart", [False, True], ids=["no disc taken apart", "the user took one disc apart"])
+def test_live_whole_discs_of_one_release_join_as_a_set_or_wait_while_the_user_holds_one_apart(pair, taken_apart):
+    """Three albums are the three whole discs of one release. They are stored joined together. While the user holds
+    one of the later discs apart, the other is stored apart as a main disc, and the user's record is not touched."""
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        third = _second_bonus(connection, library_id, main)
+        if taken_apart:
+            _record(connection, library_id, main, bonus)
+            apply_bonus_joins(connection, library_id, [bonus["id"]])
+            _take_apart(connection, library_id, bonus)
+        release = str(uuid4())
+        discs = [{"state": "joined", "reason": None, "bonus_album_id": disc["id"], "main_album_id": main["id"],
+                  "release_mbid": release, "bonus_track_ids": disc["track_ids"], "bonus_disc": number,
+                  "whole_disc": True, "bonus_signature": songs_signature(_songs(connection, disc["track_ids"])),
+                  "main_signature": songs_signature(_songs(connection, main["track_ids"]))}
+                 for number, disc in ((2, bonus), (3, third))]
+
+        _store_bonus_joins(connection, [{"bonus_joins": discs}], [bonus["id"], third["id"], main["id"]],
+                           datetime.now(timezone.utc))
+
+        stored = {name: _stored(connection, library_id, disc) for name, disc in (("second", bonus), ("third", third))}
+        if taken_apart:
+            assert (stored["second"]["state"], stored["second"]["reason"]) == ("apart", "user_apart")
+            assert (stored["third"]["state"], stored["third"]["reason"], stored["third"]["main_album_key"]) == (
+                "apart", "main_disc", None), "the set waits: no join of the other disc"
+        else:
+            assert [(row["state"], row["bonus_disc"]) for row in stored.values()] == [("joined", 2), ("joined", 3)]
+        connection.rollback()
+
+
 def test_live_songs_the_user_put_on_a_third_album_stay_there_and_the_bonus_albums_rating_follows_them(pair):
     """The join ends without moving a song: the songs stay on the album they were put on, the emptied bonus album
     is retired into it, and the rating the user gave the bonus album is that album's now, not dropped."""

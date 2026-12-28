@@ -2570,6 +2570,12 @@ def test_the_item_goes_when_the_album_is_no_longer_a_bonus_disc_of_it(monkeypatc
     assert "bonus_disc" not in {row[0] for row in _rows(repository, "rel-cedar")}
 
 
+def album_write_moves(repository, album_key):
+    from music_app.services.musicbrainz_corrections_write import folder_moves
+
+    return folder_moves(repository.album_write(album_key=album_key, picked=True))
+
+
 def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_own(monkeypatch):
     # The first song's file sits among ten files of another album: its folder row waits for approval. The
     # folder's stored count and the file's path mark the album, so the row goes once the file is in a folder of
@@ -2610,6 +2616,42 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
             " where album_key = 'rel-cedar' and field = 'folder'").fetchone()
     assert named["local_track_id"] == tracks[0]["id"], "the row names its track, for the folder the user names"
 
+    # No other album of the artist tells where to put it: nothing is proposed, and the row cannot be approved.
+    def approve():
+        [album] = repository.kind_pages(section="review", kinds=["release_folder"], after=None, limit=10,
+                                        rows=50)["release_folder"]["albums"]
+        [row] = album["rows"]
+        return row, repository.decide(decision="approved", from_states=("pending",), actor_account_id=None, observed_at=NOW,
+                                      rows=[{"album_key": "rel-cedar", **{field: row[field] for field in (
+                                          "field", "disc_number", "track_number", "current_value", "proposed_value")}}])
+
+    row, decided = approve()
+    assert (row["move_parent"], decided) == (None, 0)
+    # Two of the artist's other albums stand in one folder, a third in another: the next comparison proposes theirs.
+    with isolatedPostgres._connect(setup_url) as connection:
+        for index, folder in enumerate(("Example\\One", "Example\\Two\\CD 1", "Old\\Three")):
+            connection.execute(
+                "with album as (insert into library.local_albums (library_id, album_key, title, artist_id)"
+                " select library_id, 'beside-' || %(index)s, 'Beside ' || %(index)s, artist_id"
+                " from library.local_albums where album_key = 'rel-cedar' returning id, library_id, artist_id),"
+                " track as (insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number)"
+                " select library_id, id, artist_id, 'beside-track-' || %(index)s, 'Song', 1 from album returning id)"
+                " insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                " select id, %(root)s, %(path)s, '{}'::jsonb from track",
+                {"index": index, "root": root_id, "path": f"C:\\fixture\\Harbor\\{folder}\\01.mp3"})
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older'"
+                           " where album_key = 'rel-cedar'")
+    repository.refresh(observed_at=NOW)
+    row, decided = approve()
+    assert (row["move_parent"], row["move_folder_custom"], decided) == ("C:\\fixture\\Harbor\\Example", False, 1)
+    assert folder_rows() == [("folder", "shared", "1:1", "release_folder", "review", "approved")]
+    move = album_write_moves(repository, "rel-cedar")[0]
+    assert (move["parent_path"], move["folder_name"]) == (
+        "C:\\fixture\\Harbor\\Example", f"1993 - Robin Example - {tracks[0]['album']}"), "written where it shows"
+    assert repository.decide(decision=None, from_states=("approved",), actor_account_id=None, observed_at=NOW, rows=[{
+        "album_key": "rel-cedar", **{field: row[field] for field in (
+            "field", "disc_number", "track_number", "current_value", "proposed_value")}}]) == 1
+
     # The user names the folder to hold the album folder: saved by key, listed on the row, cleared again.
     saved = {"album_key": "rel-cedar", "local_track_id": tracks[0]["id"], "parent_path": "X:\\Library\\Scores",
              "folder_name": "Amber Cedar", "folder_name_custom": True, "actor_account_id": None, "observed_at": NOW}
@@ -2634,6 +2676,9 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
     # library, so the "Album in multiple folders" row waits for approval in place of the release-folder row.
     assert folder_rows() == [("folder", "Shared Album", "Amber Cedar", "album_folder", "review", "pending")], \
         "its folder holds only its own file now"
+    [row] = repository.kind_pages(section="review", kinds=["album_folder"], after=None, limit=10,
+                                  rows=50)["album_folder"]["albums"][0]["rows"]
+    assert (row["move_from"], row["move_to"]) == ("Shared Album", "Amber Cedar")
 
     # Another album's files arrive again, then the found track's file moves into the album's folder.
     with isolatedPostgres._connect(setup_url) as connection:

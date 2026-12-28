@@ -1076,10 +1076,56 @@ def test_an_outside_folders_files_move_into_the_album_folder_keeping_their_names
          "folder_name": "", "file_name": "04 - Song 4.flac"},
         {"track_id": 5, "source": "X:/Inbox/Ember extra/CD2/05 - Song 5.flac", "parent_path": "X:/Music/Ember",
          "folder_name": "CD2", "file_name": "05 - Song 5.flac"}]
-    named = album_folder_moves(_spread_album(parent="X:/Music/Ember (Deluxe)"))
-    assert {move["parent_path"] for move in named} == {"X:/Music/Ember (Deluxe)"}, "the folder the user named"
+    # A folder named for one of its songs, while it waited to move to its own release's folder, is not the album's.
+    assert album_folder_moves(_spread_album(parent="X:/Music")) == album_folder_moves(_spread_album())
     album = _spread_album()
     assert album_folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
+
+
+def _shown_place(album):
+    """The album's one folder row as the Edits Queue shows it (a page's album, _page_album)."""
+    from music_app.services.musicbrainz_corrections_postgres import _page_album
+
+    rows = [{**row, "move_parent": row.get("move_parent")} for row in album["rows"]]
+    files = [{key: value for key, value in track.items() if key not in ("folder", "root_kind")} for track in album["tracks"]]
+    page = _page_album({"album_title": "Ember", "rows": rows, "folder_files": files, **{
+        name: value for name, value in album["rows"][0].items() if name.startswith("folder_")}}, None)
+    return page, page["rows"][0]
+
+
+@pytest.mark.parametrize("parent", [None, "X:/Music"])
+def test_the_folder_an_outside_folders_row_shows_is_the_one_its_files_go_to(parent):
+    album = _spread_album(parent=parent)
+    _page, row = _shown_place(album)
+    assert row["move_from"] == "Ember extra"
+    assert row["move_to"] == "Ember"
+    assert {move["parent_path"].rsplit("/", 1)[-1] for move in album_folder_moves(album)} == {row["move_to"]}
+
+
+def test_two_folders_of_one_name_are_told_apart_and_the_right_ones_files_move():
+    # The album's folder in the library, and another of the same name beside it with one more song.
+    album = _spread_album()
+    for track in album["tracks"][3:]:
+        folder = track["folder"].replace("Ember extra", "Ember")
+        track.update(folder=folder, path=track["path"].replace("Ember extra", "Ember"))
+    album["rows"][0].update(current_value="Ember", proposed_value="Ember")
+    _page, row = _shown_place(album)
+    assert (row["move_from"], row["move_to"]) == ("Inbox/Ember", "Music/Ember")
+    moves = album_folder_moves(album)
+    assert [move["track_id"] for move in moves] == [4, 5]
+    assert {move["parent_path"] for move in moves} == {"X:/Music/Ember"}
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_the_folder_a_found_tracks_row_shows_is_the_one_its_file_goes_to(custom):
+    facts = {"folder_year": 2019, "folder_artist": None, "folder_album": "Northern Tales", "folder_edition": None,
+             "folder_compilation": True}
+    album = _found_album()
+    album["rows"][0].update(move_folder="2019 - - Northern Tales", move_folder_custom=custom, **facts)
+    page, row = _shown_place(album)
+    shown = row["move_folder"] if row["move_folder_custom"] else page["folder_name"]
+    assert shown == ("2019 - - Northern Tales" if custom else "2019 - Various Artists - Northern Tales")
+    assert folder_moves(album)[0]["folder_name"] == shown, "a name stored before is not the user's own"
 
 
 def test_an_outside_folder_already_moved_or_renamed_moves_nothing():

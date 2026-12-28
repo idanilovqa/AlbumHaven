@@ -17,14 +17,16 @@
       // Browse permission is explicit so hosts can toggle the button without losing it.
       attributes: { 'data-path-input-browse': true, 'data-path-input-browsable': Boolean(options.canBrowse), ...(options.browseAttributes || {}) },
     });
-    const input = `<input type="text" autocomplete="off" value="${escape(options.value || '')}" aria-label="${escape(options.ariaLabel || 'Server path')}" placeholder="${escape(options.placeholder || '')}"${options.disabled ? ' disabled' : ''}${inputAttributes}>`;
+    const input = `<input type="text" autocomplete="off" value="${escape(options.value || '')}" aria-label="${escape(options.ariaLabel || 'Server path')}" placeholder="${escape(options.placeholder || '')}"${options.error ? ' aria-invalid="true"' : ''}${options.disabled ? ' disabled' : ''}${inputAttributes}>`;
     const suffix = options.suffix && String(options.suffix.text || '') ? options.suffix : null;
     // A suffix: dim text the field completes the typed path with, drawn inline right after the typed text (or the
     // placeholder) by a ghost line over the input; bindSuffix keeps it there.
     const field = suffix
       ? `<span class="ui-path-input__field">${input}<span class="ui-path-input__ghost" aria-hidden="true"><span class="ui-path-input__typed">${escape(options.value || options.placeholder || '')}</span><span class="ui-path-input__suffix" data-path-input-suffix${suffix.editable ? ' data-path-input-suffix-editable' : ''}>${escape(suffix.text)}</span></span></span>`
       : input;
-    return `<div class="ui-path-input ui-input-action${suffix ? ' ui-path-input--suffixed' : ''}${options.className ? ` ${escape(options.className)}` : ''}">${field}${browse}${options.trailingHtml || ''}</div>`;
+    const box = `<div class="ui-path-input ui-input-action${suffix ? ' ui-path-input--suffixed' : ''}${options.error ? ' ui-path-input--invalid' : ''}${options.className ? ` ${escape(options.className)}` : ''}">${field}${browse}${options.trailingHtml || ''}</div>`;
+    // What is wrong with the path, under its box.
+    return options.error ? `<div class="ui-path-input-checked">${box}<span class="ui-path-input__error" role="alert">${escape(options.error)}</span></div>` : box;
   }
 
   /* Keeps a rendered suffix right after the typed text: the ghost takes the input's font, its typed part the

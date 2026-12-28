@@ -27,19 +27,18 @@ from music_app.services import edits_queue_flat_order, foreground_requests
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
-from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY_SQL
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
     ARTIST_FIELDS, artists_joined_kind, fill_search_texts, row_search_text, unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
-    ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
-    numbers_parts_bare)
+    ALBUM_FOLDER_KIND, ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist,
+    mark_foreign_folders, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
     SPLIT_FIELD, SPLIT_KIND, SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD, CONVERT_KIND
-from music_app.services.musicbrainz_release_folders import release_folder_name
+from music_app.services.musicbrainz_release_folders import album_folder_name, told_apart, usual_parent
 from music_app.services.musicbrainz_decision_places import change_of, followed, name_songs, wait_after_undo
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
@@ -1188,12 +1187,87 @@ _SAVE_SHEET_CATCH_UP_SQL = _active_library_cte() + """
         finished_at = coalesce(excluded.finished_at, ops.musicbrainz_one_file_sheet_catch_up.finished_at),
         updated_at = excluded.updated_at;
 """
+# A found track's album folder is named by the album ``local`` as the app shows it (album_folder_name's facts); one
+# without an artist row says its artist in its own tags' words, or that it is a compilation.
+_FOLDER_FACTS_SQL = """coalesce(local.corrected_release_year, local.release_year) as folder_year,
+           coalesce(local.corrected_album_artist, artists.name, local.metadata ->> 'album_artist') as folder_artist,
+           coalesce(local.corrected_title, local.title) as folder_album,
+           coalesce(local.corrected_edition, local.metadata ->> 'edition') as folder_edition,
+           coalesce(local.metadata ->> 'is_compilation' = 'true', false) as folder_compilation"""
+# How many of an album artist's albums tell where its album folders stand.
+_USUAL_FOLDER_ALBUMS = 200
+# For each album with a found track's folder row and no folder named for it: its folder facts, those tracks, and the
+# folders the artist's other albums stand in (a compilation's: other compilations'), one file of each read by key.
+_UNNAMED_FOLDERS_SQL = _active_library_cte() + f"""
+    , unnamed as (
+      select correction.library_id, correction.album_key, array_agg(correction.local_track_id) as track_ids
+      from library.local_album_musicbrainz_correction_rows correction
+      join active_library on active_library.library_id = correction.library_id
+      where correction.album_key = any(%(album_keys)s::text[]) and correction.kind = 'release_folder'
+        and correction.local_track_id is not null
+        and not exists (select 1 from library.local_album_musicbrainz_move_targets target
+                        where target.library_id = correction.library_id and target.album_key = correction.album_key
+                          and target.local_track_id = correction.local_track_id)
+      group by correction.library_id, correction.album_key
+    )
+    select unnamed.library_id, unnamed.album_key, unnamed.track_ids, {_FOLDER_FACTS_SQL}, beside.folders
+    from unnamed
+    join library.local_albums local on local.library_id = unnamed.library_id and local.album_key = unnamed.album_key
+    left join library.local_artists artists on artists.id = local.artist_id
+    left join lateral (
+      select json_agg(json_build_object('folder', held.folder, 'root_path', roots.root_path,
+                                        'main', roots.root_kind = 'main_library')) as folders
+      from (
+        (select other.id from library.local_albums other
+         where local.artist_id is not null and other.artist_id = local.artist_id
+           and other.library_id = local.library_id and other.id <> local.id limit {_USUAL_FOLDER_ALBUMS})
+        union all
+        (select other.id from library.local_albums other
+         where local.artist_id is null and local.metadata ->> 'is_compilation' = 'true' and other.artist_id is null
+           and other.library_id = local.library_id and other.metadata ->> 'is_compilation' = 'true'
+           and other.id <> local.id limit {_USUAL_FOLDER_ALBUMS})
+      ) others
+      cross join lateral (
+        select regexp_replace(file.private_path, '[\\\\/][^\\\\/]*$', '') as folder, file.library_root_id
+        from library.local_tracks tracks
+        join library.local_track_files file on file.track_id = tracks.id and file.scan_cache_stale is false
+        where tracks.album_id = others.id limit 1
+      ) held
+      join library.library_roots roots on roots.id = held.library_root_id
+    ) beside on true;
+"""
+_PROPOSE_FOLDERS_SQL = """
+    insert into library.local_album_musicbrainz_move_targets (
+      library_id, album_key, local_track_id, parent_path, folder_name, folder_name_custom, saved_at)
+    select given.library_id, given.album_key, track_id, given.parent_path, given.folder_name, false, %(now)s
+    from jsonb_to_recordset(%(folders)s::jsonb) as given(
+      library_id bigint, album_key text, track_ids bigint[], parent_path text, folder_name text)
+    cross join lateral unnest(given.track_ids) as track_id
+    on conflict (library_id, album_key, local_track_id) do nothing;
+"""
+
+
+def _propose_folders(connection: Any, album_keys: list[str], now: datetime) -> None:
+    """Fill in, for the found tracks of the given albums that have no folder named, the folder the artist's other
+    albums stand in. A proposal the user can change: nothing moves before the row is approved."""
+    folders = []
+    for album in map(_row_mapping, connection.execute(_UNNAMED_FOLDERS_SQL, {"album_keys": album_keys}).fetchall()):
+        parent = usual_parent(_json(album["folders"]) or ())
+        if parent:
+            folders.append({"library_id": album["library_id"], "album_key": album["album_key"],
+                            "track_ids": list(album["track_ids"]), "parent_path": parent,
+                            "folder_name": album_folder_name(album)[:255]})
+    if folders:
+        connection.execute(_PROPOSE_FOLDERS_SQL, {"folders": json.dumps(folders), "now": now})
+
+
 # One album's rows to write (approved, and with "Write in tags" or %(picked)s rows those applied automatically; with
 # %(picked)s also a CUE sheet row still waiting) with its library and album ids.
 _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
            listed.current_value, listed.proposed_value, listed.kind, listed.local_track_id,
            target.parent_path as move_parent, target.folder_name as move_folder,
+           target.folder_name_custom as move_folder_custom, folder.*,
            -- The album as its Log History entries name it.
            local.title as album_title, local.metadata ->> 'edition' as album_edition, local.release_year as album_year,
            (select artists.name from library.local_artists artists where artists.id = local.artist_id) as artist_name
@@ -1203,6 +1277,10 @@ _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     left join library.local_album_musicbrainz_move_targets target
       on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
      and target.local_track_id = listed.local_track_id
+    left join lateral (
+      select {_FOLDER_FACTS_SQL} from (select 1) once
+      left join library.local_artists artists on artists.id = local.artist_id
+    ) folder on listed.field = 'folder'
     where (listed.state in ('applied', 'approved')
            -- A CUE sheet is written without a click once its songs can be placed (the writer picks its row).
            or (%(picked)s and listed.kind = '{CUE_KIND}' and listed.state = 'pending'))
@@ -1332,7 +1410,7 @@ _KIND_PAGE_ALBUMS_SQL = _active_library_cte() + """
 # planner expects.
 _KIND_PAGE_SQL = _LISTED_SQL + f"""
     , grouped as (
-    select listed.library_id, listed.album_key,
+    select listed.library_id, listed.album_key, bool_or(listed.kind = '{ALBUM_FOLDER_KIND}') as spread,
            json_agg(json_build_object('section', listed.section, 'grouping', listed.grouping,
                                       'field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
@@ -1377,11 +1455,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
            local.release_year as year,
            local.cover_path, stored.source, stored.release_mbid::text as release_mbid, stored.discogs_release_id,
            coalesce(placed.track_count, 0) as track_count,
-           -- A found track's album folder is named by the album as the app shows it.
-           coalesce(local.corrected_release_year, local.release_year) as folder_year,
-           coalesce(local.corrected_album_artist, artists.name) as folder_artist,
-           coalesce(local.corrected_title, local.title) as folder_album,
-           coalesce(local.corrected_edition, local.metadata ->> 'edition') as folder_edition,
+           {_FOLDER_FACTS_SQL}, files.files as folder_files,
            placed.titles, grouped.rows
     from grouped
     cross join lateral (
@@ -1412,7 +1486,22 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
         ) placed
         group by placed.disc_number, placed.track_number
       ) places
-    ) placed on true;
+    ) placed on true
+    -- An album in several folders: its files, for the place its rows' files go to (outside_folders), as a write reads them.
+    left join lateral (
+      select json_agg(own) as files
+      from (
+        select tracks.id as track_id, tracks.track_number,
+               case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
+                    when bool_or(coalesce(tracks.disc_number, 0) > 0) over () then 0
+                    else 1 end as disc_number,
+               (select file.private_path from library.local_track_files file
+                where file.track_id = tracks.id and file.scan_cache_stale is false order by file.id limit 1) as path,
+               coalesce(tracks.corrected_title, tracks.title) as title, tracks.duration_seconds
+        from library.local_tracks tracks
+        where grouped.spread and tracks.album_id = local.id and {COMPARED_TRACK_SQL}
+      ) own
+    ) files on true;
 """
 
 
@@ -1728,6 +1817,11 @@ _KEEP_BONUS_DISCS_APART_SQL = """
         release_mbid = excluded.release_mbid, origin = excluded.origin,
         created_by_account_id = excluded.created_by_account_id, created_at = excluded.created_at;
 """
+# A found track with no folder named to hold its album folder: it cannot be approved yet.
+_NO_FOLDER_NAMED_SQL = """(correction.kind = 'release_folder' and not exists (
+      select 1 from library.local_album_musicbrainz_move_targets target
+      where target.library_id = correction.library_id and target.album_key = correction.album_key
+        and target.local_track_id = correction.local_track_id))"""
 _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
     , picked as (
       select * from jsonb_to_recordset(%(rows)s::jsonb) as picked(
@@ -1760,6 +1854,7 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
                    select library_id, album_key from named where album_set)))
         and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[])
         -- An album in one file is approved alone, from its Split dialog: never with other rows.
+        and not (%(approving)s and {_NO_FOLDER_NAMED_SQL})
         and not (%(approving)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}', '{CONVERT_KIND}')
                  and jsonb_array_length(%(rows)s::jsonb) > 1)
 """
@@ -2174,10 +2269,16 @@ def _hand_over_sheets(connection: Any, album_ids: list[int]) -> None:
 def _page_album(album: dict[str, object], sort_title: str | None) -> dict[str, object]:
     """A _KIND_PAGE_SQL row as the queue lists the album; ``sort_title`` None is the groups' own (0768): the
     album's title, lower case, at most 256 characters."""
+    from music_app.services.musicbrainz_corrections_write import outside_folders
+
     rows = _json(album["rows"])
     # A found track's album folder: the name the app gives it, unless the user named it.
-    named = release_folder_name(album.pop("folder_year"), album.pop("folder_artist") or "",
-                                title_with_edition(album.pop("folder_album"), album.pop("folder_edition")))
+    named = album_folder_name(album)
+    # Where an album in several folders takes the files outside its own.
+    for found in outside_folders({"rows": rows, "tracks": _json(album.get("folder_files")) or ()}):
+        found["row"]["move_from"], found["row"]["move_to"] = told_apart(found["source"], found["target"])
+    for fact in ("folder_year", "folder_artist", "folder_album", "folder_edition", "folder_compilation", "folder_files"):
+        album.pop(fact, None)
     title = str(album["album_title"] or "").lower()[:256] if sort_title is None else sort_title
     return {**album, "rows": rows, "sort_title": title,
             **({"folder_name": named} if any(row["field"] == "folder" for row in rows) else {})}
@@ -2723,6 +2824,8 @@ class MusicBrainzCorrectionsPostgresRepository:
             connection.execute(_STORE_ROWS_SQL, {
                 "rows": json.dumps(rows), "now": now, "library_ids": sorted({album["library_id"] for album in albums}),
                 "album_keys": [album["album_key"] for album in albums]})
+            if found := sorted({row["album_key"] for row in rows if row["kind"] == "release_folder"}):
+                _propose_folders(connection, found, now)
             # Before the groups are stored: they tell which albums already waited.
             connection.execute(_RAISE_NOTICE_SQL, {"now": now, "album_keys": [album["album_key"] for album in albums]})
         # Every given album, also one whose signature held: it may have lost its match or been renamed.

@@ -777,14 +777,14 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
   await page.evaluate(() => {
     window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move'].includes(action) };
     const row = { section: 'review', album_key: 'ember season', album_title: 'Ember Season', artist_name: 'Fixture Avenue',
-      field: 'folder', disc_number: 0, track_number: 0, current_value: 'Ember Season (bonus tracks)', proposed_value: 'Ember Season',
-      kind: 'album_folder', state: 'pending', local_track_id: 7, move_parent: 'X:/Fixture Library/Fixture Avenue',
+      field: 'folder', disc_number: 0, track_number: 0, current_value: 'shared', proposed_value: '1:7',
+      kind: 'release_folder', state: 'pending', local_track_id: 7, move_parent: 'X:/Fixture Library/Fixture Avenue',
       folder_name: '2018 - Fixture Avenue - Ember Season', release_mbid: '00000000-0000-4000-8000-0000000000c3' };
     const listed = { ...row, id: editsQueueRowId(row) };
     Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 0, selected: new Set(),
-      sections: { review: [{ kind: 'album_folder', albums: 1, rows: 1 }] },
-      kinds: [{ kind: 'album_folder', albums: 1, rows: 1, sections: ['review'] }],
-      pages: { 'review:album_folder': { rows: [listed], nextAfter: null } } });
+      sections: { review: [{ kind: 'release_folder', albums: 1, rows: 1 }] },
+      kinds: [{ kind: 'release_folder', albums: 1, rows: 1, sections: ['review'] }],
+      pages: { 'review:release_folder': { rows: [listed], nextAfter: null } } });
     renderUtilityEditsQueue();
   });
   const detail = page.locator('#utility-problematic-detail');
@@ -1632,6 +1632,85 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(opened.locator('[data-edits-queue-row]')).toHaveCount(6);
     await expect(opened.getByRole('button', { name: 'Try again' })).toHaveCount(0);
     expect((await queueReads(page)).most).toBeLessThanOrEqual(2);
+  });
+}
+
+// An album in several folders names the folder its files leave and the one they go to, with nothing to type; a song of a
+// release of its own has the folder of its artist's other albums filled in, and a folder that can't be used says so at once.
+for (const [name, viewport] of VIEWPORTS) {
+  test(`EQ-FOLDERS: on ${name} folder rows show exactly where files go, and a missing or wrong folder is said at its box and keeps the change unapproved`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
+    await page.evaluate(async () => {
+      window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move',
+        'library.filesystem.browse'].includes(action) };
+      const folder = (values) => ({ field: 'folder', disc_number: 0, track_number: 0, state: 'pending', source: 'musicbrainz', ...values });
+      const found = { kind: 'release_folder', disc_number: 1, current_value: 'shared' };
+      const album = (key, title, artist, rows, facts = {}) => ({ album_key: key, album_title: title, artist_name: artist, year: 2018,
+        source: 'musicbrainz', release_mbid: '00000000-0000-4000-8000-0000000000c3', track_count: 9, rows, ...facts });
+      window.toasts = [];
+      window.showToast = (message) => window.toasts.push(message);
+      window.sent = [];
+      const review = { album_folder: [album('ember', 'Ember Season', 'Fixture Avenue', [folder({ kind: 'album_folder', local_track_id: 7,
+        current_value: 'Ember Season', proposed_value: 'Ember Season', move_from: 'New downloads/Ember Season', move_to: 'Fixture Avenue/Ember Season' })])],
+      release_folder: [
+        album('northern', 'Northern Tales', null, [folder({ ...found, track_number: 7, proposed_value: '1:7', track_title: 'Lantern Song',
+          local_track_id: 41, move_parent: 'X:/Library/Compilations', move_folder: '2019 - Various Artists - Northern Tales',
+          move_folder_custom: false })], { folder_name: '2019 - Various Artists - Northern Tales' }),
+        album('quay', 'Quay at Dusk', 'Harbor Lights', [folder({ ...found, track_number: 3, proposed_value: '1:3', track_title: 'Night Ferry',
+          local_track_id: 42, move_parent: null, move_folder: null, move_folder_custom: null })], { folder_name: '2011 - Harbor Lights - Quay at Dusk' })] };
+      window.fetch = async (url, options = {}) => {
+        const body = options.body ? JSON.parse(options.body) : null;
+        if (options.method) window.sent.push([options.method, url, body]);
+        const refused = options.method === 'PUT' && body.parent_path === 'X:/Libary';
+        return { ok: !refused, status: refused ? 400 : 200, json: async () => (refused ? { detail: "That folder doesn't exist" }
+          : options.method === 'PUT' ? { saved: true, folder_name: body.folder_name } : options.method ? { decided: 1 }
+            : { write_count: 0, settings: {}, sections: { applied: { kinds: [], pages: {} }, review: {
+              kinds: Object.entries(review).map(([kind, albums]) => ({ kind, albums: albums.length, rows: albums.length })),
+              pages: Object.fromEntries(Object.entries(review).map(([kind, albums]) => [kind, { albums, next_after: null }])) } } }) };
+      };
+      Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+      await loadUtilityEditsQueue(true);
+    });
+    const spread = kindGroup(page, 'album_folder');
+    await expect(spread.locator('[data-edits-queue-row]')).toContainText('New downloads/Ember Season');
+    await expect(spread.locator('[data-edits-queue-row] .alert-label')).toHaveText('Fixture Avenue/Ember Season');
+    await expect(spread.locator('input')).toHaveCount(0);
+
+    const found = kindGroup(page, 'release_folder');
+    const boxes = found.getByRole('textbox', { name: 'Folder to hold the album folder' });
+    await expect(boxes.nth(0)).toHaveValue('X:/Library/Compilations');
+    await expect(found.locator('[data-path-input-suffix]').nth(0)).toHaveText('/2019 - Various Artists - Northern Tales');
+    await expect(boxes.nth(1)).toHaveValue('');
+    await expect(boxes.nth(1)).toHaveAttribute('placeholder', 'Folder to hold the album folder');
+    if (process.env.EDITS_QUEUE_PICTURES) await page.screenshot({ path: path.join(process.env.EDITS_QUEUE_PICTURES, `folders-${viewport.width}.png`) });
+
+    // No folder named: Approve says so at the box and sends nothing.
+    const quay = found.locator('[data-edits-queue-row]').filter({ hasText: 'Night Ferry' });
+    await quay.getByRole('button', { name: /^Approve/ }).click();
+    const said = found.getByRole('alert');
+    await expect(said).toHaveText('Name the folder to hold the album folder first.');
+    expect(await page.evaluate(() => window.sent)).toEqual([]);
+
+    // A folder that isn't there: said at once when the box is left, and the text stays.
+    await boxes.nth(1).fill('X:/Libary');
+    await boxes.nth(1).press('Tab');
+    await expect(said).toHaveText("That folder doesn't exist");
+    await expect(boxes.nth(1)).toHaveValue('X:/Libary');
+    expect(await page.evaluate(() => window.toasts)).toEqual([]);
+    if (process.env.EDITS_QUEUE_PICTURES) await page.screenshot({ path: path.join(process.env.EDITS_QUEUE_PICTURES, `folders-wrong-${viewport.width}.png`) });
+    const [box, message, screen] = [await boxes.nth(1).boundingBox(), await said.boundingBox(), viewport.width];
+    expect(message.y).toBeGreaterThanOrEqual(box.y + box.height - 1);
+    expect(message.x + message.width).toBeLessThanOrEqual(screen);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+
+    // Put right, the message goes and Approve sends the change.
+    await boxes.nth(1).fill('X:/Library/Harbor Lights');
+    await boxes.nth(1).press('Tab');
+    await expect(said).toHaveCount(0);
+    await quay.getByRole('button', { name: /^Approve/ }).click();
+    await expect.poll(() => page.evaluate(() => window.sent.filter(([method]) => method === 'POST').map(([, url, body]) => [url,
+      body.rows.map((row) => row.album_key)]))).toEqual([['/api/musicbrainz/corrections/rows/approve', ['quay']]]);
   });
 }
 

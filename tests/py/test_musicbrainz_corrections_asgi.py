@@ -754,6 +754,24 @@ def test_the_next_correction_page_is_read_after_the_previous_pages_last_album():
     assert [call[1]["after"] for call in corrections.calls] == [None, ("lumor", "lumor")]
 
 
+def test_a_correction_page_after_the_first_names_no_total_and_goes_on_while_the_list_does():
+    class Later(Corrections):
+        def list_correction_summaries(self, *, after=None, **page):
+            found = super().list_correction_summaries(**page)
+            # As the list answers a page read by key: no total, and whether an album follows the page.
+            return {"items": found["items"], "more": after == ("lumor", "lumor"), "last": ("sample", "sample")}
+
+    path = "/api/musicbrainz/corrections/albums?offset=1&limit=1&after={}"
+    _status, goes_on = request(app(corrections=Later([ALBUM, SAMPLE])), "GET",
+                               path.format(quote(json.dumps(["lumor", "lumor"]))))
+    _status, ends = request(app(corrections=Later([ALBUM, SAMPLE])), "GET",
+                            path.format(quote(json.dumps(["nadir", "nadir"]))))
+
+    assert "total" not in goes_on and "total" not in ends
+    assert goes_on["next_offset"] == 2 and json.loads(goes_on["next_after"]) == ["sample", "sample"]
+    assert ends["next_offset"] is None and "next_after" not in ends
+
+
 def test_a_searched_correction_page_names_its_text_and_ends_where_the_search_does():
     class Searched(Corrections):
         def list_correction_summaries(self, *, holding="", **page):

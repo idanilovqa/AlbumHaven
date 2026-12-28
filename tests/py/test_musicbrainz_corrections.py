@@ -639,6 +639,13 @@ def test_an_undo_from_log_history_compares_its_albums_after_the_decision_and_sur
     assert folds == [("unused", {"after_seconds": store.AFTER_SAVE_SECONDS, "between_requests": True})] * 2
 
 
+def test_a_page_of_the_corrections_list_after_the_first_reads_no_totals():
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    assert "musicbrainz_correction_group_counts" in store._summary_page_sql()
+    assert "musicbrainz_correction_group_counts" not in store._summary_page_sql(counted=False)
+
+
 def test_a_refresh_steps_aside_outside_its_transaction_and_never_waits_for_long(monkeypatch):
     # A request needing the corrections lock is never waited for while the refresh holds it, and steady traffic only
     # slows the refresh.

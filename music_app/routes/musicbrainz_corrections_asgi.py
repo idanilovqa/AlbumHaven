@@ -98,9 +98,11 @@ async def list_correction_albums(request: Request, offset: int = 0, limit: int =
     if not isinstance(result, Mapping):
         raise _unavailable()
     items = [_problematic_correction_item(row) for row in result.get("items") or () if isinstance(row, Mapping)]
+    # A search and a page after the first say themselves whether more follow, and such a page names no total.
     total = int(result.get("total") or 0)
-    more = bool(items) and (result.get("more") is True if holding else offset + len(items) < total)
-    return {"items": items, "total": total, "next_offset": offset + len(items) if more else None,
+    more = bool(items) and (result["more"] is True if "more" in result else offset + len(items) < total)
+    return {"items": items, **({"total": total} if "total" in result else {}),
+            "next_offset": offset + len(items) if more else None,
             **({"next_after": _cursor_text(result["last"])} if more and result.get("last") else {})}
 
 

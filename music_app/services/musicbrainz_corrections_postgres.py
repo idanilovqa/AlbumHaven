@@ -1015,8 +1015,9 @@ def _needed_holds_sql(spellings: int) -> str:
 # A page is read from the page index after the previous page's last album: no summary read, no sort. A client
 # without that cursor names its place by the offset alone, which the index is walked to. The page's summaries
 # and the total come in the same statement; an empty page still brings the total, on one row without an album.
-def _summary_page_sql(held: str = "") -> str:
-    """The page's statement; ``held``: the condition of a search."""
+def _summary_page_sql(held: str = "", *, counted: bool = True) -> str:
+    """The page's statement; ``held``: the condition of a search. Not ``counted``: a page after the first, which
+    nobody asks for the total, reads no totals."""
     return _active_library_cte() + f"""
     , keys as materialized (
       select groups.library_id, groups.album_key, groups.sort_title
@@ -1028,7 +1029,7 @@ def _summary_page_sql(held: str = "") -> str:
       order by groups.sort_title, groups.album_key
       offset %(offset)s limit %(limit)s
     ), summaries as materialized ({_KEYED_SUMMARIES_SQL}
-    ), counted as ({_SUMMARY_TOTAL_SQL}
+    ), counted as ({_SUMMARY_TOTAL_SQL if counted else "select null::integer as total"}
     )
     select counted.total, keys.album_key as page_key, keys.sort_title as page_title, summaries.*
     from counted
@@ -2847,15 +2848,18 @@ class MusicBrainzCorrectionsPostgresRepository:
                 after_title, after_key = after or ("", "")
                 size = None if limit is None else max(1, int(limit))
                 held, search = _search_of(connection, holding)
-                rows = [_row_mapping(row) for row in connection.execute(_summary_page_sql(held), {
+                # A search counts nothing, and a page after the first reads no totals: one album past the page says
+                # whether more follow.
+                one_more = bool(holding or after)
+                rows = [_row_mapping(row) for row in connection.execute(_summary_page_sql(held, counted=not after), {
                     "offset": 0 if after else max(0, int(offset)), "after_title": after_title, "after_key": after_key,
-                    # A search counts nothing: one album past the page says whether more follow.
-                    "limit": size + 1 if size and holding else size, **search}).fetchall()]
-                follows = {"more": size is not None and len(rows) > size} if holding else {}
+                    "limit": size + 1 if size and one_more else size, **search}).fetchall()]
+                follows = {"more": size is not None and len(rows) > size} if one_more else {}
                 rows = rows[:size]
                 places = [(row.pop("total"), row.pop("page_title"), row.pop("page_key")) for row in rows]
                 total, last_title, last_key = places[-1]
-                return {"items": [row for row in rows if row["album_key"] is not None], "total": int(total), **follows,
+                return {"items": [row for row in rows if row["album_key"] is not None],
+                        **({} if total is None else {"total": int(total)}), **follows,
                         **({"last": (str(last_title), str(last_key))} if last_key is not None else {})}
             keys = sorted({str(key) for key in album_keys})
             found = {row["album_key"]: row for row in map(_row_mapping, connection.execute(

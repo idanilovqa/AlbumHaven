@@ -214,6 +214,8 @@ def test_live_a_refusal_for_a_wrong_stored_length_is_not_repeated_after_the_file
 
     status, payload = save_from_a_reopened_editor()
     assert (status, payload.get("code")) == (409, "file_replaced"), (status, payload)
+    assert payload.get("error") == "The app must look at this file again; reopen Edit Tags and save once more.", (
+        "nobody replaced this file, and the message must not say so")
     assert _file_title(first) == route.entries[first]["title"], "a refused save writes nothing"
     assert [Path(path) for path in asked] == [Path(first)], "the refusal asks for this file to be read again"
 

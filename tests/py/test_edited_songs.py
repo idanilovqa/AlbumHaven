@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from music_app.services import edited_songs, metadata
+from music_app.services.tag_edit_left_alone import ANOTHER_FILE_IN_ITS_PLACE, MAYBE_ANOTHER_FILE
 
 SONG = {"title": "First Song", "track_number": 1, "duration_seconds": 200}
 OTHER = {"title": "Second Song", "track_number": 2, "duration_seconds": 200}
@@ -34,7 +35,7 @@ def _shown(number, song=SONG, **fields):
 
 def _check(track, *, entry=SONG, noted=(7, 100)):
     checked, replaced = edited_songs.check_edited_songs({PATH: entry}, {PATH: track}, lambda _path: noted, workers=4)
-    assert replaced in ([], [PATH]) and bool(replaced) is (PATH not in checked)
+    assert list(replaced) in ([], [PATH]) and bool(replaced) is (PATH not in checked)
     return not replaced
 
 
@@ -99,19 +100,30 @@ def test_a_page_without_marks_goes_by_the_number_noted_in_the_queue(disk, track,
     assert _check(track, entry=entry, noted=noted) is written
 
 
+@pytest.mark.parametrize("lying_there, reason", [
+    ({**SONG, "duration_seconds": 240}, MAYBE_ANOTHER_FILE),  # perhaps the same song with a wrongly stored length
+    ({**OTHER, "duration_seconds": 240}, ANOTHER_FILE_IN_ITS_PLACE),
+])
+def test_without_numbers_another_length_alone_is_not_called_a_replacement(disk, lying_there, reason):
+    disk.update(identity=None, tags=lying_there)
+    _checked, replaced = edited_songs.check_edited_songs(
+        {PATH: SONG}, {PATH: _shown(None)}, lambda _path: None, workers=1)
+    assert replaced == {PATH: reason}
+
+
 def test_a_missing_file_is_left_to_its_write(disk, monkeypatch):
     def gone(_path):
         raise FileNotFoundError
 
     monkeypatch.setattr(edited_songs.os, "stat", gone)
-    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, [])
+    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, {})
 
 
 def test_a_folder_in_the_files_place_is_left_to_its_write(disk, tmp_path):
     """The write then says that the file cannot be written. "Replaced" would send the user to reopen for nothing."""
     disk.update(identity=(7, 200), stat=tmp_path.stat())
     assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, lambda _path: (7, 100), workers=1) == (
-        {}, [])
+        {}, {})
 
 
 def test_without_a_reservation_only_marked_songs_are_checked(disk):

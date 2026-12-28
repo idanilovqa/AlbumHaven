@@ -46,11 +46,11 @@ class SoundLookupProcessor:
     """One song a step (MusicBrainzEnrichmentWorker drives the lane)."""
 
     def __init__(self, *, store, client, ffmpeg_executable: str | None, asks_discogs: bool,
-                 save_release: Callable[..., str],
+                 save_release: Callable[..., str], compare: Callable[[], None],
                  make: Callable[..., str | None] = fingerprint,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self._store, self._client, self._ffmpeg, self._asks_discogs = store, client, ffmpeg_executable, asks_discogs
-        self._make, self._now, self._save_release = make, now, save_release
+        self._make, self._now, self._save_release, self._compare = make, now, save_release, compare
         self._not_before = self._approved_read_at = datetime.min.replace(tzinfo=timezone.utc)
         self._refused = False
 
@@ -68,6 +68,7 @@ class SoundLookupProcessor:
         found = self._store.load(lookup)
         if not found or not found["songs"]:
             self._store.drop(lookup)
+            self._compare_suggested(lookup)
             return _done("not_open")
         if found.get("discogs_waits") and self._asks_discogs and self._now() < lookup["created_at"] + DISCOGS_WAIT:
             self._store.again_at(lookup, self._now() + timedelta(days=1))
@@ -95,7 +96,14 @@ class SoundLookupProcessor:
             self._store.finish(lookup, {"result": "not_found"}, due_at=self._now() + ASKED_AGAIN_AFTER, now=self._now())
         else:
             self._store.hold(lookup, self._now() + _SERVICE_RETRY)
+        if saved in ("saved", "refused"):
+            self._compare()
         return f"release_{saved}"
+
+    def _compare_suggested(self, lookup: Mapping[str, object], group: object = None) -> None:
+        """An album's suggestion that came, changed or went is an Edits Queue row only once the album is compared."""
+        if lookup["release_group_mbid"] != group:
+            self._compare()
 
     def _answered(self, song: Mapping[str, object]) -> bool:
         """Whether the stored answer is of this file and place, and not a month old."""
@@ -170,6 +178,7 @@ class SoundLookupProcessor:
             rest = ASKED_AGAIN_AFTER if told["asked"] == told["songs"] \
                 else timedelta(0) if lookup["result"] == "suggested" else _REST_ASKED_AFTER
             self._store.finish(lookup, told, due_at=now + rest, now=now)
+            self._compare_suggested(lookup, told.get("release_group_mbid"))
         return str(told["result"])
 
 
@@ -242,6 +251,7 @@ def build_sound_lookup_worker(*, config: Mapping[str, object]):
 
     from music_app.services.acoustid_client import AcoustIdClient
     from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
+    from music_app.services.library_browse_postgres import schedule_musicbrainz_correction_refresh
     from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentWorker
     from music_app.services.sound_fingerprint import makes_fingerprints
     from music_app.services.sound_lookups_postgres import SoundLookups
@@ -258,7 +268,9 @@ def build_sound_lookup_worker(*, config: Mapping[str, object]):
     asks_discogs = bool(config.get("DISCOGS_CONSUMER_KEY") and config.get("DISCOGS_CONSUMER_SECRET"))
     return MusicBrainzEnrichmentWorker(
         processor=SoundLookupProcessor(store=SoundLookups(config), client=client, ffmpeg_executable=ffmpeg,
-                                       asks_discogs=asks_discogs, save_release=partial(save_release, config)),
+                                       asks_discogs=asks_discogs, save_release=partial(save_release, config),
+                                       compare=partial(schedule_musicbrainz_correction_refresh,
+                                                       config.get("ALBUM_HAVEN_APP_DATABASE_URL"))),
         worker_id=f"sound-lookups-{uuid.uuid4().hex[:12]}", batch_size=1, poll_seconds=10, concurrency=1)
 
 

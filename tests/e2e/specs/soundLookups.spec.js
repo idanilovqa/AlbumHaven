@@ -49,13 +49,15 @@ test('FTC-MBID-058 a release found by the songs\' sound waits in the Edits Queue
       .toHaveText(['Approve', 'Undo']);
   });
 
-  await stepLogger.step('Approved, it leaves the queue by itself once it is saved', async () => {
+  await stepLogger.step('Approved, it leaves the queue by itself once it is saved, and what the release corrects is listed as applied', async () => {
     await utilityEditsQueueActions.approveChange(KIND, scenes.pasted, FOUND);
     await expect(async () => {
       await settingsModalAppBarActions.closeSettings();
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('edits-queue');
-      await utilityEditsQueueActions.expectNoChangesOf(scenes.pasted, { timeout: 5_000 });
+      await utilityEditsQueueActions.expectNoChangesOf(scenes.pasted, { kind: KIND, timeout: 5_000 });
+      await utilityEditsQueueActions.expectChangeState('album_artist_renamed', scenes.pasted, pasted.artist.name, 'Applied',
+        { timeout: 5_000 });
     }).toPass({ timeout: 90_000, intervals: [5_000] });
     await settingsModalAppBarActions.closeSettings();
   });

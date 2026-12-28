@@ -1267,7 +1267,8 @@ def test_a_decided_groups_editions_are_stored_once_per_group(monkeypatch):
         {"name": "Amberline", "artist_mbid": None, "join_phrase": ""}], "tracks": {"1:1": [None, "Song 1"]}}]
 
     def outcome(context):
-        return {**_outcome(context), "group_editions": {GROUP: rows}}
+        return {**_outcome(context), "group_editions": {GROUP: rows},
+                "group_originals": {GROUP: {"release_mbid": RELEASE, "tracks": [[1, 1, "Song 1", None]]}}}
 
     monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
     processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
@@ -1276,7 +1277,10 @@ def test_a_decided_groups_editions_are_stored_once_per_group(monkeypatch):
     with isolatedPostgres._connect(setup_url) as connection:
         stored = connection.execute("select release_group_mbid::text, releases"
                                     " from integration.musicbrainz_release_group_editions").fetchall()
+        original = connection.execute("select release_group_mbid::text, release_mbid::text, tracks"
+                                      " from integration.musicbrainz_release_group_originals").fetchall()
     assert [(row["release_group_mbid"], row["releases"]) for row in stored] == [(GROUP, rows)]
+    assert [tuple(row.values()) for row in original] == [(GROUP, RELEASE, [[1, 1, "Song 1", None]])]
 
 
 def test_the_editions_backfill_browses_each_decided_group_once_and_requeues_only_a_changed_choice(monkeypatch):

@@ -405,10 +405,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         each compared album's decision. A library owner's manual choice is kept; albums no longer
         present simply have no row."""
         observed = _aware_utc(observed_at)
-        groups, releases, albums, editions = {}, {}, [], {}
+        groups, releases, albums, editions, originals = {}, {}, [], {}, {}
         for outcome in outcomes:
             groups.update(outcome.get("release_groups") or {})
             editions.update(outcome.get("group_editions") or {})
+            originals.update(outcome.get("group_originals") or {})
             releases.update(outcome.get("releases") or {})
             for album in outcome.get("albums") or []:
                 albums.append({**album, "artist_mbid": outcome.get("artist_mbid")})
@@ -420,6 +421,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     connection.execute(_UPSERT_RELEASE, _release_params(release, groups, observed))
                 _replace_series(connection, groups.values(), releases.values(), observed)
                 _store_group_editions(connection, editions, observed)
+                _store_group_originals(connection, originals, observed)
                 # An album the user unlinked is never matched automatically: what the look up found is
                 # its suggestion, and it keeps no decision, song sets or proposals of that release.
                 albums = _store_suggestions(connection, albums, observed)
@@ -887,6 +889,17 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             connection.execute(_STORE_READ_EDITIONS, {"rows": json.dumps(placements)})
             return int(_row_mapping(connection.execute(_EDITIONS_LEFT).fetchone())["left"])
 
+    def due_group_originals(self, *, limit: int) -> list[str]:
+        """Up to ``limit`` release groups a series lists in several local editions whose original is not stored
+        (0957). Only the few hidden editions are read."""
+        with self._connect(self._database_url) as connection:
+            return [str(_row_mapping(row)["mbid"]) for row in connection.execute(
+                _DUE_GROUP_ORIGINALS, {"limit": max(1, min(int(limit), 100))}).fetchall()]
+
+    def store_group_originals(self, originals: dict[str, dict[str, object]], *, observed_at: datetime) -> None:
+        with self._connect(self._database_url) as connection:
+            _store_group_originals(connection, originals, _aware_utc(observed_at))
+
     def unsized_series(self, *, limit: int, now: datetime) -> list[str]:
         """Series whose size can still decide their kind, never counted or last counted more
         than 30 days ago, and not failed in the last day; never counted first. A series its
@@ -1045,6 +1058,34 @@ def _store_group_editions(connection, editions: dict[str, list[dict[str, object]
     if editions:
         connection.execute(_UPSERT_GROUP_EDITIONS, {"observed_at": observed, "rows": json.dumps(
             [{"release_group_mbid": mbid, "releases": rows} for mbid, rows in editions.items()])})
+
+
+_DUE_GROUP_ORIGINALS = """
+    select distinct hidden.release_group_mbid::text as mbid
+    from library.series_hidden_editions hidden
+    where not exists (select 1 from integration.musicbrainz_release_group_originals originals
+                      where originals.release_group_mbid = hidden.release_group_mbid)
+    order by mbid
+    limit %(limit)s
+"""
+_UPSERT_GROUP_ORIGINALS = """
+    insert into integration.musicbrainz_release_group_originals (release_group_mbid, release_mbid, tracks, read_at)
+    select rows.release_group_mbid, rows.release_mbid, rows.tracks, %(observed_at)s
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(release_group_mbid uuid, release_mbid uuid, tracks jsonb)
+    order by rows.release_group_mbid
+    on conflict (release_group_mbid) do update
+      set release_mbid = excluded.release_mbid, tracks = excluded.tracks, read_at = excluded.read_at
+      where (integration.musicbrainz_release_group_originals.release_mbid,
+             integration.musicbrainz_release_group_originals.tracks)
+            is distinct from (excluded.release_mbid, excluded.tracks)
+"""
+
+
+def _store_group_originals(connection, originals: dict[str, dict[str, object]], observed: datetime) -> None:
+    """Each browsed group's original release and its songs, one row per group (0957)."""
+    if originals:
+        connection.execute(_UPSERT_GROUP_ORIGINALS, {"observed_at": observed, "rows": json.dumps(
+            [{"release_group_mbid": mbid, **original} for mbid, original in originals.items()])})
 
 
 def _replace_track_order_proposals(connection, album_ids: list[int], observed_at: datetime) -> None:

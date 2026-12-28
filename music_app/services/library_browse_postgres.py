@@ -12129,8 +12129,10 @@ def _album_musicbrainz_series(connection: Any, album_id: object, *,
 
 def _series_album_memberships_sql(series_mbid_sql: str) -> str:
     """The decided local albums of the series ``series_mbid_sql`` names, through their
-    release group or their certain release (``level`` 1 or 2)."""
+    release group or their certain release (``level`` 1 or 2), without the editions it does not show
+    (0957; one whose shown edition just left is no longer hidden)."""
     return f"""
+          select listed.* from (
             select decisions.library_id, albums.id as album_id, links.ordering_key, 1 as level
             from integration.musicbrainz_release_group_series links
             join library.local_album_musicbrainz_releases decisions
@@ -12146,6 +12148,14 @@ def _series_album_memberships_sql(series_mbid_sql: str) -> str:
             join library.local_albums albums
               on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
             where links.series_mbid = {series_mbid_sql}
+          ) listed
+          where not exists (
+            select 1 from library.series_hidden_editions hidden
+            join library.series_tree_albums shown
+              on shown.library_id = hidden.library_id and shown.album_id = hidden.shown_album_id
+             and shown.series_mbid = hidden.series_mbid
+            where hidden.library_id = listed.library_id and hidden.album_id = listed.album_id
+              and hidden.series_mbid = {series_mbid_sql})
     """
 
 

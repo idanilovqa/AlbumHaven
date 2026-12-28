@@ -124818,6 +124818,192 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/seriesOneEdition.functional.spec.js",
+    "case": "FTC-MBID-062 a list shows one edition of a listed album, the one nearest to the original, and the other after its files left",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "series-one-edition-ftc-mbid-062",
+    "databaseScenarios": [
+      "series:owned-list-of-one-album-in-two-editions"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-album-editions"
+    ],
+    "expectedContracts": [
+      "series-one-edition-per-album",
+      "series-search-one-edition",
+      "other-edition-by-version-tab",
+      "other-edition-takes-over"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-062",
+      "filesystemCopy": "media/cases/ftc-mbid-062"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-28",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-one-edition-ftc-mbid-062): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "Full Rescan (POST /refresh-api full_rescan) in beforeEach and afterEach and in the test body (tests/e2e/specs/seriesOneEdition.functional.spec.js): whole-library inventory publication adding then removing the owned artist albums",
+          "library.cover_provider_cache_entries e2e_rescan_scope misses for every other poor-art album, restored in afterEach (tests/e2e/helpers/rescanCoverPassScope.js)",
+          "one release group, its original's songs, one list, its link, two decisions and one manual version link for the owned albums (tests/e2e/helpers/seriesEditionsFixture.js listEditions), removed in afterEach (removeListedEditions)",
+          "derived: the Series tree projection (migrations 0398, 0957) evaluates the marked albums on GET /series-tree and on opening the list"
+        ],
+        "filesystem": [
+          "writes media/E2E Bonus Join <uuid>/** (Harbour Lights (North Version) 4 MP3s, Harbour Lights (South Version) 3 MP3s, cover.png each) while the app is stopped (tests/e2e/helpers/bonusJoinFixture.js createBonusJoinFixture); the test body removes the first album's folder while the app is stopped; removes the directory in afterEach (removeBonusJoinFixture)"
+        ],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "managedAppLifecycle stop/restart in beforeEach, afterEach and the test body drops all in-process app state",
+          "worker storageState login reused"
+        ],
+        "providers": [
+          "post-rescan automatic cover lookup queries the loopback cover provider for the owned albums only"
+        ],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree",
+          "the album separation pass queued by each scan (music_app/services/album_separation_drain.py queue_drain)",
+          "the post-scan cover lookup, awaited by waitForScanAndCoverRefreshIdle"
+        ]
+      },
+      "ownedResources": [
+        "artist E2E Bonus Join <uuid> (Harbour Lights (North Version), Harbour Lights (South Version))",
+        "media dir media/E2E Bonus Join <uuid>",
+        "the MusicBrainz list, release group and decisions with identifiers derived from the artist name"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/seriesOneEdition.functional.spec.js afterEach",
+        "mechanism": "delete the owned MusicBrainz rows and version link, stop app, rm owned media dir, restart app, Full Rescan + wait idle, then restore the remembered cover-miss rows",
+        "provesConsistency": false,
+        "evidence": "the owned rows are deleted by key and the rescan removes the owned albums; nothing checks ids, sequences, History events or projections return to their start, so the harness whole restore is the boundary"
+      },
+      "integrity": "the list counts and shows the edition with the original's songs, its Album Details has the other edition as a tab that names no list, the search by the list's name finds the shown one alone, and after its files left the other is shown (spec)",
+      "processGroup": "own-app: managedAppLifecycle stops/restarts the app three times and Full Rescans the whole library",
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "restarts the app process and runs whole-library Full Rescans with a background cover lookup"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesOneEdition.functional.spec.js",
+        "tests/e2e/helpers/seriesEditionsFixture.js",
+        "tests/e2e/helpers/bonusJoinFixture.js",
+        "music_app/services/series_tree_projection.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the rows the scan and the Series tree pass write are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "mbid": "md5('<artist> group')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_originals",
+            "key": {
+              "release_group_mbid": "md5('<artist> group')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "mbid": "md5('<artist> list')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "series_mbid": "md5('<artist> list')"
+            },
+            "keyNote": "seeded with the list and removed with it",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "md5('<artist> group')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.manual_versions",
+            "key": {
+              "metadata.e2e_owner": "<artist>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "artist": "E2E Bonus Join <uuid>"
+            },
+            "keyNote": "scanned from the owned media folder and removed by the cleanup rescan",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
     "case": "FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan",
     "profile": "functional-core",

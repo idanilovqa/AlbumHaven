@@ -1149,7 +1149,7 @@ function mountEditsQueueList(key) {
     rowStride,
     renderRow,
     visibleTop: editsQueueVisibleTop,
-    onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
+    onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); giveUpEditsQueueReadsLeft(); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > api.visibleBottom(body)) return;
@@ -1209,9 +1209,10 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
   if (list) {
     // Rows read ahead at the end of the page's last list have nothing below to push.
     const last = key === 'flat' || editsQueue.kinds?.at(-1)?.kind === kind;
-    list.render(editsQueueListRows(key), '', { ahead: ahead && !last });
+    const rows = editsQueueListRows(key);
+    list.render(rows, '', { ahead, pushes: !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
-    if (count) count.textContent = editsQueueChangeCount(editsQueueFlatCount(editsQueueListRows('flat')));
+    if (count) count.textContent = editsQueueChangeCount(editsQueueFlatCount(rows));
     moveEditsQueueLists(list);
     flashEditsQueueFoundRow();
     return;
@@ -1222,6 +1223,11 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     : detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
   if (!slot) {
     renderUtilityEditsQueue();
+    return;
+  }
+  // While the scroll bar is held, a kind's first rows outside the screen would only move it: they are listed after.
+  if (api.barHeld?.(slot) && !editsQueueKindInView(kind)) {
+    api.afterBarReleased(() => renderEditsQueueKind(kind));
     return;
   }
   // A kind opened, then scrolled past before its first page arrived.
@@ -1283,11 +1289,13 @@ function endEditsQueueTurn() {
   waiting.splice(ranks.indexOf(Math.min(...ranks)), 1)[0].start();
 }
 
-async function readEditsQueueJson(url, rank = () => 0) {
+async function readEditsQueueJson(url, rank = () => 0, signal = undefined) {
   if (editsQueueTurns.taken < EDITS_QUEUE_READS_AT_ONCE) editsQueueTurns.taken += 1;
   else await new Promise((start) => { editsQueueTurns.waiting.push({ rank, start }); });
   try {
-    const response = await fetch(url, { headers: { Accept: 'application/json' } });
+    // Given up while it waited for its turn: it asks nothing.
+    signal?.throwIfAborted();
+    const response = await fetch(url, { headers: { Accept: 'application/json' }, signal });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.detail || 'Unavailable');
     return payload;
@@ -1303,6 +1311,17 @@ function editsQueueKindInView(kind) {
     : `[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
   const box = place?.getBoundingClientRect?.();
   return Boolean(box) && box.bottom > editsQueueVisibleTop() && box.top < (editsQueueVirtualList()?.visibleBottom(place) ?? 0);
+}
+
+// The kinds' next pages read ahead of the user, by page: each is given up once its kind has left the screen, so the
+// rows on screen now never wait for it. Scrolled back to, the kind asks again.
+const editsQueueReadsAhead = new Map();
+
+function giveUpEditsQueueReadsLeft() {
+  editsQueueReadsAhead.forEach(({ kind, controller }, key) => {
+    const shown = editsQueue.view === 'flat' ? 'flat' : kind;
+    if (!editsQueue.asked.has(key) && !editsQueueKindInView(shown)) controller.abort();
+  });
 }
 
 // A page read that fails is asked again after a pause: once when the user asked for it, else twice. Null when it is no
@@ -1330,6 +1349,7 @@ function endEditsQueuePageRead(key, error = null) {
   }
   editsQueue.asked.delete(key);
   editsQueue.pageReads.delete(key);
+  editsQueueReadsAhead.delete(key);
 }
 
 // The page's address: both sections at once; collapsed kinds' first pages wait until they are opened. A search
@@ -1788,10 +1808,12 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
   // Read through an album (findEditsQueueTarget), the page says whether it reached it.
   // A reload while it is on its way replaces the kind's rows: this page no longer follows them.
   const follows = () => (editsQueue.pages[key] || null) === previous;
-  const read = readEditsQueuePage(key, () => follows() && state.utility.activeTab === 'edits-queue',
+  const controller = ahead ? new AbortController() : null;
+  if (ahead) editsQueueReadsAhead.set(key, { kind, controller });
+  const read = readEditsQueuePage(key, () => follows() && !controller?.signal.aborted && state.utility.activeTab === 'edits-queue',
     () => readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}${
       through ? `&through=${encodeURIComponent(through)}` : ''}${editsQueue.seen ? `&seen=${encodeURIComponent(editsQueue.seen)}` : ''}`,
-    editsQueuePageRank(key, kind)))
+    editsQueuePageRank(key, kind), controller?.signal))
     .then((payload) => {
       if (!payload || !follows()) return;
       const arrived = editsQueuePageRows(payload, section);
@@ -1837,7 +1859,7 @@ function loadEditsQueueFlatMore({ through = '', asked = Boolean(through) } = {})
     if (!next || !follows()) return;
     editsQueue.pages[key] = { rows: joinEditsQueueFlatRows(page.rows, next.rows), nextAfter: next.nextAfter,
       reached: through && next.reached ? through : null };
-    if (editsQueue.view === 'flat') renderEditsQueueKind('flat');
+    if (editsQueue.view === 'flat') renderEditsQueueKind('flat', { ahead: !through });
   }).then(() => endEditsQueuePageRead(key), (error) => endEditsQueuePageRead(key, error));
   editsQueue.pageReads.set(key, read);
   return read;

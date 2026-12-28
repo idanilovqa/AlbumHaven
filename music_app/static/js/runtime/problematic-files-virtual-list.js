@@ -69,6 +69,42 @@
     scroller.scrollTop = top + grown;
   }
 
+  // The element whose scroll bar the user holds: pressed beside its content, until it is let go. A bar tells of its
+  // release only by the end of its scroll, or by the next move of a pointer that holds nothing. The lists waiting for
+  // it (`barReleased`) then take in what arrived meanwhile.
+  let heldBar = null;
+  const barReleased = new Set();
+  let afterRelease = [];
+  const RELEASES = ['pointerup', 'pointercancel', 'pointermove', 'scrollend'];
+
+  function releaseBar(event) {
+    if (event.type === 'pointermove' && event.buttons) return;
+    if (event.type === 'scrollend' && event.target !== heldBar && event.target !== heldBar.ownerDocument) return;
+    heldBar = null;
+    RELEASES.forEach((type) => global.removeEventListener(type, releaseBar, true));
+    const changes = afterRelease;
+    afterRelease = [];
+    changes.forEach((change) => change());
+    barReleased.forEach((released) => released());
+  }
+
+  function pressBar(event) {
+    const node = event.target;
+    if (heldBar || !node?.getBoundingClientRect) return;
+    const box = node.getBoundingClientRect();
+    if (event.clientX < box.left + node.clientLeft + node.clientWidth) return;
+    if (node.scrollHeight <= node.clientHeight || event.clientX > box.right) return;
+    heldBar = node;
+    RELEASES.forEach((type) => global.addEventListener(type, releaseBar, true));
+  }
+  global.addEventListener?.('pointerdown', pressBar, true);
+
+  // Whether what `node` scrolls in is held by its bar now: what changes its height then moves the bar under the hand.
+  const barHeld = (node) => Boolean(heldBar) && heldBar !== node && heldBar.contains(node);
+
+  // Runs `change` once the bar held now is let go.
+  const afterBarReleased = (change) => { afterRelease.push(change); };
+
   // The room below what is on screen that a section closing at the page's end would take away (see keepRoomBelow).
   let keptRoom = null;
 
@@ -117,8 +153,10 @@
 
     let items = [];
     let selectedKey = '';
-    // Rows read ahead that arrived while the list's end was on screen: they wait until it has left it (see render).
+    // Rows read ahead that arrived while they would have moved what the user sees or holds: they wait until they no
+    // longer do (see render).
     let heldItems = null;
+    let heldPush = false;
     const releaseHeld = () => {
       if (heldItems) items = heldItems;
       heldItems = null;
@@ -200,11 +238,12 @@
       const { bottom } = list.getBoundingClientRect();
       return bottom > 0 && bottom < visibleBottom(list, scroller);
     };
+    const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && endInView());
     // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
     // read once its end is back in view.
     const renderNow = () => {
       trimKeptRoom();
-      if (heldItems && !endInView()) releaseHeld();
+      if (heldItems && !mustWait(heldPush)) releaseHeld();
       if (scrollsItself || forcedOffset !== null) renderPass(2, false);
       else keepPlaceBelow(list, (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
     };
@@ -333,11 +372,13 @@
       schedule();
     };
 
-    // `ahead`: only rows read ahead at the list's end, which nobody asked for. While that end is on screen they
-    // wait, so a heading below never moves away from under the pointer; once it has left the screen they are listed.
-    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false } = {}) => {
-      if (ahead && endInView()) {
+    // `ahead`: only rows read ahead at the list's end, which nobody asked for. While the user holds the scroll bar
+    // they wait, so it does not move under the hand; and, where they push something below them (`pushes`), while the
+    // list's end is on screen, so a heading never moves away from under the pointer. Then they are listed.
+    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false, pushes = true } = {}) => {
+      if (ahead && mustWait(pushes)) {
         heldItems = nextItems;
+        heldPush = pushes;
         // The list still reads ahead as far as it would with them listed.
         schedule();
         return;
@@ -380,6 +421,7 @@
       list.removeEventListener('keydown', handleKeydown);
       global.removeEventListener?.('resize', schedule);
       resizeObserver?.disconnect();
+      barReleased.delete(schedule);
       if (frame) global.cancelAnimationFrame(frame);
       delete list.dataset.problematicMountedCount;
       delete list.dataset.problematicVirtualStart;
@@ -393,6 +435,7 @@
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
+    barReleased.add(schedule);
     global.addEventListener?.('resize', schedule, { passive: true });
     // The caller moved the list (a restored scroll position): mount its window now, before the next paint.
     const sync = () => renderNow();
@@ -403,5 +446,5 @@
     return { render, reveal, sync, moved, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent, visibleBottom };
+  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent, visibleBottom };
 }(window));

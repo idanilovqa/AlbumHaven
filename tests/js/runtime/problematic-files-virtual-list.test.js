@@ -16,7 +16,7 @@ const sourcePath = path.join(
   'problematic-files-virtual-list.js',
 );
 
-function loadVirtualList({ ResizeObserver, getComputedStyle, innerHeight = 800 } = {}) {
+function loadVirtualList({ ResizeObserver, getComputedStyle, innerHeight = 800, addEventListener = () => {}, removeEventListener = () => {} } = {}) {
   const frames = [];
   const context = {
     window: {
@@ -28,8 +28,8 @@ function loadVirtualList({ ResizeObserver, getComputedStyle, innerHeight = 800 }
         return frames.length;
       },
       cancelAnimationFrame() {},
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener,
+      removeEventListener,
     },
   };
   vm.createContext(context);
@@ -400,6 +400,41 @@ test('lists far below the screen of a long page mount a few rows, and a whole sc
   pageScroll = 0;
   lists[11].virtualList.reveal('album-40');
   assert.ok(mountedKeys(lists[11].list.innerHTML).includes('album-40'));
+});
+
+test('while its scroll bar is held a list takes in no rows read ahead, and lists them once the bar is let go', () => {
+  const pageListeners = new Map();
+  const { api, frames } = loadVirtualList({
+    addEventListener: (type, callback) => pageListeners.set(type, callback),
+    removeEventListener: (type) => pageListeners.delete(type),
+  });
+  const list = createList();
+  Object.assign(list, { clientLeft: 0, clientTop: 0, clientWidth: 285, scrollHeight: 5000,
+    getBoundingClientRect: () => ({ left: 0, right: 300, top: 0, bottom: 600 }) });
+  const virtualList = api.create({ list, renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>` });
+  const spacerAfter = () => list.children.at(-1).style.cssText;
+  virtualList.render(makeItems(100), '');
+  const before = spacerAfter();
+
+  // A press on a row is no press on the bar.
+  pageListeners.get('pointerdown')({ target: list, clientX: 100, clientY: 50 });
+  assert.equal(pageListeners.has('pointermove'), false);
+
+  pageListeners.get('pointerdown')({ target: list, clientX: 292, clientY: 50 });
+  virtualList.render(makeItems(150), '', { ahead: true, pushes: false });
+  frames.splice(0).forEach((frame) => frame());
+  assert.equal(spacerAfter(), before, 'the bar stays as long as it was');
+  // The pointer moves with the bar, and another area ends its scroll: still held.
+  pageListeners.get('pointermove')({ type: 'pointermove', buttons: 1 });
+  pageListeners.get('scrollend')({ type: 'scrollend', target: {} });
+  frames.splice(0).forEach((frame) => frame());
+  assert.equal(spacerAfter(), before);
+
+  pageListeners.get('scrollend')({ type: 'scrollend', target: list });
+  frames.splice(0).forEach((frame) => frame());
+  assert.notEqual(spacerAfter(), before, 'the rows read ahead are listed');
+  assert.equal(pageListeners.has('pointermove'), false);
+  virtualList.dispose();
 });
 
 test('dispose removes listeners and cancels later rendering', () => {

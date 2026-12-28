@@ -2940,6 +2940,35 @@ test('a kind whose read fails is asked for twice more after a pause, without an 
     /kind-loading hidden>[\s\S]*could not be loaded\.[\s\S]*data-edits-queue-read-again="spacing"/);
 });
 
+test('a page read ahead for a kind that left the screen is given up: it holds no turn, and the kind asks again when it is back', async () => {
+  const listed = ['left_one', 'left_two', 'shown'].map((kind) => ({ kind, albums: 90, rows: 90 }));
+  const next = '["album","album-49"]';
+  const pages = Object.fromEntries(listed.map(({ kind }) => [kind, { ...kindPage(kind), next_after: next }]));
+  const { context } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: { section: 'all', write_count: 0,
+    settings: APPLIED.settings, sections: { review: { kinds: listed, pages }, applied: { kinds: [], pages: {} } } } } });
+  const asked = [];
+  Object.assign(context, { AbortController, installEditsQueueSelection() {} });
+  await context.loadUtilityEditsQueue(true);
+  context.fetch = (url, { signal } = {}) => {
+    asked.push(String(url).match(/\/edits\/(\w+)\?/)[1]);
+    return new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(signal.reason)); });
+  };
+  const ahead = (kind) => { void context.loadEditsQueueKindMore(kind, { ahead: true }); };
+  ['left_one', 'left_two', 'shown'].forEach(ahead);
+  await settleEditsQueue();
+  assert.deepEqual(asked, ['left_one', 'left_two'], 'two reads at once');
+
+  context.editsQueueKindInView = (kind) => kind === 'shown';
+  context.giveUpEditsQueueReadsLeft();
+  await settleEditsQueue();
+  assert.deepEqual(asked, ['left_one', 'left_two', 'shown'], 'the kind on screen has its turn at once');
+
+  context.editsQueueKindInView = () => true;
+  ahead('left_one');
+  await settleEditsQueue();
+  assert.equal(asked.at(-1), 'left_one', 'no failure is kept for the page given up');
+});
+
 test('bounded interaction: the open kinds a render puts on the page, and one the user opens beside them, have two reads on their way at most, however many kinds are open', async () => {
   const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
   const opened = async (openKinds) => {

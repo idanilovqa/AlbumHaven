@@ -14,7 +14,7 @@ import pytest
 
 from music_app.services import scan_cache_persistence
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
-from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository, recount_albums
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decision_runs
 from tests.py.test_musicbrainz_corrections_postgres import _corrections, decide_album
@@ -115,12 +115,22 @@ def _approved(monkeypatch):
     return setup_url
 
 
+def _service(setup_url, at=None, stop=None):
+    return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
+        connect=lambda _url: _Stopped(isolatedPostgres._connect(setup_url), at, stop)), now=lambda: NOW)
+
+
 def _writes_a_decision(query):
     return "decided as (" in query and "correction_decisions" in query
 
 
 def _undo_row(service):
     decide_album(service, "undo", "rel-cedar", "review")
+
+
+def _clear_applied(service):
+    service.clear_applied(actor_account_id=None)
 
 
 def _undo_all(service):
@@ -186,6 +196,42 @@ def test_one_click_over_several_albums_takes_them_in_the_scans_order(monkeypatch
     assert (scan.error, click.error) == (None, None)
     assert _stored(setup_url, "select count(*) from library.local_albums where album_key like '%-renamed'") == [(2,)]
     assert _decisions(setup_url) == {("rel-harbor-renamed", "approved"), ("rel-zinnia-renamed", "approved")}
+
+
+def test_clear_applied_and_a_key_change_of_its_albums_both_end(monkeypatch):
+    setup_url = _approved(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        applied = {row["album_key"] for row in connection.execute(
+            "select album_key from library.local_album_musicbrainz_correction_groups where section = 'applied'").fetchall()}
+    assert applied
+    new_keys = {key: f"{key}-renamed" for key in applied}
+    scan_holds, cleared = Event(), Event()
+
+    def scan_stops():
+        scan_holds.set()
+        _until(lambda: cleared.is_set() or _waiting(setup_url), "Clear applied came to its first lock")
+
+    def clear_stops():
+        cleared.set()
+        _until(lambda: scan.ended() or _waiting(setup_url), "the scan came to a cleared row, or ended")
+
+    # Cleared once before, so that this one rewrites rows that follow the key.
+    _clear_applied(_service(setup_url))
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_correction_clears set cleared_at = '-infinity'")
+        recount_albums(connection, sorted(applied))
+    scan = _Work(lambda: _rekey(setup_url, new_keys, stop=scan_stops))
+    assert scan_holds.wait(WAIT_SECONDS)
+    clear = _Work(lambda: _clear_applied(_service(setup_url, lambda query: "correction_clears" in query and "insert into" in query,
+                                                  clear_stops)))
+    scan.end()
+    clear.end()
+
+    assert (scan.error, clear.error) == (None, None)
+    # An album renamed while the click waited for it is cleared by the next one.
+    _clear_applied(_service(setup_url))
+    listed = _stored(setup_url, "select count(*) from library.local_album_musicbrainz_correction_groups where section = 'applied'")
+    assert listed == [(0,)], "every applied change left the queue, under its album's new key"
 
 
 def test_a_decision_ends_first_when_it_came_first(monkeypatch):

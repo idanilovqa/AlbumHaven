@@ -1458,7 +1458,7 @@ test('a change that is no longer suggested says so on Redo, and the queue is rea
 
   await clickRedo(context, detail.innerHTML);
 
-  assert.ok(toasts.some(([tone, message]) => tone === 'info' && /no longer suggested/.test(message)));
+  assert.ok(toasts.some(([tone, message]) => tone === 'info' && message === 'This change is no longer suggested, nothing to redo.'));
   assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 2);
 });
 

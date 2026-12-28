@@ -1799,6 +1799,7 @@ _ALBUM_ATTENTION_SQL = """
     join library.local_albums albums on albums.library_id = flags.library_id and albums.album_key = flags.album_key
     join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
     where exists (select 1 from library.local_tracks tracks
+                  join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
                   where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
     order by albums.title, albums.album_key;
 """

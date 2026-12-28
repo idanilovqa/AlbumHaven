@@ -38,7 +38,8 @@ class PostgresMissingAlbumRemovalService:
         self._root_health_check = root_health_check
 
     def keep_missing(self, album_key: object) -> None:
-        """Record "Keep as missing": a kept album is the user's and is never removed automatically."""
+        """Record "Keep": a kept album is the user's and is never removed automatically, and Problematic Files does
+        not list it until its files change again (``library_browse_postgres._missing_album_is_kept``)."""
         normalized_key = str(album_key or "").strip()
         if not normalized_key:
             raise ValueError("Invalid album key")
@@ -154,16 +155,23 @@ def _connect(database_url: str):
     return _leased_connection(database_url)
 
 
+# With the reason its files are missing now, as library_browse_postgres._album_missing_reason names it.
 _KEEP_MISSING_SQL = """
     update library.local_albums albums
-       set metadata = albums.metadata || jsonb_build_object('missing_kept_at', now()::text)
+       set metadata = albums.metadata || jsonb_build_object('missing_kept_at', now()::text, 'missing_kept_reason', (
+             select case when bool_or(files.metadata #>> '{scan_cache,missing_reason}' = 'unreachable') then 'unreachable'
+                         when bool_and(files.metadata #>> '{scan_cache,missing_reason}' is not distinct from 'deleted')
+                           then 'deleted' end
+             from library.local_tracks tracks
+             join library.local_track_files files on files.track_id = tracks.id
+             where tracks.album_id = albums.id))
       from app.bootstrap_owners owners
       join library.libraries libraries
         on libraries.owner_account_id = owners.account_id
        and libraries.name = 'Local Library' and libraries.library_kind = 'local'
      where owners.owner_key = 'local-bootstrap-owner'
        and albums.library_id = libraries.id and albums.album_key = %(album_key)s
-    returning albums.id
+    returning albums.id, library.mark_problematic_album_dirty(albums.library_id, albums.id)
 """
 
 

@@ -379,7 +379,7 @@ test('missing Album Details uses OnPageAlert and renders no track table', () => 
   });
   assert.match(html, /Album details unavailable/);
   assert.match(html, /Remove from library/);
-  assert.match(html, /Keep as missing/);
+  assert.match(html, /data-keep-missing-album="1"[^]*>Keep</);
   assert.match(html, /data-rescan-missing-album="1"[^>]*>[\s\S]*?Re-scan/);
   // Remove from library is the right-most action (owner, 2026-11-25).
   const order = ['data-rescan-missing-album', 'data-keep-missing-album', 'data-remove-missing-album'].map((attr) => html.indexOf(attr));
@@ -426,7 +426,7 @@ test('missing Album Details states why the album is missing', () => {
   assert.match(unreachable, /drive or network share holding this album cannot be reached/);
   assert.doesNotMatch(viewer, /Re-scan|Remove from library|data-keep-missing-album/);
   assert.match(viewer, /data-close-track-modal="1"[^>]*>[\s\S]*?Keep as missing/);
-  assert.match(deleted, /data-keep-missing-album="1"[^>]*>[\s\S]*?Keep as missing/);
+  assert.match(deleted, /data-keep-missing-album="1"[^>]*>[\s\S]*?>Keep</);
   assert.match(viewer, /Ask an owner or administrator to remove it\./);
 });
 

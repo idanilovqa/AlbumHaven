@@ -2453,7 +2453,7 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
       expect(compactBounds.width).toBeLessThanOrEqual(32);
       await alert.root.hover();
       await expect.poll(async () => (await alert.root.boundingBox())?.width ?? 0).toBeGreaterThan(100);
-      await expect(alert.text).toHaveText('Album not found');
+      await expect(alert.text).toHaveText('Files missing');
     });
 
     await stepLogger.step('Show the full missing alert, disable unsafe actions, and render no track table', async () => {
@@ -2528,7 +2528,7 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
 
     // Owner rule (2026-11-08, corrected 2026-11-18): only New Arrivals removes an untouched deleted album
     // by itself. These albums are in the Main Library, so after a confirmed removal the next deletion
-    // still reconciles live and leaves an "Album not found" card for the owner to confirm.
+    // still reconciles live and leaves a "Files missing" card for the owner to confirm.
     await stepLogger.step('Delete an untouched Main Library album after a removal and show its missing card live', async () => {
       await searchToolbarActions.search(ARTIST, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(ARTIST);
@@ -2540,7 +2540,7 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
         .toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
       const alert = galleryActions.galleryPage.albumCard.missingAlertByAlbumName(LATER_ALBUM);
       await alert.root.hover();
-      await expect(alert.text).toHaveText('Album not found');
+      await expect(alert.text).toHaveText('Files missing');
       await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(EARLIER_ALBUM)).toHaveCount(1);
       await expect(appBarActions.appBar.errorToasts).toHaveCount(0);
       const identity = await queryPersistedAlbumIdentity({ artist: ARTIST, album: LATER_ALBUM, year: 2009 });
@@ -2548,7 +2548,7 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
     });
 
     // The removed album is gone from Problematic Files too; the album deleted since is listed there as
-    // "Album not found", so the search itself is proven to find the artist's missing albums.
+    // "Files missing", so the search itself is proven to find the artist's missing albums.
     await stepLogger.step('List only the unconfirmed missing album in Problematic Files', async () => {
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('problematic-files');
@@ -2560,7 +2560,7 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
       await expect.poll(async () => (await listedAlbums()).filter(Boolean),
         { timeout: 60000, intervals: [500, 1000, 2000] }).toEqual([LATER_ALBUM]);
       await utilityProblematicFilesActions.selectListItemByIndex((await listedAlbums()).indexOf(LATER_ALBUM));
-      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Album not found');
+      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Files missing');
     });
   } catch (error) {
     originalFailure = error;

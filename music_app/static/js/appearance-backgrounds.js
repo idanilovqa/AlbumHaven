@@ -1013,7 +1013,7 @@
     return AlertComponent.buildOnPageAlertHtml({
       severity, title, message, role: 'status',
       actionsHtml: ButtonComponent.renderButton({ label: 'Remove from library', variant: 'primary', disabled, attributes: { tabindex: '-1' } })
-        + ButtonComponent.renderButton({ label: 'Keep as missing', disabled, attributes: { tabindex: '-1' } }),
+        + ButtonComponent.renderButton({ label: 'Keep', disabled, attributes: { tabindex: '-1' } }),
     });
   }
   function previewOnPageAlertMarkup() {

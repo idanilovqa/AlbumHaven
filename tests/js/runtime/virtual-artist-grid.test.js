@@ -6254,11 +6254,11 @@ test('missing album card renders an accessible bottom-right small alert', () => 
   const coverMarkup = markup.slice(coverStart, coverEnd);
   assert.match(coverMarkup, /class="small-alert small-alert--error"/);
   assert.match(coverMarkup, /class="small-alert__icon"/);
-  assert.match(coverMarkup, /class="small-alert__text">Album not found<\/span>/);
+  assert.match(coverMarkup, /class="small-alert__text">Files missing<\/span>/);
   assert.match(coverMarkup, /class="album-artbox__missing-mark"/);
   assert.doesNotMatch(coverMarkup, /No cover art/);
-  assert.match(markup, /aria-label="Open SMPTe - The Roine Stolt Mixes tracklist\. Album not found"/);
-  assert.match(coverMarkup, /role="status" aria-label="Album not found"/);
+  assert.match(markup, /aria-label="Open SMPTe - The Roine Stolt Mixes tracklist\. Files missing"/);
+  assert.match(coverMarkup, /role="status" aria-label="Files missing"/);
   assert.doesNotMatch(coverMarkup, /role="status" tabindex=/);
 });
 
@@ -6282,7 +6282,7 @@ test('present album without cover art uses the crossed-disc placeholder without 
   assert.match(coverMarkup, /album-artbox__missing-slash/);
   assert.doesNotMatch(coverMarkup, /No cover art/);
   assert.doesNotMatch(coverMarkup, /small-alert/);
-  assert.doesNotMatch(markup, /Album not found/);
+  assert.doesNotMatch(markup, /Files missing/);
 });
 
 test('missing album inventory state invalidates a retained gallery card', () => {

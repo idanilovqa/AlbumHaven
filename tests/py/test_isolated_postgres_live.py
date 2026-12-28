@@ -2692,7 +2692,7 @@ def test_live_library_loose_tracks_come_without_the_gallery(
 
 def test_live_superseded_scan_never_republishes_an_album_removed_after_its_walk(watcher_repair_inventory):
     # An untouched New Arrivals album whose files were deleted is removed outright (no missing row is
-    # left; d1c6423d9, owner rule: elsewhere it waits as "Album not found"), so a full scan that read it
+    # left; d1c6423d9, owner rule: elsewhere it waits as "Files missing"), so a full scan that read it
     # before the deletion must still drop it.
     from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
 

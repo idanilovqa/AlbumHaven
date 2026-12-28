@@ -474,7 +474,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await utilityProblematicFilesActions.search(OUTAGE);
       // The artist's row is gone. Once its identity resolves, Delivery 2 compares its albums with
       // MusicBrainz, so albums it has no release for stay listed under the artist with their own
-      // album label ("MusicBrainz has no info", C2).
+      // album label ("MBID: Album not found", C2).
       await utilityProblematicFilesActions.waitForSearchResults(OUTAGE);
       const remaining = await utilityProblematicFilesActions.readVisibleListItems();
       expect(remaining.filter((item) => item.key.startsWith('musicbrainz-artist:'))).toEqual([]);
@@ -565,7 +565,7 @@ test('FTC-MBID-004 artist undecided suggests a third same-named band, and Assign
     await stepLogger.step('U8: the third band is Suggested, with its disambiguation, and pre-selected', async () => {
       const detail = await openMusicBrainzProblem({
         galleryActions, settingsModalAppBarActions, utilityProblematicFilesActions, utilityTabBarActions,
-      }, 'MusicBrainz: artist undecided', UNDECIDED_ALBUM);
+      }, 'MBID: Artist undecided', UNDECIDED_ALBUM);
       expect(detail.title).toBe(UNDECIDED_ALBUM);
       expect(await utilityProblematicFilesActions.readMusicBrainzIdentityTable()).toEqual({
         frame: 'outline',

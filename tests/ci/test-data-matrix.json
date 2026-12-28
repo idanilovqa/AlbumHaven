@@ -78119,7 +78119,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzLookups.spec.js",
-    "case": "G1: an album MusicBrainz has no info on shows its label and the album lookups",
+    "case": "G1: an album MusicBrainz has no release of shows its label and the album lookups",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

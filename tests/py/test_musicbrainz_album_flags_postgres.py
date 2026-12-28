@@ -1,4 +1,4 @@
-"""The automatic album "MusicBrainz has no info" flag on real isolated PostgreSQL (D2, S5).
+"""The automatic album "MBID: Album not found" flag on real isolated PostgreSQL (D2, S5).
 
 Raised when a release lookup ends unresolved with no_title_match, cleared when the album
 later resolves; the library owner's own flags and decisions are never touched. Recorded outcomes

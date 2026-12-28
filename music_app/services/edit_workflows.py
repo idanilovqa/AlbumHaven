@@ -390,12 +390,13 @@ def _refuse_replaced_songs(
     album: JsonDict,
     tracks: Mapping[str, JsonDict],
     workers: int,
+    stamps: dict[str, list[float]] | None = None,
     **failure_options,
 ) -> tuple[dict[str, tuple[int, int] | None], JsonDict | None]:
     """Before a save's first write: the checked files' numbers, and the logged refusal when any path holds another
     song than the one edited. Then nothing of the save is written: its values were made for the songs as they lay."""
     checked, replaced = check_edited_songs(
-        entries, tracks, getattr(reservation, "stored_identity", None), workers=workers,
+        entries, tracks, getattr(reservation, "stored_identity", None), workers=workers, stamps=stamps,
     )
     if not replaced:
         songs_checked = getattr(reservation, "songs_checked", None)
@@ -413,14 +414,17 @@ def _refuse_replaced_songs(
     return checked, {**refusal, "code": "file_replaced"}
 
 
-def _corrected_since_read(repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], workers: int) -> set[str]:
+def _corrected_since_read(
+    repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], stamps: Mapping[str, list[float]], workers: int,
+) -> set[str]:
     """The files whose text another program changed since the library read them, to something else than the repair
-    would write: that correction stays. Only a file with another size or time than the library's is read."""
+    would write: that correction stays. Only a file with another size or time than the library's is read; `stamps`
+    holds what the song check's one look at each file found, and no file is looked at again for this."""
     from music_app.services.metadata import read_metadata_for_file
 
     def corrected(job: tuple[str, JsonDict, dict[str, str]]) -> bool:
         path, entry, repairs = job
-        known, found = known_stamp(entry), file_stamp(path)
+        known, found = known_stamp(entry), stamps.get(path)
         if known is None or found is None or same_file_stamp(known, found):
             return False
         try:
@@ -783,13 +787,15 @@ def handle_repair_album_request(
 
     # The repairs were worked out from these entries just now, not on the page.
     entries_to_write = {path: entry for path, entry, _repairs in repair_jobs}
+    stamps: dict[str, list[float]] = {}
     _checked, refusal = _refuse_replaced_songs(
         structural_tag_edit_reservation, entries_to_write, album=album, tracks={}, workers=edit_write_workers,
+        stamps=stamps,
         config=config, logger=logger, append_log_history=append_log_history, log_app_event=log_app_event,
     )
     if refusal is not None:
         return refusal, 409
-    corrected = _corrected_since_read(repair_jobs, edit_write_workers)
+    corrected = _corrected_since_read(repair_jobs, stamps, edit_write_workers)
     repair_jobs = [job for job in repair_jobs if job[0] not in corrected]
     read_again = getattr(structural_tag_edit_reservation, "read_again", None)
     for path in sorted(corrected):

@@ -71,10 +71,11 @@ def _corrected_by_another_program(path, title):
 @pytest.fixture
 def read_again(edit_route, monkeypatch):  # noqa: F811
     """The paths a request has the library read again; the watcher does that in the running app."""
-    from music_app.services import save_tasks
+    from music_app.services.media_write_reservations import MediaWriteReservation
 
     paths = []
-    monkeypatch.setattr(save_tasks, "_media_write_reconcile", paths.append)
+    # The app's start names its own queue; what the request asks of its reservation is what counts here.
+    monkeypatch.setattr(MediaWriteReservation, "read_again", lambda _reservation, path: paths.append(path))
     return paths
 
 

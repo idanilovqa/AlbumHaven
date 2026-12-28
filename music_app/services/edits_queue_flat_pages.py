@@ -66,7 +66,7 @@ _FILTERED_ALBUMS_SQL = _albums_sql(f"""
       select found.flat_artist, found.flat_title, found.album_key, sum(found.row_count)::integer as row_count
       from (
         select distinct counts.section, counts.grouping from library.musicbrainz_correction_state_counts counts
-        where counts.library_id = (select library_id from active_library) and counts.section = any(%(states)s::text[])
+        where counts.library_id = (select library_id from active_library) and counts.section = any(%(stored)s::text[])
           and (%(state_kinds)s::text[] is null or counts.grouping = any(%(state_kinds)s::text[]))
       ) wanted
       cross join lateral (
@@ -78,7 +78,7 @@ _FILTERED_ALBUMS_SQL = _albums_sql(f"""
         group by {_PLACE} order by {_PLACE} limit %(limit)s
       ) found
       group by 1, 2, 3 order by 1, 2, 3 limit %(limit)s""", f"""{_FILTERED}
-          and groups.section = any(%(states)s::text[])
+          and groups.section = any(%(stored)s::text[])
           and (%(state_kinds)s::text[] is null or groups.grouping = any(%(state_kinds)s::text[]))""")
 # The next loose tracks by their own index of the same order, each with its changes in both sections.
 _LOOSE_KEY = f"""('{KEY_PREFIX}' || changes.track_id::text) collate "C\""""

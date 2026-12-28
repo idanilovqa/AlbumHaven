@@ -17,10 +17,11 @@
 --   state_held             its write was taken back, waits again (stored by a later version)
 --   state_failed_approved, state_failed_applied, state_failed_chosen
 --                          as the ones above, but the last write left the file as it was
--- A change that has left the queue and that Write to files still writes stays counted, as leaving at '-infinity'.
+-- A change that has left the queue and that Write to files still writes stays counted, under its state's own section
+-- for those (state_left_approved, …) and as leaving at '-infinity'.
 --
 -- The groups stored before this take their states from the app's one-time fill, a batch at a time; its run row (0456)
--- is its progress, and the filter works only once that run is complete. No row is read or changed here.
+-- is its progress, and the filter works only once that run is complete. No row is changed here.
 
 alter table library.local_album_musicbrainz_correction_groups
   drop constraint if exists local_album_musicbrainz_correction_groups_section_check,
@@ -28,7 +29,14 @@ alter table library.local_album_musicbrainz_correction_groups
     check (section in ('applied', 'review', 'needed', 'write',
       'state_pending', 'state_approved', 'state_approved_shown', 'state_applied', 'state_chosen', 'state_applied_shown',
       'state_written', 'state_undone', 'state_undone_waited', 'state_held',
-      'state_failed_approved', 'state_failed_applied', 'state_failed_chosen')) not valid;
+      'state_failed_approved', 'state_failed_applied', 'state_failed_chosen',
+      -- One of these that left the queue and is still to be written: stored apart, so a read of the listed ones
+      -- never meets it.
+      'state_left_approved', 'state_left_chosen', 'state_left_failed_approved', 'state_left_failed_chosen',
+      'state_left_applied', 'state_left_failed_applied')) not valid;
+-- Checked in a step of its own, which reads the stored groups once and holds back no write meanwhile.
+alter table library.local_album_musicbrainz_correction_groups
+  validate constraint local_album_musicbrainz_correction_groups_section_check;
 
 -- The states' totals, apart from the sections': a read of the queue, or a decision, meets no total that only the filter
 -- needs. A change adds rows to them, and the background refresh folds these.

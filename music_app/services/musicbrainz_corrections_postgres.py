@@ -1215,8 +1215,11 @@ _STORE_GROUPS_SQL = _listed_sql(named=True, states=True) + f"""
       from keys stored
       where stored.correction_count is not null and {_NEEDS_CORRECTION_SQL}
       union all
-      -- The same changes by state (0961); one that left the queue and is still to be written leaves at '-infinity'.
-      select placed.library_id, placed.album_key, placed.stored_state, placed.grouping,
+      -- The same changes by state (0961); one that left the queue and is still to be written is stored apart, under
+      -- its state's section for those (left_section), at '-infinity'.
+      select placed.library_id, placed.album_key,
+             case when placed.left_at = '-infinity' then {edits_queue_states.LEFT_SECTION_SQL.format(state="placed.stored_state")}
+                  else placed.stored_state end, placed.grouping,
              placed.sort_title, placed.flat_artist, placed.flat_title, count(*)::integer, placed.left_at, 1::smallint
       from (select listed.*, case when not listed.cleared and listed.leaves_at > %(now)s then listed.leaves_at
                                   else '-infinity' end as left_at from listed) placed
@@ -1278,7 +1281,8 @@ _STORE_GROUPS_SQL = _listed_sql(named=True, states=True) + f"""
 """
 # Groups whose rows have all left the queue: every read already skips them (leaves_at), so removing them only keeps
 # the page index short. A batch, by 0768's index of leaving times. The changes of a state (0961) that Write to files
-# still writes stay counted, at '-infinity', as _STORE_GROUPS_SQL stores them; these leave no more.
+# still writes stay counted, under their state's section for those and at '-infinity', as _STORE_GROUPS_SQL stores
+# them; these leave no more.
 _REMOVE_LEFT_GROUPS_SQL = f"""
     with removed as (
       delete from library.local_album_musicbrainz_correction_groups groups
@@ -1290,8 +1294,8 @@ _REMOVE_LEFT_GROUPS_SQL = f"""
     ), kept as (
       insert into library.local_album_musicbrainz_correction_groups as groups
         (library_id, album_key, section, grouping, sort_title, flat_artist, flat_title, row_count, leaves_at, album_count)
-      select library_id, album_key, section, grouping, max(sort_title), max(flat_artist), max(flat_title),
-             sum(row_count), '-infinity', 1
+      select library_id, album_key, {edits_queue_states.LEFT_SECTION_SQL.format(state="section")}, grouping,
+             max(sort_title), max(flat_artist), max(flat_title), sum(row_count), '-infinity', 1
       from removed where section in ({_WRITTEN_STATES_SQL})
       group by library_id, album_key, section, grouping
       on conflict (library_id, album_key, section, grouping, leaves_at) do update
@@ -1705,7 +1709,7 @@ _FILTERED_PAGE_ALBUMS_SQL = _active_library_cte() + f"""
     , found as (
       select kinds.kind, groups.album_key, groups.sort_title, sum(groups.row_count) as row_count
       from unnest(%(kinds)s::text[]) as kinds(kind)
-      cross join unnest(%(states)s::text[]) as states(state)
+      cross join unnest(%(stored)s::text[]) as states(state)
       cross join lateral (
         select groups.album_key, groups.sort_title, sum(groups.row_count) as row_count
         from library.local_album_musicbrainz_correction_groups groups
@@ -1731,15 +1735,20 @@ _FILTERED_PAGE_ALBUMS_SQL = _active_library_cte() + f"""
 # How many changes stand in each stored state, by kind, and how many more that left the queue and are still to be
 # written: 0961's totals, by their index.
 _STATE_COUNTS_SQL = _active_library_cte() + f"""
-    select counts.section as state, counts.grouping as kind,
-           coalesce(sum(counts.row_count) filter (where counts.leaves_at > %(now)s), 0)::integer as rows,
-           coalesce(sum(counts.row_count) filter (where counts.leaves_at <= %(now)s
+    select base.state, counts.grouping as kind,
+           coalesce(sum(counts.row_count) filter (where not base.gone and counts.leaves_at > %(now)s), 0)::integer as rows,
+           coalesce(sum(counts.row_count) filter (where base.gone or counts.leaves_at <= %(now)s
                                                     and counts.section in ({_WRITTEN_STATES_SQL})), 0)::integer as left_rows
     from library.musicbrainz_correction_state_counts counts
+    cross join lateral (
+      select gone, case when gone then 'state_' || substr(counts.section, {len(edits_queue_states.LEFT_PREFIX) + 1})
+                        else counts.section end as state
+      from (select left(counts.section, {len(edits_queue_states.LEFT_PREFIX)}) = '{edits_queue_states.LEFT_PREFIX}' as gone) told
+    ) base
     where counts.library_id = (select library_id from active_library) and counts.section = any(%(states)s::text[])
-    group by counts.section, counts.grouping
+    group by base.state, counts.grouping
     having sum(counts.row_count) <> 0
-    order by counts.section, counts.grouping;
+    order by base.state, counts.grouping;
 """
 _STATES_READY_SQL = _active_library_cte() + f"""
     select {edits_queue_states.READY_SQL} as ready, {_WRITES_AUTOMATIC_SQL} as automatic from active_library;
@@ -2915,7 +2924,8 @@ class MusicBrainzCorrectionsPostgresRepository:
         files still writes (``left_rows``)."""
         with self._connect_for_page(self._database_url) as connection:
             return [_row_mapping(row) for row in connection.execute(_STATE_COUNTS_SQL, {
-                "states": list(edits_queue_states.STORED_STATES), "now": _utc_now()}).fetchall()]
+                "states": [*edits_queue_states.STORED_STATES, *edits_queue_states.LEFT_SECTIONS],
+                "now": _utc_now()}).fetchall()]
 
     def kind_pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None, limit: int,
                    rows: int, through: str | None = None,
@@ -2930,7 +2940,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         statement = _KIND_PAGE_ALBUMS_SQL
         if queue_filter is not None:
             statement = _FILTERED_PAGE_ALBUMS_SQL
-            params |= {**queue_filter.params, "states": queue_filter.of_section(section)}
+            params |= {**queue_filter.params, "stored": queue_filter.stored(section)}
         with self._connect_for_page(self._database_url) as connection:
             listed = [_row_mapping(row) for row in connection.execute(statement, params).fetchall()]
             return self._pages_of(connection, listed, section=section, kinds=kinds, limit=limit, now=params["now"],

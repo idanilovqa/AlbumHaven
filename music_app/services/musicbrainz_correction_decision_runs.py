@@ -14,7 +14,8 @@ import json
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from music_app.services.edits_queue_states import SECTION_OF, UNDONE_WAITED, QueueFilter, in_queue_sql
+from music_app.services.edits_queue_states import (
+    LEFT_SECTION_SQL, SECTION_OF, UNDONE_WAITED, QueueFilter, in_queue_sql, left_section)
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
@@ -127,7 +128,9 @@ _CHOSEN_LISTED_SQL = _listed_sql(states=True) + f"""
                                             or listed.stored_state = any(%(states_left)s::text[])) and exists (
         select 1 from library.local_album_musicbrainz_correction_groups groups
         where groups.library_id = listed.library_id and groups.album_key = listed.album_key
-          and groups.section = case when %(states)s::text[] is null then listed.section else listed.stored_state end
+          and groups.section in (case when %(states)s::text[] is null then listed.section else listed.stored_state end,
+                                 case when %(states)s::text[] is not null
+                                      then {LEFT_SECTION_SQL.format(state="listed.stored_state")} end)
           and groups.section = any(%(stored)s::text[]) and groups.grouping = listed.grouping
           and (%(kinds)s::text[] is null or groups.grouping = any(%(kinds)s::text[])) and {_IN_RESTS_SQL})
     ), chosen as ({_CHOSEN_COLUMNS_SQL}
@@ -180,14 +183,15 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
         sections = list(sections)
         states = None if queue_filter is None else list(queue_filter.states)
         kinds = None if queue_filter is None or queue_filter.kinds is None else list(queue_filter.kinds)
+        left = [] if queue_filter is None else list(queue_filter.left)
         stored_rests = None if rests is None else [
-            {**rest, "stored": _stored([str(rest["section"])], states), "seen_at": seen_at.isoformat()} for rest in rests]
+            {**rest, "stored": _stored([str(rest["section"])], states, left), "seen_at": seen_at.isoformat()} for rest in rests]
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 row = connection.execute(_START_RUN_SQL, {
                     "action": action, "sections": sections, "passed_by": _passed_by(action),
-                    "states": states, "kinds": kinds, "stored": _stored(sections, states),
-                    "states_left": [] if queue_filter is None else list(queue_filter.left),
+                    "states": states, "kinds": kinds, "stored": _stored(sections, states, left),
+                    "states_left": left,
                     "account_id": actor_account_id, "now": now, "loose_kind": LOOSE_KIND,
                     "seen_row_id": seen_row_id, "rests": _rests_json(stored_rests)}).fetchone()
         return _row_mapping(row) if row is not None else None
@@ -210,7 +214,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                 albums = [_row_mapping(album) for album in connection.execute(_NEXT_ALBUMS_SQL, {
                     "library_id": run["library_id"], "cursor": run["cursor_album_key"], "kinds": run["kinds"],
                     "states_left": run["states_left"],
-                    "stored": _stored(run["sections"], run["states"]),
+                    "stored": _stored(run["sections"], run["states"], run["states_left"]),
                     "passed_by": passed_by, "now": now, "limit": RUN_ALBUMS,
                     "rests": _rests_json(run["rests"])}).fetchall()]
                 batch, changes = _bounded(albums)
@@ -247,7 +251,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
         params = {"decision": decision, "from_states": from_states, "account_id": run["account_id"], "now": now,
                   "album_keys": album_keys, "last_row_id": run["last_row_id"], "passed_by": passed_by,
                   "states": run["states"], "states_left": run["states_left"], "kinds": run["kinds"],
-                  "stored": _stored(run["sections"], run["states"]),
+                  "stored": _stored(run["sections"], run["states"], run["states_left"]),
                   "rests": _rests_json(run["rests"]), "seen_at": _seen_at(run), **dict.fromkeys(_APPROVED_PLAN_KEYS)}
         whole = run["rests"] is None and run["states"] is None and run["kinds"] is None
         chosen = _CHOSEN_ALBUMS_SQL if whole else _CHOSEN_LISTED_SQL
@@ -273,10 +277,14 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                 connection.execute(_FAIL_RUN_SQL, {"now": _aware_utc(observed_at)})
 
 
-def _stored(sections: Iterable[str], states: Iterable[str] | None) -> list[str]:
-    """The stored groups a run over ``sections`` walks: the sections' own, or of a filtered queue its ``states``'."""
+def _stored(sections: Iterable[str], states: Iterable[str] | None, left: Iterable[str] = ()) -> list[str]:
+    """The stored groups a run over ``sections`` walks: the sections' own, or of a filtered queue its ``states``', and
+    of those it also decides after they left the queue (``left``) their groups of that."""
     sections = list(sections)
-    return sections if states is None else [state for state in states if SECTION_OF[state] in sections]
+    if states is None:
+        return sections
+    states, left = [state for state in states if SECTION_OF[state] in sections], set(left)
+    return [*states, *(left_section(state) for state in states if state in left)]
 
 
 def _seen_at(run: Mapping[str, object]) -> object:

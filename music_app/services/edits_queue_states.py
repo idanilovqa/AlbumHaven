@@ -24,6 +24,17 @@ STORED_STATES = tuple(SECTION_OF)
 _ASKED_FOR = (APPROVED, CHOSEN, FAILED_APPROVED, FAILED_CHOSEN)
 _AUTOMATIC = (APPLIED, FAILED_APPLIED)
 WRITTEN_BY_A_RUN = (*_ASKED_FOR, *_AUTOMATIC)
+# One of these that left the queue is still written, so its group stays, under a section of its own: a read of the
+# listed changes of a state never meets the ones that left.
+LEFT_PREFIX = "state_left_"
+LEFT_SECTION_SQL = f"'{LEFT_PREFIX}' || substr({{state}}, {len('state_') + 1})"
+
+
+def left_section(state: str) -> str:
+    return LEFT_PREFIX + state[len("state_"):]
+
+
+LEFT_SECTIONS = tuple(left_section(state) for state in WRITTEN_BY_A_RUN)
 TO_WRITE = "to_write"
 # The filter's choices in the order it lists them. "To be written" holds exactly what the button counts, so a change
 # that could not be written, or one applied and still to be written, is found under both of its choices.
@@ -56,9 +67,15 @@ class QueueFilter(NamedTuple):
     def of_section(self, section: str) -> list[str]:
         return [state for state in self.states if SECTION_OF[state] == section]
 
+    def stored(self, section: str | None = None) -> list[str]:
+        """The sections its groups are stored under, of the queue's ``section`` or of both: its states', and for those
+        listed after they left the queue also theirs."""
+        states = self.states if section is None else self.of_section(section)
+        return [*states, *(left_section(state) for state in states if state in self.left)]
+
     @property
     def params(self) -> dict[str, object]:
-        return {"states": list(self.states), "states_left": list(self.left),
+        return {"states": list(self.states), "states_left": list(self.left), "stored": self.stored(),
                 "state_kinds": None if self.kinds is None else list(self.kinds)}
 
 
@@ -81,8 +98,10 @@ def queue_filter(states: Collection[str], left: Collection[str], kinds: Collecti
 
 
 def in_queue_sql(row: str, section: str = "section") -> str:
-    """Whether a stored group (or a total) of a state is still listed, or left and still to be written."""
-    return f"({row}.leaves_at > %(now)s or {row}.{section} = any(%(states_left)s::text[]))"
+    """Whether a stored group (or a total) is still listed, or left and still to be written: one stored as left, or one
+    of a state listed after it left whose hour has passed and that the refresh has not moved yet."""
+    return (f"({row}.leaves_at > %(now)s or left({row}.{section}, {len(LEFT_PREFIX)}) = '{LEFT_PREFIX}'"
+            f" or {row}.{section} = any(%(states_left)s::text[]))")
 
 
 # The fill of the albums stored before 0961: the active library's, whose groups the app stores. Its run row (0456) is

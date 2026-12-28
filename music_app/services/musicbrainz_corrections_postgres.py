@@ -2298,7 +2298,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         if not self._database_url:
             raise RuntimeError("Database configuration is required for MusicBrainz corrections.")
         self._connect = connect or _connect
-        self._connect_for_page = connect or _connect_for_page
+        self._connect_for_page = connect or _connect
         self._on_change = on_change
         self._may_write = config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
 

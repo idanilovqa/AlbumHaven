@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from time import perf_counter
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_release_identity_postgres import _seed
@@ -88,13 +89,73 @@ def test_a_decision_passes_the_folders_still_to_be_compared(monkeypatch):
         _add_files(connection, _root(connection), "Harbour", 3, UNTAGGED)
 
         def asked_with(priority):
-            connection.execute("select library.ask_untagged_folder(id, 'asked', %s) from library.untagged_folder_matches",
-                               (priority,))
+            connection.execute("select library.ask_untagged_folder(id, 'asked', %s)"
+                               " from library.untagged_folder_matches", (priority,))
             return [row["priority"] for row in connection.execute(
                 "select priority from ops.metadata_enrichment_jobs where untagged_folder_id is not null").fetchall()]
 
         assert asked_with(100) == [100], "the job that waited already goes first"
         assert asked_with(0) == [100], "and stays first"
+
+
+def test_a_deleted_library_root_takes_its_folders_and_their_jobs(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        root = _root(connection)
+        _add_files(connection, root, "Harbour", 3, UNTAGGED)
+        assert [jobs for *_folder, jobs in _folders(connection)] == [1]
+        connection.execute("delete from library.local_tracks tracks using library.local_track_files files"
+                           " where files.track_id = tracks.id and files.library_root_id = %s", (root["id"],))
+        connection.execute("delete from library.library_roots where id = %s", (root["id"],))
+        left = connection.execute(
+            "select (select count(*) from library.untagged_folder_matches) as folders, (select count(*) from"
+            " ops.metadata_enrichment_jobs where target_kind = 'untagged_folder') as jobs").fetchone()
+        assert (left["folders"], left["jobs"]) == (0, 0)
+
+
+def test_a_save_and_a_rescan_of_tagged_files_ask_the_folders_nothing(monkeypatch, record_property):
+    """14 albums' files, and a whole library's, each with a scan entry as long as a real one. The times with and without
+    the triggers are recorded, not judged: a shared runner's times are no measure of a few microseconds."""
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    folders, songs = 1000, 12
+    with isolatedPostgres._connect(setup_url) as connection:
+        root = _root(connection)
+        for number in range(folders):
+            _add_files(connection, root, f"Albums/{number}", songs, None, lyrics="".join(
+                f"line {line} of song {number} " for line in range(120)))
+    update = ("update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,file_entry,title}',"
+              " to_jsonb(%s::text)) where library_root_id = %s and id in (select id from library.local_track_files"
+              " where library_root_id = %s order by id limit %s)")
+    for name, count in (("save", 14 * songs), ("rescan", folders * songs)):
+        for triggers in ("disable", "enable", "disable", "enable"):
+            with isolatedPostgres._connect(setup_url) as connection:
+                for trigger in ("inserted", "updated", "deleted"):
+                    connection.execute(f"alter table library.local_track_files {triggers} trigger"
+                                       f" local_track_files_untagged_folder_{trigger}")
+                started = perf_counter()
+                updated = connection.execute(update, (f"{name} {triggers}", root["id"], root["id"], count))
+                assert updated.rowcount == count
+                record_property(f"{name}_{count}_files_{triggers}d_ms", round((perf_counter() - started) * 1000))
+                read = connection.execute(
+                    "select coalesce(sum(coalesce(seq_scan, 0) + coalesce(idx_scan, 0)), 0)::integer as scans"
+                    " from pg_stat_xact_user_tables where relname = 'untagged_folder_matches'").fetchone()["scans"]
+                assert read == 0 and not _folders(connection)
+
+
+def test_the_migration_on_a_large_jobs_table(monkeypatch, record_property):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, target_kind, job_kind, reason,"
+            " state, priority, next_attempt_at, created_at, updated_at) select artists.library_id, artists.id, 'artist',"
+            " 'musicbrainz_artist', 'test', 'succeeded', 0, now(), now(), now()"
+            " from (select id, library_id from library.local_artists order by id limit 1) artists,"
+            " generate_series(1, 66000)")
+        connection.commit()
+        started = perf_counter()
+        connection.execute(MIGRATION.read_text(encoding="utf-8"))
+        record_property("migration_66000_jobs_ms", round((perf_counter() - started) * 1000))
+        connection.rollback()
 
 
 def test_the_folders_that_exist_are_queued_without_reading_other_songs(monkeypatch):
@@ -115,7 +176,8 @@ def test_the_folders_that_exist_are_queued_without_reading_other_songs(monkeypat
             " from pg_stat_xact_user_tables where relname in ('local_track_files', 'local_tracks', 'local_albums')"
         ).fetchone()["rows"]
         assert [jobs for *_folder, jobs in _folders(connection)] == [1] * folders
-        assert [dict(row) for row in connection.execute("select distinct priority, reason from ops.metadata_enrichment_jobs"
-                                  " where untagged_folder_id is not null").fetchall()] == [
+        assert [dict(row) for row in connection.execute(
+            "select distinct priority, reason from ops.metadata_enrichment_jobs"
+            " where untagged_folder_id is not null").fetchall()] == [
             {"priority": -10, "reason": "untagged_folder_backfill"}]
     assert read <= folders * 2, f"{read} songs read for {folders} folders"

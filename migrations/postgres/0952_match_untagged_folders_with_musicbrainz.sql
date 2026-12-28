@@ -4,7 +4,8 @@
 --
 -- library.untagged_folder_matches: one row per album folder (a disc folder counts as its parent, as the files' stored
 -- scan_physical_album_container has it) that holds such a song, with what MusicBrainz said of its songs and what the
--- user decided. "applies" is worked out from the two: only then do the folder's songs, and no others, take the album
+-- user decided. A decision is on the release it was taken on ("decided_release_mbid"): another one found later is never
+-- applied by it. "applies" is worked out from these: only then do the folder's songs, and no others, take the album
 -- and artist, and a song's own tags always come before them. It holds no tag and writes none.
 -- What each song's tags are corrected to, and the decisions on it, are the loose tracks' rows (0939), and the song's
 -- stored match names its folder. A decision on a song's album or artist is its folder's: a trigger takes it over.
@@ -41,10 +42,13 @@ create table if not exists library.untagged_folder_matches (
   matcher_version integer,
   observed_at timestamptz,
   decision text check (decision in ('approved', 'undone')),
+  decided_release_mbid uuid,
   applies boolean generated always as (
-    state in ('certain', 'review')
-    and coalesce(decision, case state when 'certain' then 'approved' end, '') = 'approved'
+    case when decision is null then state = 'certain'
+         else decision = 'approved' and state in ('certain', 'review')
+              and decided_release_mbid is not distinct from release_mbid end
   ) stored,
+  constraint untagged_folder_matches_decided_check check ((decision is null) = (decided_release_mbid is null)),
   constraint untagged_folder_matches_found_check check (
     (state in ('certain', 'review'))
     = (release_mbid is not null and album is not null and album_artist is not null and songs <> '[]'::jsonb)),
@@ -154,10 +158,13 @@ declare
   decided_id bigint;
 begin
   update library.untagged_folder_matches folders
-  set decision = new.decision, marked_xid = pg_current_xact_id()
+  set decision = new.decision, marked_xid = pg_current_xact_id(),
+      decided_release_mbid = case when new.decision is not null then folders.release_mbid end
   from library.local_track_musicbrainz_matches matches
   where matches.library_id = new.library_id and matches.track_id = new.track_id
-    and folders.id = matches.untagged_folder_id and folders.decision is distinct from new.decision
+    and folders.id = matches.untagged_folder_id and folders.release_mbid is not null
+    and (folders.decision is distinct from new.decision
+         or new.decision is not null and folders.decided_release_mbid is distinct from folders.release_mbid)
   returning folders.id into decided_id;
   if decided_id is not null then
     perform library.ask_untagged_folder(decided_id, 'untagged_folder_decided', 100);
@@ -180,13 +187,14 @@ drop trigger if exists local_track_files_untagged_folder_updated on library.loca
 create trigger local_track_files_untagged_folder_updated
   after update of library_root_id, private_path, scan_cache_stale, metadata on library.local_track_files
   for each row
-  when ((old.library_root_id, old.private_path, old.scan_cache_stale, old.metadata #> '{scan_cache,file_entry}')
-          is distinct from
-        (new.library_root_id, new.private_path, new.scan_cache_stale, new.metadata #> '{scan_cache,file_entry}')
-        and (old.metadata #>> '{scan_cache,file_entry,local_album_membership_problem}' = 'Missing artist and album'
-             or new.metadata #>> '{scan_cache,file_entry,local_album_membership_problem}' = 'Missing artist and album'
-             or old.metadata #> '{scan_cache,file_entry,album_from_folder}' is not null
-             or new.metadata #> '{scan_cache,file_entry,album_from_folder}' is not null))
+  -- The four labels first: a tagged file ends there, its whole entry is not compared.
+  when ((old.metadata #>> '{scan_cache,file_entry,local_album_membership_problem}' = 'Missing artist and album'
+         or new.metadata #>> '{scan_cache,file_entry,local_album_membership_problem}' = 'Missing artist and album'
+         or old.metadata #> '{scan_cache,file_entry,album_from_folder}' is not null
+         or new.metadata #> '{scan_cache,file_entry,album_from_folder}' is not null)
+        and (old.library_root_id, old.private_path, old.scan_cache_stale, old.metadata #> '{scan_cache,file_entry}')
+              is distinct from
+            (new.library_root_id, new.private_path, new.scan_cache_stale, new.metadata #> '{scan_cache,file_entry}'))
   execute function library.queue_changed_untagged_folder();
 drop trigger if exists local_track_files_untagged_folder_deleted on library.local_track_files;
 create trigger local_track_files_untagged_folder_deleted after delete on library.local_track_files

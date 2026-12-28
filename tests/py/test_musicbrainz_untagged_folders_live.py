@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from music_app.services.musicbrainz_untagged_folders import UntaggedFolderProcessor
+from music_app.services.musicbrainz_untagged_folders import NOTHING, UntaggedFolderProcessor
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 from tests.py.test_musicbrainz_untagged_folders import HARBOUR, MusicBrainz, _mbid, _songs
@@ -56,6 +56,26 @@ class Library:
             if not lane.process_next(worker_id="folders")["processed"]:
                 return done
         raise AssertionError("the folders are asked about again and again")
+
+    def ask_again(self):
+        """The folders' next comparison, as 30 days later."""
+        self.run("update library.untagged_folder_matches set observed_at = observed_at - interval '31 days'")
+        self.run("select library.ask_untagged_folder(id, 'asked', 0) from library.untagged_folder_matches")
+        self.match()
+
+    def move(self, old, new):
+        """The folder renamed, as a publication takes over the rows of moved files."""
+        from music_app.services.moved_track_files import repoint_track_files
+
+        moves = []
+        for entry in self.entries:
+            path = entry["path"].replace("\\", "/")
+            if f"/{old}/" in path:
+                moved = self.fixture.entry(path.split("/Music/", 1)[1].replace(old, new, 1))["path"]
+                moves.append({"old_path": entry["path"], "new_path": moved})
+                entry["path"] = moved
+        with isolatedPostgres._connect(self.fixture.setup_url) as connection:
+            assert repoint_track_files(connection, moves) == len(moves) > 0
 
     def grouped(self):
         """{file name under its folder: (album, album artist)}, None for a loose track."""
@@ -202,6 +222,93 @@ def test_live_a_folder_the_library_holds_tagged_is_grouped_as_a_tagged_copy_of_i
     assert _copy_labels(library) == both_tagged
     (row,) = library.run("select release_year from library.untagged_folder_matches")
     assert row["release_year"] == 1998, "the held album's year, so both copies are one album"
+
+
+def test_live_after_an_undo_another_release_found_only_waits_for_approval(library):
+    library.add("New/Amberline - Harbour", HARBOUR)
+    library.scan()
+    library.match()
+    library.decide("undone", "applied")
+    library.match()
+
+    library.musicbrainz.releases.clear()
+    library.musicbrainz.add("Harbour Nights", "Amberline", _songs(HARBOUR), number=7)
+    library.ask_again()
+    state, _reason, decision, applies = library.folder()
+    assert (state, decision, applies) == ("review", "undone", False)
+    library.ask_again()
+    assert library.folder()[0] == "review" and not library.folder()[3], "and no later comparison applies it"
+    assert library.albums_of("Amberline - Harbour") == {None}
+
+    library.decide("approved", "review")
+    library.match()
+    assert library.folder()[2:] == ("approved", True)
+    assert library.albums_of("Amberline - Harbour") == {("Harbour Nights", "Amberline")}
+
+
+def test_live_an_approved_folder_keeps_its_release_when_another_one_is_found(library):
+    library.add("New/Amberline - Harbour", HARBOUR[:-1])
+    library.scan()
+    library.match()
+    library.decide("approved", "review")
+    library.match()
+    assert library.albums_of("Amberline - Harbour") == {("Harbour", "Amberline")}
+
+    library.musicbrainz.releases.clear()
+    library.musicbrainz.add("Harbour Nights", "Amberline", _songs(HARBOUR[:-1]), number=7)
+    library.ask_again()
+    (row,) = library.run("select release_mbid::text, decision, applies from library.untagged_folder_matches")
+    assert (row["release_mbid"], row["decision"], row["applies"]) == (_mbid(1), "approved", True)
+    assert library.albums_of("Amberline - Harbour") == {("Harbour", "Amberline")}
+
+
+@pytest.mark.parametrize("old_folder_first", (True, False))
+def test_live_a_renamed_folder_keeps_its_undo(library, old_folder_first):
+    library.add("New/Amberline - Harbour", HARBOUR)
+    library.scan()
+    library.match()
+    library.decide("undone", "applied")
+    library.match()
+
+    library.move("Amberline - Harbour", "Amberline - Harbour (old rip)")
+    library.run("update ops.metadata_enrichment_jobs jobs set priority = case when (folders.folder like '%%(old rip)')"
+                " = %s then 0 else 1 end from library.untagged_folder_matches folders"
+                " where folders.id = jobs.untagged_folder_id and jobs.state = 'queued'", (old_folder_first,))
+    library.match()
+
+    (row,) = library.run("select folder, decision, applies from library.untagged_folder_matches")
+    assert row["folder"].endswith("(old rip)") and (row["decision"], row["applies"]) == ("undone", False)
+    assert library.albums_of("Amberline - Harbour (old rip)") == {None}
+    assert {change["decision"] for change in library.changes("artist", "album")} == {"undone"}
+
+
+def test_live_a_renamed_folder_keeps_its_approval(library):
+    library.add("New/Amberline - Harbour", HARBOUR[:-1])
+    library.scan()
+    library.match()
+    library.decide("approved", "review")
+    library.match()
+
+    library.move("Amberline - Harbour", "Amberline - Harbour (old rip)")
+    library.match()
+
+    (row,) = library.run("select decision, applies from library.untagged_folder_matches")
+    assert (row["decision"], row["applies"]) == ("approved", True)
+    assert library.albums_of("Amberline - Harbour (old rip)") == {("Harbour", "Amberline")}
+
+
+def test_live_a_decision_made_while_the_folder_is_compared_is_kept(library):
+    library.add("New/Amberline - Harbour", HARBOUR)
+    library.scan()
+    library.match()
+    folder_id = library.run("select id from library.untagged_folder_matches")[0]["id"]
+    jobs = library.jobs()
+    folder = jobs.load(folder_id)
+    library.decide("undone", "applied")
+
+    jobs.store(folder, {**NOTHING, "reason": "no_release"}, observed_at=library.now)
+
+    assert library.folder() == ("certain", "whole_release", "undone", False)
 
 
 def test_live_folders_of_one_box_are_each_its_discs_once_all_were_asked(library):

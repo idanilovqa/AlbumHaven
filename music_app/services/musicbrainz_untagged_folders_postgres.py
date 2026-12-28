@@ -26,7 +26,9 @@ from music_app.services.untagged_folder_albums import same_name
 _ASKED_AGAIN_AFTER = "interval '30 days'"
 _ASK_AGAIN_BATCH = 50
 _FOLDER_SQL = """
-    select folders.*, folders.marked_xid::text as mark,
+    select folders.*, folders.release_group_mbid::text as release_group_mbid,
+           folders.release_mbid::text as release_mbid,
+           folders.decided_release_mbid::text as decided_release_mbid, folders.marked_xid::text as mark,
            folders.observed_at > now() - """ + _ASKED_AGAIN_AFTER + """ as recent,
            replace(rtrim(roots.root_path, '/' || chr(92)), chr(92), '/') as root_path
     from library.untagged_folder_matches folders
@@ -73,8 +75,52 @@ _STORE_FOLDER_SQL = """
     set state = %(state)s, reason = %(reason)s, release_group_mbid = %(release_group_mbid)s,
         release_mbid = %(release_mbid)s, album = %(album)s, album_artist = %(album_artist)s,
         release_year = %(release_year)s, songs = %(songs)s::jsonb, decision = %(decision)s,
+        decided_release_mbid = %(decided_release_mbid)s,
         asked_signature = %(signature)s, matcher_version = %(matcher_version)s, observed_at = %(observed_at)s
     where id = %(id)s
+"""
+_UNCHANGED_SQL = """
+    select 1 from library.untagged_folder_matches
+    where id = %(id)s and marked_xid::text = %(mark)s for update
+"""
+# A folder that was renamed or moved is a new row. Its songs keep their ids, and their stored matches name the one they
+# were in: where more than half came from one that was decided on, that decision, its release and its songs' own
+# decisions go with them.
+_TAKE_MOVED_DECISION_SQL = """
+    with origin as materialized (
+      select matches.untagged_folder_id as id
+      from library.local_track_musicbrainz_matches matches
+      where matches.library_id = %(library_id)s and matches.track_id = any(%(track_ids)s::bigint[])
+        and matches.untagged_folder_id <> %(id)s
+      group by matches.untagged_folder_id having count(*) * 2 > cardinality(%(track_ids)s::bigint[])
+    ), taken as (
+      update library.untagged_folder_matches folders
+      set decision = moved.decision, decided_release_mbid = moved.decided_release_mbid, state = moved.state,
+          reason = moved.reason, release_group_mbid = moved.release_group_mbid, release_mbid = moved.release_mbid,
+          album = moved.album, album_artist = moved.album_artist, release_year = moved.release_year,
+          songs = moved.songs
+      from origin join library.untagged_folder_matches moved on moved.id = origin.id
+      where folders.id = %(id)s and folders.decision is null and moved.decision is not null
+      returning moved.id
+    )
+    update library.local_track_musicbrainz_matches matches set untagged_folder_id = %(id)s
+    from taken
+    where matches.library_id = %(library_id)s and matches.track_id = any(%(track_ids)s::bigint[])
+      and matches.untagged_folder_id = taken.id
+    returning matches.track_id
+"""
+# The folders where a folder's matched songs are now: each song by its key, its folder or the one around its disc folder.
+_MOVED_TO_SQL = """
+    select distinct folders.id
+    from library.local_track_musicbrainz_matches matches
+    join lateral (select files.library_root_id, files.scan_physical_parent from library.local_track_files files
+                  where files.track_id = matches.track_id and files.scan_cache_stale is false offset 0) files on true
+    cross join lateral (values (files.scan_physical_parent),
+                               (regexp_replace(files.scan_physical_parent, '/[^/]*$', ''))) as around(folder)
+    join lateral (select folders.id from library.untagged_folder_matches folders
+                  where folders.library_id = matches.library_id and folders.root_id = files.library_root_id
+                    and folders.folder = around.folder offset 0) folders on true
+    where matches.untagged_folder_id = %(id)s and folders.id <> %(id)s
 """
 # A song no longer of the folder's release is a loose track again, compared by itself. A change that was written or
 # undone stays for its Undo and its days in the queue.
@@ -147,7 +193,18 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         ``others`` are in it, and whether it was ``compared`` as it is now."""
         with self._connect(self._database_url) as connection:
             rows = connection.execute(_FOLDER_SQL + " where folders.id = %(id)s", {"id": int(folder_id)}).fetchall()
-            return self._with_songs(connection, dict(rows[0])) if rows else None
+            folder = self._with_songs(connection, dict(rows[0])) if rows else None
+            if folder and folder["songs"] and folder["decision"] is None and self._take_moved_decision(
+                    connection, folder):
+                return self._with_songs(connection, dict(connection.execute(
+                    _FOLDER_SQL + " where folders.id = %(id)s", {"id": int(folder_id)}).fetchone()))
+            return folder
+
+    @staticmethod
+    def _take_moved_decision(connection, folder: Mapping[str, object]) -> bool:
+        return bool(connection.execute(_TAKE_MOVED_DECISION_SQL, {
+            "id": folder["id"], "library_id": folder["library_id"],
+            "track_ids": [song["track_id"] for song in folder["songs"]]}).fetchall())
 
     @staticmethod
     def _with_songs(connection, folder: dict[str, object]) -> dict[str, object]:
@@ -198,19 +255,27 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         return [folder, *(row for row in beside if row["songs"] and not row["others"])]
 
     def store(self, folder: Mapping[str, object], decision: Mapping[str, object], *, observed_at: datetime) -> None:
-        """What was found for the folder, and the tags each of its songs gets: in one transaction, by their keys. A
-        decision the user made stays while the album found has the same names; after an Undo another one waits."""
+        """What was found for the folder, and the tags each of its songs gets: in one transaction, by their keys. An
+        approved folder keeps the release it was approved with; after an Undo another release only waits for approval.
+        Nothing is stored where the folder was changed or decided on meanwhile: it is asked about once more."""
         songs = {song["track_file_id"]: song for song in folder["songs"]}
+        decision = _as_approved(folder, decision, songs)
         placed = [song for song in decision["songs"] if song["track_file_id"] in songs]
+        folder_key = {"id": folder["id"], "mark": folder["mark"]}
         with self._connect(self._database_url) as connection, connection.transaction():
+            if not connection.execute(_UNCHANGED_SQL, folder_key).fetchone():
+                return
             held = _one(connection, _HELD_ALBUM_SQL, {
                 "library_id": folder["library_id"], "release_group_mbid": decision["release_group_mbid"],
                 "release_mbid": decision["release_mbid"], "file_ids": list(songs)}) if placed else {}
             named = bool(held.get("title") and held.get("artist"))
             album = held["title"] if named else decision["album"]
             artist = held["artist"] if named else decision["album_artist"]
-            same = (folder["album"], folder["album_artist"]) == (album, artist)
-            state = "review" if folder["decision"] == "undone" and not same and placed else decision["state"]
+            decided = folder["decision"], folder["decided_release_mbid"]
+            if decided[0] == "approved" and decided[1] != decision["release_mbid"]:
+                decided = None, None  # None of the songs it was approved with is left.
+            state = "review" if decided[0] == "undone" and placed and decided[1] != decision["release_mbid"] \
+                else decision["state"]
             connection.execute(_LEAVE_FOLDER_SQL, {
                 "id": folder["id"], "track_ids": [songs[song["track_file_id"]]["track_id"] for song in placed]})
             kept = []
@@ -223,7 +288,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
                 "id": folder["id"], "state": state, "reason": decision["reason"],
                 "release_group_mbid": decision["release_group_mbid"], "release_mbid": decision["release_mbid"],
                 "album": album, "album_artist": artist, "release_year": held.get("year") if named else None,
-                "songs": json.dumps(kept), "decision": folder["decision"] if same and placed else None,
+                "songs": json.dumps(kept), "decision": decided[0], "decided_release_mbid": decided[1],
                 "signature": folder["signature"], "matcher_version": UNTAGGED_FOLDER_MATCHER_VERSION,
                 "observed_at": observed_at})
 
@@ -272,12 +337,15 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
                   " from library.untagged_folder_matches where id = %(id)s and marked_xid::text <> %(mark)s", folder)
 
     def forget(self, folder: Mapping[str, object]) -> None:
-        """No untagged song is left in the folder, unless one came since."""
+        """No untagged song is left in the folder, unless one came since. Where its songs are now, their folder takes the
+        decision on them first."""
+        with self._connect(self._database_url) as connection:
+            moved_to = [row["id"] for row in connection.execute(_MOVED_TO_SQL, {"id": folder["id"]}).fetchall()
+                        ] if folder["decision"] else []
+        for folder_id in moved_to:
+            self.load(folder_id)
         with self._connect(self._database_url) as connection, connection.transaction():
-            gone = connection.execute("select 1 from library.untagged_folder_matches where id = %(id)s"
-                                      " and marked_xid::text = %(mark)s for update", {
-                                          "id": folder["id"], "mark": folder["mark"]}).fetchone()
-            if gone:
+            if connection.execute(_UNCHANGED_SQL, {"id": folder["id"], "mark": folder["mark"]}).fetchone():
                 connection.execute(_LEAVE_FOLDER_SQL, {"id": folder["id"], "track_ids": []})
                 connection.execute("delete from library.untagged_folder_matches where id = %(id)s",
                                    {"id": folder["id"]})
@@ -299,6 +367,17 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
     def _run(self, sql: str, folder: Mapping[str, object]) -> None:
         with self._connect(self._database_url) as connection:
             connection.execute(sql, {key: folder.get(key) for key in ("id", "mark", "decision", "observed_at")})
+
+
+def _as_approved(folder: Mapping[str, object], decision: Mapping[str, object],
+                 songs: Mapping[int, object]) -> Mapping[str, object]:
+    """What is stored for a folder: what was found, or the release it was approved with, while it has a song of it."""
+    if folder["decision"] != "approved" or folder["decided_release_mbid"] in (None, decision["release_mbid"]) \
+            or folder["decided_release_mbid"] != folder["release_mbid"]:
+        return decision
+    kept = [song for song in folder["match_songs"] if song["track_file_id"] in songs]
+    return {**{key: folder[key] for key in ("state", "reason", "release_group_mbid", "release_mbid", "album",
+                                            "album_artist")}, "songs": kept} if kept else decision
 
 
 def _grouped(held: Mapping[str, object] | None, song: Mapping[str, object] | None,

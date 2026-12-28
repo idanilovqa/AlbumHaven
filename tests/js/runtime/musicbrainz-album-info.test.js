@@ -117,7 +117,7 @@ test('an album with a release and no artist of its own names every artist the re
   const credits = [{ name: 'Tidewater', artist_mbid: BAND, artist_name: 'Tidewater Signal', join_phrase: ' & ' },
     { name: 'Ada North', artist_mbid: PREVIOUS, artist_name: 'Ada North', join_phrase: '' }];
   const html = context.buildMusicBrainzAlbumInfoHtml(info({ release: RELEASE_ROW, credits }));
-  assert.match(text(html), /This album belongs to Tidewater Signal & Ada North/);
+  assert.match(text(html), /This album belongs to Tidewater Signal &amp; Ada North/);
   assert.doesNotMatch(text(html), /No MusicBrainz artist match was found/);
   assert.match(html, new RegExp(`href="https://musicbrainz.org/artist/${BAND}"`));
   assert.match(html, new RegExp(`href="https://musicbrainz.org/artist/${PREVIOUS}"`));

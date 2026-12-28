@@ -19,6 +19,7 @@ from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
 OLD, NEW = "Harbor Room", "Harbor Room Renamed"
+SAME_LENGTH = "Harbor View"
 SAVED_AFTER_SECONDS = 10
 
 
@@ -26,10 +27,10 @@ def _album_in(path: Path) -> str:
     return path.read_bytes().decode()
 
 
-def _write_album(path: Path, album: str) -> None:
+def _write_album(path: Path, album: str, *, later_seconds: int = SAVED_AFTER_SECONDS) -> None:
     before = path.stat()
     path.write_bytes(album.encode())
-    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + SAVED_AFTER_SECONDS * 1_000_000_000))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + later_seconds * 1_000_000_000))
 
 
 class Reader:
@@ -106,11 +107,18 @@ class Library:
         for number in numbers:
             _write_album(self.songs[number - 1], NEW)
 
-    def commit_save(self):
+    def write_in_the_same_tick(self):
+        """A drive that keeps times to the second or two gives two writes one time; padding keeps the size."""
+        for song in self.songs:
+            before = song.stat()
+            _write_album(song, SAME_LENGTH, later_seconds=0)
+            assert (song.stat().st_mtime_ns, song.stat().st_size) == (before.st_mtime_ns, before.st_size)
+
+    def commit_save(self, album=NEW):
         """The save's own publication, after its files are written."""
         from music_app.services.edit_state import update_cache_entry_after_repairs
 
-        updated = {path: update_cache_entry_after_repairs(Path(path), entry, {"album": NEW})
+        updated = {path: update_cache_entry_after_repairs(Path(path), entry, {"album": album})
                    for path, entry in self.stored.items()}
         self.fixture.adapter.persist_structural_tag_edit(
             changed_paths=set(updated), previous_file_entries=self.stored, updated_file_entries=updated,
@@ -139,7 +147,7 @@ class Library:
 
         for root_id, entries in batches:
             publish_scan_folders(self.fixture.adapter.persist_targeted_inventory_mutation, root_id, entries,
-                                 int(self.fixture.adapter.load_cover_mutation_revision()))
+                                 int(self.fixture.adapter.load_cover_mutation_revision()), at_start=self.stored)
 
     def finish(self, scanned):
         """The scan's final publication once a save superseded it, as refresh_library_state repeats it."""
@@ -147,7 +155,7 @@ class Library:
 
         state = {"file_cache": scanned}
         revision = _merge_newer_published_inventory(
-            self.fixture.adapter, state, since=0.0, separate_release_keys=set())
+            self.fixture.adapter, state, since=0.0, separate_release_keys=set(), at_start=self.stored)
         self.fixture.adapter.save_snapshot(
             state["file_cache"], "watcher-repair", time.time(), observed_library_root_ids={self.root["id"]},
             expected_inventory_mutation_revision=revision)
@@ -158,8 +166,8 @@ def library(watcher_repair_inventory, reader):  # noqa: F811
     return Library(watcher_repair_inventory, reader)
 
 
-def _assert_renamed(library, when):
-    assert _stored_albums(library.fixture) == {f"{number:02}.flac": (NEW, NEW) for number in (1, 2, 3)}, when
+def _assert_renamed(library, when, album=NEW):
+    assert _stored_albums(library.fixture) == {f"{number:02}.flac": (album, album) for number in (1, 2, 3)}, when
 
 
 def test_live_a_save_keeps_the_song_it_wrote_while_a_full_rescan_read_it(library):
@@ -201,3 +209,30 @@ def test_live_a_quick_scan_reads_a_song_again_that_was_written_while_a_scan_read
 
     assert library.reader.read == ["03.flac"], "The quick scan took the old tags for the file's."
     assert _stored_albums(library.fixture)["03.flac"] == (NEW, NEW)
+
+
+def test_live_a_save_keeps_its_songs_when_the_file_time_and_size_did_not_change(library):
+    # The rescan has read all three songs; the save's writes leave each file's time and size as they were.
+    library.reader.after["03.flac"] = library.write_in_the_same_tick
+    scanned, batches = library.walk()
+    assert {entry["album"] for entry in scanned.values()} == {OLD}
+    library.commit_save(SAME_LENGTH)
+
+    library.publish(batches)
+    _assert_renamed(library, "after the rescan published the folder", SAME_LENGTH)
+    library.finish(scanned)
+    _assert_renamed(library, "after the rescan's final publication", SAME_LENGTH)
+
+
+def test_live_a_full_rescan_repairs_a_record_that_missed_a_save(library):
+    # What the fault left behind: the file holds the new name, the record the old one with the file's time and size.
+    library.write_in_the_same_tick()
+    assert set(_stored_albums(library.fixture).values()) == {(OLD, OLD)}
+
+    _scanned, quick = library.walk(existing=library.stored)
+    assert quick == [] and library.reader.read == [], "a quick scan does not look at these files"
+
+    scanned, batches = library.walk()
+    library.publish(batches)
+    library.finish(scanned)
+    _assert_renamed(library, "after the Full Rescan", SAME_LENGTH)

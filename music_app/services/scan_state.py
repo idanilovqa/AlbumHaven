@@ -205,7 +205,7 @@ _SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS = 5
 _SUPERSEDED_SCAN_CLOCK_MARGIN_SECONDS = 60.0
 
 
-def _published_entry_is_newer(published: object, scanned: object) -> bool:
+def _published_entry_is_newer(published: object, scanned: object, at_start: object = None) -> bool:
     if not isinstance(scanned, dict):
         return True
     if not isinstance(published, dict):
@@ -228,6 +228,8 @@ def publish_scan_folders(
     root_id: str,
     entries: dict[str, dict[str, object]],
     expected_cover_mutation_revision: int | None,
+    *,
+    at_start: Mapping[str, dict[str, object]] | None = None,
 ) -> dict[str, object]:
     """One progressive scan batch, published under the inventory lock.
 
@@ -237,7 +239,7 @@ def publish_scan_folders(
     return publish_folders(
         root_id=root_id,
         active_file_entries=entries,
-        rebase_under_lock=lambda latest: _without_newer_publications(entries, latest),
+        rebase_under_lock=lambda latest: _without_newer_publications(entries, latest, at_start),
         expected_cover_mutation_revision=expected_cover_mutation_revision,
         caller="scan_batch",
     )
@@ -246,6 +248,7 @@ def publish_scan_folders(
 def _without_newer_publications(
     scanned: Mapping[str, dict[str, object]],
     latest: Mapping[str, object],
+    at_start: Mapping[str, dict[str, object]] | None = None,
 ) -> dict[str, dict[str, object]]:
     """The scanned entries no other publication rewrote after the scan read them.
 
@@ -254,7 +257,7 @@ def _without_newer_publications(
     """
     return {
         path: entry for path, entry in scanned.items()
-        if not _published_entry_is_newer(latest.get(path), entry)
+        if not _published_entry_is_newer(latest.get(path), entry, (at_start or {}).get(path))
     }
 
 
@@ -264,6 +267,7 @@ def _merge_newer_published_inventory(
     *,
     since: float,
     separate_release_keys,
+    at_start: Mapping[str, dict[str, object]] | None = None,
 ) -> int | None:
     """Adopt files other publications genuinely changed after the scan read them.
 
@@ -290,7 +294,7 @@ def _merge_newer_published_inventory(
     }
     file_cache.update({
         path: entry for path, entry in published.items()
-        if _published_entry_is_newer(entry, file_cache.get(path))
+        if _published_entry_is_newer(entry, file_cache.get(path), (at_start or {}).get(path))
     })
     publication_state["file_cache"] = file_cache
     publication_state["albums"] = build_albums_from_file_cache(
@@ -615,7 +619,8 @@ def refresh_library_state(
         if library_state.get(QUEUED_ROOT_CHANGE_KEY):
             # A batch carries no identity: once the roots changed, the queued scan publishes instead.
             return {}
-        result = publish_scan_folders(publish_folders, root_id, entries, expected_cover_mutation_revision)
+        result = publish_scan_folders(
+            publish_folders, root_id, entries, expected_cover_mutation_revision, at_start=existing_cache)
         revision = int((result or {}).get("inventory_mutation_revision") or 0)
         with cache_lock:
             # Status carries the live revision: open pages refresh the published albums while the scan still reads.
@@ -759,6 +764,7 @@ def refresh_library_state(
                         publication_state,
                         since=scan_started_at - _SUPERSEDED_SCAN_CLOCK_MARGIN_SECONDS,
                         separate_release_keys=new_separate_release_keys,
+                        at_start=existing_cache,
                     )
                     if revision is None:
                         raise

@@ -2064,6 +2064,31 @@ def test_progressive_batch_keeps_a_tag_edit_saved_after_the_scan_read_the_folder
     assert scan_state._without_newer_publications(scanned, {}) == scanned
 
 
+@pytest.mark.parametrize(("stored", "at_start", "stored_wins"), [
+    ({"album": "New"}, {"album": "Old"}, True),
+    ({"album": "Old", "exception_type": "Rarity"}, {"album": "Old"}, True),
+    # Nobody changed the record since the scan began: the scan's reading of the file repairs it.
+    ({"album": "Wrong"}, {"album": "Wrong"}, False),
+    # The scan published this reading itself, or a save wrote what the scan read.
+    ({"album": "Old"}, {"album": "Before"}, False),
+    # A year the record holds as a number and the scan as text is the same year.
+    ({"album": "Old", "year": 2026}, {"album": "Old", "year": "2026"}, False),
+    # Not known at the scan's start, so nothing shows that a save changed it.
+    ({"album": "New"}, None, False),
+    # An older reader's record still gives way to a fresh reading.
+    ({"album": "New", "metadata_schema_version": 5}, {"album": "Old", "metadata_schema_version": 5}, False),
+])
+def test_at_equal_file_times_a_tag_saved_since_the_scan_began_wins(stored, at_start, stored_wins):
+    common = {"mtime": 100.0, "size": 20}
+    scanned = {**common, "metadata_schema_version": 6, "album": "Old"}
+    stored = {**common, "metadata_schema_version": 6, **stored}
+    started = {} if at_start is None else {"song": {**common, "metadata_schema_version": 6, **at_start}}
+
+    kept = scan_state._without_newer_publications({"song": scanned}, {"song": stored}, started)
+
+    assert kept == ({} if stored_wins else {"song": scanned})
+
+
 def test_force_scan_repairs_legacy_rating_metadata_before_guarded_seed_publication(
     runtime_config,
     runtime_logger,

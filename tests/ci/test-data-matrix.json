@@ -46215,7 +46215,7 @@
       "job": "utility-problematic-files",
       "target": "utility-problematic-files",
       "profile": "utility-problematic-files",
-      "coldWarm": "cold = the first Problematic Files summary request after the target's own app start with utility projection prewarm disabled (ALBUM_HAVEN_UTILITY_PROJECTION_PREWARM_ENABLED=0, scripts/run-performance-playwright.cjs:288-305), asserted to read the persisted index (utilitiesResponsiveness.spec.js:53-86); then search/filter and cached re-entry timings",
+      "coldWarm": "first open = the page's first Problematic Files summary request once the app's start-up warm-up has ended (the server is warm, the page is not), asserted to read the persisted index; then search/filter and cached re-entry timings; cold = the last step: the case restarts its app and opens Problematic Files before the warm-up has ended (duringStartupProblematicApiMs, recorded and not judged yet)",
       "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
       "writes": {
         "database": [
@@ -46246,10 +46246,10 @@
         "evidence": "no server-side state changes; utility-problematic-files is followed by problematic-files-focused in its own app without restore, which is correct for this case"
       },
       "integrity": "case asserts indexed persisted reads, compact payloads and timing budgets (utilitiesResponsiveness.spec.js:53-120)",
-      "processGroup": "config:playwright.utility-problematic-files.config.cjs own app per target; first PF read after app start is the measured cold read",
+      "processGroup": "config:playwright.utility-problematic-files.config.cjs own app per target; its last step calls managedAppLifecycle.restart()",
       "boundary": {
         "kind": "cold-start",
-        "reason": "the benchmark names its first PF summary request cold and disables prewarm so it is the first PF read of a freshly started app process; data itself is read-only"
+        "reason": "the benchmark measures the first PF read of a page on a freshly started app, and in its last step the first PF read during a start; data itself is read-only"
       },
       "evidence": [
         "tests/e2e/utilityProblematicFiles/utilitiesResponsiveness.spec.js:32-120,380-420",
@@ -90419,6 +90419,30 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:gallery-sidebar-catch-up"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/quietLibraryPage.functional.spec.js",
+    "case": "FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks for its view once and never again at rest",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "live-events:change-log-emptied-after-a-quiet-day"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "quiet-library-page-loads-its-view-once",
+      "keepalive-at-rest-asks-for-no-view"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:quiet-library-page"
     },
     "ownerApproval": "approved"
   },

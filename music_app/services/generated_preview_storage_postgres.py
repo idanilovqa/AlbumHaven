@@ -429,8 +429,13 @@ def _begin_operation_sql() -> str:
     """
 
 
+def _other_place(current_path: str, target_path: str) -> str:
+    """Whether a preview is to move: one path written with \\ and with / is one place."""
+    return f"replace({current_path}, E'\\\\', '/') <> replace({target_path}, E'\\\\', '/')"
+
+
 def _stage_inventory_sql() -> str:
-    return """
+    return f"""
         with storage_state as (
           select *
           from app.generated_preview_storage
@@ -460,7 +465,7 @@ def _stage_inventory_sql() -> str:
                 else inventory.album_preview_path
               end as target_path
           ) paths
-          where paths.source_path <> paths.target_path
+          where {_other_place("paths.source_path", "paths.target_path")}
           on conflict (operation_id, inventory_id) do nothing
           returning expected_bytes
         ), counted as (
@@ -477,7 +482,7 @@ def _stage_inventory_sql() -> str:
 
 
 def _record_inventory_sql() -> str:
-    return """
+    return f"""
         with storage_state as (
           select *
           from app.generated_preview_storage
@@ -533,8 +538,7 @@ def _record_inventory_sql() -> str:
             and item.status = 'completed'
             and desired.requested_mode is not null
             and desired.operation_state in ('queued', 'running', 'cancel_requested')
-            and replace(desired.current_path, E'\\\\', '/') <>
-                replace(desired.requested_target_path, E'\\\\', '/')
+            and {_other_place("desired.current_path", "desired.requested_target_path")}
           for update of item
         ), reopened as (
           update app.generated_preview_relocation_items item
@@ -568,8 +572,7 @@ def _record_inventory_sql() -> str:
           from desired
           where desired.requested_mode is not null
             and desired.operation_state in ('queued', 'running', 'cancel_requested')
-            and replace(desired.current_path, E'\\\\', '/') <>
-                replace(desired.requested_target_path, E'\\\\', '/')
+            and {_other_place("desired.current_path", "desired.requested_target_path")}
           on conflict (operation_id, inventory_id) do nothing
           returning expected_bytes
         ), counted as (
@@ -603,8 +606,7 @@ def _record_inventory_sql() -> str:
           where storage.storage_key = 1
             and desired.requested_mode is null
             and desired.operation_state not in ('queued', 'running', 'cancel_requested')
-            and replace(desired.current_path, E'\\\\', '/') <>
-                replace(desired.active_target_path, E'\\\\', '/')
+            and {_other_place("desired.current_path", "desired.active_target_path")}
           returning storage.storage_key
         )
         select inventory.*,

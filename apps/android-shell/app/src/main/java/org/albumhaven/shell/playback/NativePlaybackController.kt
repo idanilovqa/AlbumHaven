@@ -867,7 +867,11 @@ class NativePlaybackController(
         releaseOutput()
         val sender = PcmControlSender { control ->
             val open = transport
-            transportOpen && open != null && open.send(AhpcControlCodec.encode(control))
+            if (!transportOpen || open == null) return@PcmControlSender false
+            // A socket that died refuses sends before its close reaches this thread. The control is lost with
+            // the socket, as one already in flight is; [transportClosed] then decides what plays on.
+            open.send(AhpcControlCodec.encode(control))
+            true
         }
         val newSink = sinks(rate)
         // Android opens rates the PCM socket refuses; such an output is let go before it is ever used.

@@ -7,6 +7,7 @@ answered from the rows reads no track and no file, however many albums it matche
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import pytest
@@ -168,34 +169,83 @@ def test_live_a_change_is_in_the_stored_rows_before_the_next_search_reads_them(l
     _assert_same_answers(library, [*QUERIES, "quokka", "renamed record", "other"])
 
 
+def _assert_an_album_change_makes_all_three_marks(connection):
+    body = connection.execute(
+        "select pg_get_functiondef('library.mark_relation_album_dirty(bigint, bigint, text)'::regprocedure) as body"
+    ).fetchone()["body"]
+    assert "library.mark_problematic_album_dirty(" in body, "the journal no longer marks Problematic Files"
+    assert "library.local_relation_dirty_albums" in body, "the journal no longer marks the gallery"
+    assert connection.execute(
+        """select count(*) as triggers from pg_trigger
+           where tgrelid = 'library.problematic_index_dirty_albums'::regclass and not tgisinternal
+             and tgname = 'problematic_index_dirty_albums_search_dirty' and tgenabled <> 'D'"""
+    ).fetchone()["triggers"] == 1, "the search mark no longer follows the Problematic Files mark"
+    for table in ("local_relation_dirty_albums", "problematic_index_dirty_albums", "search_index_dirty_albums"):
+        connection.execute(f"delete from library.{table}")
+    album_id = connection.execute(
+        "update library.local_tracks set title = 'Quokka Song' where title = 'Zebra Song' returning album_id"
+    ).fetchone()["album_id"]
+    marked = {
+        table: connection.execute(
+            f"select count(*) as marks from library.{table} where album_id = %s", (album_id,),
+        ).fetchone()["marks"]
+        for table in ("local_relation_dirty_albums", "problematic_index_dirty_albums", "search_index_dirty_albums")
+    }
+    assert marked == {
+        "local_relation_dirty_albums": 1, "problematic_index_dirty_albums": 1, "search_index_dirty_albums": 1,
+    }, marked
+
+
 def test_live_an_album_change_makes_the_gallery_the_problematic_files_and_the_search_mark(library):
     """Three lists follow one journal function, and later migrations replace it: none may drop another's mark.
     The search mark follows the Problematic Files mark, so the function must keep making that one."""
     with isolatedPostgres._connect(library.setup_url) as connection:
-        body = connection.execute(
-            "select pg_get_functiondef('library.mark_relation_album_dirty(bigint, bigint, text)'::regprocedure) as body"
-        ).fetchone()["body"]
-        assert "library.mark_problematic_album_dirty(" in body, "the journal no longer marks Problematic Files"
-        assert "library.local_relation_dirty_albums" in body, "the journal no longer marks the gallery"
+        _assert_an_album_change_makes_all_three_marks(connection)
+
+
+@pytest.mark.parametrize("gone", ["the search mark's trigger", "the Problematic Files mark in the journal function"])
+def test_live_the_three_marks_guard_fails_when_one_mark_is_gone(library, gone):
+    """The guard above, shown red: with one mark taken away it fails. Nothing of it is kept."""
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        try:
+            if gone.startswith("the search"):
+                connection.execute(
+                    "drop trigger problematic_index_dirty_albums_search_dirty on library.problematic_index_dirty_albums"
+                )
+            else:
+                body = connection.execute(
+                    "select pg_get_functiondef('library.mark_relation_album_dirty(bigint, bigint, text)'::regprocedure) as body"
+                ).fetchone()["body"]
+                without, removed = re.subn(r"perform\s+library\.mark_problematic_album_dirty\([^;]*;", "", body, flags=re.I)
+                assert removed == 1, body
+                connection.execute(without)
+            with pytest.raises(AssertionError):
+                _assert_an_album_change_makes_all_three_marks(connection)
+        finally:
+            connection.rollback()
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        _assert_an_album_change_makes_all_three_marks(connection)
+        connection.rollback()
+
+
+def test_live_one_wrong_stored_row_makes_both_comparisons_fail(library, monkeypatch):
+    """The comparisons above, shown red: one stored text that no longer says what the album holds, written past
+    the marks, and the stored rows answer differently from the live tables."""
+    from music_app.services import search_index
+
+    with isolatedPostgres._connect(library.setup_url) as connection:
         assert connection.execute(
-            """select count(*) as triggers from pg_trigger
-               where tgrelid = 'library.problematic_index_dirty_albums'::regclass and not tgisinternal
-                 and tgname = 'problematic_index_dirty_albums_search_dirty' and tgenabled <> 'D'"""
-        ).fetchone()["triggers"] == 1, "the search mark no longer follows the Problematic Files mark"
-        for table in ("local_relation_dirty_albums", "problematic_index_dirty_albums", "search_index_dirty_albums"):
-            connection.execute(f"delete from library.{table}")
-        album_id = connection.execute(
-            "update library.local_tracks set title = 'Quokka Song' where title = 'Zebra Song' returning album_id"
-        ).fetchone()["album_id"]
-        marked = {
-            table: connection.execute(
-                f"select count(*) as marks from library.{table} where album_id = %s", (album_id,),
-            ).fetchone()["marks"]
-            for table in ("local_relation_dirty_albums", "problematic_index_dirty_albums", "search_index_dirty_albums")
-        }
-    assert marked == {
-        "local_relation_dirty_albums": 1, "problematic_index_dirty_albums": 1, "search_index_dirty_albums": 1,
-    }, marked
+            """update library.search_index_track_texts set track_text = replace(track_text, 'quagga', 'okapi')
+               where track_text like '%quagga%'"""
+        ).rowcount >= 1
+        assert connection.execute("select count(*) as marks from library.search_index_dirty_albums").fetchone()["marks"] == 0
+    with pytest.raises(AssertionError, match="quagga"):
+        _assert_same_answers(library)
+    params = {"q": "quagga", "surface": "albums"}
+    from_rows = library.repository.build_search_payload(query_params=params)
+    monkeypatch.setattr(search_index, "usable", lambda _connection: False)
+    live = library.repository.build_search_payload(query_params=params)
+    assert json.dumps(from_rows, sort_keys=True, default=str) != json.dumps(live, sort_keys=True, default=str)
 
 
 def test_live_a_search_never_waits_for_another_evaluator(library):

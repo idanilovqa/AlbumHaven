@@ -23,7 +23,6 @@ from contextvars import ContextVar
 from threading import Lock
 from typing import Any
 
-from music_app.services.postgres_connections import tcp_keepalives
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _LOGGER = logging.getLogger(__name__)
@@ -426,19 +425,21 @@ def _backfill(connection: Any, library_id: int, database_url: str) -> None:
     }})
 
 
+def _worker_connection(repository: Any) -> Any:
+    """The pass's own connection, opened as the Problematic Files pass opens its own."""
+    from music_app.services import problematic_index
+
+    return problematic_index._worker_connection(repository)
+
+
 def _maintain(repository: Any) -> None:
     """Backfill when no ready rows of this version exist, then evaluate every marked album. On a connection of
     its own: it keeps a session lock for the whole pass, which a pool lease must not."""
-    import psycopg
-    from psycopg.rows import dict_row
-
     database_url = repository._database_url
     with _QUEUED_LOCK:
         _QUEUED.discard(database_url)  # a request arriving from now on queues another pass
     try:
-        with psycopg.connect(
-            database_url, row_factory=dict_row, autocommit=True, **tcp_keepalives(database_url),
-        ) as connection:
+        with _worker_connection(repository) as connection:
             library_id = _library_id(connection)
             if library_id is None or not bool(_value(connection.execute(
                 "select pg_try_advisory_lock(%s, %s::integer) as locked", (_LOCK_NAMESPACE, library_id),

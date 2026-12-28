@@ -193,6 +193,36 @@ def test_live_one_exchanged_song_keeps_the_whole_save_from_being_written(songs):
     assert _entry(third)["genre"] != "Jazz", "the save is refused as a whole"
 
 
+def test_live_a_refusal_for_a_wrong_stored_length_is_not_repeated_after_the_file_was_read_again(songs, monkeypatch):
+    """A song without a stored file number whose stored length is wrong is refused once. The refusal asks for exactly
+    that file to be read again; with its real length stored, the save from the reopened editor is written."""
+    from music_app.services import save_tasks
+
+    route, first, _second, _page = songs
+    _rows(route.setup_url, "update library.local_track_files set file_volume_id = null, file_object_id = null "
+                           "where private_path = %s", (first,))
+    _rows(route.setup_url, "update library.local_tracks set duration_seconds = 90 where id = "
+                           "(select track_id from library.local_track_files where private_path = %s)", (first,))
+    asked = []
+    monkeypatch.setattr(save_tasks, "_media_write_reconcile", asked.append)
+
+    def save_from_a_reopened_editor():
+        page = _shown_tracks(route)
+        shown = next(track for track in page if track["file_name"] == Path(first).name)
+        status, payload, _elapsed = _post_edit(route, {shown["path"]: {"title": NEW_TITLE}}, tracks=page)
+        return status, payload
+
+    status, payload = save_from_a_reopened_editor()
+    assert (status, payload.get("code")) == (409, "file_replaced"), (status, payload)
+    assert _file_title(first) == route.entries[first]["title"], "a refused save writes nothing"
+    assert [Path(path) for path in asked] == [Path(first)], "the refusal asks for this file to be read again"
+
+    _publish(route, first)  # the read of the path that was asked for, as the watcher makes it
+    status, payload = save_from_a_reopened_editor()
+    assert status == 200 and payload.get("ok") is True, (status, payload)
+    assert (_file_title(first), _persisted_title(route, first)) == (NEW_TITLE, NEW_TITLE)
+
+
 def test_live_an_exception_is_never_set_on_another_song(songs):
     """An exception is not in the file: the app keeps it by path, so it would land on the song lying there now."""
     route, first, second, page = songs

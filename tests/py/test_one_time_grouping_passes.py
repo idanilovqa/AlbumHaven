@@ -182,6 +182,8 @@ class _JoinRows:
             rows = [self.state]
         elif "count(*) as total from library.album_bonus_joins" in text:
             rows = [{"total": self.stored}]
+        elif "joins.reason = 'album_changed'" in text:
+            rows = []  # No join the split ended.
         elif "library.queue_stored_album_bonus_joins" in text:
             ids = [i for i in range(1, self.stored + 1) if i > params["after"]][:params["limit"]]
             self.batches.append(ids)

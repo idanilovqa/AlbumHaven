@@ -211,6 +211,33 @@ def test_live_an_edit_tags_rename_of_the_joined_album_takes_the_bonus_songs_with
         assert _stored(connection, library_id, bonus)["state"] == "joined"
 
 
+@pytest.mark.parametrize("songs_retitled_first", [False, True])
+def test_live_a_join_stands_through_new_song_titles_and_the_albums_new_title_in_saves_of_changed_files(
+        watcher_repair_inventory, songs_retitled_first):
+    """The save of the files that changed, as the watcher makes it. A joined album whose songs got new titles since the
+    decision keeps its joined songs, in each of those saves and under its own new title."""
+    fixture = watcher_repair_inventory
+    main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    everything = sorted([*main["track_ids"], *bonus["track_ids"]])
+    for entry in main_entries if songs_retitled_first else ():
+        entry.update(title=f"{entry['title']} again", mtime=entry["mtime"] + 1)
+        fixture.adapter.persist_targeted_inventory_mutation(
+            root_id="repair-main", active_file_entries={entry["path"]: entry})
+        with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            assert _stored(connection, library_id, bonus)["applied_at"] is not None, entry["title"]
+            assert _on(connection, everything) == {main["album_key"]}, entry["title"]
+
+    fixture.adapter.persist_targeted_inventory_mutation(root_id="repair-main", active_file_entries={
+        entry["path"]: {**entry, "album": "Solenium Harbour", "mtime": entry["mtime"] + 1} for entry in main_entries})
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        albums = _albums(connection, "Solenium", "Solenium Extras", "Solenium Harbour")
+        assert sorted(albums["Solenium Harbour"]["track_ids"]) == everything, "in the save itself, no pass run"
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["main_album_key"]) == ("joined", albums["Solenium Harbour"]["album_key"])
+        assert stored["applied_at"] is not None and _logged(connection, library_id, "album_bonus_join_ended") == []
+
+
 def test_live_a_main_album_whose_own_files_are_gone_gives_the_bonus_songs_their_album_back(watcher_repair_inventory):
     """The main album's files removed while joined: the bonus songs do not stay under its title. The scan that
     finds them gone ends the join in the same change. The main album is then an album whose files are missing, as

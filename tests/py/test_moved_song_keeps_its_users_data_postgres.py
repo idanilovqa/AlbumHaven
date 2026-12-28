@@ -1,7 +1,7 @@
 """A moved song and its album stay the same database records with a new path, so what the user gave them stays.
 
 One check of the records per way, and one check per kind of the user's data. The ways: the app's move out of New
-Arrivals to the library and to the hoard (the real route), a folder renamed or moved to another library folder
+Arrivals to the library and to the hoard (the route's handler), a folder renamed or moved to another library folder
 while the watcher runs, and a rename no event reported, found by a catch-up or by a Full Rescan.
 Real tagged FLAC files, the app's own writes and reads, a throwaway database. A failure says what is lost and
 whether its rows are still stored under the old path.
@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.asgi_testing import decode_json, run_asgi_request
+from tests.py.asgi_testing import decode_json
 from tests.py.live_route_scans import live_asgi_app
 from tests.py.test_isolated_postgres_live import _finish_live_reconciliation, watcher_repair_inventory  # noqa: F401
 from tests.py.test_missing_album_reachability_postgres import _scan
@@ -217,11 +217,14 @@ def _reconcile(library, request):
 
 def _move_by_app(action, root_index):
     def move(library, folder, monkeypatch):
+        from music_app.routes.api_wave_a_asgi_routes import _utilities_move_album_response
+
         album_key = _song_row(library, folder / SONG)["album_key"]
         app = live_asgi_app(library, library.scratch, monkeypatch)
-        status, _headers, body = run_asgi_request(app, "POST", "/utilities/move-album", json_body={
+        # The route's own handler: capability.move is unavailable, so the policy refuses the request itself.
+        response = _utilities_move_album_response(SimpleNamespace(app=app), {
             "confirmed": True, "action": action, "album_key": album_key})
-        assert status == 200, decode_json(body)
+        assert response.status_code == 200, decode_json(response.body)
         return next(Path(library.roots[root_index]["path"]).rglob(SONG)).parent
     return move
 

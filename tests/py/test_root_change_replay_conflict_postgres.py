@@ -177,10 +177,9 @@ def test_live_a_folder_saved_while_a_quick_scan_publishes_leaves_the_scan_comple
 
     fixture = watcher_repair_inventory
     kept = fixture.entry("Owner/Kept/01.flac", album="Kept")
-    renamed = fixture.entry("Owner/Renamed/01.flac", album="Old Name")
-    fixture.seed(kept, renamed)
-    previous = {entry["path"]: entry for entry in (kept, renamed)}
-    scanned = {**previous, renamed["path"]: {**renamed, "album": "New Name"}}
+    removed = fixture.entry("Owner/Removed/01.flac", album="Removed")  # its missing mark is the replay's work
+    fixture.seed(kept, removed)
+    previous = {entry["path"]: entry for entry in (kept, removed)}
     seen = {}
 
     def the_user_saves_a_folder():
@@ -193,12 +192,13 @@ def test_live_a_folder_saved_while_a_quick_scan_publishes_leaves_the_scan_comple
     monkeypatch.setattr(scan_cache_persistence, "_replay_connect",
                         lambda url: _RaceBeforePatch(replay_connect(url), None if seen else the_user_saves_a_folder))
     try:
-        _live_quick_scan(fixture, previous, scanned, [renamed["path"]])
+        _live_quick_scan(fixture, previous, {kept["path"]: kept}, [])
     finally:
         if "save" in seen:
             seen["save"].join(timeout=30)
 
     assert seen, "the scan's replay patched nothing: the race never ran"
     assert seen["during_the_replay"], "the save waited for the replay: it cannot cause the refusal"
-    assert _rows(fixture, "select count(*) as n from library.gallery_membership_entries where payload->>'album_title'=%s",
-                 ("New Name",))[0]["n"] >= 1, "the scan's album never reached the gallery"
+    marked = _rows(fixture, "select scan_cache_stale from library.local_track_files where private_path = %s",
+                   (removed["path"],))
+    assert marked[0]["scan_cache_stale"] is True, "the scan's missing mark is gone"

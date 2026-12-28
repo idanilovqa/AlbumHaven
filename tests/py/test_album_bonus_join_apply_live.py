@@ -740,10 +740,22 @@ def test_live_a_song_of_a_join_taken_apart_does_not_keep_another_album_apart_whi
         connection.rollback()
 
 
+def _whole_discs(connection, main, *discs):
+    """The matcher's decisions for albums that are the later whole discs of the release ``main`` is the first of."""
+    release = str(uuid4())
+    return [{"state": "joined", "reason": None, "bonus_album_id": disc["id"], "main_album_id": main["id"],
+             "release_mbid": release, "bonus_track_ids": disc["track_ids"], "bonus_disc": number,
+             "whole_disc": True, "bonus_signature": songs_signature(_songs(connection, disc["track_ids"])),
+             "main_signature": songs_signature(_songs(connection, main["track_ids"]))}
+            for number, disc in enumerate(discs, start=2)]
+
+
 @pytest.mark.parametrize("taken_apart", [False, True], ids=["no disc taken apart", "the user took one disc apart"])
-def test_live_whole_discs_of_one_release_join_as_a_set_or_wait_while_the_user_holds_one_apart(pair, taken_apart):
+def test_live_whole_discs_of_one_release_join_together_and_none_joins_anew_while_the_user_holds_one_apart(
+        pair, taken_apart):
     """Three albums are the three whole discs of one release. They are stored joined together. While the user holds
-    one of the later discs apart, the other is stored apart as a main disc, and the user's record is not touched."""
+    one of the later discs apart, the other, not joined yet, is stored apart as a main disc, and the user's record is
+    not touched."""
     from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
 
     setup_url, library_id, main, bonus = pair
@@ -753,23 +765,46 @@ def test_live_whole_discs_of_one_release_join_as_a_set_or_wait_while_the_user_ho
             _record(connection, library_id, main, bonus)
             apply_bonus_joins(connection, library_id, [bonus["id"]])
             _take_apart(connection, library_id, bonus)
-        release = str(uuid4())
-        discs = [{"state": "joined", "reason": None, "bonus_album_id": disc["id"], "main_album_id": main["id"],
-                  "release_mbid": release, "bonus_track_ids": disc["track_ids"], "bonus_disc": number,
-                  "whole_disc": True, "bonus_signature": songs_signature(_songs(connection, disc["track_ids"])),
-                  "main_signature": songs_signature(_songs(connection, main["track_ids"]))}
-                 for number, disc in ((2, bonus), (3, third))]
 
-        _store_bonus_joins(connection, [{"bonus_joins": discs}], [bonus["id"], third["id"], main["id"]],
-                           datetime.now(timezone.utc))
+        _store_bonus_joins(connection, [{"bonus_joins": _whole_discs(connection, main, bonus, third)}],
+                           [bonus["id"], third["id"], main["id"]], datetime.now(timezone.utc))
 
         stored = {name: _stored(connection, library_id, disc) for name, disc in (("second", bonus), ("third", third))}
         if taken_apart:
             assert (stored["second"]["state"], stored["second"]["reason"]) == ("apart", "user_apart")
             assert (stored["third"]["state"], stored["third"]["reason"], stored["third"]["main_album_key"]) == (
-                "apart", "main_disc", None), "the set waits: no join of the other disc"
+                "apart", "main_disc", None), "no new join of the other disc"
         else:
             assert [(row["state"], row["bonus_disc"]) for row in stored.values()] == [("joined", 2), ("joined", 3)]
+        connection.rollback()
+
+
+def test_live_undoing_one_disc_of_three_joined_whole_discs_leaves_the_other_joined_and_matching_changes_nothing(pair):
+    """Three whole discs of one release are one album. The user undoes one: that disc alone is its own album again,
+    the other two stay one album, and the next matching and pass change neither."""
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        third = _second_bonus(connection, library_id, main)
+        albums = [bonus["id"], third["id"], main["id"]]
+        decisions = _whole_discs(connection, main, bonus, third)
+        _store_bonus_joins(connection, [{"bonus_joins": decisions}], albums, datetime.now(timezone.utc))
+        apply_bonus_joins(connection, library_id, albums)
+        assert _on(connection, [*main["track_ids"], *bonus["track_ids"], *third["track_ids"]]) == {main["album_key"]}
+
+        _take_apart(connection, library_id, bonus)
+
+        for step in ("the undo", "the next matching and pass"):
+            assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}, step
+            assert _on(connection, [*main["track_ids"], *third["track_ids"]]) == {main["album_key"]}, step
+            undone, standing = _stored(connection, library_id, bonus), _stored(connection, library_id, third)
+            assert (undone["state"], undone["reason"]) == ("apart", "user_apart"), step
+            assert (standing["state"], standing["reason"], standing["applied_at"] is not None) == (
+                "joined", None, True), step
+            # The matcher decides the set as before: it knows nothing of the user's record.
+            _store_bonus_joins(connection, [{"bonus_joins": decisions}], albums, datetime.now(timezone.utc))
+            apply_bonus_joins(connection, library_id, albums)
         connection.rollback()
 
 

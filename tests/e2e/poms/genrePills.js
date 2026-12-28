@@ -23,6 +23,11 @@ export class GenrePills {
     return this.list(scope).locator(':scope > [data-metadata-pill-more]');
   }
 
+  // A card's label that names its first genre and opens the list of all.
+  counted(scope) {
+    return this.list(scope).locator(':scope > [data-metadata-pill-counted]');
+  }
+
   popover(scope) {
     return this.list(scope).locator(':scope > .ui-metadata-pill-popover');
   }

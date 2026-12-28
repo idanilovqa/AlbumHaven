@@ -182,7 +182,8 @@ test('hover year omits unknown values and safely renders supplied release years'
 });
 
 // U17: the genres sit on the tracks line, between the track count and the length, so a card keeps its height.
-// A card shows one pill: the first genre and the number of the others; no "…" and no popover (only Album Details).
+// A card shows one pill, no "…": the first genre and the number of the others, a button that opens all of them
+// except on a phone.
 test('GalleryCardInfo shows the album\'s first genre and the number of the others on its tracks line (A2)', () => {
   const context = loadGalleryCard();
   const genres = ['folk', 'chamber pop', 'shoegaze', 'ambient', 'post-rock', 'drone', 'idm', 'leftfield', 'house', 'krautrock'];
@@ -195,17 +196,24 @@ test('GalleryCardInfo shows the album\'s first genre and the number of the other
   // The layout for genres goes by a class: a ":has()" rule restyles every card whenever the page changes.
   assert.match(html, /<div class="album-body gallery-card-info gallery-card-info--genres">/);
   assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: [] }), /--genres/);
-  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-tone="gold" data-metadata-pill-fit="count">/);
+  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-tone="gold" data-metadata-pill-fit="count"[^>]*>/);
   const pill = (inner) => `<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">${inner}</span>`;
   const counted = (name, rest) => pill(`<span class="ui-metadata-pill__name">${name}</span> <span class="ui-metadata-pill__count">+${rest}</span>`);
+  const opener = (name, rest) => `<button type="button" data-metadata-pill-counted aria-expanded="false" aria-label="${name} +${rest}, show all ${rest + 1} genres" ${
+    counted(name, rest).slice('<span '.length, -'</span>'.length)}</button>`;
   const pillsOf = (values) => context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: values })
-    .match(/data-metadata-pill-fit="count">(.*?)<\/div>/)[1];
-  assert.equal(pillsOf(genres), counted('folk', 9), 'the first genre and the nine others, in one label');
-  assert.equal(pillsOf(['art pop', ' ', 'idm']), counted('art pop', 1), 'a blank name is not counted');
-  assert.equal(pillsOf(['art pop']), pill('art pop'), 'one genre has no number');
+    .match(/data-metadata-pill-fit="count"[^>]*>(.*?)<\/div>/)[1];
+  assert.equal(pillsOf(genres), opener('folk', 9), 'the first genre and the nine others, in one label that opens them all');
+  assert.equal(pillsOf(['art pop', ' ', 'idm']), opener('art pop', 1), 'a blank name is not counted');
+  assert.equal(pillsOf(['art pop']), pill('art pop'), 'one genre has no number and opens nothing');
+  context.usesMobilePageLayout = () => true;
+  const phone = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres });
+  assert.ok(phone.includes(counted('folk', 9)), 'a phone card\'s label is text: a tap opens the album');
+  assert.doesNotMatch(phone, /data-metadata-pill-counted|data-metadata-pill-values/);
+  delete context.usesMobilePageLayout;
   assert.match(line, /<\/span><\/div><\/div><span class="album-length"><\/span><\/div><\/div>$/);
   for (const card of [html, context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop'] })]) {
-    assert.doesNotMatch(card, /data-metadata-pill-more|…|data-metadata-pill-values/, 'no "…" and nothing for a popover');
+    assert.doesNotMatch(card, /data-metadata-pill-more|…/, 'no "…"');
   }
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>'] }), /ui-metadata-pill--genre">&lt;b&gt;</);
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>', 'idm'] }), /pill__name">&lt;b&gt;</);
@@ -227,9 +235,9 @@ test('a pill list of the label size draws its pills and its "…" in that size, 
   assert.doesNotMatch(context.buildMetadataPillListHtml(genres, { size: 'huge' }), /ui-metadata-pill--huge/, 'only a known size');
 });
 
-// The label gives up the number before the name, then the name before the number, and is never cut: a line too narrow
-// for either shows none. One measuring pass, whatever it ends as.
-test('a card\'s genre label drops what its line cannot hold whole: the number, then the name, then itself', () => {
+// The label gives up the number before the name and is never cut nor a number alone: a line too narrow for the name
+// shows none. One measuring pass, whatever it ends as.
+test('a card\'s genre label drops what its line cannot hold whole: the number, then itself, never leaving a bare number', () => {
   const context = loadGalleryCard();
   context.getComputedStyle = () => ({ columnGap: '3px' });
   // The label: 6 px, the name, 4 px, the number, 6 px.
@@ -241,7 +249,7 @@ test('a card\'s genre label drops what its line cannot hold whole: the number, t
     const pill = {
       textContent: rest ? `folk +${rest}` : 'folk',
       classList: { contains: (value) => value === 'ui-metadata-pill' },
-      hasAttribute: () => false,
+      hasAttribute: () => false, // no opener: a phone's label
       querySelector: (selector) => (!rest ? null : selector.includes('__count') ? count : name),
       ...box(0, 12 + nameWidth + (rest ? 4 + countWidth : 0)),
       remove() { list.children = []; },
@@ -261,11 +269,9 @@ test('a card\'s genre label drops what its line cannot hold whole: the number, t
   assert.equal(fit(70, 40, 5), 'folk +5', 'exactly wide enough');
   assert.equal(fit(69, 40, 5), 'folk', 'no room for the number');
   assert.equal(fit(52, 40, 5), 'folk');
-  assert.equal(fit(51, 40, 5), '+6', 'no room for the name: the number of all genres');
-  assert.equal(fit(26, 40, 5), '+6');
-  assert.equal(fit(25, 40, 5), '', 'no room for the number either');
-  assert.equal(fit(33, 40, 9), '+10', 'its third character is counted in');
-  assert.equal(fit(32, 40, 9), '');
+  assert.equal(fit(51, 40, 5), '', 'no room for the name: no number alone');
+  assert.equal(fit(26, 40, 5), '');
+  assert.equal(fit(33, 40, 9), '');
   assert.equal(fit(52, 40), 'folk', 'one genre');
   assert.equal(fit(51, 40), '', 'one genre that does not fit leaves no number');
 });

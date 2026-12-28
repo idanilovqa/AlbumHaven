@@ -79,32 +79,38 @@ function galleryArtistGenrePillsHtml(artistMusicBrainz) {
 
 // Metadata pill list (cards, Album Details): pills on one line, compact on a card and the size of a header label
 // (size: 'label') in Album Details. Album Details shows at most four whole ones, then a "…" pill that opens the
-// rest in a popover anchored to that pill, so nothing around it moves or grows. A card (countRest) shows one pill:
-// its first name and the number of the others, "folk metal +5", with no "…" and no popover. fitMetadataPillLists
-// takes away what does not fit.
+// rest in a popover anchored to that pill, so nothing around it moves or grows. A card (countRest) shows one pill with
+// no "…": its first name and the number of the others, "folk metal +5". With "reveal" that pill lists every genre on
+// hover, focus or a press; without it (a phone) the pill is text and a tap opens the album. fitMetadataPillLists takes
+// away what does not fit.
 const METADATA_PILL_LIST_MAX = 4;
 const metadataPillSize = (size) => (size === 'label' ? 'label' : 'compact');
-function metadataPillHtml(value, tone, size, rest = 0) {
+function metadataPillHtml(value, tone, size, { rest = 0, opens = false } = {}) {
   const name = escapeHtml(value);
   const label = rest ? `<span class="ui-metadata-pill__name">${name}</span> <span class="ui-metadata-pill__count">+${rest}</span>` : name;
-  return `<span class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre">${label}</span>`;
+  const classes = `ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre`;
+  return opens
+    ? `<button type="button" data-metadata-pill-counted aria-expanded="false" aria-label="${name} +${rest}, show all ${rest + 1} genres" class="${classes}">${label}</button>`
+    : `<span class="${classes}">${label}</span>`;
 }
 
-function buildMetadataPillListHtml(values, { className = '', countRest = false, size = 'compact' } = {}) {
+function buildMetadataPillListHtml(values, { className = '', countRest = false, reveal = false, size = 'compact' } = {}) {
   const names = (Array.isArray(values) ? values : []).map((value) => String(value ?? '').trim()).filter(Boolean);
   if (!names.length) return '';
   const tone = 'gold';
   const listClass = `ui-metadata-pill-list${className ? ` ${escapeHtml(className)}` : ''}`;
   if (countRest) {
-    return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-fit="count">${metadataPillHtml(names[0], tone, 'compact', names.length - 1)}</div>`;
+    const rest = names.length - 1;
+    const opens = reveal && rest > 0;
+    return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-fit="count"${opens ? ` data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}"` : ''}>${metadataPillHtml(names[0], tone, 'compact', { rest, opens })}</div>`;
   }
   // Every list has its "…": the fit shows it for values the line leaves out, or for a first name it ellipsizes.
   const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
   return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-size="${metadataPillSize(size)}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone, size)).join('')}${more}</div>`;
 }
 
-// What a card's one pill can say, widest first, each with its width: the name and the number of the others, the name
-// alone, the number of all.
+// What a card's one pill can say, widest first, each with its width: the name and the number of the others, or the
+// name alone. Never a number alone.
 function countedMetadataPillForms(pill) {
   const width = pill.getBoundingClientRect().width;
   const count = pill.querySelector('.ui-metadata-pill__count');
@@ -112,12 +118,9 @@ function countedMetadataPillForms(pill) {
   const name = pill.querySelector('.ui-metadata-pill__name');
   const nameBox = name.getBoundingClientRect();
   const countBox = count.getBoundingClientRect();
-  const all = `+${Number(count.textContent) + 1}`;
   return [
     { text: null, width },
     { text: name.textContent, width: width - (countBox.right - nameBox.right) },
-    // Its digits are of one width and "+" is no narrower, so a character more never takes more than this.
-    { text: all, width: width - (countBox.right - nameBox.left) + countBox.width * (all.length / count.textContent.length) },
   ];
 }
 
@@ -150,6 +153,7 @@ function fitMetadataPillLists(root) {
       if (!form) pill.remove();
       else if (form.text !== null) pill.textContent = form.text;
       list.dataset.metadataPillShown = form ? '1' : '0';
+      if (form && pill.hasAttribute('data-metadata-pill-counted')) bindMetadataPillListReveal(list, pill);
       return;
     }
     let shown = 1;
@@ -177,12 +181,13 @@ function fitMetadataPillLists(root) {
 // a press outside the list closes it at once and still acts where it landed; Escape closes it and nothing else, so
 // the dialog under it stays open for the next Escape.
 let metadataPillDismissal = null;
+const METADATA_PILL_OPENER = '[data-metadata-pill-more], [data-metadata-pill-counted]';
 function closeMetadataPillPopover(list) {
   const popover = list?.querySelector?.(':scope > .ui-metadata-pill-popover');
   if (!popover) return;
   popover.remove();
   delete list.dataset.metadataPillOpen;
-  list.querySelector(':scope > [data-metadata-pill-more]')?.setAttribute('aria-expanded', 'false');
+  Array.from(list.children).find((child) => child.matches(METADATA_PILL_OPENER))?.setAttribute('aria-expanded', 'false');
   if (metadataPillDismissal?.list === list) {
     window.removeEventListener('pointerdown', metadataPillDismissal.press, true);
     window.removeEventListener('keydown', metadataPillDismissal.key, true);
@@ -193,6 +198,8 @@ function closeMetadataPillPopover(list) {
 
 // The rest opens under its "…", inside whatever clips the list: its left edge at the pill's, or its right edge at
 // the pill's where it would otherwise leave that box; never taller than the room below, scrolling when it holds more.
+// A card's list opens above its pill (button-component.css), since the pill is on the card's last line and the card
+// clips: it is never wider than the card nor taller than the room above.
 function fitMetadataPillPopover(list, popover, button) {
   let clip = list.parentElement;
   while (clip && clip !== document.body && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
@@ -200,24 +207,28 @@ function fitMetadataPillPopover(list, popover, button) {
     : { left: 0, right: document.documentElement.clientWidth, bottom: window.innerHeight };
   const origin = (popover.offsetParent || list).getBoundingClientRect();
   const anchor = button.getBoundingClientRect();
+  const above = list.dataset.metadataPillFit === 'count';
+  if (above) popover.style.maxWidth = `${Math.floor(edge.right - edge.left - 16)}px`;
   const width = popover.getBoundingClientRect().width;
   const left = anchor.left + width <= edge.right - 8 ? anchor.left : Math.max(edge.left + 8, anchor.right - width);
   popover.style.left = `${left - origin.left}px`;
-  const room = Math.floor(edge.bottom - origin.bottom - 8);
+  const room = Math.floor(above ? origin.top - edge.top - 8 : edge.bottom - origin.bottom - 8);
   if (popover.getBoundingClientRect().height > room) popover.style.maxHeight = `${Math.max(room, 24)}px`;
 }
 
 // how: 'pinned' (a press on "…": stays until dismissed) or 'reveal' (hover or keyboard focus: also closes on leave).
+// "…" opens the genres its line leaves out, a card's counted pill all of them.
 function openMetadataPillPopover(button, how) {
   const list = button?.closest?.('[data-metadata-pill-list]');
   if (!list || list.querySelector(':scope > .ui-metadata-pill-popover')) return;
   const values = JSON.parse(list.dataset.metadataPillValues || '[]');
-  const shown = list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more]):not([hidden])').length
+  const counted = button.hasAttribute('data-metadata-pill-counted');
+  const shown = counted ? 0 : list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more]):not([hidden])').length
     - (list.hasAttribute('data-metadata-pill-truncated') ? 1 : 0);
   const popover = document.createElement('div');
   popover.className = 'ui-metadata-pill-popover';
   popover.setAttribute('role', 'group');
-  popover.setAttribute('aria-label', 'More genres');
+  popover.setAttribute('aria-label', counted ? 'All genres' : 'More genres');
   popover.innerHTML = values.slice(shown)
     .map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold', list.dataset.metadataPillSize)).join('');
   list.append(popover);
@@ -740,8 +751,10 @@ function buildGalleryCardInfoHtml(config = {}) {
   const romanizedHtml = romanized && artist ? `<span class="gallery-artist-romanized gallery-card__romanized"> (${escapeHtml(romanized)})</span>` : '';
   const metadata = `${artist ? `<span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>${buildArtistCreditHtml(artist, config.artistCredit, { links: !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()), tabStop: false })}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
   // The album's MusicBrainz genres (approved A2) on the card's bottom line, under tracks and length, where they cut
-  // neither the title nor artist and year short: the first one and the number of the others in one pill, never "…".
-  const genresHtml = buildMetadataPillListHtml(config.genres, { countRest: true });
+  // neither the title nor artist and year short: the first one and the number of the others in one pill, never "…" and
+  // never a number alone.
+  const genresHtml = buildMetadataPillListHtml(config.genres, { countRest: true,
+    reveal: !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) });
   // An album title's Latin form (0256): on phones a small dimmed line in parentheses under
   // the title, inside the same row height; on desktop dimmed in parentheses after the title, which
   // shows the HoverLabel when it is cut off. Its language lets Settings "Exclude languages" hide either.

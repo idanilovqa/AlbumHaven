@@ -5,7 +5,7 @@ const { ANCHORED_PANELS, NOT_AT_A_TRIGGER, findPanelOwners, mountAnchoredPanels 
 
 // Records where trigger, panel and join are in each frame: read by a ResizeObserver created after the app's own, so
 // after everything that places the panel in that frame, and right before the paint.
-async function recordFrames(page, panel) {
+async function recordFrames(page, { trigger: triggerSelector, panel: openPanel, beside: besideSelector }) {
   await page.evaluate(({ trigger, panel: panelSelector, beside }) => {
     const anchor = document.querySelector(trigger), surface = document.querySelector(panelSelector);
     const probe = document.createElement('div');
@@ -25,7 +25,7 @@ async function recordFrames(page, panel) {
     const next = () => { if (!running) return; wide = !wide; probe.style.width = wide ? '2px' : '1px'; sampleFrame(next); };
     sampleFrame(next);
     window.stopRecording = () => { running = false; observer.disconnect(); probe.remove(); return window.frames; };
-  }, panel);
+  }, { trigger: triggerSelector, panel: openPanel, beside: besideSelector });
 }
 
 function expectPanelAtTrigger(frames, panel) {

@@ -5,6 +5,7 @@ is held back, so every read happens where the event finds the library: committed
 """
 from __future__ import annotations
 
+import json
 from concurrent.futures import Future
 
 import pytest
@@ -136,7 +137,10 @@ def test_every_read_after_the_event_shows_the_saved_cover(saved):
 
 def _album_covers(library, album_ids, *, expect=(200,)):
     query = {"ids": ",".join(str(album_id) for album_id in album_ids)}
-    return decode_json(library.request("GET", "/album-covers", query=query, expect=expect)[2])
+    body = library.request("GET", "/album-covers", query=query, expect=expect)[2]
+    # The boundary turns each cover file into a reference: no path on this computer may leave with the answer.
+    assert b"cover_path" not in body and json.dumps(str(library.folder))[1:-1].encode() not in body
+    return decode_json(body)
 
 
 def _cover_fields(album: dict) -> dict:

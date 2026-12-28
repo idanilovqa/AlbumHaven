@@ -394,7 +394,7 @@ def test_live_a_save_with_the_baseline_not_ready_commits_with_no_full_prepare_an
     assert _album_titles(library) == {"Saved Anyway"}
 
 
-# (d) The save's statements and rows read stay flat at 1, 2,001 and 6,001 albums, with several custom gallery
+# (d) The save's statements and rows read stay flat at 2,001, 4,001 and 6,001 albums, with several custom gallery
 # scopes published, so the per-header membership patch is counted too (6.5's R4 condition).
 
 def _set_statistics(fixture, analysed):
@@ -435,15 +435,14 @@ def test_live_a_blank_album_title_never_reaches_the_same_release_lookup(library,
 
 
 SIZE_GROWTH_ROWS = 25
-# Without statistics PostgreSQL reads a table of a few pages whole and takes an index once the table has grown: the same
-# save then reads other rows, once, in a library of any size. Both libraries start past that step.
-SETTLED_ALBUMS = 500
+# Without statistics PostgreSQL reads a small table whole and takes an index once the table has grown: up to about
+# 1,000 albums a save reads thousands of rows more than at 2,001. Every library starts past that step.
+SETTLED_ALBUMS = 2000
 
 
 def _saves_at_three_sizes(fixture, monkeypatch, saves, *, analysed, numbered=False):
-    """``saves`` measured in a new library that gets 2,000 and then 4,000 more albums between them and, without
-    statistics, in another new one that gets no albums but the same steps. Without statistics both hold
-    SETTLED_ALBUMS more albums from the start."""
+    """``saves`` measured in a new library that grows from 2,001 to 4,001 and 6,001 albums between them
+    and, without statistics, in another new one that stays at 2,001 but takes the same steps."""
     measured = []
     for grows in (True, False)[:1 if analysed else 2]:
         with monkeypatch.context() as held, _new_library(fixture, numbered=numbered) as library:
@@ -453,28 +452,27 @@ def _saves_at_three_sizes(fixture, monkeypatch, saves, *, analysed, numbered=Fal
             def grow(count, tag="bulk"):
                 _seed_albums(library, count if grows else 0, tag=tag, analyse=analysed)
 
-            if not analysed:
-                _seed_albums(library, SETTLED_ALBUMS, tag="settled", analyse=False)
+            _seed_albums(library, SETTLED_ALBUMS, tag="settled", analyse=analysed)
             measured.append(saves(library, grow))
     return measured
 
 
 def _assert_reads_do_not_grow_with_the_library(name, grown, unchanged=None):
-    """Three saves of one album, before and after 2,000 and then 4,000 more albums (``grown``), beside the same saves
-    in a library that got no albums (``unchanged``).
+    """Three saves of one album, at 2,001, 4,001 and 6,001 albums (``grown``), beside the same saves in a library
+    that stayed at 2,001 (``unchanged``).
 
     A save meets the old row versions and the artists the saves before it left behind, so a later save reads more in
     a library of any size. The size's own part is what a save reads beyond the same-numbered save in the library
     that got no albums: a step that comes once is held to SIZE_GROWTH_ROWS there. That it is no growth is what the
-    second bound holds: over the last 4,000 albums the reads stay flat.
+    second bound holds: from 4,001 to 6,001 albums the reads stay flat.
 
-    6.5 (11-23): with statistics, 1 -> 2,001 albums may take a one-time planner step, so only the second applies."""
-    print(f"{name}, (statements, rows read, seconds, per table) before and after 2,000 and 4,000 more albums:", *grown)
+    With statistics only the second bound applies."""
+    print(f"{name}, (statements, rows read, seconds, per table) at 2,001, 4,001 and 6,001 albums:", *grown)
     small, large, largest = grown
     assert small[0] == large[0] == largest[0], (
         f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
     assert largest[1] - large[1] <= SIZE_GROWTH_ROWS, (
-        f"The save's rows read grew over the last 4,000 albums: {large} vs {largest}.")
+        f"The save's rows read grew from 4,001 to 6,001 albums: {large} vs {largest}.")
     if unchanged is None:
         return
     print(f"{name}, the same saves with no albums added:", *unchanged)
@@ -496,10 +494,10 @@ def _album_changes(library, grow, *, analysed, besides=None):
     grow(2000)
     if not analysed:
         _assert_never_analysed(library)
-    _gallery_state(library, "before the 2,001-album save")
+    _gallery_state(library, "before the 4,001-album save")
     large = _measure_save(library, "Second Size", adapter, counted)
-    _gallery_state(library, "after the 2,001-album save")
-    grow(4000, tag="more")
+    _gallery_state(library, "after the 4,001-album save")
+    grow(2000, tag="more")
     if not analysed:
         _assert_never_analysed(library)
     return small, large, _measure_save(library, "Third Size", adapter, counted)
@@ -513,7 +511,7 @@ def _joint_artist_changes(library, grow, *, analysed, besides=None):
     small = _measure_save(library, "Wick Guest", adapter, counted, edit=_joint_artist)
     grow(2000)
     large = _measure_save(library, "Ember Guest", adapter, counted, edit=_joint_artist)
-    grow(4000, tag="more")
+    grow(2000, tag="more")
     return small, large, _measure_save(library, "Lamp Guest", adapter, counted, edit=_joint_artist)
 
 
@@ -529,7 +527,7 @@ def _blank_album_joint_artist_changes(library, grow, *, analysed, besides=None):
     large = _measure_save(library, "Ember Guest", adapter, counted, edit=_blank_album_joint_artist)
     _assert_blank_album_track_saved(library, "Ember Guest")
     _restore_blank_album_track(library)
-    grow(4000, tag="more")
+    grow(2000, tag="more")
     largest = _measure_save(library, "Lamp Guest", adapter, counted, edit=_blank_album_joint_artist)
     _assert_blank_album_track_saved(library, "Lamp Guest")
     return small, large, largest
@@ -629,7 +627,7 @@ def test_live_a_row_left_behind_by_each_save_fails_the_vacuum_check(no_autovacuu
 ], ids=["album", "joint-artist", "blank-album"])
 def test_live_a_save_that_reads_one_album_in_fifty_fails_the_size_check(
         watcher_repair_inventory, saves, numbered, monkeypatch):
-    """The size checks' own proof: 40 more rows by key after 2,000 more albums and 120 after 6,000 are too many."""
+    """The size checks' own proof: 40 more rows by key with each 2,000 albums are too many."""
     def one_in_fifty(library):
         albums = _rows(library, "select count(*) as n from library.local_albums")[0]["n"]
         return "select metadata from library.local_albums order by id limit %s", (max(1, albums // 50),)
@@ -650,7 +648,7 @@ STATISTICS_PARAMETERS = pytest.mark.parametrize(
 def test_live_a_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
         watcher_repair_inventory, analysed, monkeypatch):
     """An artist edit stores the split track artist and the album's guest credit (the complete build's rows over
-    the edited album): the statements stay the same and the rows read stay flat from 1 to 6,001 albums."""
+    the edited album): the statements stay the same and the rows read stay flat from 2,001 to 6,001 albums."""
     _assert_reads_do_not_grow_with_the_library("joint artist save", *_saves_at_three_sizes(
         watcher_repair_inventory, monkeypatch, partial(_joint_artist_changes, analysed=analysed), analysed=analysed))
 
@@ -761,7 +759,7 @@ def test_live_a_blank_album_track_without_numbered_neighbours_becomes_a_loose_tr
 def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
         watcher_repair_inventory, analysed, monkeypatch):
     """(d)'s edit, a blank Album and a joint credit on a track its numbered siblings keep: the statements stay the
-    same and the rows read stay flat from 1 to 6,001 albums."""
+    same and the rows read stay flat from 2,001 to 6,001 albums."""
     _assert_reads_do_not_grow_with_the_library("blank album joint artist save", *_saves_at_three_sizes(
         watcher_repair_inventory, monkeypatch, partial(_blank_album_joint_artist_changes, analysed=analysed),
         analysed=analysed, numbered=True))

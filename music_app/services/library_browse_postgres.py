@@ -91,8 +91,10 @@ from music_app.services.multi_album_folders import strict_multi_album_folders_sq
 from music_app.services.relation_projection_builder import COMPATIBILITY_SEMANTICS_SQL
 from music_app.services.album_local_membership import (
     KEPT_LOOSE_LABEL,
+    NO_ALBUM_ARTIST,
     current_membership_label,
     local_album_membership_ctes_sql,
+    missing_album_identity_tags,
     physical_album_folder_sql,
 )
 from music_app.services.non_album_view_payloads import (
@@ -7295,6 +7297,13 @@ def _cache_compact_inventory_payload(
                 _UTILITY_PROJECTION_CACHE[cache_key] = {**fingerprint, **payload}
 
 
+def _held_without_artist(entry: Mapping[str, object], problem: object, album_artist: object) -> bool:
+    """Whether a song without an artist tag is on its album all the same: the scan put it there with its folder's songs
+    (``folder_album_identities``), so it carries no membership label, and that album has an artist."""
+    return bool(entry.get("album_artist") in NO_ALBUM_ARTIST and album_artist not in NO_ALBUM_ARTIST
+                and not current_membership_label(problem) and missing_album_identity_tags(entry) == "Missing artist")
+
+
 def _duplicate_sources_from_rows(
     rows: list[object],
     *,
@@ -7307,7 +7316,7 @@ def _duplicate_sources_from_rows(
     copies join; none relates no artists."""
     from music_app.models.library import Album, Track
     from music_app.services.library import _duplicate_identity_text, _link_duplicate_album_sources
-    from music_app.services.album_local_membership import missing_album_identity_tags, rejected_local_album_paths
+    from music_app.services.album_local_membership import rejected_local_album_paths
 
     album_artist_identities: dict[int, set[str]] = {}
     albums = {}
@@ -7370,6 +7379,8 @@ def _duplicate_sources_from_rows(
             else file_entry.get("local_album_membership_problem")
         )
         membership_problem = current_membership_label(membership_problem)
+        if _held_without_artist(entry, membership_problem, payload.get("artist_name")):
+            entry["album_artist"] = payload["artist_name"]
         # A copy linked to another album (its stray copy, or an incomplete copy: copy_folder_links) is its owner's
         # duplicate whatever label its file carries: a loose track among unrelated files is still the copy of its
         # album's song.
@@ -11213,6 +11224,8 @@ def _selected_artist_album_payloads(
                      album_artist=entry.get("album_artist") or artist_display,
                      artist=entry.get("artist") or payload.get("track_artist_name") or artist_display,
                      duration_seconds=entry.get("duration_seconds") or payload.get("duration_seconds"))
+        if _held_without_artist(entry, entry.get("local_album_membership_problem"), artist_display):
+            entry["album_artist"] = artist_display
         membership_entries.append(entry)
     rejected_paths = rejected_local_album_paths(membership_entries)
     all_rows_rejected = retain_rejected_if_empty and bool(rows) and all(

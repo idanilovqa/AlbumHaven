@@ -8,10 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.services import edited_songs, metadata
+from music_app.services.utils import repair_display_text
 
 SONG = {"title": "First Song", "track_number": 1, "duration_seconds": 200}
 OTHER = {"title": "Second Song", "track_number": 2, "duration_seconds": 200}
 PATH = "X:/Fictional/01.mp3"
+MISREAD = "\u00cf\u00e5\u00f1\u00ed\u00ff \u00ee \u00e4\u00ee\u00ec\u00e5"  # Cyrillic read as Western
 
 
 @pytest.fixture
@@ -100,6 +102,9 @@ def test_without_numbers_only_another_title_and_track_is_another_song(disk, chan
     ({"genre": "Rock; Jazz"}, {"genre": ["Rock", "Jazz"]}, True), ({"artist": "One;Two"}, {"artist": "One; Two"}, True),
     ({"album": "one album"}, {"album": "One  Album"}, True),  # letter case and spaces
     ({"artist": "Caf\u00e9"}, {"artist": "Cafe\u0301"}, True),  # one letter, or a letter and its accent
+    # A misread text, as the file holds it, and its readable form are one value: a repair is made for such a song.
+    ({"artist": MISREAD}, {"artist": MISREAD}, True),
+    ({"artist": repair_display_text(MISREAD)}, {"artist": MISREAD}, True),
     ({"genre": "Rock; Jazz"}, {"genre": "Rock"}, False),
     ({"title": ""}, {}, False), ({}, {"title": None}, False),  # without a title on both sides the length decides
     ({}, {"title": "Renamed"}, False), ({}, {"track_number": 2}, False),

@@ -422,10 +422,12 @@ margin-top: 0;
    stars directly; free height is below it. */
 .chip-row.chip-row--genres { --gallery-genre-line-gap: 5px; grid-template-columns: auto minmax(0, 1fr) auto; }
 /* Set by fitGalleryCardGenres on every card of a row where one card's tracks line cannot hold its genre: the pills
-   take a line of their own below, and further lines where the row leaves the card height. */
+   take a line of their own below, and on a desktop further lines where the row leaves the card height. */
 .chip-row.chip-row--genres[data-gallery-genre-line] { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--gallery-genre-line-gap); }
 .chip-row[data-gallery-genre-line] > .gallery-card__genre { grid-column: 1 / -1; grid-row: 2; height: auto; }
+@media (min-width: 901px) {
 .chip-row[data-gallery-genre-line] > .gallery-card__genre > .ui-metadata-pill-list { flex-wrap: wrap; }
+}
 .gallery-card__genre {
 display: flex;
 align-items: center;

@@ -403,10 +403,12 @@ color: var(--ui-metadata-pill-gold-ink);
 /* An ellipsis draws only in a block container; a flex pill would clip the name at its border with no "…". */
 .ui-metadata-pill-list[data-metadata-pill-truncated] > .ui-metadata-pill:first-child { display: block; }
 .ui-metadata-pill-list > .ui-metadata-pill[hidden] { display: none; }
-/* A card's genre wider than the card: its name ends in "…", its number stays whole. */
+/* A card's genre wider than the card, or a card made narrower before its next fit: the name ends in "…", its number
+   stays whole. */
 .ui-metadata-pill--shortened { max-width: 100%; }
-.ui-metadata-pill--shortened > .ui-metadata-pill__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ui-metadata-pill--shortened > .ui-metadata-pill__count { flex: none; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"][data-metadata-pill-shown] > .ui-metadata-pill { flex-shrink: 1; min-width: 0; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill > .ui-metadata-pill__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill > .ui-metadata-pill__count { flex: none; }
 /* "…" is a pill like its neighbours: their box, with three drawn dots centred in it. A typed ellipsis sat on the
    text baseline, low in the pill, spaced by the button's own font; its text stays for assistive technology. */
 button.ui-metadata-pill.ui-metadata-pill--more { margin: 0; justify-content: center; font-family: inherit; font-size: 0; cursor: pointer; }

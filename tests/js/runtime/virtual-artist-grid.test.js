@@ -1944,6 +1944,10 @@ test('a row whose genres arrive later is measured again: they can give it a genr
   assert.equal(keyOf(), virtualGrid.getBlockMeasureKey({ kind: 'row', albums: [album] }));
   assert.equal(keyOf('folk', 'idm'), keyOf('folk', 'house'), 'the same first genre and number');
   assert.equal(new Set([keyOf(), keyOf('folk'), keyOf('folk', 'idm'), keyOf('idm', 'folk')]).size, 4);
+  album.album_preference = { rating: 9 };
+  const rated = keyOf('folk');
+  album.album_preference = null;
+  assert.notEqual(rated, keyOf('folk'), 'a rating takes part of a phone card\'s genre line');
 });
 
 test('setGroups carries forward unchanged row measurements across optimistic regrouping', () => {

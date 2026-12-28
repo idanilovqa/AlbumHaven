@@ -1,6 +1,6 @@
 // Genre pill lists. A card shows whole compact labels, the last with the number of the others, "folk metal +5", never
-// a number alone and with no "…" pill: one beside its tracks, or a genre line for its whole row of cards. A phone card
-// fills the one line it has, or shows none. On a desktop, hover, focus or a press on the counted label lists every
+// a number alone and with no "…" pill: one beside its tracks, or a genre line for its whole row of cards. A phone's grid
+// cards follow the same rule with one line of labels; its list row fills the line it has, or shows none. On a desktop, hover, focus or a press on the counted label lists every
 // genre above it, inside the card.
 // The Album Details header shows every one that fits, then a "…" pill for the others, which opens them below without
 // moving or growing anything. Phone cards line their genres up.
@@ -103,7 +103,7 @@ test('a card shows its first genre and the number of the others in one label on 
 // The tracks line is as high as its text, and that height differs by font: the label is taller than the line in some.
 for (const [font, size] of [['Arial', 16], ['Times New Roman', 16], ['Segoe UI', 16], ['Arial', 13]]) {
   for (const phone of [false, true]) {
-    test(`a ${phone ? 'phone' : 'desktop'} card keeps its no-genre height in ${font} at ${size} px, as a card and as a list row`, async ({ page }) => {
+    test(`a ${phone ? 'phone card grows by no more than its genre label needs' : 'desktop card keeps its no-genre height'} in ${font} at ${size} px, as a card and as a list row`, async ({ page }) => {
       await mount(page, phone ? { width: 390, height: 844, phone } : { width: 1440 });
       await page.addStyleTag({ content: `html { font-size: ${size}px; } body { font-family: "${font}"; }` });
       for (const displayMode of ['cards', 'list']) {
@@ -113,11 +113,14 @@ for (const [font, size] of [['Arial', 16], ['Times New Roman', 16], ['Segoe UI',
         // A phone fills its line with every genre that fits; a desktop card's tracks line has one label.
         await expect(withGenres.locator(GENRE_LABEL)).toHaveText(phone ? ['folk', 'idm'] : ['folk +1']);
         await expectWholePillsOnly(withGenres);
-        for (const part of ['.gallery-card-info', '.chip-row']) {
+        // A phone card's line is as high as its label where the text beside it is lower.
+        const label = await box(withGenres.locator(GENRE_LABEL).first());
+        const grows = phone && displayMode === 'cards' ? Math.max(0, label.h - (await box(plain.locator('.track-count'))).h) : 0;
+        for (const [part, more] of [['.gallery-card-info', grows], ['.chip-row', 0]]) {
           const [one, other] = [await box(withGenres.locator(part)), await box(plain.locator(part))];
-          expect(Math.abs(one.h - other.h), `${displayMode}: ${part}`).toBeLessThanOrEqual(0.5);
+          expect(Math.abs(one.h - other.h - more), `${displayMode}: ${part}`).toBeLessThanOrEqual(0.5);
         }
-        expect(Math.abs((await box(withGenres)).h - (await box(plain)).h), `${displayMode}: the card`).toBeLessThanOrEqual(0.5);
+        expect(Math.abs((await box(withGenres)).h - (await box(plain)).h - grows), `${displayMode}: the card`).toBeLessThanOrEqual(0.5);
       }
     });
   }
@@ -437,36 +440,135 @@ test('the "…" pill keeps its own colours on hover in a palette', async ({ page
   await expect.poll(() => more.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe(rest);
 });
 
-// U17 on a phone grid: the genres sit on the card's bottom line, beside the length, so a card with genres is as tall
-// as the same card without, to the pixel; the pill gives way first, never the track count, the length or the icon.
+// Phone grid cards. Each card as drawn: its genre labels, the boxes of everything else it shows, and what is cut.
+const readPhoneCards = (page) => page.locator('section.album-card').evaluateAll((cards) => cards.map((card) => {
+  const rect = (node) => { const { x, y, right, bottom, height } = node.getBoundingClientRect(); return { x, y, right, bottom, height }; };
+  const fits = (node) => node.scrollWidth <= node.clientWidth;
+  const drawn = (selector) => [...card.querySelectorAll(selector)].filter((node) => node.getClientRects().length);
+  const info = card.querySelector('.gallery-card-info');
+  const { paddingLeft, paddingRight } = getComputedStyle(info);
+  const inside = rect(info);
+  return {
+    height: rect(card).height,
+    line: { x: inside.x + parseFloat(paddingLeft), right: inside.right - parseFloat(paddingRight) },
+    own: card.querySelector('.chip-row').hasAttribute('data-gallery-genre-line'),
+    title: rect(card.querySelector('.album-title')), meta: rect(card.querySelector('.album-meta-row')),
+    rating: drawn('.rating-text').map(rect)[0] || null, tracks: rect(card.querySelector('.track-count')), length: rect(card.querySelector('.album-length')),
+    whole: drawn('.track-count, .album-length').every(fits),
+    pills: drawn('[data-metadata-pill-list] > .ui-metadata-pill').map((pill) => ({
+      ...rect(pill), text: pill.textContent, whole: [pill, ...pill.children].every(fits) })),
+  };
+}));
+
+// What holds on every phone grid card with genres: at least one whole label, inside the card, over nothing, 6 px below
+// the rating label and the tracks line where it stands below them.
+function expectPhoneGenres(card, says) {
+  expect(card.pills.length, `${says}: a genre shows`).toBeGreaterThan(0);
+  expect(card.whole, `${says}: the track count and the length are whole`).toBe(true);
+  const others = Object.entries({ title: card.title, meta: card.meta, rating: card.rating, tracks: card.tracks, length: card.length }).filter(([, at]) => at);
+  for (const pill of card.pills) {
+    expect(pill.whole, `${says}: "${pill.text}" is not cut`).toBe(true);
+    expect(pill.x, `${says}: "${pill.text}" starts in the card`).toBeGreaterThanOrEqual(card.line.x - 0.5);
+    expect(pill.right, `${says}: "${pill.text}" ends in the card`).toBeLessThanOrEqual(card.line.right + 0.5);
+    for (const [name, at] of others) {
+      const apart = pill.right <= at.x + 0.5 || at.right <= pill.x + 0.5 || pill.bottom <= at.y + 0.5 || at.bottom <= pill.y + 0.5;
+      expect(apart, `${says}: "${pill.text}" and the ${name}`).toBe(true);
+    }
+    const above = others.map(([, at]) => at.bottom).filter((bottom) => bottom <= pill.y + 0.5);
+    if (pill.y >= card.tracks.bottom) expect(pill.y - Math.max(...above), `${says}: air above "${pill.text}"`).toBeCloseTo(6, 0);
+  }
+  expect(new Set(card.pills.map(({ y }) => y)).size, `${says}: one line of labels`).toBe(1);
+}
+
+const PHONE_ROW = {
+  short: { title: 'Debut', artist: 'Avlen', year: '1993', rating: 4, genres: ['folk', 'idm', 'house'] },
+  one: { title: 'Post', artist: 'Avlen', year: '1995', genres: ['metal'] },
+  plain: { title: 'Volta', artist: 'Avlen', year: '2007', rating: 9 },
+  long: { title: 'A Title Of Many Words That Takes Two Lines', artist: 'Avlen', year: '1997', rating: 10, genres: ['dark ambient', 'folk', 'idm'] },
+  bare: { title: 'Medulla', artist: 'Avlen', year: '2004', genres: ['dark ambient', 'folk', 'idm'] },
+};
+// The app's phone grid: 14 px between cards (this page has 20 px beside them).
+const phoneCardWidth = (width, columns) => Math.floor((width - 40 - (columns - 1) * 14) / columns);
+
+for (const width of [360, 390, 412]) {
+  test(`at ${width} px every phone card with genres shows one whole, clear of its other lines, after a wider window too`, async ({ page }) => {
+    const resize = async (viewport, columns) => {
+      await page.setViewportSize({ width: viewport, height: 844 });
+      await page.evaluate((cardWidth) => {
+        host.style.gridTemplateColumns = `repeat(3, ${cardWidth}px)`;
+        fitMetadataPillLists(host);
+      }, phoneCardWidth(viewport, columns));
+    };
+    for (const [name, row] of Object.entries({
+      long: [PHONE_ROW.long, PHONE_ROW.short, PHONE_ROW.bare], mixed: [PHONE_ROW.plain, PHONE_ROW.bare, PHONE_ROW.one],
+      short: [PHONE_ROW.short, PHONE_ROW.one, PHONE_ROW.plain],
+    })) {
+      await mount(page, { width, height: 844, phone: true });
+      await mountCards(page, row, { columns: 3, cardWidth: phoneCardWidth(width, 3) });
+      const fresh = await readPhoneCards(page);
+      fresh.forEach((card, index) => {
+        if (row[index].genres) expectPhoneGenres(card, `${name} row, card ${index}`);
+        else expect(card.pills).toEqual([]);
+      });
+      expect(new Set(fresh.map(({ height }) => height)).size, `${name}: one height for the row`).toBe(1);
+      const withGenres = fresh.filter((_card, index) => row[index].genres);
+      expect(new Set(withGenres.map(({ own }) => own)).size, `${name}: one place for the row's genres`).toBe(1);
+      expect(new Set(withGenres.map(({ pills }) => Math.round(pills[0].y))).size, `${name}: one level`).toBe(1);
+
+      // Drawn in a wide window, which then becomes narrower with the cards in place.
+      await mount(page, { width: 860, height: 844, phone: true });
+      await mountCards(page, row, { columns: 3, cardWidth: phoneCardWidth(860, 3) });
+      (await readPhoneCards(page)).forEach((card, index) => {
+        if (row[index].genres) expectPhoneGenres(card, `${name} row at 860 px, card ${index}`);
+      });
+      await resize(width, 3);
+      expect(await readPhoneCards(page), `${name}: as drawn at that width`).toEqual(fresh);
+      // Two cards in a row instead, and three again.
+      await resize(width, 2);
+      (await readPhoneCards(page)).forEach((card, index) => {
+        if (row[index].genres) expectPhoneGenres(card, `${name} row, wider card ${index}`);
+      });
+      await resize(width, 3);
+      expect(await readPhoneCards(page), `${name}: three in a row again`).toEqual(fresh);
+      if (name === 'long') {
+        expect(withGenres[0].own, 'a first genre with no room beside the length has its own line').toBe(true);
+        await page.screenshot({ path: `test-results/phone-card-genres-${width}.png` });
+      }
+    }
+  });
+}
+
+test('a phone card made narrower before its next fit ends its genre in "…" and never cuts it', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  const genres = ['symphonic metal'];
+  await mountCards(page, [{ ...PHONE_ROW.bare, genres }], { columns: 1, cardWidth: 260 });
+  await expect(page.locator(GENRE_LABEL)).toHaveText(genres);
+  const look = await page.evaluate(() => {
+    host.style.gridTemplateColumns = '112px';
+    const name = host.querySelector('.ui-metadata-pill__name');
+    const pill = host.querySelector('.ui-metadata-pill').getBoundingClientRect();
+    const length = host.querySelector('.album-length').getBoundingClientRect();
+    return { squeezed: Boolean(name) && name.scrollWidth > name.clientWidth, end: name && getComputedStyle(name).textOverflow,
+      clear: pill.right <= length.x + 0.5 || pill.y >= length.bottom - 0.5 };
+  });
+  expect(look).toEqual({ squeezed: true, end: 'ellipsis', clear: true });
+});
+
 for (const cardWidth of [112, 170]) {
-  test(`a ${cardWidth} px phone card keeps its no-genre height with its genres on its bottom line`, async ({ page }) => {
+  test(`a ${cardWidth} px phone card with many genres keeps its other lines whole and grows by no more than a genre line`, async ({ page }) => {
     await mount(page, { width: 390, height: 844, phone: true });
     const twins = [{ rating: 4 }, { sourceCategories: ['hoard'] }, {}];
-    await mountCards(page, twins.flatMap((config, index) => [
-      { title: `Genres ${index}`, artist: 'Avlen', year: '1993', genres: GENRES, ...config },
-      { title: `Plain ${index}`, artist: 'Avlen', year: '1993', ...config },
-    ]), { columns: 2, cardWidth, align: 'start' });
-    const cards = page.locator('section.album-card');
-    for (let index = 0; index < twins.length; index += 1) {
-      const [withGenres, plain] = [cards.nth(index * 2), cards.nth(index * 2 + 1)];
-      expect(Math.abs((await box(withGenres)).h - (await box(plain)).h), `twin ${index}: same height`).toBeLessThanOrEqual(0.5);
-      const [line, length, tracks] = await Promise.all(['.gallery-card__genre', '.album-length', '.track-count']
-        .map((selector) => box(withGenres.locator(selector))));
-      // The pills rise from the line's bottom edge, which the length sits on.
-      expect(Math.abs(line.bottom - length.bottom), `twin ${index}: on the length line`).toBeLessThanOrEqual(1);
-      expect(line.right, `twin ${index}: left of the length`).toBeLessThanOrEqual(length.x + 0.5);
-      // Track count and length keep their whole text.
-      for (const text of [withGenres.locator('.album-length'), withGenres.locator('.track-count')]) {
-        expect(await text.evaluate((node) => node.scrollWidth <= node.clientWidth + 0.5)).toBe(true);
-      }
-      expect(tracks.w).toBeGreaterThan(0);
-      const icon = withGenres.locator('.gallery-card__source-actions--details');
-      if (await icon.count()) expect(line.x).toBeGreaterThanOrEqual((await box(icon)).right - 0.5);
-      // Whatever of the list is drawn is whole and inside the line, with no "…".
-      await expectWholePillsOnly(withGenres);
+    for (const [index, config] of twins.entries()) {
+      const album = { title: `Album ${index}`, artist: 'Avlen', year: '1993', ...config };
+      await mountCards(page, [{ ...album, genres: GENRES }], { columns: 1, cardWidth, align: 'start' });
+      const [withGenres] = await readPhoneCards(page);
+      expectPhoneGenres(withGenres, `twin ${index}`);
+      await mountCards(page, [album], { columns: 1, cardWidth, align: 'start' });
+      const [plain] = await readPhoneCards(page);
+      const grown = withGenres.height - plain.height;
+      expect(grown, `twin ${index}: no lower`).toBeGreaterThanOrEqual(-0.5);
+      expect(grown, `twin ${index}: at most the label and its 6 px`).toBeLessThanOrEqual(withGenres.pills[0].height + 6 + 0.5);
     }
-    await page.screenshot({ path: `test-results/metadata-pill-list-phone-cards-${cardWidth}.png` });
   });
 }
 
@@ -503,7 +605,7 @@ test('a phone list row fills the room beside its track count with genres and nev
 });
 
 // Each line's width comes from the label's own measured widths, so the case says the same in any font.
-test('at 390 px a card whose line cannot hold the whole label gives up the number, then the name, and never cuts it', async ({ page }) => {
+test('at 390 px a list row whose line cannot hold the whole label gives up the number, then the name, and never cuts it', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
   const NAME = 'atmospheric black metal';
   const six = [NAME, ...GENRES.slice(0, 5)];
@@ -528,13 +630,13 @@ test('at 390 px a card whose line cannot hold the whole label gives up the numbe
   ]) {
     await page.evaluate(({ genres, lineWidth }) => {
       host.style.cssText = 'width:350px';
-      host.innerHTML = buildGalleryCardHtml({ trackCount: 1, lengthDisplay: '46m', title: 'Debut', artist: 'Avlen', year: '2010', genres, artboxHtml: '' });
+      host.innerHTML = buildGalleryCardHtml({ trackCount: 1, lengthDisplay: '46m', title: 'Debut', artist: 'Avlen', year: '2010', displayMode: 'list', genres, artboxHtml: '' });
       host.querySelector('.gallery-card__genre').style.maxWidth = `${lineWidth}px`;
       fitMetadataPillLists(host);
     }, { genres, lineWidth });
     const card = page.locator('section.album-card');
     const says = `${genres.length} genres in ${lineWidth} px`;
-    expect((await box(card.locator('.ui-metadata-pill-list'))).w, says).toBeCloseTo(lineWidth, 0);
+    expect((await box(card.locator('.ui-metadata-pill-list'))).w, says).toBeLessThanOrEqual(lineWidth + 0.5);
     await expect(card.locator(GENRE_LABEL), says).toHaveText(shown);
     await expectWholePillsOnly(card);
     if (shown.length) expect((await box(card.locator(GENRE_LABEL))).h, 'the phone keeps its label size').toBe(15);

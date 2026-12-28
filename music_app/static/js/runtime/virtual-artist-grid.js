@@ -2295,9 +2295,12 @@ class VirtualArtistGrid {
     if (!block || block.kind !== 'row') {
       return `static:${block?.kind || 'unknown'}:${block?.title || ''}`;
     }
-    // What decides whether the row has a genre line (fitGalleryCardGenres): genres that arrive later measure it again.
-    const genreKey = ({ musicbrainz_genres: genres } = {}) => (
-      Array.isArray(genres) && genres.length ? `~${genres[0]}+${genres.length - 1}` : '');
+    // What decides whether the row has a genre line (fitGalleryCardGenres): genres that arrive later, or a rating given
+    // on a phone, whose label shares the genres' line, measure it again.
+    const genreKey = (album = {}) => {
+      const genres = album.musicbrainz_genres;
+      return Array.isArray(genres) && genres.length ? `~${genres[0]}+${genres.length - 1}*${getAlbumCardRating(album) || ''}` : '';
+    };
     const albumKey = Array.isArray(block.albums)
       ? block.albums.map((album) => `${getAlbumIdentity(album)}${genreKey(album)}`).join('|')
       : '';

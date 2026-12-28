@@ -77801,7 +77801,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a 112 px phone card keeps its no-genre height with its genres on its bottom line",
+    "case": "a 112 px phone card with many genres keeps its other lines whole and grows by no more than a genre line",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77816,7 +77816,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a 170 px phone card keeps its no-genre height with its genres on its bottom line",
+    "case": "a 170 px phone card with many genres keeps its other lines whole and grows by no more than a genre line",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77826,6 +77826,66 @@
       "genre-row-keeps-card-height"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 360 px every phone card with genres shows one whole, clear of its other lines, after a wider window too",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-whole-and-clear"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 390 px every phone card with genres shows one whole, clear of its other lines, after a wider window too",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-whole-and-clear"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 412 px every phone card with genres shows one whole, clear of its other lines, after a wider window too",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-whole-and-clear"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card made narrower before its next fit ends its genre in \"…\" and never cuts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-never-cut"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -78089,7 +78149,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a phone card keeps its no-genre height in Arial at 16 px, as a card and as a list row",
+    "case": "a phone card grows by no more than its genre label needs in Arial at 16 px, as a card and as a list row",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78119,7 +78179,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a phone card keeps its no-genre height in Times New Roman at 16 px, as a card and as a list row",
+    "case": "a phone card grows by no more than its genre label needs in Times New Roman at 16 px, as a card and as a list row",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78149,7 +78209,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a phone card keeps its no-genre height in Segoe UI at 16 px, as a card and as a list row",
+    "case": "a phone card grows by no more than its genre label needs in Segoe UI at 16 px, as a card and as a list row",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78179,7 +78239,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a phone card keeps its no-genre height in Arial at 13 px, as a card and as a list row",
+    "case": "a phone card grows by no more than its genre label needs in Arial at 13 px, as a card and as a list row",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78254,14 +78314,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "at 390 px a card whose line cannot hold the whole label gives up the number, then the name, and never cuts it",
+    "case": "at 390 px a list row whose line cannot hold the whole label gives up the number, then the name, and never cuts it",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "at 390 px a card whose line cannot hold the whole label gives up the number, then the name, and never cuts it"
+      "at 390 px a list row whose line cannot hold the whole label gives up the number, then the name, and never cuts it"
     ],
     "ownerApproval": "approved"
   },
@@ -126176,7 +126236,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
-    "case": "FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover",
+    "case": "FTC-GENRE-PILLS-002 on a phone every card with genres shows one whole and clear of its other lines, also in a narrower window, and Album Details shows genres only under the cover",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -126190,7 +126250,7 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-pills-phone-rows-aligned",
-      "genre-row-keeps-card-height",
+      "genre-pills-phone-whole-and-clear",
       "album-details-genres-under-cover-only"
     ],
     "mutationOwnership": {

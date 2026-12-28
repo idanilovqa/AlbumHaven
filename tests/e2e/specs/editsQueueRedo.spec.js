@@ -58,12 +58,14 @@ test('FTC-MBID-051 an undone change is redone from the Edits Queue and, once cle
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab(tab);
   };
-  // Album Details lists the titles the album shows.
+  // Album Details shows these titles on screen; each song's play button keeps the file's own tag.
   const expectShown = async (trackTitles) => {
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(fixture.artist)}`);
     await galleryActions.waitForGalleryReady();
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: WRITE_UNDO_YEAR });
-    await trackModalActions.waitForExactAlbumDetails({ title: `${fixture.artist} • ${fixture.album} • ${WRITE_UNDO_YEAR}`, trackTitles });
+    await trackModalActions.waitForExactAlbumDetails({ title: `${fixture.artist} • ${fixture.album} • ${WRITE_UNDO_YEAR}`, trackTitles: tagged });
+    await expect.poll(() => Promise.all(trackTitles.map(async (_title, index) =>
+      (await trackModalActions.readTrackCreditAt(index)).title)), { timeout: 30_000 }).toEqual(trackTitles);
     await trackModalActions.close();
   };
 

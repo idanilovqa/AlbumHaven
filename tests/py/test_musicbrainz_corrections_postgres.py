@@ -421,9 +421,10 @@ def test_redo_applies_an_automatic_change_and_approves_one_that_waited_also_afte
 
 
 def _release_titles(connection, first, second="Song 2"):
-    connection.execute("update integration.musicbrainz_releases set media = %s, refreshed_at = %s where mbid = %s",
-                       (json.dumps([_medium(1, (first, "Amberline"), (second, "Amberline", "Guest Singer"))]),
-                        NOW + timedelta(minutes=1), RELEASE))
+    """The release looked up again, with these titles: each look-up has a later time, so its album is compared again."""
+    connection.execute("update integration.musicbrainz_releases set media = %s,"
+                       " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s",
+                       (json.dumps([_medium(1, (first, "Amberline"), (second, "Amberline", "Guest Singer"))]), RELEASE))
 
 
 def _titles(repository):
@@ -470,7 +471,7 @@ def test_an_undo_follows_its_song_when_the_albums_songs_change_places(monkeypatc
     assert _titles(repository) == [(1, "Don’t Wander", "auto", "applied"), (2, "Song 2", "auto", "applied")]
     first = next(row for row in repository.album_rows(album_key="rel-cedar")
                  if row["field"] == "title" and row["track_number"] == 1)
-    assert service.decide_rows([{"album_key": "rel-cedar", **{field: first[field] for field in (
+    assert service.decide_rows(rows=[{"album_key": "rel-cedar", **{field: first[field] for field in (
         "field", "disc_number", "track_number", "current_value", "proposed_value")}}],
         action="undo", section="applied", actor_account_id=None) == 1
 
@@ -505,7 +506,7 @@ def test_two_undone_songs_that_change_places_keep_each_its_own_undo_and_its_own_
     def undo(track):
         row = next(row for row in repository.album_rows(album_key="rel-cedar")
                    if row["field"] == "title" and row["track_number"] == track)
-        assert service.decide_rows([{"album_key": "rel-cedar", **{field: row[field] for field in (
+        assert service.decide_rows(rows=[{"album_key": "rel-cedar", **{field: row[field] for field in (
             "field", "disc_number", "track_number", "current_value", "proposed_value")}}],
             action="undo", section="applied", actor_account_id=None) == 1
 

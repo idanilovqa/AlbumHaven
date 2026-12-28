@@ -121,9 +121,10 @@ class TargetedLibraryReconciler:
         media-write reservation. A pass that read such a file before that waits for the reservation and then finds
         the stored entry equal, so their watcher events end here.
 
-        Files are listed and read without a reservation; no save waits for that. Then only what the pass will publish
-        is reserved, with ``publish_only_changes`` the album folders that hold a difference, and looked at again:
-        a file saved or changed since is read anew, so an older reading is never published.
+        Files are listed without a reservation, and a file that has to be opened is read under one of its own album
+        folder, so a save waits for the reading of its album at most. Then only what the pass will publish is
+        reserved, with ``publish_only_changes`` the album folders that hold a difference, and looked at again: a file
+        saved or changed since is read anew, so an older reading is never published.
 
         ``publish_only_changes=True`` (with ``reuse_unchanged_entries``, without moves; the catch-up of a whole
         root) hands over only the files whose entry differs from the stored one, its folder's cover included, and the
@@ -462,12 +463,12 @@ class TargetedLibraryReconciler:
             read_paths: set[str] = set()
             unread: set[str] = set()
 
-            def read(paths: Iterable[str], *, reserved: bool) -> TargetedReconciliationResult | None:
-                folder_cover_cache: dict[str, object] = {}
-                cover_metadata_cache: dict[
-                    str,
-                    tuple[int | None, int | None, str | None, int | None, int | None],
-                ] = {}
+            def read_folder(
+                paths: set[str], reserve_folder: Callable[[], object], folder_cover_cache: dict, cover_metadata_cache: dict,
+                *, reserved: bool,
+            ) -> TargetedReconciliationResult | None:
+                """The entries of one album folder's files. Windows does not rename a folder while a file in it is open,
+                so one is opened only while the folder is reserved: the removal of a duplicate copy waits for it."""
                 for key in sorted(paths, key=str.casefold):
                     if (ended := stopped()) is not None:
                         return ended
@@ -485,13 +486,14 @@ class TargetedLibraryReconciler:
                         entry = None
                     if entry is None:
                         read_paths.add(key)
+                        reserve_folder()
                         try:
                             with known_cue_sheets(folder_cue_sheets):
                                 entry = self._metadata_reader(path)
                         except Exception:
                             if reserved or self._reservation_acquirer is None:
                                 raise
-                            # A save may be writing it: read once more when it is reserved.
+                            # Another program may be writing it: read once more before the publication.
                             unread.add(key)
                             continue
                     else:
@@ -504,7 +506,24 @@ class TargetedLibraryReconciler:
                         exception_overrides=exception_overrides,
                         folder_cover_cache=folder_cover_cache,
                         cover_metadata_cache=cover_metadata_cache,
+                        before_opening=reserve_folder,
                     )
+                return None
+
+            def read(paths: Iterable[str], *, reserved: bool) -> TargetedReconciliationResult | None:
+                folder_cover_cache: dict[str, object] = {}
+                cover_metadata_cache: dict[
+                    str,
+                    tuple[int | None, int | None, str | None, int | None, int | None],
+                ] = {}
+                paths = set(paths)
+                for _folder, files in sorted(files_by_album_folder.items()):
+                    if wanted := files & paths:
+                        with self._reserved_once(files if not reserved else ()) as reserve_folder:
+                            ended = read_folder(
+                                wanted, reserve_folder, folder_cover_cache, cover_metadata_cache, reserved=reserved)
+                        if ended is not None:
+                            return ended
                 clear_ambiguous_folder_covers(active_entries)
                 return stopped()
 
@@ -703,6 +722,18 @@ class TargetedLibraryReconciler:
             raise
         finally:
             reserving.close()
+
+    @contextmanager
+    def _reserved_once(self, paths: Iterable[str]) -> Iterator[Callable[[], object]]:
+        """A call that reserves ``paths`` (none: nothing), the first time it is made, until the block ends."""
+        paths = set(paths) if self._reservation_acquirer is not None else set()
+        with ExitStack() as held:
+            def reserve() -> None:
+                if paths:
+                    held.enter_context(self._reserved(paths))
+                    paths.clear()
+
+            yield reserve
 
     @contextmanager
     def _reserved(self, paths: set[str]) -> Iterator[None]:

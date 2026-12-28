@@ -6,16 +6,25 @@ A catch-up of a whole root reserved every file before it read any: a tag save th
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from music_app.services import foreground_requests
+from music_app.services import foreground_requests, library_indexing
 from music_app.services.file_lock_keys import path_lock_key
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+
+def reserving_to_read() -> bool:
+    """Whether the reservation being asked for is the one a pass opens files under, not the one it publishes under."""
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_code.co_name != "read_folder":
+        frame = frame.f_back
+    return frame is not None
 
 
 class Library:
@@ -25,9 +34,13 @@ class Library:
         self.root = root
         self.titles: dict[str, str] = {}
         self.stored: dict[str, dict[str, object]] = {}
+        self.sheets: dict[str, str] = {}
+        self.cue_sources: list[object] = []
         self.published: list[dict[str, object]] = []
         self.reserved: list[set[str]] = []
+        self.read_under: list[set[str]] = []
         self.held = False
+        self.reading = False
         self.while_reading = self.before_reserving = self.under_the_lock = lambda: None
         self.revision = 0
         self.reconciler = TargetedLibraryReconciler(
@@ -47,7 +60,8 @@ class Library:
         folder = Path(path).parent
         return {"path": str(path), "album": folder.name, "album_artist": "Owner", "artist": "Owner",
                 "title": self.titles[str(path)], "mtime": found.st_mtime, "size": found.st_size,
-                "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": None}
+                "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": None,
+                "embedded_cue": self.sheets.get(str(path)), "duration_seconds": 20}
 
     def change(self, path: str, title: str) -> None:
         self.titles[path] = title
@@ -60,13 +74,19 @@ class Library:
         self.stored[path] = {**self.stored[path], **self.tags(path)}
 
     def read(self, path):
+        assert self.held, "Windows renames no folder while a file in it is open"
         entry = self.tags(path)
         self.while_reading()
         return entry
 
     def reserve(self, keys):
-        self.before_reserving()
-        self.reserved.append(keys)
+        """The reservation of one album folder while its files are opened, or the one to publish under."""
+        self.reading = reserving_to_read()
+        if self.reading:
+            self.read_under.append(keys)
+        else:
+            self.before_reserving()
+            self.reserved.append(keys)
         self.held = True
 
         def release():
@@ -83,6 +103,9 @@ class Library:
 
     def load_subtree_files_to_mark_missing(self, _subtrees, present):
         return tuple(sorted(self.stored.keys() - present))
+
+    def reconcile_cue_sources(self, *, candidates, **_options):
+        self.cue_sources = list(candidates)
 
     def load_targeted_subtree_track_paths(self, _subtrees):
         return tuple(sorted(self.stored))
@@ -120,6 +143,7 @@ def library(tmp_path):
     library.catch_up()
     library.published.clear()
     library.reserved.clear()
+    library.read_under.clear()
     return library
 
 
@@ -133,7 +157,7 @@ def _album(library, name):
 
 def test_a_catch_up_with_nothing_to_publish_reserves_nothing(library):
     assert library.catch_up().health == "healthy"
-    assert (library.reserved, library.published) == ([], [])
+    assert (library.reserved, library.read_under, library.published) == ([], [], [])
 
 
 @pytest.mark.parametrize("albums", [3, 60])
@@ -172,18 +196,39 @@ def test_a_deleted_file_reserves_the_rest_of_its_album(library):
     assert library.published[-1]["gone"] == {first}
 
 
+def test_a_file_is_opened_only_under_a_reservation_of_its_own_album_folder(library):
+    for album in ("One", "Two"):
+        library.change(_album(library, album)[0], "Changed Outside")
+    held = []
+    library.while_reading = lambda: held.append(library.read_under[-1])
+
+    library.catch_up()
+
+    assert held == library.read_under == [_keys(*_album(library, album)) for album in ("One", "Two")]
+
+
 @pytest.mark.parametrize("when", ["while_reading", "before_reserving"])
 def test_a_save_beside_the_reading_is_never_overwritten(library, when):
+    """While another album is read, or after the last one."""
     changed, other = _album(library, "One")
     library.change(changed, "Changed Outside")
     library.change(other, "Changed Outside Too")
-    setattr(library, when, lambda: (setattr(library, when, lambda: None), library.save(changed, "Saved By The User")))
+    library.change(_album(library, "Two")[0], "Changed Outside")
+
+    def save():
+        if when == "before_reserving" or library.read_under[-1] == _keys(*_album(library, "Two")):
+            setattr(library, when, lambda: None)
+            library.held, held = False, library.held
+            library.save(changed, "Saved By The User")
+            library.held = held
+
+    setattr(library, when, save)
 
     library.catch_up()
 
     assert library.stored[changed]["title"] == "Saved By The User"
     assert library.stored[other]["title"] == "Changed Outside Too"
-    assert library.published[-1]["entries"] == {other}
+    assert library.published[-1]["entries"] == {other, _album(library, "Two")[0]}
 
 
 def test_a_save_of_an_album_nobody_else_changed_stands_and_waits_for_nothing(library):
@@ -206,6 +251,42 @@ def test_a_file_changed_between_the_reading_and_the_reservation_is_published_as_
     library.catch_up()
 
     assert library.stored[path]["title"] == "Second"
+
+
+def test_a_cover_is_opened_only_under_a_reservation_of_its_album_folder(library, monkeypatch):
+    library.reconciler._config["IMAGE_EXTENSIONS"] = {".png"}
+    first, second = _album(library, "One")
+    Path(first).with_name("cover.png").write_bytes(b"picture")
+    opened = []
+    monkeypatch.setattr(library_indexing, "image_dimensions",
+                        lambda *_args, **_options: opened.append((library.held, library.read_under[-1:])) or (600, 600))
+
+    library.catch_up()
+
+    assert opened == [(True, [_keys(first, second)])]
+    assert library.stored[first]["local_cover_width"] == 600
+
+
+def test_the_sheet_a_save_wrote_into_a_file_beside_the_reading_is_the_one_that_is_kept(library):
+    """A CUE program is worked out from every file that holds a sheet, also from those the pass does not reserve."""
+    sheet = 'TITLE "One"\nFILE "01.flac" WAVE\n  TRACK 01 AUDIO\n    TITLE "{}"\n    INDEX 01 00:00:00\n'
+    image, changed = _album(library, "One")[0], _album(library, "Two")[0]
+    library.sheets[image] = sheet.format("Before")
+    library.change(image, "Image")
+    library.catch_up()
+    assert b"Before" in library.cue_sources[0].source_bytes
+    library.change(changed, "Changed Outside")
+
+    def save():
+        library.sheets[image] = sheet.format("Saved By The User")
+        library.save(image, "Image")
+
+    library.before_reserving = save
+    library.catch_up()
+
+    assert library.reserved[-1] == _keys(*_album(library, "Two"))
+    [source] = library.cue_sources
+    assert b"Saved By The User" in source.source_bytes
 
 
 def test_a_file_deleted_between_the_reading_and_the_reservation_is_gone(library):
@@ -237,7 +318,7 @@ def test_a_file_that_cannot_be_read_at_first_is_read_when_it_is_reserved(library
     read = library.reconciler._metadata_reader
 
     def busy(read_path):
-        if str(read_path) == path and not library.held:
+        if str(read_path) == path and library.reading:
             raise PermissionError("in use")
         return read(read_path)
 

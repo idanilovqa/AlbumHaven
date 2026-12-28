@@ -31,6 +31,7 @@ from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter, 
 from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 from tests.e2e.support import isolatedPostgres
 from tests.py import test_edits_always_save_postgres as tests_of_saves
+from tests.py.test_catch_up_file_reservation import reserving_to_read
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 - the isolated library
 
 _ROOT_ID = "repair-main"
@@ -59,7 +60,8 @@ class Library:
             metadata_reader=self._read, wait=lambda _seconds: None, reservation_acquirer=self._reserve)
 
     def _reserve(self, keys):
-        self.before_reserving()
+        if not reserving_to_read():
+            self.before_reserving()
         return save_tasks.acquire_structural_tag_edit_reservation(keys, caller="watcher")
 
     def _build_albums(self, entries, *args, **kwargs):
@@ -375,7 +377,8 @@ def test_a_file_that_comes_back_before_the_publication_stays(library, monkeypatc
 
 @pytest.mark.parametrize("when", ["before the reservation", "before the publication"])
 @pytest.mark.parametrize("retagged", [False, True], ids=["album unchanged", "album retagged outside"])
-def test_a_cover_the_app_found_while_a_catch_up_read_stays(library, monkeypatch, retagged, when):
+@pytest.mark.parametrize("origin", ["automatic", "user"])
+def test_a_cover_saved_while_a_catch_up_read_stays(library, monkeypatch, origin, retagged, when):
     """The catch-up had read the older cover, and handed the album over: always at first, then if it had changed."""
     tests_of_saves._hold_background_owners(monkeypatch)
     track = library.add("Owner/Album/01.flac", album="Album")
@@ -388,12 +391,17 @@ def test_a_cover_the_app_found_while_a_catch_up_read_stays(library, monkeypatch,
     publish, saved = library.adapter.persist_targeted_inventory_mutation, []
 
     def save_a_cover():
-        found = library.picture("Owner/Album/found.png", "blue")
-        with shared_scan_cache_connection(library.fixture.config):
-            persist_cover_selection_in_shared_transaction(
-                library.fixture.config, {track}, Path(found), cover_revision=cover_revision_for_path(Path(found)),
-                cover_selection_origin="automatic", automatic_file_write=True, reject_if_user_controlled=True,
-                local_cover_width=600, local_cover_height=600)
+        found = Path(library.picture("Owner/Album/found.png", "blue"))
+        options = {"cover_revision": cover_revision_for_path(found), "cover_selection_origin": origin,
+                   "local_cover_width": 600, "local_cover_height": 600}
+        if origin == "user":
+            cache.persist_cover_selection_for_tracks_for_config(
+                library.fixture.config, {track}, found, explicit_selection=True, **options)
+        else:
+            with shared_scan_cache_connection(library.fixture.config):
+                persist_cover_selection_in_shared_transaction(
+                    library.fixture.config, {track}, found, automatic_file_write=True, reject_if_user_controlled=True,
+                    **options)
         saved.append(_covers(library, "Album", track))
 
     def save_a_cover_then_publish(**mutation):
@@ -464,6 +472,29 @@ def test_a_tag_save_in_an_album_the_catch_up_will_publish_is_kept(library, monke
     try:
         library.catch_up()
         assert _titles(library) == {saved: "Saved By The User", beside: "Changed Outside"}
+    finally:
+        postgres_connections.close_pools()
+
+
+def test_a_save_in_one_of_two_albums_of_a_folder_leaves_both_as_handing_over_everything_would(library, monkeypatch):
+    tests_of_saves._hold_background_owners(monkeypatch)
+    changed = library.add("Owner/Shared/01.flac", album="Shared A")
+    saved = library.add("Owner/Shared/02.flac", album="Shared B")
+    library.picture("Owner/Shared/cover.png", "green")
+    library.scan()
+    library.retag(changed, title="Changed Outside")
+
+    def save_once():
+        library.before_reserving = lambda: None
+        library.save_title(saved, "Saved By The User")
+
+    library.before_reserving = save_once
+    try:
+        library.catch_up()
+        after = library.rows()
+        assert _titles(library) == {changed: "Changed Outside", saved: "Saved By The User"}
+        library.hand_over_everything()
+        assert library.rows() == after
     finally:
         postgres_connections.close_pools()
 

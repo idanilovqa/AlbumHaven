@@ -588,7 +588,7 @@ def test_targeted_reconciler_reserves_what_it_read_until_it_has_published(
 
     class Repository(RecordingRepository):
         def persist_targeted_inventory_mutation(self, **kwargs):
-            assert events == ["read", "read", "acquired"]
+            assert events == ["acquired", "read", "read", "released", "acquired"]
             events.append("persisted")
             return super().persist_targeted_inventory_mutation(**kwargs)
 
@@ -619,7 +619,8 @@ def test_targeted_reconciler_reserves_what_it_read_until_it_has_published(
 
     reconciler.reconcile(_request(paths=(requested,)))
 
-    assert events == ["read", "read", "acquired", "persisted", "released"]
+    assert events == ["acquired", "read", "read", "released", "acquired", "persisted", "released"]
+    assert acquired_keys[0] == acquired_keys[1]
     expected_suffixes = {
         str(requested.resolve(strict=False)).casefold(),
         str(sibling.resolve(strict=False)).casefold(),
@@ -1315,7 +1316,7 @@ def test_targeted_reconciler_samples_expanded_targets_in_shared_rounds_before_it
         return (5, 10)
 
     def read(path):
-        assert not reservation_held
+        assert reservation_held
         assert len(samples) == 2 * len(tracks)
         parsed.append(path)
         return {"path": str(path)}

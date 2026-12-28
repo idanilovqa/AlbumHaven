@@ -22,9 +22,10 @@ SMALL, PRODUCTION = 10, 15000
 DISCOGS_ONLY, DISCOGS_DISCS = 4000, 20
 # A few albums' rows, their indexes' neighbours and a page; never a table of the library.
 READ_BUDGET = 1500
-# A refresh of Discogs albums: the rows of its albums' matches and releases, for one album and for one batch.
-DISCOGS_ALBUM_READS, DISCOGS_BATCH_READS = 100, 1000
-LIBRARY_BATCH_READS = 1500
+# A refresh of Discogs albums: the rows of its albums' matches and releases, for one album and for one batch, and a
+# batch's of the library's own tables: about twice the 27, 236 and 636 read by key.
+DISCOGS_ALBUM_READS, DISCOGS_BATCH_READS = 60, 500
+LIBRARY_BATCH_READS = 1300
 _READS_SQL = """
     select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as rows
     from pg_stat_xact_user_tables

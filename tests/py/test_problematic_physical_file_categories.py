@@ -4,7 +4,8 @@ import re
 
 import pytest
 
-from music_app.services import library_browse_postgres as browse
+from music_app.services import library_browse_postgres as browse, metadata
+from music_app.services.album_local_membership import missing_album_identity_tags
 
 
 pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
@@ -311,6 +312,46 @@ def test_a_damaged_file_beside_readable_ones_hides_none_of_the_albums_problems(c
     rows = {item["path"]: item for item in detail["track_problem_rows"]}
     assert rows[damaged["file_private_path"]]["reasons"] == ["Damaged audio file"]
     assert "problem_sentence" not in rows.get(good["file_private_path"], {})
+
+
+def _row_read_from(path, *, compact):
+    """The list's row of a file as a scan reads it now, with no cover."""
+    entry = metadata.read_metadata_for_file(path)
+    row = _unreadable_row(compact=compact)
+    row.update(file_private_path=str(path), track_title=entry["title"], duration_seconds=entry["duration_seconds"],
+               album_title=entry["album"], file_size=path.stat().st_size,
+               local_album_membership_problem=missing_album_identity_tags(entry))
+    if compact:
+        row.update({f"file_{key}": entry[key] for key in ("album", "album_artist", "artist", "title", "year", "track_number")},
+                   file_audio_read_problem=entry["audio_read_problem"])
+    else:
+        row["file_entry"] = {**entry, "path": str(path)}
+    return row
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_a_good_copy_in_the_place_of_a_damaged_file_gets_its_normal_labels_back(tmp_path, compact):
+    path = tmp_path / "song.mp3"
+    path.write_bytes(bytes(50_000))
+    for payload in _payloads(_row_read_from(path, compact=compact)):
+        assert payload["problem_reasons"] == ["Damaged audio file"]
+    path.write_bytes((b"\xff\xfb\x90\x00" + bytes(413)) * 200)  # silent MPEG-1 Layer III, no tag
+    for payload in _payloads(_row_read_from(path, compact=compact)):
+        assert "Damaged audio file" not in payload["problem_reasons"]
+        assert {"Missing artist and album", "Missing year", "Missing cover art"} <= set(payload["problem_reasons"])
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_a_file_with_a_readable_tag_and_no_sound_keeps_its_tag_labels(tmp_path, compact):
+    path = tmp_path / "song.mp3"
+    item = (5).to_bytes(4, "little") + bytes(4) + b"Album\0Album"
+    path.write_bytes(bytes(50_000) + item + b"APETAGEX" + (2000).to_bytes(4, "little")
+                     + (len(item) + 32).to_bytes(4, "little") + (1).to_bytes(4, "little") + bytes(12))
+    summary, detail = _payloads(_row_read_from(path, compact=compact))
+    for payload in (summary, detail):
+        assert {"Damaged audio file", "Missing artist", "Missing year"} <= set(payload["problem_reasons"])
+    [row] = detail["track_problem_rows"]
+    assert row["problem_sentence"] == "No sound could be read from this file."
 
 
 def test_an_excluded_damaged_file_does_not_list_its_blank_tags_instead():

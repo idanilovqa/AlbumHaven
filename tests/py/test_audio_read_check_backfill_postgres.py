@@ -99,38 +99,51 @@ def library(tmp_path):
 
 def test_the_pass_reads_only_files_without_a_length_and_lists_the_damaged_ones(library):
     damaged = library.add("damaged/zeros.mp3", bytes(60_000))
+    tagged = library.add("tagged.mp3", bytes(60_000), problem=None)  # its tags put it into an album
     library.add("plays.mp3", FRAMES)
     library.add("empty.mp3", b"")
     library.add("known.mp3", bytes(60_000), length=180)
     library.add("changed.mp3", bytes(60_000), size=1)  # changed since it was indexed: the watcher's
-    library.add("tagged.mp3", bytes(60_000), problem=None)  # in an album: not among the loose files
     library.query("update library.problematic_loose_groups set marked_xid=null where library_id=%s", library.library_id)
 
-    assert library.run() == (True, ["plays.mp3", "zeros.mp3"])
-    assert library.recorded() == {damaged: DAMAGED}
+    assert library.run() == (True, ["plays.mp3", "tagged.mp3", "zeros.mp3"])
+    assert library.recorded() == {damaged: DAMAGED, tagged: DAMAGED}
     marked = library.query("""select folder from library.problematic_loose_groups
         where root_id=%s and marked_xid is not null""", library.root_id)
     assert [Path(row["folder"].replace("\\", "/")).name for row in marked] == ["damaged"], "only that folder's item"
     state = library.state()
-    assert state["completed_at"] is not None and state["damaged"] == 1
+    assert state["completed_at"] is not None and state["damaged"] == 2 and state["checked"] == state["total"]
 
     library.add("later.mp3", bytes(60_000))
     assert library.run() == (True, []), "a completed pass never reads a file again"
 
 
-def test_a_file_that_cannot_be_reached_is_tried_again_at_the_next_start(library):
-    away = library.add("away.mp3", bytes(60_000), on_disk=False)
+def test_only_the_files_that_could_not_be_reached_are_tried_again(library, monkeypatch):
+    monkeypatch.setattr(pass_module, "BATCH_TRACKS", 2)
     first = library.add("zeros.mp3", bytes(60_000))
-    assert library.run() == (False, ["zeros.mp3"])
-    assert library.recorded() == {first: DAMAGED} and library.state()["completed_at"] is None
+    library.add("plays.mp3", FRAMES)
+    away = library.add("away.mp3", bytes(60_000), on_disk=False)
+    still_away = library.add("still-away.mp3", bytes(60_000), on_disk=False)
+    library.add("last.mp3", FRAMES)
+    assert library.run() == (False, ["last.mp3", "plays.mp3", "zeros.mp3"])
+    state = library.state()
+    assert state["walked"] is True and state["completed_at"] is None
+    assert sorted(state["unreached_file_ids"]) == sorted([away, still_away])
 
     (library.folder / "away.mp3").write_bytes(bytes(60_000))
-    assert library.run() == (True, ["away.mp3"]), "a file already recorded is not read again"
+    monkeypatch.setattr(pass_module, "_BATCH_SQL", "the songs are never walked a second time")
+    assert library.run() == (False, ["away.mp3"])
     assert library.recorded() == {first: DAMAGED, away: DAMAGED}
+    assert library.state()["unreached_file_ids"] == [still_away] and library.state()["checked"] == state["checked"]
+
+    for _start in range(pass_module.MAX_RETRIES - 2):
+        assert library.run() == (False, [])
+    assert library.run() == (True, []), "after the last try the pass ends"
+    assert library.state()["retries"] == pass_module.MAX_RETRIES
 
 
 def test_the_pass_walks_in_batches_and_goes_on_where_it_stopped(library, monkeypatch):
-    monkeypatch.setattr(pass_module, "BATCH_SIZE", 2)
+    monkeypatch.setattr(pass_module, "BATCH_TRACKS", 2)
     names = [f"zeros-{index}.mp3" for index in range(5)]
     for name in names:
         library.add(name, bytes(5_000))
@@ -147,10 +160,16 @@ def test_the_pass_walks_in_batches_and_goes_on_where_it_stopped(library, monkeyp
     assert len(library.recorded()) == 5
 
 
-def test_the_files_to_read_are_found_through_the_loose_files_index(library):
+def test_a_batch_reads_its_own_tracks_by_key_and_no_stored_entry_of_the_others(library):
+    for index in range(30):
+        library.add(f"known-{index}.mp3", b"x", length=180, on_disk=False)
     library.add("zeros.mp3", bytes(5_000))
     with isolatedPostgres._connect(library.setup_url) as connection:
         connection.execute("set enable_seqscan = off")
         plan = "\n".join(row["QUERY PLAN"] for row in connection.execute(
-            "explain " + pass_module._BATCH_SQL, {"library_id": library.library_id, "after": 0, "limit": 50}))
-    assert "local_track_files_loose_group_idx" in plan and "Seq Scan" not in plan, plan
+            "explain " + pass_module._BATCH_SQL, {"library_id": library.library_id, "after": 0, "limit": 10}))
+        rows = connection.execute(
+            pass_module._BATCH_SQL, {"library_id": library.library_id, "after": 0, "limit": 10}).fetchall()
+    assert "local_track_files_track_id_idx" in plan and "Seq Scan on local_tracks" not in plan \
+        and "Seq Scan on local_track_files" not in plan, plan
+    assert rows[0]["tracks"] <= 10

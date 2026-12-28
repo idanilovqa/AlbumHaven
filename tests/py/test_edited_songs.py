@@ -1,7 +1,9 @@
 """Which file at a path is still the song a tag edit was made for (`edited_songs`)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,7 +25,7 @@ def disk(monkeypatch):
         state["reads"] += 1
         return state["tags"]
 
-    monkeypatch.setattr(edited_songs.os, "stat", lambda _path: state["stat"])
+    monkeypatch.setattr(edited_songs, "os", SimpleNamespace(environ=os.environ, stat=lambda _path: state["stat"]))
     monkeypatch.setattr(edited_songs, "file_identity", lambda _path, _stat: state["identity"])
     monkeypatch.setattr(metadata, "read_metadata_for_file", read)
     return state
@@ -115,7 +117,7 @@ def test_a_missing_file_is_left_to_its_write(disk, monkeypatch):
     def gone(_path):
         raise FileNotFoundError
 
-    monkeypatch.setattr(edited_songs.os, "stat", gone)
+    monkeypatch.setattr(edited_songs.os, "stat", gone)  # the module's own stand-in of the fixture, not the real one
     assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, {})
 
 
@@ -128,8 +130,9 @@ def test_a_folder_in_the_files_place_is_left_to_its_write(disk, tmp_path):
 
 def test_without_a_reservation_only_marked_songs_are_checked(disk):
     disk.update(identity=(7, 200), tags=OTHER)
-    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: SONG}, None, workers=4) == ({}, [])
-    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, [PATH])
+    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: SONG}, None, workers=4) == ({}, {})
+    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == (
+        {}, {PATH: ANOTHER_FILE_IN_ITS_PLACE})
 
 
 def test_a_track_of_a_cue_sheet_shows_its_own_length_not_its_files(disk):

@@ -51,8 +51,9 @@ _QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent
 # Only on a finished split or conversion: the format it made and what became of its old files.
 _FINISHED_ROW_FIELDS = ("made", "old_file")
 # Only on some rows: a change stored since the queue was read; one change of the album artist and its tracks' artists;
-# why its last write left it as it was; the folder an album's outside files leave, and the path of the one they move to.
-_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "late", "artists_joined", "reason", "move_from", "move_home")
+# why its last write left it as it was; the folder an album's outside files leave, and the path of the one they move to;
+# what the songs' sound found: "sound" is an album's release and how many songs are on it, "found_by" a loose track's.
+_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "late", "artists_joined", "reason", "move_from", "move_home", "sound", "found_by")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")

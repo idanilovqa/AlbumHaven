@@ -3293,6 +3293,34 @@ test('bounded interaction: the background read of a kind draws only its own plac
   });
 });
 
+test('a release found by sound names itself, links to it and says how many songs are on it', async () => {
+  const group = '33333333-3333-4333-8333-333333333333';
+  const row = { field: 'release', label: 'Release', disc_number: 0, track_number: 0, current_value: '', proposed_value: group,
+    kind: 'sound_release', mode: 'review', state: 'pending', source: 'musicbrainz',
+    sound: { title: 'Harbour Glass', agreeing: 4, songs: 5 } };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: {
+    ...APPLIED, kinds: [...APPLIED.kinds, { kind: 'sound_release', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.applied, sound_release: { albums: [{ album_key: 'k9', album_title: 'Untitled',
+      artist_name: 'Copper Tide', source: 'musicbrainz', track_count: 5, rows: [row] }], next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.match(text(html), /Release found by sound 1 album, 1 change/);
+  const shown = shownRow(html, 'Harbour Glass');
+  assert.match(text(shown), /Harbour Glass Found by sound: 4 of 5 songs are on this release/);
+  assert.match(shown, new RegExp(`https://musicbrainz.org/release-group/${group}`));
+  assert.doesNotMatch(text(shown).replace(/^[^>]*>/, ''), new RegExp(group), 'the id is never shown');
+});
+
+test('a loose track\'s tag found by sound says so beside its change, one found by its names does not', async () => {
+  const row = { field: 'title', label: 'Title', disc_number: 0, track_number: 0, current_value: '', proposed_value: 'Harbour Glass',
+    kind: 'loose_track', mode: 'review', state: 'pending', source: 'musicbrainz', track_title: 'Track 07', local_track_id: 7 };
+  const { context } = queueContext({});
+  const change = (extra) => text(context.editsQueueTableRow({ ...row, id: 'r1', ...extra }).cells.change);
+  assert.match(change({ found_by: 'sound' }), /→ Harbour Glass Found by sound$/);
+  assert.match(change({}), /→ Harbour Glass$/);
+});
+
 test('a loose track\'s title is listed under Loose Tracks by its track, counted in tracks, with Applied and Undo', async () => {
   const row = { field: 'title', label: 'Title', disc_number: 0, track_number: 0, current_value: 'Harbuor Glass',
     proposed_value: 'Harbour Glass', kind: 'loose_track', mode: 'auto', state: 'applied', source: 'musicbrainz',

@@ -112,6 +112,13 @@ export class UtilityEditsQueueActions {
     await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText(label);
   }
 
+  // Approve on a waiting row.
+  async approveChange(kind, album, value) {
+    const row = this.changeRow(kind, album, value);
+    await expect(row).toHaveCount(1);
+    await row.getByRole('button', { name: 'Approve', exact: true }).click();
+  }
+
   // Undo on that row: it stays listed, as Undone.
   async undoChange(kind, album, value) {
     const row = this.changeRow(kind, album, value);

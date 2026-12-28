@@ -77,6 +77,14 @@ test('the album menu offers MusicBrainz Info also while no lookup can run, worde
   }
 });
 
+test('MusicBrainz Info says where the look-up by sound found nothing or several, and nothing before one was made', () => {
+  const { context } = loadContext();
+  const shown = (sound) => text(context.buildMusicBrainzAlbumInfoHtml(info({ sound })));
+  assert.match(shown('not_found'), /Not found by sound/);
+  assert.match(shown('several_releases'), /Several different songs found by sound/);
+  for (const other of [null, 'suggested', 'nothing_new']) assert.doesNotMatch(shown(other), /by sound/);
+});
+
 test('S1: a matched album shows its release and the band it belongs to, each a MusicBrainz link', () => {
   const html = loadContext().context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, release: RELEASE_ROW }));
   assert.match(text(html), /^MusicBrainz MusicBrainz release group or release URL or MBID/);

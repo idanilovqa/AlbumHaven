@@ -87353,6 +87353,29 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/soundLookups.spec.js",
+    "case": "FTC-MBID-058 a release found by the songs' sound waits in the Edits Queue, is the album's once approved, and MusicBrainz Info says where nothing or several were found",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:sound-lookups-058"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "sound-release-waits-for-approval",
+      "sound-release-saved-once-approved",
+      "sound-look-up-nothing-or-several-in-info"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:sound-lookups"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
     "case": "FTC-MBID-021 a flat album shows its release's named discs, each numbered from 1",
     "profile": "functional-core",

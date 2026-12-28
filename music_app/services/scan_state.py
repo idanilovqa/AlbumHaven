@@ -8,10 +8,15 @@ from threading import Lock
 from typing import Callable
 
 from music_app.services.app_logging import log_app_event
+from music_app.services.edit_state import rebuild_affected_albums_in_state
 from music_app.services.foreground_requests import giving_the_interpreter_up
 from music_app.services.gc_policy import without_full_passes
 from music_app.services.library import build_albums_from_file_cache
-from music_app.services.library_album_index import publish_library_albums
+from music_app.services.library_album_index import (
+    LibraryAlbumIndex,
+    merge_file_cache_entries,
+    publish_library_albums,
+)
 from music_app.services.library_indexing import (
     ScanCancelled,
     finish_scan_stage,
@@ -234,6 +239,19 @@ def _published_entry_is_newer(published: object, scanned: object, at_start: obje
 
 def _tag_text(entry: dict, field: str) -> str:
     return str(entry.get(field) or "").strip()
+
+
+def _entries_saved_since(
+    live: Mapping[str, dict[str, object]],
+    at_start: Mapping[str, dict[str, object]],
+    loaded: Mapping[str, dict[str, object]],
+) -> dict[str, dict[str, object]]:
+    """The live entries a save replaced after a scan took its copy `at_start` and that are newer than the stored
+    library it `loaded`: publishing that library would put the older tags back until the scan's end."""
+    return {
+        path: entry for path, entry in live.items()
+        if entry is not at_start.get(path) and _published_entry_is_newer(entry, loaded.get(path))
+    }
 
 
 def publish_scan_folders(
@@ -505,11 +523,19 @@ def refresh_library_state(
         logger.info("Library scan cache grouped album_count=%d elapsed_ms=%.1f", len(rebuilt_albums),
                     (time.perf_counter() - albums_started_at) * 1000)
         previous_album_keys = album_key_snapshot(rebuilt_albums)
+        # Before the lock, which requests take: nobody else holds this list yet.
+        rebuilt_index = LibraryAlbumIndex(rebuilt_albums, pausing=True)
         with cache_lock:
             if int(library_state.get("scan_generation") or 0) == scan_generation:
+                saved = _entries_saved_since(library_state.get("file_cache") or {}, existing_cache, file_cache)
                 library_state["file_cache"] = file_cache
                 library_state["last_scan"] = disk_last_scan
-                publish_library_albums(library_state, rebuilt_albums)
+                publish_library_albums(library_state, rebuilt_albums, index=rebuilt_index)
+                if saved:
+                    replaced = {path: file_cache[path] for path in saved if path in file_cache}
+                    file_cache = merge_file_cache_entries(library_state, saved)
+                    rebuild_affected_albums_in_state(
+                        library_state, replaced, file_cache, set(saved), set(scan_separate_release_keys or ()))
                 if disk_relation_views:
                     library_state["relation_views"] = disk_relation_views
                 if disk_relations_last_built:
@@ -721,8 +747,9 @@ def refresh_library_state(
             "scan_metadata_repair_required": bool(publication_state.get("scan_incomplete_root_ids")),
         })
         if rebuilt_albums is not publication_state.get("albums"):
-            # The walk already published these albums and their index (about 0.8 s, unpaused, at 160k files).
-            publish_library_albums(publication_state, rebuilt_albums)
+            # The walk already published these albums and their index (about 0.8 s of work at 160k files).
+            publish_library_albums(publication_state, rebuilt_albums,
+                                   index=LibraryAlbumIndex(rebuilt_albums, pausing=True))
         publish_current_browse_snapshot()
         with cache_lock:
             if int(library_state.get("scan_generation") or 0) == scan_generation:

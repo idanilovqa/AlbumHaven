@@ -514,7 +514,9 @@ def refresh_library_state(
             scan_generation=scan_generation,
          history_scope=history_scope)
 
+    library_at_start = existing_cache
     if file_cache and (not existing_cache or published_since_load or disk_last_scan > last_scan):
+        library_at_start = dict(file_cache)  # its own copy: below it becomes the live library, which saves write into
         albums_started_at = time.perf_counter()
         with without_full_passes():
             rebuilt_albums = build_albums_from_file_cache(file_cache, set(scan_separate_release_keys or set()))
@@ -660,7 +662,7 @@ def refresh_library_state(
             # A batch carries no identity: once the roots changed, the queued scan publishes instead.
             return {}
         result = publish_scan_folders(
-            publish_folders, root_id, entries, expected_cover_mutation_revision, at_start=existing_cache)
+            publish_folders, root_id, entries, expected_cover_mutation_revision, at_start=library_at_start)
         revision = int((result or {}).get("inventory_mutation_revision") or 0)
         with cache_lock:
             # Status carries the live revision: open pages refresh the published albums while the scan still reads.
@@ -805,7 +807,7 @@ def refresh_library_state(
                         publication_state,
                         since=scan_started_at - _SUPERSEDED_SCAN_CLOCK_MARGIN_SECONDS,
                         separate_release_keys=new_separate_release_keys,
-                        at_start=existing_cache,
+                        at_start=library_at_start,
                     )
                     if revision is None:
                         raise

@@ -116,10 +116,12 @@ def test_the_most_specific_reported_move_names_the_old_path(path, moves, source)
     ((), None, 0),         # nobody can say
 ))
 def test_an_old_path_another_song_took_over_is_a_move_and_a_backup_copy_is_not(
-    tmp_path, known, new_file_seconds, moves,
+    tmp_path, caplog, known, new_file_seconds, moves,
 ):
     connection = _Connection([_holder(tmp_path)], known)
     incoming = [_entry(tmp_path / "new" / "song.flac")]
     if new_file_seconds:
         incoming.append({**_entry(tmp_path / "old" / "song.flac", 7, 43), "duration_seconds": new_file_seconds})
     assert _adopt(connection, tmp_path, lambda _path: (7, 43), incoming=incoming) == moves
+    lines = [record.getMessage() for record in caplog.records]
+    assert len(lines) == 1 - moves and all(line.startswith("1 ") and "flac" not in line for line in lines)

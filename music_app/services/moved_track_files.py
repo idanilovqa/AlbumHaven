@@ -173,8 +173,9 @@ SONG_PATH_COLUMNS = {
     "library.local_mbid_assertions": "target_key",
     "app.saved_loops": "source_private_path",
 }
-# The user's rows that name the song's record alone, and so move with it: a record with one is not empty.
-USER_ROWS_BY_TRACK = ("app.saved_loop_orders", "library.cue_corrections")
+# The user's rows that name the song's record alone, and so move with it, and the column that holds it: a record with
+# one is not empty.
+USER_ROWS_BY_TRACK = {"app.saved_loop_orders": "track_id", "library.cue_corrections": "track_id"}
 # One row per account, or per library, and path.
 _UNIQUE_BY = {
     "app.track_preferences": "account_id",
@@ -265,7 +266,8 @@ _WITH_USER_DATA_SQL = """
       for table, column in SONG_PATH_COLUMNS.items() if column == "track_key"),
     *(f"(select true from {table} kept where kept.track_id = songs.track_id limit 1)"
       for table in SONG_PATH_COLUMNS if table != "library.ignored_repairs"),
-    *(f"(select true from {table} kept where kept.track_id = songs.track_id limit 1)" for table in USER_ROWS_BY_TRACK),
+    *(f"(select true from {table} kept where kept.{column} = songs.track_id limit 1)"
+      for table, column in USER_ROWS_BY_TRACK.items()),
     """(select true from library.local_track_files files
           join library.local_track_file_text_correction_writes writes on writes.track_file_id = files.id
           where files.track_id = songs.track_id limit 1)""",
@@ -514,6 +516,10 @@ def _replaced_by_a_song(
         if read and (read["file_volume_id"], int(read["file_object_id"] or 0)) == there \
                 and None not in (read["seconds"], row["seconds"]) and read["seconds"] != row["seconds"]:
             replaced.add(path)
+    if len(others) > len(replaced):
+        _LOGGER.warning(
+            "%s renamed file(s) not joined with their song: an unknown file is at the old path, and it may be that song.",
+            len(others) - len(replaced))
     return replaced
 
 

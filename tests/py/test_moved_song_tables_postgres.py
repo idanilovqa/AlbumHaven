@@ -80,4 +80,4 @@ def test_live_every_table_naming_a_songs_record_counts_as_the_users_data_or_is_e
     assert sorted(tables - counted - NOT_THE_USERS.keys()) == [], (
         "These tables name a song's record. If the user's data is in one, add it to USER_ROWS_BY_TRACK; if not, say "
         "why in NOT_THE_USERS.")
-    assert sorted(set(USER_ROWS_BY_TRACK) - tables) == []
+    assert sorted(USER_ROWS_BY_TRACK.keys() - tables) == []

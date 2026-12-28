@@ -304,7 +304,8 @@ def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_
             " join library.local_artists artists on artists.id = albums.artist_id where albums.title = 'Moved Album'"
         ).fetchone()
 
-    incoming = {"incoming": json.dumps([{"private_path": new_path, "file_volume_id": 7, "file_object_id": 7}])}
+    incoming = {"incoming": json.dumps([{"private_path": new_path, "file_volume_id": 7, "file_object_id": 7,
+                                         "seconds": 60}]), "same_size": False}
     cases = {
         "move sources": (moved_track_files._MOVE_SOURCES_SQL, incoming),
         "alias conflicts": (scan_cache_persistence._FILE_ALIAS_CONFLICTS_SQL, incoming),

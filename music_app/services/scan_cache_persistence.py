@@ -28,7 +28,7 @@ from music_app.services.file_lock_keys import local_path_key
 from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import MISSING_DELETED, missing_reasons
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted, untouched_deleted
-from music_app.services.moved_track_files import adopt_moved_files
+from music_app.services.moved_track_files import adopt_moved_files, reported_sources
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
 from music_app.services.cover_mutation import (
@@ -1504,10 +1504,6 @@ class PostgresScanCacheAdapter:
                     (publication_guard or guard_destructive_library_publication)(connection, sorted(affected_roots))
                 )
             separate_release_keys = _load_separate_release_keys(connection)
-            if retirement is None:
-                # A moved file's rows take its new path before anything reads them, so this publication and every
-                # later one see the file as it always was there.
-                adopt_moved_files(connection, _identities(file_cache.values()))
             lap("targeted.prepare")
             context_seed_paths = set(file_cache)
             stale_context_paths: set[str] = set()
@@ -1543,6 +1539,19 @@ class PostgresScanCacheAdapter:
                 for row in existing_memberships
                 if str(row.get("private_path") or "").strip()
             }
+            # A moved file's rows take its new path before the rows below are built, so this publication and every
+            # later one see the file as it always was there. Only a path without a present row, or one a move
+            # reported, can be one: a save of files the library holds asks nothing.
+            reported = reported_sources(file_cache, moves)
+            moved_entries = [
+                {**entry, "path": path} for path, entry in file_cache.items()
+                if path in reported or path not in existing_track_paths
+            ]
+            if moved_entries and retirement is None:
+                adopted = adopt_moved_files(connection, moved_entries, reported=reported)
+                existing_track_paths |= adopted.paths
+                for path, exception in adopted.exceptions.items():
+                    file_cache[path] = {**file_cache[path], "exception_type": exception or None}
             move_destination_paths: set[str] = set()
             for move in moves:
                 destination_path = str(move.get("destination_path") or "").strip()
@@ -3689,6 +3698,7 @@ class PostgresScanCacheAdapter:
         repaired_cover_entries: dict[str, dict[str, object]] = {}
         deferred_missing_job = None
         newer_cover_selections: dict[str, dict[str, object]] = {}
+        moved_exceptions: dict[str, str | None] = {}
         # A cancelled scan's publication is never committed (the commit guard). `cancellation` makes that end the
         # work early: asked between the steps below, and its request ends the statement running on this connection.
         with (
@@ -3814,9 +3824,24 @@ class PostgresScanCacheAdapter:
                 )
             # A moved file's rows take its new path before the upserts, so its track and album carry over. A new path
             # is never an unchanged row, so only the rows this publication writes are looked up.
-            adopt_moved_files(connection, _identities(
-                row for row in track_file_rows if _row_fingerprint(row) not in unchanged_track_file_rows
-            ))
+            written_paths = {
+                str(row["private_path"]) for row in track_file_rows
+                if row.get("file_object_id") is not None and _row_fingerprint(row) not in unchanged_track_file_rows
+            }
+            moved_exceptions = {
+                path: exception or None for path, exception in adopt_moved_files(connection, (
+                    {**entry, "path": path} for path, entry in snapshot_file_cache.items() if path in written_paths
+                )).exceptions.items()
+            }
+            if moved_exceptions:
+                snapshot_file_cache = {**snapshot_file_cache, **{
+                    path: {**snapshot_file_cache[path], "exception_type": exception}
+                    for path, exception in moved_exceptions.items()
+                }}
+                albums, file_cache, (artist_rows, album_rows, featured_artist_rows, track_rows, track_file_rows) = (
+                    inventory_rows(snapshot_file_cache)
+                )
+                unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
             from music_app.services.scoped_relation_projection import pending_scan_baseline, record_pending_scan_receipt
             pending_baseline = pending_scan_baseline(connection) if not rebuild_relation_projection else None
             # Relations belong to the library, not to one root's file snapshot: with a proven baseline, a fresh
@@ -4097,13 +4122,14 @@ class PostgresScanCacheAdapter:
                 self._config, deferred_missing_job, connect=self._connect_to_database,
                 after_batches=self._after_deferred_missing_marks(after_missing_marks),
             )
-        if repaired_cover_entries or newer_cover_selections:
+        if repaired_cover_entries or newer_cover_selections or moved_exceptions:
             # The caller applies these to the in-memory library, so it shows the
-            # covers saved during the scan as well as repaired ones.
+            # covers saved during the scan as well as repaired ones, and moved songs' exceptions.
             committed_relation_state = dict(committed_relation_state or {})
-            committed_relation_state["repaired_cover_entries"] = {
-                **newer_cover_selections, **repaired_cover_entries,
-            }
+            applied = {**newer_cover_selections, **repaired_cover_entries}
+            for path, exception in moved_exceptions.items():
+                applied[path] = {**applied.get(path, {}), "exception_type": exception}
+            committed_relation_state["repaired_cover_entries"] = applied
         return committed_relation_state
 
     def finish_quick_scan(
@@ -7568,15 +7594,6 @@ def _hydrated_file_entry(row_payload: dict[str, object]) -> tuple[str, dict[str,
     _hydrate_ordered_album_cover(hydrated_entry, row_payload)
     hydrated_entry["album_id"] = row_payload.get("album_id")
     return path, hydrated_entry
-
-
-def _identities(entries: Iterable[Mapping[str, object]]) -> list[tuple[str, object, object]]:
-    """(path, volume id, object id) of file entries or track file rows; the identity is null unless read from disk."""
-    return [
-        (str(entry.get("private_path") or entry.get("path") or ""), entry.get("file_volume_id"),
-         entry.get("file_object_id"))
-        for entry in entries
-    ]
 
 
 def _file_identity_columns(file_entry: dict[str, object]) -> dict[str, object]:

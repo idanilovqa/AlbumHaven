@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,19 +15,27 @@ class _Connection:
         self.holders = holders
         self.repointed = []
 
-    def execute(self, sql, params):
+    def execute(self, sql, params=None):
         connection = self
 
         if sql is moved_track_files._MOVE_SOURCES_SQL:
             return SimpleNamespace(fetchall=lambda: connection.holders)
-        moves = json.loads(params["moves"])
+        moves = json.loads(params["moves"]) if sql is moved_track_files._REPOINT_SQL else []
         connection.repointed.extend((move["old_path"], move["new_path"]) for move in moves)
-        return SimpleNamespace(rowcount=len(moves))
+        return SimpleNamespace(fetchall=lambda: [
+            {"track_id": 1, "library_id": 1, "album_id": None, "old_path": move["old_path"], "new_path": move["new_path"]}
+            for move in moves
+        ])
 
 
-def _holder(tmp_path, *, holders=1, root=None):
+def _holder(tmp_path, *, root=None, track_id=1, missing=False, own_track_id=None):
     return {"new_path": str(tmp_path / "new" / "song.flac"), "old_path": str(tmp_path / "old" / "song.flac"),
-            "root_id": "main", "root_path": str(root or tmp_path), "holders": holders}
+            "root_id": "main", "root_path": str(root or tmp_path), "track_id": track_id, "missing": missing,
+            "own_track_id": own_track_id}
+
+
+def _entry(path, volume_id=7, object_id=42):
+    return {"path": str(path), "file_volume_id": volume_id, "file_object_id": object_id, "size": 1, "duration_seconds": 1}
 
 
 def _gone(_path):
@@ -34,9 +43,9 @@ def _gone(_path):
 
 
 def _adopt(connection, tmp_path, stat=_gone, *, incoming=None):
-    return moved_track_files.adopt_moved_files(
-        connection, incoming or [(str(tmp_path / "new" / "song.flac"), 7, 42)], stat=stat,
-    )
+    return len(moved_track_files.adopt_moved_files(
+        connection, incoming or [_entry(tmp_path / "new" / "song.flac")], stat=stat,
+    ).paths)
 
 
 def test_a_gone_path_under_a_readable_folder_is_a_move(tmp_path):
@@ -65,11 +74,30 @@ def test_an_old_path_on_an_unreachable_root_is_no_move(tmp_path):
 
 
 def test_an_identity_two_rows_hold_is_no_move(tmp_path):
-    connection = _Connection([_holder(tmp_path, holders=2), _holder(tmp_path, holders=2)])
+    connection = _Connection([_holder(tmp_path), _holder(tmp_path, track_id=2)])
     assert _adopt(connection, tmp_path) == 0 and connection.repointed == []
 
 
 def test_two_new_paths_of_one_file_or_no_identity_read_nothing(tmp_path):
     connection = _Connection(None)  # any read fails the test
-    links = [(str(tmp_path / "a.flac"), 7, 42), (str(tmp_path / "b.flac"), 7, 42), (str(tmp_path / "c.flac"), None, None)]
+    links = [_entry(tmp_path / "a.flac"), _entry(tmp_path / "b.flac"), _entry(tmp_path / "c.flac", None, None)]
     assert _adopt(connection, tmp_path, incoming=links) == 0
+
+
+def test_a_present_row_comes_before_one_an_earlier_move_left_missing(tmp_path):
+    left = {**_holder(tmp_path, track_id=2, missing=True), "old_path": str(tmp_path / "older" / "song.flac")}
+    connection = _Connection([left, _holder(tmp_path)])
+    assert _adopt(connection, tmp_path) == 1
+    assert [old for old, _new in connection.repointed] == [str(tmp_path / "old" / "song.flac")]
+
+
+@pytest.mark.parametrize("path, moves, source", (
+    ("/m/New/CD1/1.flac", [("/m/Old", "/m/New", True)], "/m/Old/CD1/1.flac"),
+    ("/m/New/1.flac", [("/m/Old", "/m/New", True), ("/m/Old/0.flac", "/m/New/1.flac", False)], "/m/Old/0.flac"),
+    ("/m/Newer/1.flac", [("/m/Old", "/m/New", True)], None),
+))
+def test_the_most_specific_reported_move_names_the_old_path(path, moves, source):
+    moves = [{"source_path": str(Path(old)), "destination_path": str(Path(new)), "is_directory": folder}
+             for old, new, folder in moves]
+    found = moved_track_files.reported_sources([str(Path(path))], moves)
+    assert found == ({str(Path(path)): str(Path(source))} if source else {})

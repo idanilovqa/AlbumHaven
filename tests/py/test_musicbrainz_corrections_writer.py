@@ -48,6 +48,33 @@ ALBUM = {"library_id": 1, "album_id": 5,
          "tracks": [_track("/fixture/a/01.flac", 1, 1), _track("/fixture/a/02.flac", 1, 2)]}
 
 
+def test_a_title_and_an_edition_leave_out_a_joined_disc_with_a_name_of_its_own(monkeypatch, saves, logged):
+    """Its files keep the album tag that names the disc; every other change reaches them, and the Log History entry
+    and Undo's record name only the files a change was written to."""
+    main, disc = "/fixture/a/01.flac", "/fixture/ferry/01.flac"
+    tracks = [_track(main, 1, 1), {**_track(disc, 1, 1), "track_id": 9, "named_disc": True}]
+    title = [_row("album", "Harbour Field"), _row("edition", "Deluxe Edition")]
+    both = {**ALBUM, "tracks": tracks, "rows": [*title, _row("album_artist", "Fixture Band")]}
+    named = {"album": "Harbour Field", "edition": "Deluxe Edition"}
+    assert album_updates(both) == ({main: {**named, "album_artist": "Fixture Band"}, disc: {"album_artist": "Fixture Band"}}, 3)
+    assert album_updates(both, title)[0] == {main: named}, "picked rows alone"
+    # A disc without a name of its own is a part of the album under the album's name.
+    assert album_updates({**both, "tracks": [tracks[0], {**tracks[1], "named_disc": False}], "rows": title})[0] == {
+        main: named, disc: named}
+
+    read, recorded = [], []
+    monkeypatch.setattr(writer_module, "read_fields", lambda updates: read.append(set(updates)) or {
+        path: {"album": f"{len(read)}"} for path in updates})
+    monkeypatch.setattr(writer_module, "record_tag_write", lambda _config, **kwargs: recorded.append(kwargs) or "tags:5")
+    repository = Repository({"lumor": {**both, "rows": title}})
+    repository.other_edition_holds = lambda **_identity: False
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=2)
+    assert [payload["updates"] for payload, _scope in saves] == [{main: named}]
+    [(_event, _album, entry)] = logged
+    assert (list(entry["files"]), read) == ([main], [{main}, {main}])
+    assert {field["path"] for field in recorded[0]["fields"]} == {main}
+
+
 def test_an_albums_rows_become_one_edit_tags_update_per_file():
     updates, count = album_updates(ALBUM)
 

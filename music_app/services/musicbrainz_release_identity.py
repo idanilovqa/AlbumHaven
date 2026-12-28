@@ -879,7 +879,9 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
         if index in mirror.refused or mirror.refused and result["state"] != "release":
             result["unfinished"] = True
     return {"classification": "complete", "albums": results, "release_groups": release_groups, "releases": releases,
-            "group_editions": group_editions}
+            "group_editions": group_editions,
+            "group_originals": {mbid: group_original(asked["release_group_editions", mbid].get("releases") or [])
+                                for mbid in group_editions}}
 
 
 def _place_own_songs(results: list[dict[str, object]], asked: dict[tuple[str, str], object],
@@ -1642,6 +1644,41 @@ def release_group_edition_rows(editions: list[dict[str, object]]) -> list[dict[s
                         [track.get("recording_id"), track.get("title")]
                         for part in edition.get("media") or [] for track in part.get("tracks") or []}}
             for edition in editions]
+
+
+def group_original(editions: list[dict[str, object]]) -> dict[str, object]:
+    """A group browse's original release with its songs, [disc, position, title, milliseconds] (0957): the earliest
+    official one. A date of only a year or a month comes after the full dates in it; of several releases of one day the
+    one with the most songs. A release without a track list has nothing to compare and comes last."""
+    def songs(edition: dict[str, object]) -> list[list[object]]:
+        return [[int(part.get("position") or 0), int(track.get("position") or 0), track.get("title"), track.get("length")]
+                for part in edition.get("media") or [] for track in part.get("tracks") or []]
+
+    def order(edition: dict[str, object]) -> tuple:
+        date = str(edition.get("date") or "")
+        listed = len(songs(edition))
+        return not listed, edition.get("status") != "Official", not date, f"{date}~", -listed, edition["id"]
+
+    original = min(editions, key=order, default=None)
+    return {"release_mbid": original["id"], "tracks": songs(original)} if original else {
+        "release_mbid": None, "tracks": []}
+
+
+def read_due_originals(repository, client, *, observed_at: datetime,
+                       limit: int = GROUP_EDITIONS_BATCH) -> dict[str, object] | None:
+    """The original release of up to ``limit`` groups a series lists in several local editions, where it is not stored
+    yet (0957): one browse of each. A group MusicBrainz no longer has is stored without songs, never asked for again;
+    any other unanswered browse stops the batch, to be asked again by the next. The groups read; None when none was."""
+    originals = {}
+    for mbid in repository.due_group_originals(limit=limit):
+        found = client.release_group_editions(mbid)
+        if found.get("classification") not in {"complete", "not_found"}:
+            break
+        originals[mbid] = group_original(found.get("releases") or [])
+    if not originals:
+        return None
+    repository.store_group_originals(originals, observed_at=observed_at)
+    return {"groups": len(originals)}
 
 
 def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror: _Mirror) -> dict[str, object]:

@@ -287,6 +287,17 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/albumSourceOwnership.spec.js",
+      "case": "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
+      "area": "cover-providers",
+      "suite": "cover-providers",
+      "appEnvironment": {
+        "ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE": "2000"
+      }
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/albumTagRename.spec.js",
       "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser",
       "area": "tag-edit",
@@ -3300,6 +3311,14 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
+      "case": "FTC-MBID-060 the open search suggestions stay at the search box while the side bar folds and unfolds",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
       "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
       "area": "gallery-search",
       "suite": "gallery-search-visual"
@@ -3694,6 +3713,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/editsQueueFailedKind.spec.js",
+      "case": "FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by itself without a message, and one that keeps failing says so in its place with Try again, which brings its changes once they can be read",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/editsQueueSearch.spec.js",
       "case": "FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else",
       "area": "problematic-files",
@@ -3919,6 +3946,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/seriesOneEdition.functional.spec.js",
+      "case": "FTC-MBID-062 a list shows one edition of a listed album, the one nearest to the original, and the other after its files left",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/editsQueueRedo.spec.js",
       "case": "FTC-MBID-051 an undone change is redone from the Edits Queue and, once cleared from there, from Problematic Files: the album shows its corrected titles again, Problematic Files loses the entry, and a rescan keeps them",
       "area": "tag-edit",
@@ -3930,6 +3965,15 @@
       "project": "functional",
       "test": "tests/e2e/specs/editsQueueShiftClick.spec.js",
       "case": "FTC-MBID-052 a Shift-click across two kinds takes the changes the page has not read: Undo names their number, shows its progress and undoes each, and leaves a deselected change and one that came later as they are",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueJumps.spec.js",
+      "case": "FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the middle, the end and back shows rows at once, in Grouped and in Flat: no empty area stays, and nothing moves while it is held still; a click on a heading, at the top and deep in the queue, opens or closes it in the next frame",
       "area": "tag-edit",
       "suite": "metadata-mutations",
       "runnerExclusive": true
@@ -3979,6 +4023,22 @@
       "project": "functional",
       "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
       "case": "FTC-MBID-048 four joined songs numbered on from 12 stand under a heading after the album's eleven songs, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-064 the album's first disc and its joined disc are headed by their MusicBrainz names in Album Details, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-054 an extra disc with a name of its own stands on its album under that name, and its songs are listened to on the main album",
       "area": "album-details",
       "suite": "metadata-mutations"
     },

@@ -28,6 +28,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.mainBody = new UtilityMainBody(page, testInfo);
     this.listItems = page.locator(this.listItemSelector);
     this.sidebarListItems = page.locator(`${this.sidebarListSelector} ${this.listItemSelector}`);
+    this.sidebarList = page.locator(this.sidebarListSelector);
     // "Loading more results…" under the last row while more pages follow.
     this.listFooter = page.locator(`${this.sidebarListSelector} [data-problematic-list-footer]`);
     // Albums listed only for a MusicBrainz data correction (Delivery 2, S4).

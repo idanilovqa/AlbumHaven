@@ -10,6 +10,9 @@ def test_alternative_titles_are_other_names_not_respellings_or_edition_suffixes(
     assert _alternative_album_titles("Aces & Eights (Live)", ("Aces & Eights", None)) == []
     assert _alternative_album_titles("Harbor Cafe", ("Harbor Café",)) == []
     assert _alternative_album_titles("", ("Anything",)) == []
+    # A subtitle on MusicBrainz is no other name, also beside an edition in the tag's title.
+    for title in ("Harbour", "Harbour (Deluxe Edition)", "Harbour (20th Anniversary Edition Remix)"):
+        assert _alternative_album_titles(title, ("Harbour", "Harbour: A Sea Story")) == []
 
 
 def test_an_alternative_title_comes_only_from_musicbrainz_never_from_a_tag_that_differs():

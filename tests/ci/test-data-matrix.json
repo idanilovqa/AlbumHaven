@@ -39584,6 +39584,28 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
+    "case": "FTC-MBID-060 the open search suggestions stay at the search box while the side bar folds and unfolds",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "gallery-search:suggestions-side-bar-fold"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-suggestions-follow-the-search-box-in-every-frame",
+      "search-suggestions-stay-open-while-the-side-bar-folds"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:suggestions-side-bar-fold"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
     "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
     "profile": "functional-core",
     "setupScope": "suite",
@@ -72304,6 +72326,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a repaired album leaves a list at its end without moving it, its save accepted while the refresh still loads",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a repaired album leaves a list at its end without moving it, its save accepted while the refresh still loads"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a repaired album leaves a list at its end without moving it, its save accepted before the refresh answers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a repaired album leaves a list at its end without moving it, its save accepted before the refresh answers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/problemExclusionRuleOrder.spec.js",
     "case": "a queued and then saved Ignore shows each rule at its reload position",
     "profile": null,
@@ -74635,6 +74687,34 @@
         "process": "restart"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumSourceOwnership.spec.js",
+    "case": "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "album-source-ownership",
+    "databaseScenarios": [
+      "album-membership:owned-generated-sources"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-album-source-artwork"
+    ],
+    "expectedContracts": [
+      "automatic-covers-reach-an-open-page",
+      "changed-covers-read-without-the-view"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-covers-076",
+      "filesystemCopy": "media/cases/ftc-covers-076"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -78429,6 +78509,36 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "in Flat a Shift-click takes exactly the rows between its two, through a page that arrives and a renamed album",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-flat-shift-click"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "Flat changes over to its stored order with the next read, and the first row on screen stays where it is",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-flat-stored-order"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "Redo stands at full strength in an undone, dimmed row and applies its change again, on a phone (390 px)",
     "profile": null,
     "setupScope": "suite",
@@ -78872,6 +78982,306 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-search-and-pinned-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Grouped Approve on one row changes that row alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Grouped Undo on one row changes that row alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Grouped Redo on one row changes that row alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Grouped Approve on a selection changes the selected rows alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Grouped Undo on a selection changes the selected rows alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Grouped a second row is approved while the first is on its way, and a refused one goes back and says so",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Flat Approve on one row changes that row alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Flat Undo on one row changes that row alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Flat Redo on one row changes that row alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Flat Approve on a selection changes the selected rows alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Flat Undo on a selection changes the selected rows alone, in every frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-DECIDE: in Flat a second row is approved while the first is on its way, and a refused one goes back and says so",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-decision-changes-its-rows-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-ORDER: on a phone (390 px) a click on a track order opens its moves with nothing selected and with a row selected, never selects the row, and it stays open when the list is drawn again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-row-disclosure"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-ORDER: on desktop a click on a track order opens its moves with nothing selected and with a row selected, never selects the row, and it stays open when the list is drawn again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-row-disclosure"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: on a phone (390 px) a queue with every kind open reads two pages at once at most, and one refused read shows no alert and brings its rows later",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-bounded-page-reads"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: on a phone (390 px) a page that keeps failing says so in its kind with Try again, and no alert is shown, also for a kind the user opened",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-bounded-page-reads"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: on desktop a queue with every kind open reads two pages at once at most, and one refused read shows no alert and brings its rows later",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-bounded-page-reads"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: on desktop a page that keeps failing says so in its kind with Try again, and no alert is shown, also for a kind the user opened",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-bounded-page-reads"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FOLDERS: on a phone (390 px) folder rows show exactly where files go, and a missing or wrong folder is said and keeps the change unapproved",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-folder-moves"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FOLDERS: on desktop folder rows show exactly where files go, and a missing or wrong folder is said and keeps the change unapproved",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-folder-moves"
     ],
     "ownerApproval": "approved"
   },
@@ -88841,6 +89251,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the menu icon and the arrow stand level with the title on every screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-icons-level-with-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
     "case": "the text never moves in any frame while the screens change, forth and back",
     "profile": null,
     "setupScope": "suite",
@@ -89413,6 +89838,57 @@
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-shift-click",
       "filesystemCopy": "media/cases/edits-queue-shift-click"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueJumps.spec.js",
+    "case": "FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the middle, the end and back shows rows at once, in Grouped and in Flat: no empty area stays, and nothing moves while it is held still; a click on a heading, at the top and deep in the queue, opens or closes it in the next frame",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-jumps",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-jumps"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scroll-bar-jump-shows-rows-at-once",
+      "scroll-bar-jump-leaves-no-empty-area",
+      "held-scroll-bar-and-rows-do-not-move",
+      "heading-click-answers-in-the-next-frame"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-jumps",
+      "filesystemCopy": "media/cases/edits-queue-jumps"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueFailedKind.spec.js",
+    "case": "FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by itself without a message, and one that keeps failing says so in its place with Try again, which brings its changes once they can be read",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-failed-kind",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-failed-kind"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-kind-read-refused-once-fills-in-without-a-message",
+      "a-kind-that-keeps-failing-says-so-in-its-place-with-try-again",
+      "try-again-brings-its-changes-once-they-can-be-read"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-failed-kind",
+      "filesystemCopy": "media/cases/edits-queue-failed-kind"
     },
     "ownerApproval": "approved"
   },
@@ -124773,6 +125249,192 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/seriesOneEdition.functional.spec.js",
+    "case": "FTC-MBID-062 a list shows one edition of a listed album, the one nearest to the original, and the other after its files left",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "series-one-edition-ftc-mbid-062",
+    "databaseScenarios": [
+      "series:owned-list-of-one-album-in-two-editions"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-album-editions"
+    ],
+    "expectedContracts": [
+      "series-one-edition-per-album",
+      "series-search-one-edition",
+      "other-edition-by-version-tab",
+      "other-edition-takes-over"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-062",
+      "filesystemCopy": "media/cases/ftc-mbid-062"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-28",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-one-edition-ftc-mbid-062): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "Full Rescan (POST /refresh-api full_rescan) in beforeEach and afterEach and in the test body (tests/e2e/specs/seriesOneEdition.functional.spec.js): whole-library inventory publication adding then removing the owned artist albums",
+          "library.cover_provider_cache_entries e2e_rescan_scope misses for every other poor-art album, restored in afterEach (tests/e2e/helpers/rescanCoverPassScope.js)",
+          "one release group, its original's songs, one list, its link, two decisions and one manual version link for the owned albums (tests/e2e/helpers/seriesEditionsFixture.js listEditions), removed in afterEach (removeListedEditions)",
+          "derived: the Series tree projection (migrations 0398, 0957) evaluates the marked albums on GET /series-tree and on opening the list"
+        ],
+        "filesystem": [
+          "writes media/E2E Bonus Join <uuid>/** (Harbour Lights (North Version) 4 MP3s, Harbour Lights (South Version) 3 MP3s, cover.png each) while the app is stopped (tests/e2e/helpers/bonusJoinFixture.js createBonusJoinFixture); the test body removes the first album's folder while the app is stopped; removes the directory in afterEach (removeBonusJoinFixture)"
+        ],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "managedAppLifecycle stop/restart in beforeEach, afterEach and the test body drops all in-process app state",
+          "worker storageState login reused"
+        ],
+        "providers": [
+          "post-rescan automatic cover lookup queries the loopback cover provider for the owned albums only"
+        ],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree",
+          "the album separation pass queued by each scan (music_app/services/album_separation_drain.py queue_drain)",
+          "the post-scan cover lookup, awaited by waitForScanAndCoverRefreshIdle"
+        ]
+      },
+      "ownedResources": [
+        "artist E2E Bonus Join <uuid> (Harbour Lights (North Version), Harbour Lights (South Version))",
+        "media dir media/E2E Bonus Join <uuid>",
+        "the MusicBrainz list, release group and decisions with identifiers derived from the artist name"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/seriesOneEdition.functional.spec.js afterEach",
+        "mechanism": "delete the owned MusicBrainz rows and version link, stop app, rm owned media dir, restart app, Full Rescan + wait idle, then restore the remembered cover-miss rows",
+        "provesConsistency": false,
+        "evidence": "the owned rows are deleted by key and the rescan removes the owned albums; nothing checks ids, sequences, History events or projections return to their start, so the harness whole restore is the boundary"
+      },
+      "integrity": "the list counts and shows the edition with the original's songs, its Album Details has the other edition as a tab that names no list, the search by the list's name finds the shown one alone, and after its files left the other is shown (spec)",
+      "processGroup": "own-app: managedAppLifecycle stops/restarts the app three times and Full Rescans the whole library",
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "restarts the app process and runs whole-library Full Rescans with a background cover lookup"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesOneEdition.functional.spec.js",
+        "tests/e2e/helpers/seriesEditionsFixture.js",
+        "tests/e2e/helpers/bonusJoinFixture.js",
+        "music_app/services/series_tree_projection.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the rows the scan and the Series tree pass write are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "mbid": "md5('<artist> group')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_originals",
+            "key": {
+              "release_group_mbid": "md5('<artist> group')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "mbid": "md5('<artist> list')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "series_mbid": "md5('<artist> list')"
+            },
+            "keyNote": "seeded with the list and removed with it",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "md5('<artist> group')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.manual_versions",
+            "key": {
+              "metadata.e2e_owner": "<artist>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesEditionsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "artist": "E2E Bonus Join <uuid>"
+            },
+            "keyNote": "scanned from the owned media folder and removed by the cleanup rescan",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
     "case": "FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan",
     "profile": "functional-core",
@@ -125116,6 +125778,64 @@
     "mutationOwnership": {
       "databaseIdentity": "case:ftc-mbid-048",
       "filesystemCopy": "media/cases/ftc-mbid-048"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-054 an extra disc with a name of its own stands on its album under that name, and its songs are listened to on the main album",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album",
+      "listen-history:worker-lastfm-connection"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "named-extra-disc-headed-by-its-own-name",
+      "joined-extra-disc-has-no-card",
+      "joined-disc-listen-names-main-album",
+      "song-without-artist-tag-stays-on-its-album"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-054",
+      "filesystemCopy": "media/cases/ftc-mbid-054"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-064 the album's first disc and its joined disc are headed by their MusicBrainz names in Album Details, at PC width and at 390 px",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "first-disc-headed-by-its-musicbrainz-name",
+      "joined-disc-headed-by-its-musicbrainz-name",
+      "no-bonus-disc-label-for-a-named-disc"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-064",
+      "filesystemCopy": "media/cases/ftc-mbid-064"
     },
     "ownerApproval": "approved"
   },
@@ -126816,6 +127536,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "an album detail's buttons stand on one line, MusicBrainz first",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-detail-s-buttons-stand-on-one"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
     "case": "a detail with both pages links them at the top right of its header in the desktop Settings dialog",
     "profile": null,
     "setupScope": "suite",
@@ -126899,6 +127634,96 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a-detail-with-only-the-discogs-edition"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
+    "case": "a long title ends after a whole word, shows itself whole on hover, and its edition is a label",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-long-title-ends-after-a-whole"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a data correction changed by its own button shows the new state without \"Loading\"",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-data-correction-changed-by-its-own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a data correction found past the first page stays open while the number of such albums moves",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-data-correction-found-past-the-first"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a data correction found past the first page stays open while the number of such albums stays",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-data-correction-found-past-the-first"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a searched album stays open, untouched, while other albums change",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-searched-album-stays-open-untouched-while"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicDetailStaysThroughRefresh.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-026 a searched album whose own row changed is read again behind the detail shown",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-searched-album-whose-own-row-changed"
     ],
     "ownerApproval": "approved"
   },
@@ -127274,6 +128099,291 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "poll-and-locator-state-look-per-frame-and-topass-is-refused"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "Album types stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "Artist Family stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "Artist Info stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "Edit Tags exception list stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "Problematic Files filter stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "Sources stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "account menu stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "an open panel costs no frame and no layout read while nothing moves, and nothing follows once it is closed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "dialog opened at a button stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "every panel the scripts place at a trigger is in the list above",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "genre \"...\" list stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "hover label stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "loop settings stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "member \"...\" menu stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "period picker stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "search suggestions stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "settings choice list stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a folder row shows its whole target path; one without a folder cannot be approved and says why (1440 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-folder-moves"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a folder row shows its whole target path; one without a folder cannot be approved and says why (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-folder-moves"
     ],
     "ownerApproval": "approved"
   }

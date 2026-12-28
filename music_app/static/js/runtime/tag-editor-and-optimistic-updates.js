@@ -2707,7 +2707,7 @@ const renderedTrackModalHeaderHtml = new WeakMap();
 
 // The Album Details header in the chosen layout. The loading state renders it too, so the dialog takes
 // that layout at once instead of after the details arrive (INT-040).
-function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false } = {}) {
+function buildTrackModalHeaderHtml(album, { missing = false } = {}) {
   return buildAlbumDetailsHeaderHtml({
     layout: String(document.documentElement?.getAttribute('data-album-details-layout') || 'classic_bar').trim().toLowerCase(),
     artist: albumDisplayArtist(album),
@@ -2720,7 +2720,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     releaseType: albumDetailsReleaseType(album),
     genres: album.musicbrainz_genres,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
-    tags: [versionTabs ? '' : albumShownEdition(album), missing ? 'Missing' : ''].filter(Boolean),
+    tags: [albumShownEdition(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
   });
@@ -2864,13 +2864,14 @@ function renderTrackModalRelease(album) {
     ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
   let writtenHeaderHtml = '';
   if (!coverOnly && els.header) {
-    const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
+    const headerHtml = buildTrackModalHeaderHtml(album, { missing: albumMissing });
     // The summary render and the hydrated details usually build the same header;
     // rewriting it replaced Close and the header actions under the pointer
     // (a close click then waited ~500 ms for the new button). Other owners edit
     // the header in place (closing clears the title), so the live DOM must
     // still be exactly what this render wrote.
     const rendered = renderedTrackModalHeaderHtml.get(els.header);
+    if (typeof restoreAlbumDetailsTitle === 'function') restoreAlbumDetailsTitle(els.header.querySelector?.('.album-details-header__primary'));
     if (rendered?.built !== headerHtml || !isHtmlAroundMetadataPillList(els.header, rendered.around)) {
       replaceHtmlKeepingOpenMetadataPillList(els.header, headerHtml);
       writtenHeaderHtml = headerHtml;
@@ -2891,6 +2892,7 @@ function renderTrackModalRelease(album) {
       built: writtenHeaderHtml, around: htmlAroundMetadataPillList(els.header),
     });
   }
+  if (!coverOnly && typeof watchAlbumDetailsTitle === 'function') watchAlbumDetailsTitle(els.header);
   if (!coverOnly && els.missingWarning) {
     const rescanResult = getMissingAlbumRescanResult(resolvedAlbumKey);
     let missingWarningHtml = '';
@@ -3463,8 +3465,11 @@ function nameReleaseDiscs(groups, trackRowByPath) {
   const discName = (track) => String(rowOf(track)?.disc_name || '').trim();
   // A song set placed apart (placeLeftoverSets) has no release CD and never decides one.
   const placedApart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
-  return groups.flatMap((group) => {
-    const own = group.tracks.filter((track) => !placedApart(track));
+  return groups.flatMap((found) => {
+    const own = found.tracks.filter((track) => !placedApart(track));
+    // A disc is named by its own songs' tags, not by those of a disc placed apart from it.
+    const group = own.length && own.length < found.tracks.length ? { ...found,
+      discSubtitle: own.map((track) => String(track.disc_subtitle || '').trim()).find(Boolean) || '' } : found;
     const discs = [...new Set(own.map(releaseDisc))].sort((left, right) => left - right);
     if (!own.length || discs.includes(0) || (discs.length > 1 && groups.length > 1)) return [group];
     if (discs.length === 1) return [{ ...group, discSubtitle: group.discSubtitle || discName(own[0]) }];

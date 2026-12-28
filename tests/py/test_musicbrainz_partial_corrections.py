@@ -1,5 +1,6 @@
 """On a partial match (an album holding part of a release, or a release part of an album) a track whose own pair proves
-the song is corrected like one of a certain match; the other tracks and the album's own fields are left as they were."""
+the song is corrected like one of a certain match; of the other tracks and the album's own fields a name of something
+else is left as it was."""
 from __future__ import annotations
 
 import pytest
@@ -27,7 +28,7 @@ def _rows(album):
 
 def test_a_retitled_track_as_long_as_its_song_is_proven_and_an_album_field_still_waits():
     album = _partial(["Pier Lights", "Untitled Sketch Two", *SONGS[2:]], title="Lantern Evenings",
-                     release_title="Harbour Lantern")
+                     release_title="Grey Heron Songs")
     assert _rows(album) == {("title", 2): ("review", True), ("album", 0): ("review", False)}
 
 
@@ -62,7 +63,8 @@ def test_the_closest_edition_proves_a_song_by_its_length_and_its_title_together(
 @pytest.mark.parametrize("held", [{"partial_match": None}, {"pairing": {"match_quality": "ambiguous"}}],
                          ids=["another artist's release", "ambiguous pairing"])
 def test_no_other_match_held_back_proves_a_song(held):
-    assert not any(proven for _mode, proven in _rows({**_partial(guest="Sam Fixture"), **held}).values())
+    retitled = _partial(["Pier Lights", "Untitled Sketch Two", *SONGS[2:]])
+    assert not any(proven for _mode, proven in _rows({**retitled, **held}).values())
 
 
 def test_an_album_whose_titles_mostly_change_proves_none():

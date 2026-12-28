@@ -40,11 +40,34 @@ from collections.abc import Mapping
 from decimal import Decimal
 
 from music_app.services.album_local_membership import DISC_FOLDER
+from music_app.services.disc_album_title import is_disc_label
 from music_app.services.musicbrainz_evidence import fold
 from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title
 
 # A song of the bonus album this close to a main song of the same title is that recording again.
 SAME_RECORDING_SECONDS = 2.0
+# What MusicBrainz calls a joined disc (``joins``), read once for the join: ``title``, the disc's on the join's
+# edition, else on the release its own album is matched to (one joined by its name has no edition); and ``before``,
+# the titles of the edition's discs before it, in order.
+JOINED_DISC_TITLES_SQL = """left join lateral (
+          select coalesce(
+                   max(edition_disc.title) filter (where edition_disc.place = joins.bonus_disc),
+                   (select nullif(btrim(own_name.item ->> 'name'), '')
+                    from library.local_album_musicbrainz_releases own
+                    cross join lateral jsonb_array_elements(own.disc_names) as own_name(item)
+                    where own.library_id = joins.library_id and own.album_key = joins.bonus_album_key
+                      and own.state = 'release' and own_name.item ->> 'position' = own.disc_position::text
+                    limit 1)) as title,
+                 jsonb_agg(edition_disc.title order by edition_disc.place)
+                   filter (where edition_disc.place < joins.bonus_disc) as before
+          from (
+            select nullif(btrim(media.item ->> 'title'), '') as title, (media.item ->> 'position')::integer as place
+            from integration.musicbrainz_releases edition
+            cross join lateral jsonb_array_elements(edition.media) as media(item)
+            where edition.mbid = joins.release_mbid
+              and joins.bonus_places @> jsonb_build_array(jsonb_build_object('disc', joins.bonus_disc))
+          ) edition_disc
+        ) medium on true"""
 # An album title, edition tag or disc title that calls its songs a bonus.
 _BONUS_NAME = re.compile(r"\b(?:bonus|extras?)\b", re.IGNORECASE)
 # The bonus words a disc's own name carries in brackets: "Lantern Sessions (Bonus Disc)".
@@ -141,6 +164,13 @@ def _album_name(title: object) -> str:
     return fold(_BRACKETED.sub("", album)) or fold(album)
 
 
+def discs_of_one_album(title: object, other: object) -> bool:
+    """Whether two albums in one folder are discs or editions of one album by their titles: both give the same album,
+    or one is titled as a disc ("CD 2 - Live In Marrow"), which is a disc of the album it lies with."""
+    name = _album_name(title)
+    return bool(name and name == _album_name(other)) or any(_titled_disc(text)[1] for text in (title, other))
+
+
 def own_disc_name(title: object, main_title: object, edition: object = None) -> str:
     """The name of its own an extra disc's album has: what follows the disc's number in its title, else its title
     without a bracketed "(Bonus Disc)", empty when that is the main album's with or without more ("Glasswork (Deluxe
@@ -153,6 +183,23 @@ def own_disc_name(title: object, main_title: object, edition: object = None) -> 
         return name
     parts = [fold(part) for part in _BRACKETED.sub("", str(title or "")).split("/")]
     return str(edition).strip() if len(parts) > 1 and fold(edition) and fold(edition) in parts else ""
+
+
+def joined_disc_name(disc: Mapping[str, object]) -> str:
+    """The name of its own a joined disc is headed by (``own_disc_name``), told from its main album's title now and
+    from the one it was joined under (``joined_under``): "Ember (Bonus Disc)" gets no name of its own when the album
+    is called "Embers" later."""
+    now, then = (own_disc_name(disc.get("bonus_title"), title, disc.get("edition"))
+                 for title in (disc.get("main_title"), disc.get("joined_under") or disc.get("main_title")))
+    return now if then else ""
+
+
+def proposed_disc_name(disc: Mapping[str, object]) -> str:
+    """The name a joined disc's tag is proposed: MusicBrainz' title for it (``disc_title``), unless that only labels
+    the disc or the disc is headed by another name of its own."""
+    title = str(disc.get("disc_title") or "").strip()
+    own = joined_disc_name(disc)
+    return "" if not title or is_disc_label(title) or (own and fold(own) != fold(title)) else title
 
 
 def _disc_number(album: Mapping[str, object]) -> int | None:
@@ -338,11 +385,16 @@ def add_bonus_joins(albums: list[Mapping[str, object]], outcome: dict[str, objec
     for decision in bonus_join_decisions(albums, list(outcome.get("albums") or []), outcome.get("releases") or {}):
         bonus, main = by_id[decision["bonus_album_id"]], by_id.get(decision["main_album_id"])
         places = decision.pop("bonus_places")
+        # The main album's own songs: without those an earlier join put on it.
+        aside = {int(track_id) for record in (main or {}).get("bonus_joins") or [] if isinstance(record, Mapping)
+                 for track_id in record.get("track_ids") or []}
         rows.append({**decision, "bonus_track_ids": sorted(int(track["id"]) for track in bonus["tracks"]),
                      "bonus_places": places and [{"track_id": int(track["id"]), "disc": disc, "position": position}
                                                  for track, (disc, position) in zip(bonus["tracks"], places)],
                      "bonus_signature": songs_signature(bonus["tracks"]),
-                     "main_signature": None if main is None else songs_signature(main["tracks"])})
+                     "main_signature": None if main is None else songs_signature(main["tracks"]),
+                     "main_track_ids": None if main is None else sorted(
+                         int(track["id"]) for track in main["tracks"] if int(track["id"]) not in aside)})
     outcome["bonus_joins"] = rows
 
 

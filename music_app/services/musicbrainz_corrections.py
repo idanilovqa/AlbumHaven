@@ -16,6 +16,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.foreground_requests import mark_request_step
 from music_app.services.musicbrainz_corrections_search import SEARCH_ROW_LIMIT, search_patterns
 from music_app.services.replaced_file_texts import old_files_text
 
@@ -93,8 +94,10 @@ class MusicBrainzCorrectionService:
     """Owner operations behind ``/api/musicbrainz/corrections``; routes own authorization."""
 
     def __init__(self, repository, *, now: Callable[[], datetime] | None = None, song_starts=None,
-                 loose_tracks=None) -> None:
+                 loose_tracks=None, flat_pages=None) -> None:
         self._repository = repository
+        # The Flat view's pages by the stored order (edits_queue_flat_pages); without them Flat lists what is loaded.
+        self._flat_pages = flat_pages
         # The Loose Tracks rows (musicbrainz_loose_track_edits): listed, counted and decided by the track.
         self._loose_tracks = loose_tracks
         self._now = now or (lambda: datetime.now(timezone.utc))
@@ -102,10 +105,11 @@ class MusicBrainzCorrectionService:
         self._song_starts = song_starts
 
     def list_correction_summaries(self, *, album_keys=None, offset: int = 0, limit: int | None = None,
-                                  after: tuple[str, str] | None = None) -> dict[str, object]:
+                                  after: tuple[str, str] | None = None, holding: str = "") -> dict[str, object]:
         """Stored counts for Problematic Files (no comparison): the listed albums' labels, or
-        a page of the albums needing a correction, with the total."""
-        return self._repository.list_summaries(album_keys=album_keys, offset=offset, limit=limit, after=after)
+        a page of the albums needing a correction, with the total; ``holding`` searches them by title and artist."""
+        return self._repository.list_summaries(album_keys=album_keys, offset=offset, limit=limit, after=after,
+                                               **({"holding": holding} if holding else {}))
 
     def get_correction(self, *, album_key: str) -> dict[str, object] | None:
         """One album's stored rows with their kind, mode and state (album detail)."""
@@ -129,15 +133,17 @@ class MusicBrainzCorrectionService:
         read, write_count = self._section_read(section, collapsed, found)
         return {"section": section, **read, "seen": seen, **self._queue_state(settings, write_count, found)}
 
-    def _kinds(self, section: str) -> tuple[list[dict[str, object]], int]:
+    def _loose_counts(self) -> tuple[Mapping[str, tuple[int, int]], int]:
+        """Every section's loose tracks and changes, and how many Write to files writes: one read for all sections."""
+        return self._loose_tracks.counts(now=self._now()) if self._loose_tracks is not None else ({}, 0)
+
+    def _kinds(self, section: str, loose: tuple[Mapping[str, tuple[int, int]], int]) -> tuple[list[dict[str, object]], int]:
         """The section's kinds with their counts and what Write to files writes: the albums' kinds, then the loose
-        tracks of the section as a kind of their own, each track counted once."""
-        kinds, write_count = self._repository.kinds(section=section)
-        if self._loose_tracks is None:
-            return kinds, write_count
+        tracks of the section (``loose``: _loose_counts) as a kind of their own, each track counted once."""
         from music_app.services.musicbrainz_loose_track_edits import KIND
 
-        counts, due = self._loose_tracks.counts(now=self._now())
+        kinds, write_count = self._repository.kinds(section=section)
+        counts, due = loose
         tracks, rows = counts.get(section) or (0, 0)
         return ([*kinds, {"kind": KIND, "albums": tracks, "rows": rows}] if tracks else kinds), write_count + int(due)
 
@@ -146,12 +152,17 @@ class MusicBrainzCorrectionService:
         first), the first page of the kinds its first screen shows (:func:`_first_screen_kinds`), and the settings
         and Write to files count once. Every other kind's first page is read when it comes into view. With a
         ``query``, only the changes it finds, all of them."""
+        mark_request_step("edits_queue_started")
         settings, seen = self._opening()
+        mark_request_step("edits_queue_settings_read")
         found = self._found(("review", "applied"), query)
-        counted, write_count = {}, 0
+        mark_request_step("edits_queue_searched")
+        counted, write_count, loose = {}, 0, self._loose_counts()
+        mark_request_step("edits_queue_loose_tracks_counted")
         for section in ("review", "applied"):
             # Write to files writes the whole queue, searched or not: its count is the stored one.
-            counted[section], write_count = self._kinds(section)
+            counted[section], write_count = self._kinds(section, loose)
+            mark_request_step(f"edits_queue_{section}_counted")
         first = _first_screen_kinds(counted["review"] + counted["applied"], collapsed)
         sections = {}
         for section in ("review", "applied"):
@@ -161,6 +172,7 @@ class MusicBrainzCorrectionService:
             shown = [group["kind"] for group in counted[section] if group["kind"] in first]
             sections[section] = {"kinds": counted[section], "pages": self._pages(
                 section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
+            mark_request_step(f"edits_queue_{section}_page_read")
         return {"sections": sections, "seen": seen, **self._queue_state(settings, write_count, found)}
 
     def _found(self, sections: tuple[str, ...], query: str) -> Found | None:
@@ -171,7 +183,7 @@ class MusicBrainzCorrectionService:
     def _section_read(self, section: str, collapsed: frozenset[str],
                       found: Found | None) -> tuple[dict[str, object], int]:
         # Write to files writes the whole queue, searched or not: its count is the stored one.
-        kinds, write_count = self._kinds(section)
+        kinds, write_count = self._kinds(section, self._loose_counts())
         if found is not None:
             # Everything a search found comes with this read, whichever kinds are closed: it has no further pages.
             return _found_section(found[0], section), write_count
@@ -188,13 +200,14 @@ class MusicBrainzCorrectionService:
 
     def _queue_state(self, settings: Mapping[str, object], write_count: int, found: Found | None) -> dict[str, object]:
         return {"write_count": write_count, "settings": self._settings_payload(settings),
+                "flat_ready": self._flat_pages is not None and settings.get("flat_ready") is True,
                 "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings),
                 "deciding": _open_run(settings),
                 **({} if found is None else {"partial": found[1]})}
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
-        return self._kinds("applied")[1]
+        return self._kinds("applied", self._loose_counts())[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
                          limit: int, through: str | None = None,
@@ -207,6 +220,12 @@ class MusicBrainzCorrectionService:
         for row in (row for album in page["albums"] for row in album["rows"]) if seen else ():
             row["late"] = (row.get("row_id") or 0) > seen[0] or bool(row.get("asked_at") and row["asked_at"] > seen[1])
         return page
+
+    def edits_queue_flat_page(self, *, after: Mapping[str, object] | None, limit: int,
+                              through: str | None = None) -> dict[str, object]:
+        """The Flat view's next page, both sections and the loose tracks together by the stored order (0950)."""
+        page = self._flat_pages.page(after=after, limit=limit, rows=EDITS_QUEUE_PAGE_ROWS, now=self._now(), through=through)
+        return {**page, "albums": _labelled_pages({"flat": {"albums": page["albums"], "more": False}})["flat"]["albums"]}
 
     def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
                limit: int, through: str | None = None) -> dict[str, dict[str, object]]:
@@ -468,13 +487,14 @@ def _measuring_progress(settings: Mapping[str, object]) -> dict[str, int] | None
 
 
 def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:
+    from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
     from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
     from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
     from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
     return MusicBrainzCorrectionService(MusicBrainzCorrectionDecisionRuns(config),
                                         song_starts=OneFileSteps(config).song_starts,
-                                        loose_tracks=LooseTrackEdits(config))
+                                        loose_tracks=LooseTrackEdits(config), flat_pages=EditsQueueFlatPages(config))
 
 
 def _first_screen_kinds(kinds: list[dict[str, object]], collapsed: frozenset[str]) -> set[str]:

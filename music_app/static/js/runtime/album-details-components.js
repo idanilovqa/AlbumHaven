@@ -696,6 +696,66 @@ function albumTitleWithEditionHtml(title, edition) {
   return `<span class="album-details-header__name">${escapeHtml(title)}</span> <span class="album-details-header__edition">(${escapeHtml(edition)})</span>`;
 }
 
+// A header title too long for its lines ends after a whole word, with "…" a space apart. The words left out stay in
+// the title's text (for the HoverLabel, a copy and a screen reader), drawn without size. Every word's box is read
+// before the one write.
+const albumDetailsFullTitles = new WeakMap();
+
+// The title as it was written, before its fit.
+function restoreAlbumDetailsTitle(title) {
+  if (!title?.querySelector?.('.album-details-header__rest')) return;
+  title.innerHTML = albumDetailsFullTitles.get(title);
+  title.removeAttribute('data-text-shortened');
+}
+
+function fitAlbumDetailsTitle(title) {
+  if (!title?.isConnected) return;
+  restoreAlbumDetailsTitle(title);
+  if (title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1) return;
+  const box = title.getBoundingClientRect();
+  const size = parseFloat(getComputedStyle(title).fontSize) || 16;
+  const right = box.right - size * 1.4;
+  const texts = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let end = null;
+  for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+    for (const word of node.data.matchAll(/[^\s•]+/g)) {
+      range.setStart(node, word.index);
+      range.setEnd(node, word.index + word[0].length);
+      const place = range.getBoundingClientRect();
+      if (place.bottom <= box.bottom + 1 && place.right <= right) end = { node, offset: word.index + word[0].length };
+    }
+  }
+  if (!end) return; // One word wider than the line: the style's own "…" cuts it.
+  albumDetailsFullTitles.set(title, title.innerHTML);
+  range.setStart(end.node, end.offset);
+  range.setEnd(title, title.childNodes.length);
+  const rest = document.createElement('span');
+  rest.className = 'album-details-header__rest';
+  rest.style.setProperty('--album-details-title-size', `${size}px`);
+  rest.append(range.extractContents());
+  title.append(rest);
+  title.setAttribute('data-text-shortened', '');
+}
+
+// Fits the header's title now and whenever its row gets another width.
+let albumDetailsTitleObserver = null;
+function watchAlbumDetailsTitle(header) {
+  albumDetailsTitleObserver?.disconnect();
+  albumDetailsTitleObserver = null;
+  const title = header?.querySelector?.('.album-details-header__primary');
+  if (!title) return;
+  fitAlbumDetailsTitle(title);
+  if (typeof ResizeObserver !== 'function') return;
+  let width = header.clientWidth;
+  albumDetailsTitleObserver = new ResizeObserver(() => {
+    if (header.clientWidth === width) return;
+    width = header.clientWidth;
+    fitAlbumDetailsTitle(title);
+  });
+  albumDetailsTitleObserver.observe(header);
+}
+
 function buildAlbumDetailsHeaderHtml(config = {}) {
   const layout = normalizeAlbumDetailsLayout(config.layout);
   const variant = config.variant === 'copy' ? 'copy' : 'album';
@@ -754,7 +814,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     .map((part) => `<span${part.releaseType ? ' class="album-details-header__release-type"' : ''}>${part.value}</span>`);
   const secondaryHtml = secondaryParts.join('') + tagHtml;
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
-  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${buildAlbumDetailsRomanizedArtistHtml(artistRomanized)}${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}" data-hover-label>${primary}</h3></div>${buildAlbumDetailsRomanizedArtistHtml(artistRomanized)}${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
 }
 
 // UI-ARTQ: the poor-art warning sits on the album art's top-right corner (desktop) or the album page

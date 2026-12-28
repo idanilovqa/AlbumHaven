@@ -12,9 +12,12 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from urllib.parse import quote
 
 from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
+from music_app.services import edits_queue_flat_order, musicbrainz_rules_refresh
 from music_app.services import musicbrainz_corrections_postgres as corrections, musicbrainz_corrections_search as corrections_search
+from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
 from music_app.services.musicbrainz_correction_decision_runs import RUN_ALBUMS, MusicBrainzCorrectionDecisionRuns
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
@@ -37,7 +40,9 @@ _LIBRARY_SIZED = re.compile(
 
 # What a refresh asks of the one-time fill: a library without its run, and a run still open.
 _FILL_RUN_READS = {" ".join(statement.split()).lower()
-                   for statement in (corrections_search._COUNT_FILLS_SQL, corrections_search._OPEN_RUN_SQL)}
+                   for statement in (corrections_search._COUNT_FILLS_SQL, corrections_search._OPEN_RUN_SQL,
+                                     edits_queue_flat_order._COUNT_FILLS_SQL, edits_queue_flat_order._OPEN_RUN_SQL,
+                                     musicbrainz_rules_refresh._ANY_DUE_SQL)}
 
 
 class _Result:
@@ -79,6 +84,11 @@ class _Library:
     def _reached(self, sql: str, params: dict) -> int:
         if "changes.track_id > %(after)s" in sql:
             return params["limit"] * 4  # a run's next loose tracks with their changes, by the table's primary key
+        if "%(after_artist)s" in sql:
+            # The Flat view's page (0950): the next and the moved albums, or the next loose tracks, each by its index.
+            return params["limit"] * (4 if "track_id" in sql else 2)
+        if "groups.album_key = %(through)s" in sql:
+            return 1  # whether the album stands after the page, by the groups' primary key
         if not _LIBRARY_SIZED.search(sql):
             return 0
         for value in params.values():
@@ -120,8 +130,16 @@ class _Library:
         sql, params = " ".join(str(sql).split()).lower(), params or {}
         self.counts.sql_statements += 1
         if sql in _FILL_RUN_READS:
-            return _Result([])  # the library's one-time fill is complete (0774): its run's row by key, no other
+            return _Result([])  # the library's one-time fill is complete (0774, 0950): its run's row by key, no other
         self.counts.candidate_rows += self._reached(sql, params)
+        if "%(after_artist)s" in sql:
+            return _Result([] if "track_id" in sql else [
+                {"origin": "next", "flat_artist": "Amberline", "flat_title": "Album", "album_key": f"album-{n:05d}",
+                 "row_count": 1, "moved_at": None} for n in range(min(params["limit"], self.albums))])
+        if "%(artist)s, %(title)s, %(key)s" in sql:
+            return _Result([])  # whether an album stands after the page, by the groups' key
+        if sql.startswith("with") and "select picked_key, album_key from held" in sql:
+            return _Result([])  # no album was renamed while its decision waited for it
         if "musicbrainz_correction_refresh_marks" in sql:
             if sql.startswith("select"):
                 found, self.pending = self.pending, 0
@@ -173,10 +191,12 @@ def _route(method: str, path: str, body=None, *, changed: int = CHANGED):
     def run(album_count: int) -> OperationCounts:
         counts = OperationCounts()
         library = _Library(album_count, counts, changed=changed)
-        repository = MusicBrainzCorrectionDecisionRuns(
-            {"ALBUM_HAVEN_APP_DATABASE_URL": URL}, connect=library.connect, on_change=lambda _keys: None)
+        config = {"ALBUM_HAVEN_APP_DATABASE_URL": URL}
+        repository = MusicBrainzCorrectionDecisionRuns(config, connect=library.connect, on_change=lambda _keys: None)
+        flat_pages = EditsQueueFlatPages(config, connect=library.connect)
         owner = actor_with("library.problems.read", "library.metadata_matches.review")
-        status, _payload = request(app(owner, MusicBrainzCorrectionService(repository)), method, path, json_body=body)
+        status, _payload = request(app(owner, MusicBrainzCorrectionService(repository, flat_pages=flat_pages)),
+                                   method, path, json_body=body)
         assert status == (202 if {"all", "rests"} & set(body or {}) else 200)
         return counts
 
@@ -237,6 +257,14 @@ def test_edits_queue_page_contract_reads_one_page_at_production_album_count():
     # Read through an album (the queue opened at a row): the same page, the album found by key in the same read.
     measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits/case?section=applied&limit=50"
                                          "&through=album-9"), **contract)
+
+
+def test_edits_queue_flat_page_contract_reads_one_page_at_production_album_count():
+    contract = in_process_proof("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page")
+    url = "/api/musicbrainz/corrections/flat?limit=50"
+    after = quote('["Amberline", "Album", "album-1", "2026-12-27T10:00:00+00:00", ""]')
+    for path in (url, f"{url}&after={after}", f"{url}&after={after}&through=album-9"):
+        measure_scale_pair(run=_route("GET", path), **contract)
 
 
 PICKED = {"album_key": "album-1", "field": "album", "disc_number": 0, "track_number": 0, "current_value": "album 1",

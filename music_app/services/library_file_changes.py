@@ -493,7 +493,7 @@ def _labelled(connection: Any, change: FileChange) -> list[Mapping[str, object]]
     the album's files), so the next scan of the same files finds nothing to change. One keyed read."""
     if not change.files:
         return []
-    from music_app.services.album_local_membership import rejected_local_album_paths
+    from music_app.services.album_local_membership import folder_album_identities, rejected_local_album_paths
     from music_app.services.cache import deserialize_file_entry
 
     new = {str(entry["path"]): dict(entry) for entry in change.files}
@@ -502,7 +502,9 @@ def _labelled(connection: Any, change: FileChange) -> list[Mapping[str, object]]
         for row in connection.execute(_ALBUM_ENTRIES_SQL, {"album_id": int(change.album_id),
                                                             "gone": list(change.gone)}).fetchall()
         if isinstance(entry := _value(row, "entry", 1), Mapping)}
-    rejected = rejected_local_album_paths({**album, **new}.values())
+    entries = {**album, **new}
+    held = folder_album_identities(entries.values())
+    rejected = rejected_local_album_paths({**entry, **held.get(path, {})} for path, entry in entries.items())
     return [{**entry, "local_album_membership_problem": rejected.get(path)} for path, entry in new.items()]
 
 

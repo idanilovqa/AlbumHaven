@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping
+from time import perf_counter
 from typing import Any
 
 from psycopg.types.json import Jsonb
 
 from music_app.services import scan_cache_persistence as saves
+from music_app.services.edit_tag_timings import persistence_lap, record_persistence_stage
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.metadata import normalize_exception_value
@@ -234,7 +236,8 @@ _COMMITTED_KEYED_READS = {
 
 def _committed_decision_sql() -> str:
     """The rule over the committed library, scoped by the saved files' albums as stored: nothing is proposed,
-    so no stored path is replaced. One statement, answering only the albums that fold."""
+    so no stored path is replaced. One statement, answering the database's time when it began to run, beside each
+    album that folds; that time alone when none does."""
     sql = _COMMITTED_FILES_SQL + _DECISION_SQL.split("with ", 1)[1]
     for read, keyed in _COMMITTED_KEYED_READS.items():
         if sql.count(read) != 1:
@@ -250,7 +253,11 @@ def _committed_decision_sql() -> str:
         if parameter not in sql:
             raise RuntimeError(f"The decision SQL no longer takes {parameter}.")
         sql = sql.replace(parameter, committed)
-    return sql + """        where owners.paths is not null
+    return f"""
+    select began.execution_began_at, folds.*
+    from (select clock_timestamp() as execution_began_at) began
+    left join ({sql}        where owners.paths is not null
+    ) folds on true
 """
 
 
@@ -570,12 +577,26 @@ def decide_committed_folds(
              if str(path).strip() and isinstance(values, Mapping) and _DECIDING_FIELDS & set(values)}
     if not paths:
         return {"ok": True, "albums": []}
-    # The timeout, then one statement.
+    # The timeout, then one statement. The save's log line names each step: a check is slow now and then, and only
+    # the slow one can say whether it waited for a connection, was planned or ran for that time.
+    lap = persistence_lap()
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
-        connection.execute(f"set local statement_timeout = {DECISION_TIMEOUT_MS}")
+        lap("connection")
+        first = connection.execute(
+            "select set_config('statement_timeout', %(limit)s, true), clock_timestamp() as answered_at",
+            {"limit": str(DECISION_TIMEOUT_MS)}).fetchone()
+        lap("first_statement")
+        asked = perf_counter()
         try:
             rows = connection.execute(_COMMITTED_DECISION_SQL, {"paths": sorted(paths)}).fetchall()
         except (errors.QueryCanceled, errors.LockNotAvailable):
+            lap("timed_out")
             connection.rollback()
             return {"ok": False, "code": "timed_out"}
-    return {"ok": True, "albums": [_album_answer(row, set()) for row in rows]}
+        took = (perf_counter() - asked) * 1000
+    # Both times are the database's own, so its clock need not agree with this process's.
+    planning = (rows[0]["execution_began_at"] - first["answered_at"]).total_seconds() * 1000
+    planning = min(max(planning, 0.0), took)
+    record_persistence_stage("planning", planning)
+    record_persistence_stage("execution", took - planning)
+    return {"ok": True, "albums": [_album_answer(row, set()) for row in rows if row["id"] is not None]}

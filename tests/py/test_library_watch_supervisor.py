@@ -417,7 +417,7 @@ def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_roo
     assert sorted(problem.root_id for problem in problems) == ["bad", "d-music", "n-music"]
 
 
-def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
+def _whole_root_catch_up(monkeypatch, catch_up_library_roots, remembered=None):
     """The supervisor's whole-root catch-up, as the journal catch-up calls it."""
     from music_app.services import library_watch_host
     from music_app.services import (
@@ -445,6 +445,7 @@ def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
     library_watch_host.start_library_watch_supervisor(
         runtime, targeted_reconciler=None, catch_up_library_roots=catch_up_library_roots,
         persist_library_watch_problem=None,
+        remember_failed_root_recovery=(remembered if remembered is not None else []).append,
     )
     return captured["reconcile_whole_roots"]
 
@@ -482,29 +483,12 @@ def test_a_failed_whole_root_catch_up_marks_only_the_roots_it_caught_up(monkeypa
             raise LibraryCatchUpRootsFailedError(failed=frozenset({"soulseek"}), unavailable=frozenset())
         raise RuntimeError("database unavailable")
 
+    remembered = []
     with pytest.raises(supervision.LibraryRootCatchUpError) as failed:
-        _whole_root_catch_up(monkeypatch, catch_up_library_roots)(frozenset({"soulseek", "hoard"}))
+        _whole_root_catch_up(monkeypatch, catch_up_library_roots, remembered)(frozenset({"soulseek", "hoard"}))
 
     assert failed.value.root_ids == frozenset(marked)
-
-
-def test_catch_up_timing_line_names_each_phase_of_a_roots_pass():
-    from types import SimpleNamespace
-
-    from music_app.services.library_watch_host import catch_up_timing_line
-
-    result = SimpleNamespace(
-        health="healthy", active_track_paths=("a", "b", "c"), affected_album_keys=("one",),
-        timings=(("expand_and_reserve_ms", 500.0), ("read_ms", 1500.0), ("persist_ms", 9000.0),
-                 ("persist.targeted.prepare", 400.0), ("persist.targeted.membership_context", 600.0),
-                 ("persist.targeted.build_rows", 5000.0), ("persist.targeted.upserts", 2500.0),
-                 ("after_commit_ms", 250.0)))
-
-    assert catch_up_timing_line("main", result, 11.26) == (
-        "Library watcher catch-up root=main health=healthy files=3 albums=1 seconds=11.3 "
-        "files_read_s=2.0 stored_entries_s=1.0 album_build_s=5.0 write_s=3.0 after_commit_s=0.2")
-    assert catch_up_timing_line("main", SimpleNamespace(health="cancelled"), 5.0) == (
-        "Library watcher catch-up root=main health=cancelled files=0 albums=0 seconds=5.0")
+    assert remembered == [frozenset(marked)], "the recovery lane repeats exactly these"
 
 
 def _threaded_supervisor(catch_up, missed):

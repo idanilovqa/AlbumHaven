@@ -51,12 +51,13 @@ ALBUM_CHILD_TABLES = frozenset(
         # Release groups MusicBrainz Info proposes for an undecided album (0427), remade by a re-check.
         "library.local_album_musicbrainz_release_suggestions",
         # Derived display rows, remade by their refreshes: disc-split sets (0279), separation parts (0422),
-        # MusicBrainz leftovers (0288), file-name evidence (0285) and the Series tree (0398).
+        # MusicBrainz leftovers (0288), file-name evidence (0285) and the Series tree (0398, 0957).
         "library.album_disc_split_displays",
         "library.album_separation_parts",
         "library.local_album_musicbrainz_leftovers",
         "library.local_album_filename_evidence",
         "library.series_tree_albums",
+        "library.series_hidden_editions",
         # Discogs's answer for the album (0272) and the automatic artist lookup it queued (0403).
         "library.local_album_discogs_lookups",
         "ops.metadata_enrichment_jobs",

@@ -2736,7 +2736,7 @@ test('Artist Family connector measures the trigger gap and tracks the Gallery bo
   const synchronized = [];
   const context = loadRuntime({
     window: { innerWidth: 1200 },
-    syncTriggerAnchor: (panel, anchor) => synchronized.push([panel, anchor]),
+    syncTriggerAnchor: (panel, anchor, { place }) => { place(); synchronized.push([panel, anchor]); },
   });
   const panel = { dataset: {}, style: {} };
   const anchor = {

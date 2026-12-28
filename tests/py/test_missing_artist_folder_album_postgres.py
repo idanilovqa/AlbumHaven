@@ -2,6 +2,7 @@
 put them on that album under one key; a song whose number is taken stays off it, and no tag as read is changed."""
 from __future__ import annotations
 
+from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
     _finish_live_reconciliation,
@@ -77,6 +78,10 @@ def test_live_a_scan_puts_six_songs_on_their_album_and_a_second_scan_changes_not
     [album] = first["albums"]
     assert (album["artist"], album["album_artist"], album["featured_artists"]) == ("Owner", "Owner", "[]")
     assert len(first["songs"]) == len(first["files"]) == 22
+    detail = PostgresLibraryBrowseRepository(fixture.config).build_album_detail_payload(key)
+    shown = {(track["disc_number"], track["track_number"]): track["artist"] for track in detail["tracks"]}
+    assert shown == {(int(name[0]), int(name[1:])): "Unknown Artist" if name in lacking else "Owner"
+                     for name in (f"{disc}{number:02}" for disc in (1, 2) for number in range(1, 12))}, "all 22 are shown"
     assert first["gallery"] and {row["album_key"] for row in first["gallery"]} == {key}, "one card, none under Unknown Artist"
 
     fixture.seed(*entries)

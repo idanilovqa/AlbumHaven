@@ -20,9 +20,12 @@ from music_app.services.musicbrainz_matching import needs_romanized_name, romani
 from music_app.services.postgres_connections import gallery_addition_connection
 from music_app.services.track_transliteration import latin_form_language
 
-_NAME_FIELDS = ("artist", "artist_display", "album_artist", "display_artist", "selected_artist", "group_label")
+_NAME_FIELDS = frozenset(
+    {"artist", "artist_display", "album_artist", "display_artist", "selected_artist", "group_label"})
 # Rows that name track artists, which carry no label.
 _UNLABELED_FIELDS = frozenset({"tracks", "non_album_tracks", "library_non_album_tracks"})
+# Values of a response that hold no rows.
+_PLAIN_VALUES = frozenset({str, int, float, bool, type(None)})
 
 _ROMANIZED_SQL = _active_library_cte() + """
     select artists.artist_key, remote.canonical_name, remote.sort_name,
@@ -73,20 +76,28 @@ def attach_artist_labels(config: Mapping[str, object], payload: object, *,
 
 
 def _artist_names(payload: object) -> set[str]:
+    """The names a response's rows carry. One pass by exact type: a row is mostly plain values, and an answer names
+    thousands of rows."""
     names: set[str] = set()
     pending = [payload]
     while pending:
         value = pending.pop()
-        if isinstance(value, Mapping):
-            names.update(value[field].strip() for field in _NAME_FIELDS if isinstance(value.get(field), str))
+        if isinstance(value, dict):
+            for field, nested in value.items():
+                kind = type(nested)
+                if kind is str:
+                    if field in _NAME_FIELDS:
+                        names.add(nested)
+                elif kind not in _PLAIN_VALUES and field not in _UNLABELED_FIELDS:
+                    pending.append(nested)
             # An artist shown by its MusicBrainz name instead of its tag.
             if value.get("credited_as") or value.get("tag_differs"):
-                names.add(str(value.get("canonical_name") or "").strip())
-            pending.extend(nested for field, nested in value.items()
-                           if field not in _UNLABELED_FIELDS and isinstance(nested, (Mapping, list, tuple)))
+                names.add(str(value.get("canonical_name") or ""))
         elif isinstance(value, (list, tuple)):
-            pending.extend(nested for nested in value if isinstance(nested, (Mapping, list, tuple)))
-    return names - {""}
+            for nested in value:
+                if type(nested) not in _PLAIN_VALUES:
+                    pending.append(nested)
+    return {name.strip() for name in names} - {""}
 
 
 def _split_names(split_labels: Iterable[str]) -> Iterable[str]:

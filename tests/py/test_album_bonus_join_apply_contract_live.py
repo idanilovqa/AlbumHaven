@@ -113,7 +113,7 @@ def test_live_the_bonus_join_step_reads_by_key_whatever_the_joins_or_the_library
             print(f"\n{label}: {counts.sql_statements} statements, {counts.scanned_rows} rows read;"
                   f" {largest_reads(counts)}")
 
-    # The read, the move, the joined records and the Log History lines: one statement each.
+    # The read, the main albums' own songs, the move, the joined records and the Log History lines: one statement each.
     assert one_small.sql_statements == one_large.sql_statements == many_large.sql_statements <= 5
     assert one_large.scanned_rows <= one_small.scanned_rows + 20, largest_reads(one_large)
     assert many_large.scanned_rows <= 20 * one_large.scanned_rows, largest_reads(many_large)
@@ -132,3 +132,60 @@ def test_live_a_join_for_an_artist_of_130_albums_reads_no_more_in_a_large_librar
             print(f"\nartist of 130, {label} library: {counts.scanned_rows} rows read; {largest_reads(counts)}")
     assert large.sql_statements == small.sql_statements
     assert large.scanned_rows <= small.scanned_rows + 20, largest_reads(large)
+
+
+def _measured(connection, library_id, album_ids) -> tuple[OperationCounts, tuple[str, ...]]:
+    counts = OperationCounts()
+    changed = apply_bonus_joins(CountingConnection(connection, counts, scan_rows=True), library_id, album_ids)
+    return counts, changed
+
+
+def _main_albums(connection, library_id, bonus_ids):
+    return [dict(row) for row in connection.execute("""
+        select main.id, main.album_key, joins.bonus_track_ids from library.local_albums bonus
+        join library.album_bonus_joins joins on joins.library_id = bonus.library_id and joins.bonus_album_key = bonus.album_key
+        join library.local_albums main on main.library_id = joins.library_id and main.album_key = joins.main_album_key
+        where bonus.library_id = %s and bonus.id = any(%s) order by main.id""", (library_id, bonus_ids)).fetchall()]
+
+
+def test_live_a_standing_join_costs_a_save_one_read_and_a_renamed_album_takes_its_discs_by_key(setup_url, capsys):
+    """What a save of an album pays. Without a join: nothing here, the save asks for the records only when its read
+    names a join (own_bonus_joins). With a standing one: the one read it always made. Renamed: a fixed number of
+    statements, for one album or twenty, that read no more in a large library."""
+    measured = {}
+    for label, pairs, others in (("small", 1, SMALL), ("large", 1, LARGE), ("twenty", 20, LARGE)):
+        with isolatedPostgres._connect(setup_url) as connection:
+            library_id, bonus_ids = _library(connection, pairs=pairs, others=others, other_artists=others // ALBUMS_AN_ARTIST)
+            mains = _main_albums(connection, library_id, bonus_ids)
+            apply_bonus_joins(connection, library_id, bonus_ids)
+            standing, unchanged = _measured(connection, library_id, [main["id"] for main in mains])
+            assert unchanged == ()
+            # An album whose files are all gone is no album its join follows to.
+            connection.execute("""insert into library.local_track_files (track_id, private_path, metadata)
+                select id, 'C:/Music/' || track_key || '.flac', '{"scan_cache": {"stale": false}}'::jsonb
+                from library.local_tracks where album_id = any(%s)""", ([main["id"] for main in mains],))
+            targets = []
+            for main in mains:
+                target = connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)
+                    select library_id, artist_id, album_key || ' harbour', title || ' Harbour' from library.local_albums
+                    where id = %s returning id""", (main["id"],)).fetchone()["id"]
+                connection.execute("update library.local_tracks set album_id = %s where album_id = %s and id <> all(%s)",
+                                   (target, main["id"], main["bonus_track_ids"]))
+                targets.append(target)
+            renamed, changed = _measured(connection, library_id, [*targets, *(main["id"] for main in mains)])
+            assert {main["album_key"] + " harbour" for main in mains} <= set(changed)
+            assert connection.execute("select count(*) as count from library.local_tracks where album_id = any(%s)",
+                                      (targets,)).fetchone()["count"] == 5 * pairs, "each with its two bonus songs"
+            measured[label] = (standing, renamed)
+            connection.rollback()
+    with capsys.disabled():
+        for label, pair in measured.items():
+            for name, counts in zip(("standing", "renamed"), pair):
+                print(f"\n{label}, {name}: {counts.sql_statements} statements, {counts.scanned_rows} rows read;"
+                      f" {largest_reads(counts)}")
+    small, large, twenty = measured["small"], measured["large"], measured["twenty"]
+    assert {counts.sql_statements for counts, _renamed in measured.values()} == {1}
+    assert small[1].sql_statements == large[1].sql_statements == twenty[1].sql_statements <= 6
+    for one, other in zip(small, large):
+        assert other.scanned_rows <= one.scanned_rows + 20, largest_reads(other)
+    assert twenty[1].scanned_rows <= 20 * large[1].scanned_rows, largest_reads(twenty[1])

@@ -53,6 +53,7 @@ export class TrackModal extends BasePage {
     this.coverLookupButton = page.locator(this.coverLookupButtonSelector);
     this.fastCoverFetchButton = page.locator(this.fastCoverFetchButtonSelector);
     this.releaseTabs = page.locator('#track-modal-tabs [data-track-tab-index]');
+    this.unselectedReleaseTabs = this.releaseTabs.and(page.locator('[aria-selected="false"]'));
     this.duplicateSourceTabs = page.locator('#track-modal-duplicate-tabs [data-track-duplicate-source-index]');
     this.duplicateWarning = page.locator('#track-modal-duplicate-warning [data-on-page-alert]');
     // Each duplicate copy's chip: its tab, its folder icon (naming its folder in its tooltip) and its Problematic

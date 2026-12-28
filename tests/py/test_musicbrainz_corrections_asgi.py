@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -263,6 +264,50 @@ def test_a_page_read_after_the_queue_marks_what_came_since(monkeypatch):
     assert body["albums"][0]["rows"][0]["late"] is True
     assert request(app(corrections=corrections), "GET",
                    "/api/musicbrainz/corrections/edits/case?section=review&seen=later")[0] == 400
+
+
+# What the page itself puts on a row it draws: its place in the list, its joined members and words, and what its
+# "Move to" box holds. Everything else it reads of a row is the server's.
+_PAGE_MADE_ROW_FIELDS = {"id", "section", "members", "changes", "save_id", "fieldLabel", "tracksLabel", "move_typed", "move_error"}
+
+
+def test_every_row_field_the_queues_page_reads_is_in_the_routes_answer():
+    """A field the page reads and the route leaves out shows nothing in the app, while the page's own tests, which
+    write their rows themselves, pass."""
+    from pathlib import Path
+
+    page_code = (Path(__file__).resolve().parents[2] / "music_app/static/js/runtime/musicbrainz-corrections.js").read_text("utf-8")
+    queue_code = page_code[page_code.index("const editsQueueRowId = "):]
+    read = set(re.findall(r"\b(?:row|member)\??\.([a-z_A-Z]+)\b(?!\()", queue_code)) - _PAGE_MADE_ROW_FIELDS - {"parentElement"}
+    corrections = Corrections()
+    page = corrections._page(None, 1)
+    album = page["albums"][0]
+    first = album["rows"][0]
+    # A row that has every field; the page takes the album's own facts from the album.
+    album["rows"] = [{**{field: "x" for field in read}, **first}]
+    album.setdefault("folder_name", "x")
+    corrections.edits_queue_page = lambda **asked: page
+
+    _status, body = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/edits/case?section=applied")
+
+    [answered] = body["albums"]
+    missing = read - set(answered["rows"][0]) - set(answered)
+    assert {"kind", "state", "reason", "artists_joined", "move_home"} <= read
+    assert not missing, f"read by the page, not sent by the route: {sorted(missing)}"
+
+
+def test_a_page_says_which_rows_are_one_change_of_the_artist_and_album_artist():
+    """Without the mark the page shows the album artist and its tracks' artists as rows of their own."""
+    corrections = Corrections()
+    page = corrections._page(None, 1)
+    first = page["albums"][0]["rows"][0]
+    page["albums"][0]["rows"] = [{**first, "artists_joined": True}, {**first, "artists_joined": False}]
+    corrections.edits_queue_page = lambda **asked: page
+
+    _status, body = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/edits/case?section=applied")
+
+    joined, alone = body["albums"][0]["rows"]
+    assert joined["artists_joined"] is True and "artists_joined" not in alone
 
 
 def test_the_unread_rests_of_a_selection_are_decided_by_a_run_from_the_place_each_page_ended():
@@ -630,7 +675,25 @@ def test_the_next_correction_page_is_read_after_the_previous_pages_last_album():
     assert [call[1]["after"] for call in corrections.calls] == [None, ("lumor", "lumor")]
 
 
-@pytest.mark.parametrize("query", ["offset=-1", "limit=0", "limit=201", "after=x"])
+def test_a_searched_correction_page_names_its_text_and_ends_where_the_search_does():
+    class Searched(Corrections):
+        def list_correction_summaries(self, *, holding="", **page):
+            found = super().list_correction_summaries(**page)
+            self.calls[-1][1]["holding"] = holding
+            # The total stays every album needing one: only ``more`` says whether the search goes on.
+            return {**found, "total": 3748, "more": holding == "the", "last": ("lumor", "lumor")}
+
+    corrections = Searched([ALBUM, SAMPLE])
+    path = "/api/musicbrainz/corrections/albums?limit=1&query={}"
+    _status, ended = request(app(corrections=corrections), "GET", path.format(quote(" Lumor ")))
+    _status, more = request(app(corrections=corrections), "GET", path.format("the"))
+
+    assert [call[1]["holding"] for call in corrections.calls] == ["Lumor", "the"]
+    assert ended["next_offset"] is None and "next_after" not in ended
+    assert more["next_offset"] == 1 and json.loads(more["next_after"]) == ["lumor", "lumor"]
+
+
+@pytest.mark.parametrize("query", ["offset=-1", "limit=0", "limit=201", "after=x", "query=" + "x" * 201, "query=a%00b"])
 def test_pages_are_bounded(query):
     assert request(app(), "GET", f"/api/musicbrainz/corrections/albums?{query}")[0] == 400
 
@@ -755,7 +818,7 @@ def test_a_found_tracks_folder_row_carries_its_track_and_saved_folder_and_its_al
                   "proposed_value": "1:7", "kind": "release_folder", "mode": "review", "state": "pending",
                   "source": "musicbrainz", "track_title": "Lantern Song", "local_track_id": 41,
                   "move_parent": "X:\\Library\\Soundtracks", "move_folder": "2019 - Various Artists - Northern Tales",
-                  "move_folder_custom": False, "private": "x"}
+                  "move_folder_custom": False, "move_home": "X:\\Library\\Northern Tales", "private": "x"}
 
     class Found(Corrections):
         @staticmethod
@@ -1070,3 +1133,22 @@ def test_with_file_writes_off_no_cue_sheet_is_removed(monkeypatch):
     status, _payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
                                json_body={"album_key": "harbor"})
     assert status == 409 and undone == []
+
+
+def test_a_failed_request_logs_its_errors_class_and_place_and_never_its_words(caplog):
+    class Refused(RuntimeError):
+        sqlstate = "57014"
+
+    class Failing:
+        def edits_queue_page(self, **_kwargs):
+            raise Refused("select secret_title from library.local_albums")
+
+    with caplog.at_level(logging.WARNING):
+        status, body = request(app(corrections=Failing()), "GET",
+                               "/api/musicbrainz/corrections/edits/case?section=review")
+    assert (status, body["detail"]) == (503, "MusicBrainz corrections are unavailable.")
+    [line] = [record.getMessage() for record in caplog.records if "failed safely" in record.getMessage()]
+    assert re.fullmatch(r"MusicBrainz correction request failed safely: Refused \(57014\) at "
+                        r"[\w.]*test_musicbrainz_corrections_asgi:\d+, from music_app\.routes\.musicbrainz_corrections_asgi:\d+"
+                        r" in edits_queue_page\.", line), line
+    assert "secret_title" not in caplog.text

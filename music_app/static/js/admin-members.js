@@ -275,12 +275,10 @@
   };
   window.addEventListener?.('wheel', closeOnLayoutChange, { capture: true, passive: true });
   window.addEventListener?.('scroll', closeOnLayoutChange, true);
-  window.addEventListener?.('resize', closeOnLayoutChange);
   removePlacementListeners = () => {
     closeOnLayoutChange();
     window.removeEventListener?.('wheel', closeOnLayoutChange, true);
     window.removeEventListener?.('scroll', closeOnLayoutChange, true);
-    window.removeEventListener?.('resize', closeOnLayoutChange);
   };
 
   const copyInvitation = async (accountId) => {

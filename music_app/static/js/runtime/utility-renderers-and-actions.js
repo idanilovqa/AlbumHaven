@@ -73,11 +73,15 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
           problematicNavigationRowContent.set(row, getProblematicAlbumNavigationOptions(album, selected));
         },
         onNearEnd: ({ scrolled = false } = {}) => {
-          if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
+          // A search or filter gets its albums from the server, whole: only its own pages follow, and the Artist rows,
+          // which the server's search leaves to the page. Reading on through the list, 50 albums at a time after
+          // every refresh, kept the page busy with rows the search never shows.
+          const searching = Boolean(problematicServerQuery().key);
+          if (searching) void loadNextProblematicServerSearchPage();
           // After a failed list page only a scroll to the list's end asks again: a render there (the failure's
           // own render included) would ask a failing server without end.
           if (state.utility.problematicPageLoadFailed === true && !scrolled) return;
-          void loadNextProblematicFilesPage();
+          if (!searching) void loadNextProblematicFilesPage();
           void loadNextProblematicArtistPage();
         },
         onRangeRendered: (end, count) => {
@@ -1146,7 +1150,11 @@ function renderUtilityModalShell(options) {
         els.list.innerHTML = '<div class="utility-empty-state compact">Loading...</div>';
         els.list.scrollTop = 0;
       }
-      if (els.detail) els.detail.innerHTML = '<div class="utility-empty-state">Loading...</div>';
+      if (els.detail) {
+        // The Edits Queue names itself from the first moment, as it does while its first read runs.
+        els.detail.innerHTML = `<div class="utility-empty-state">${activeTab === 'edits-queue'
+          && typeof EDITS_QUEUE_LOADING_TEXT === 'string' ? EDITS_QUEUE_LOADING_TEXT : 'Loading...'}</div>`;
+      }
       if (els.count) els.count.textContent = '';
       if (els.sidebarLabel) els.sidebarLabel.textContent = selectedTab?.textContent?.trim() || '';
     }

@@ -62,7 +62,7 @@ test('anchored form fits the containing Settings panel and available height with
   const modal=h.nodes.get('app-form-modal');
   modal.querySelector=()=>panel;modal.classList={add(){},remove(){}};
   h.context.window.innerWidth=1920;h.context.window.innerHeight=927;
-  h.context.syncTriggerAnchor=()=>{};h.context.clearTriggerAnchor=()=>{};
+  h.context.syncTriggerAnchor=(_surface,_anchor,{place})=>place();h.context.clearTriggerAnchor=()=>{};
   const anchor={getBoundingClientRect:()=>({left:649,right:717,bottom:128}),closest:selector=>selector==='.utility-modal-dialog'?{getBoundingClientRect:()=>({left:410,right:1510,bottom:825})}:null};
   const pending=h.context.showAppFormDialog({anchor});
   assert.ok(parseFloat(panel.style.left)>=418,'the popup must not extend under the Settings clipping boundary');
@@ -92,7 +92,7 @@ test('reading form has one Close action and restores normal form controls afterw
 });
 
 
-test('active anchored form repositions on viewport and Settings resize and releases its observers',async()=>{
+test('the anchored form is placed again inside the narrowed viewport and Settings, by the function it hands over',async()=>{
  const h=setup();const events=new Map();let observer;
  Object.assign(h.context.window,{innerWidth:1920,innerHeight:927,addEventListener:(name,fn)=>events.set(name,fn),removeEventListener:name=>events.delete(name)});
  h.context.ResizeObserver=class {constructor(callback){this.callback=callback;this.observed=[];observer=this;}observe(node){this.observed.push(node);}disconnect(){this.disconnected=true;}};
@@ -100,18 +100,17 @@ test('active anchored form repositions on viewport and Settings resize and relea
  const modal=h.nodes.get('app-form-modal');modal.querySelector=()=>panel;modal.classList={add(){},remove(){}};
  let bounds={left:410,right:1510,bottom:825};let trigger={left:649,right:717,bottom:128};
  const boundary={getBoundingClientRect:()=>bounds};const anchor={getBoundingClientRect:()=>trigger,closest:selector=>selector==='.utility-modal-dialog'?boundary:null};
- h.context.syncTriggerAnchor=()=>{};h.context.clearTriggerAnchor=()=>{};
+ let place;h.context.syncTriggerAnchor=(_surface,_anchor,options)=>{place=options.place;place();};h.context.clearTriggerAnchor=()=>{};
  const pending=h.context.showAppFormDialog({anchor});assert.equal(parseFloat(panel.style.left),418);
  h.context.window.innerWidth=390;h.context.window.innerHeight=640;bounds={left:8,right:382,bottom:632};trigger={left:298,right:366,bottom:112};
- events.get('resize')?.();
+ place();
  assert.ok(parseFloat(panel.style.left)+parseFloat(panel.style.width)<=374,'open form follows the narrowed viewport');
- assert.ok(observer?.observed.includes(boundary),'Settings resize is observed even without a viewport resize');
- bounds={left:40,right:340,bottom:500};observer.callback();
+ bounds={left:40,right:340,bottom:500};place();
  assert.ok(parseFloat(panel.style.left)>=48);assert.ok(parseFloat(panel.style.left)+parseFloat(panel.style.width)<=332);
  assert.ok(parseFloat(panel.style.top)+parseFloat(panel.style.maxHeight)<=492);
- const late=observer.callback;h.fire('app-form-cancel','click');await pending;
- assert.equal(events.size,0);assert.equal(observer.disconnected,true);
- late();assert.deepEqual(panel.style,{},'queued observer callback cannot revive a closed form');
+ h.fire('app-form-cancel','click');await pending;
+ assert.equal(events.size,0);assert.equal(observer,undefined,'the shared follower owns the observers');
+ assert.deepEqual(panel.style,{},'a closed form keeps no place');
 });
 
 for (const searchLeft of [390, 1480]) {
@@ -122,7 +121,7 @@ for (const searchLeft of [390, 1480]) {
     modal.querySelector = () => panel;
     modal.classList = { add() {}, remove() {} };
     Object.assign(h.context.window, { innerWidth: 1920, innerHeight: 927 });
-    h.context.syncTriggerAnchor = () => {};
+    h.context.syncTriggerAnchor = (_surface, _anchor, { place }) => place();
     h.context.clearTriggerAnchor = () => {};
     const boundary = { getBoundingClientRect: () => ({ left: 410, right: 1510, bottom: 825 }) };
     const search = { getBoundingClientRect: () => ({ left: searchLeft, bottom: 180 }) };
@@ -148,7 +147,7 @@ test('a phone search-attached form reaches its trigger right edge past the Setti
   modal.querySelector = () => panel;
   modal.classList = { add() {}, remove() {} };
   Object.assign(h.context.window, { innerWidth: 390, innerHeight: 844 });
-  h.context.syncTriggerAnchor = () => {};
+  h.context.syncTriggerAnchor = (_surface, _anchor, { place }) => place();
   h.context.clearTriggerAnchor = () => {};
   // The phone Log History search field and its filter button, inside a Settings page 12px from each side.
   const boundary = { getBoundingClientRect: () => ({ left: 12, right: 378, bottom: 760 }) };

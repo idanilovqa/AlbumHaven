@@ -6,12 +6,22 @@ let hoverLabelElement = null;
 let hoverLabelAnchor = null;
 
 function hoverLabelClipped(anchor) {
-  return anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
+  return anchor.hasAttribute('data-text-shortened') || anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
 }
 
 function hideHoverLabel() {
-  if (hoverLabelElement) hoverLabelElement.hidden = true;
+  if (hoverLabelElement) {
+    hoverLabelElement.hidden = true;
+    if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(hoverLabelElement);
+  }
   hoverLabelAnchor = null;
+}
+
+function placeHoverLabel(anchor) {
+  const box = anchor.getBoundingClientRect();
+  const room = document.documentElement.clientWidth - hoverLabelElement.offsetWidth - 8;
+  hoverLabelElement.style.left = `${Math.max(8, Math.min(Math.round(box.left), room))}px`;
+  hoverLabelElement.style.top = `${Math.round(box.bottom + 4)}px`;
 }
 
 function showHoverLabel(event) {
@@ -30,10 +40,8 @@ function showHoverLabel(event) {
   }
   hoverLabelElement.textContent = text;
   hoverLabelElement.hidden = false;
-  const box = anchor.getBoundingClientRect();
-  const room = document.documentElement.clientWidth - hoverLabelElement.offsetWidth - 8;
-  hoverLabelElement.style.left = `${Math.max(8, Math.min(Math.round(box.left), room))}px`;
-  hoverLabelElement.style.top = `${Math.round(box.bottom + 4)}px`;
+  if (typeof followTrigger === 'function') followTrigger(hoverLabelElement, anchor, () => placeHoverLabel(anchor));
+  else placeHoverLabel(anchor);
   hoverLabelAnchor = anchor;
 }
 

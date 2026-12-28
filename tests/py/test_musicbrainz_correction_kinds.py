@@ -8,8 +8,10 @@ from music_app.services.musicbrainz_correction_kinds import (
     AUTO_KINDS,
     classify,
     compare_album,
+    completes_cut_off,
     is_drastic,
     mark_foreign_folders,
+    mark_other_albums_folders,
 )
 
 
@@ -116,15 +118,15 @@ def test_trivial_rows_apply_automatically_on_an_ordinary_album():
     assert [(row["kind"], row["mode"]) for row in result["rows"]] == [("case", "auto")]
 
 
-def test_a_half_changed_album_goes_to_review_whole_even_its_trivial_rows():
+def test_a_half_changed_album_goes_to_review_whole_but_for_its_small_fixes():
     local = ["the painted ones", "The Window", "Lanterns Of The River", "Book Of Paper Boats", "Row Row Row"]
     remote = ["The Painted Ones", "Only at First Light", "Book of Paper Boats", "The Sailor", "Row Row Row"]
 
     result = compare_album(_album(local, remote, pairing=ORDER_EXACT))
 
     assert result["review_whole"] is True
-    assert {row["mode"] for row in result["rows"]} == {"review"}
-    assert ("case", "review") in {(row["kind"], row["mode"]) for row in result["rows"]}
+    assert {(row["kind"], row["mode"]) for row in result["rows"]} >= {("case", "auto"), ("track_title", "review")}
+    assert {row["mode"] for row in result["rows"] if row["kind"] != "case"} == {"review"}
 
 
 def test_one_substantial_title_in_ten_stays_below_the_guard():
@@ -138,7 +140,7 @@ def test_one_substantial_title_in_ten_stays_below_the_guard():
 
 
 def test_an_ambiguous_pairing_compares_no_tracks_and_goes_to_review_whole():
-    result = compare_album(_album(["a"], ["A"], title="album", pairing={"match_quality": "ambiguous", "pairing": {}}))
+    result = compare_album(_album(["a"], ["A"], title="Older Name", pairing={"match_quality": "ambiguous", "pairing": {}}))
 
     assert result["review_whole"] is True
     assert [(row["field"], row["mode"]) for row in result["rows"]] == [("album", "review")]
@@ -278,6 +280,38 @@ def test_a_track_order_proposal_applies_automatically():
         ("track_number", 1, "2", "track_order", "auto"),
         ("track_number", 2, "1", "track_order", "auto")], "never a tag field"
     assert "track_order" in AUTO_KINDS
+
+
+def test_empty_disc_numbers_filled_in_are_their_own_change_and_no_track_order():
+    fills = [_proposal("disc_number", "0", "2", "track_order", track=number) for number in (1, 2)]
+    album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, proposals=fills)
+    assert _rows(album) == [("disc_number", 1, "2", "disc_split", "auto"), ("disc_number", 2, "2", "disc_split", "auto")]
+    # Beside a song that moves it is part of that album's one order.
+    album["proposals"] = [*fills, _proposal("track_number", "1", "2", "track_order", track=1)]
+    assert {row[3] for row in _rows(album)} == {"track_order"}
+
+
+@pytest.mark.parametrize("current,proposed,completes", [
+    ("Lanterns for the Lower Harbour", "Lanterns for the Lower Harbour Bell and Other Night Songs", True),
+    ("A Lantern for Marta - A Harbou", "A Lantern for Marta: A Harbour Evening and Other Songs", True),
+    ("Lanterns for the…", "Lanterns for the Lower Harbour", True),
+    ("Lantern", "Lantern Songs of the Lower Harbour", False),
+    ("Lanterns for the Harbour Part 1", "Lanterns for the Harbour Part 12", False),
+    ("Lanterns of the Harbour Part 1", "Lanterns of the Harbour Part 12", False),
+    ("Lanterns for the Lower Harbour", "Lanterns for the Lower Harbour", False),
+    ("Lanterns for the Lower Harbour", "Only at First Light, Lanterns for the Lower Harbour", False),
+])
+def test_a_name_that_completes_a_tag_cut_off_for_its_length_is_told_from_another_name(current, proposed, completes):
+    assert completes_cut_off(current, proposed) is completes
+
+
+def test_a_name_that_completes_a_cut_off_tag_shows_while_it_waits_on_an_uncertain_match():
+    cut, whole = "A Lantern for Marta - A Harbou", "A Lantern for Marta: A Harbour Evening and Other Songs"
+    for release_title, shown in ((whole, True), ("Only at First Light", False)):
+        album = {**_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT), "title": cut, "release_title": release_title,
+                 "certain_match": False}
+        [row] = [row for row in compare_album(album)["rows"] if row["field"] == "album"]
+        assert (row["mode"], bool(row.get("pair_proven"))) == ("review", shown), "it is written only once approved"
 
 
 def test_a_track_order_of_an_album_sent_to_review_whole_waits():
@@ -991,8 +1025,10 @@ def test_a_lone_disc_whose_release_has_others_takes_no_disc_number(tagged):
     assert _disc_numbers(_second_disc(tagged=tagged)) == []
 
 
-def test_a_disc_of_a_discogs_release_takes_its_number_as_nothing_says_whether_the_library_holds_others():
-    assert _disc_numbers(_second_disc(source="discogs")) == [(1, number, "2", "auto") for number in (1, 2, 3)]
+def test_a_disc_of_a_discogs_release_follows_the_same_rule():
+    assert _disc_numbers(_second_disc(source="discogs")) == []
+    assert _disc_numbers(_second_disc(source="discogs", other_discs_local=True)) == [
+        (1, number, "2", "auto") for number in (1, 2, 3)]
 
 
 @pytest.mark.parametrize("extra", [{"other_discs_local": True}, {"beside_main_album": True}, {"title": "Album (CD2)"}])
@@ -1548,6 +1584,25 @@ def test_a_bonus_disc_album_proposes_no_disc_rows_of_its_own_while_its_item_wait
     assert not {row[0] for row in _rows(bonus_album(bonus_disc_waiting=True))} & disc_fields
 
 
+def test_the_songs_of_a_joined_disc_are_proposed_the_name_musicbrainz_gives_that_disc():
+    def names(disc_title, **changes):
+        album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, joined_discs=[
+            {"track_ids": [31], "disc_title": disc_title, "bonus_title": "Album (Bonus CD)", "main_title": "Album",
+             "joined_under": "Album", "edition": None, **changes}])
+        for track, track_id in zip(album["tracks"], (11, 12)):
+            track.update(track_id=track_id, disc_number=None)
+        # Tagged from 1 again and without a disc number, as the album's own songs are.
+        album["tracks"].append({"track_id": 31, "disc_number": None, "track_number": 1, "title": "Evening One",
+                                "artist": "Band"})
+        return [(row["local_track_id"], row["current_value"], row["proposed_value"], row["kind"])
+                for row in compare_album(album)["rows"] if row["field"] == "disc_subtitle"]
+
+    assert names("Nine Nights After") == [(31, "", "Nine Nights After", "disc_split")], "its own song alone"
+    assert names("Bonus CD") == [], "a label is no name"
+    assert names("Nine Nights After", bonus_title="Harbour Tapes") == [], "headed by a name of its own"
+    assert names("Harbour Tapes", bonus_title="Harbour Tapes") == [(31, "", "Harbour Tapes", "disc_split")]
+
+
 def test_of_two_files_paired_to_one_release_song_at_one_place_only_the_release_song_pairs():
     album = _album(["Opening", "Song 2"], ["Opening", "Song 2"], pairing=ORDER_EXACT)
     album["tracks"].append({**album["tracks"][0], "title": "night one", "track_id": 99})
@@ -1622,7 +1677,7 @@ def _in_another_albums_folder(pairing=ORDER_EXACT):
     """Three release songs held in order; the second's file sits in another album's folder."""
     songs = ["Lantern Song", "Quay at Dusk", "Harbor Field"]
     album = _album(songs, songs, pairing=pairing)
-    album["tracks"][1]["foreign_folder"] = True
+    album["tracks"][1].update(foreign_folder=True, other_albums_folder=True)
     return album
 
 
@@ -1657,6 +1712,47 @@ def test_a_track_is_in_another_albums_folder_where_that_folders_other_files_outn
               track("x:/half/a", 2), track("x:/uncounted", None), track(None, None)]
     mark_foreign_folders(tracks)
     assert [bool(entry.get("foreign_folder")) for entry in tracks] == [True, False, False, False, False, False]
+
+
+@pytest.mark.parametrize(("folder", "audio", "owner", "leaves"), [
+    ("X:/Music/Ferrymen", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, True),
+    # The folder is named after the album, or after its release; "CD2" inside it says no album.
+    ("X:/Music/1984 - Quiet Harbour & Rare Songs", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, False),
+    ("X:/Music/1984 - Harbour Nights [2001]", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, False),
+    ("X:/Music/Quiet Harbour/CD2", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, False),
+    ("X:/Music/Ferrymen/CD2", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, True),
+    # Another disc or edition of its release is there; many albums' songs are there; nothing is known of them.
+    ("X:/Music/Ferrymen", 10, {"files": 8, "same_release": True, "title": "Ferry Songs"}, False),
+    ("X:/Music/The Lamplighters", 40, {"files": 12, "same_release": False, "title": "Ferry Songs"}, False),
+    ("X:/Music/Ferrymen", 10, None, False),
+])
+def test_a_song_leaves_a_shared_folder_only_where_it_is_another_albums(folder, audio, owner, leaves):
+    track = {"folder": folder, "folder_key": folder.casefold()}
+    mark_other_albums_folders([track], [{"folder_key": folder.casefold(), "audio": audio, "files": 2, "owner": owner}],
+                              ["Harbour Nights (Deluxe Edition)", None], title="Quiet Harbour (Live at the Mill)")
+    assert track["other_albums_folder"] is leaves
+
+
+@pytest.mark.parametrize(("title", "owner", "folder", "leaves"), [
+    # Two discs of one deluxe edition in one folder, matched to different releases, under any folder name.
+    ("Tidewater (Deluxe Edition) (Live At Marrow, 23/11/1973) - Disc 2", "Tidewater (Deluxe Edition) - Disc 1",
+     "X:/Music/Set", False),
+    ("Lamps Out Early CD2", "Lamps Out Early", "X:/Music/Set", False),
+    ("Lamps Out Early", "Lamps Out Early CD2", "X:/Music/Set", False),
+    # Titled as a disc alone: a disc of the album it lies with.
+    ("CD 2 - Live at Marrow", "Lamps Out Early", "X:/Music/Set", False),
+    # The folder names the album right after the year, words joined by "_".
+    ("Tidewater", "Ferry Songs", "X:/Music/1973Tidewater(Deluxe_Edition)", False),
+    # Another album, also one whose name only begins alike or holds a number.
+    ("Tidewater", "Ferry Songs", "X:/Music/Set", True),
+    ("Tidewater", "Tidewater Nights", "X:/Music/Set", True),
+    ("Tidewater 2", "Tidewater", "X:/Music/Set", True),
+])
+def test_a_disc_in_the_folder_of_its_albums_other_disc_never_leaves_it(title, owner, folder, leaves):
+    track = {"folder": folder, "folder_key": folder.casefold()}
+    mark_other_albums_folders([track], [{"folder_key": folder.casefold(), "audio": 27, "files": 12, "owner": {
+        "files": 15, "same_release": False, "title": owner}}], [title], title=title)
+    assert track["other_albums_folder"] is leaves
 
 
 def test_a_renamed_track_sharing_its_place_with_a_guests_track_names_its_own():
@@ -1703,6 +1799,55 @@ def test_disc_folders_of_one_album_folder_are_never_outside_it():
     assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
     tracks = _spread(outside="X:/Music/Northern Tales CD2", home="X:/Music/Northern Tales CD1")
     assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
+
+
+def test_no_move_is_proposed_that_would_put_two_songs_at_one_place():
+    """Whatever the folders are called, and wherever they are: the song numbers of both start at 1."""
+    tracks = [{**track, "track_number": track["track_number"] - 3, "title": f"Other {track['track_number']}"}
+              if track["track_number"] > 3 else track for track in _spread()]
+    tracks[-1]["title"] = "Song 3"  # One song on both keeps the two folders one album.
+    assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
+    # Nor beside a song of another title, or one whose number is not known.
+    for number in (3, 0):
+        tracks = [{**track, "track_number": number} if track["track_id"] == 15 else track for track in _spread()]
+        assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
+    # Of two outside folders that fit the album folder but not each other, only the first is proposed.
+    second = [{**_spread()[3], "track_id": 40 + number, "track_number": number, "title": title,
+               "folder": "X:/Later/Northern Tales (more)"} for number, title in ((4, "Else 4"), (9, "Song 4"))]
+    assert [row["current_value"] for row in album_folder_rows(_spread() + second, source="musicbrainz", exceptions={})] == [
+        "Northern Tales (extra)"]
+
+
+@pytest.mark.parametrize("extra", [0, 2])
+@pytest.mark.parametrize("root", ["main_library", "new_arrivals"])
+def test_a_folder_of_copies_is_never_proposed_also_with_songs_of_its_own(root, extra):
+    """Duplicate files' own rule: a song both folders hold on one disc, whatever its number or spelling."""
+    home = _spread()[:3]
+    copies = [{**track, "track_id": 30 + track["track_id"], "track_number": track["track_number"] + 10,
+               "title": track["title"].upper() + "!", "folder": "X:/Inbox/Northern Tales [FLAC]", "root_kind": root}
+              for track in home[:2]]
+    more = [{**copies[0], "track_id": 60 + n, "track_number": 20 + n, "title": f"Extra {n}"} for n in range(extra)]
+    assert album_folder_rows(home + copies + more, source="musicbrainz", exceptions={}) == []
+
+
+def test_another_disc_under_another_parent_is_never_moved_into_the_first_discs_folder():
+    tracks = [{**track, "disc_number": 2} if track["track_number"] > 3 else track for track in _spread()]
+    assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
+
+
+def test_one_albums_songs_spread_over_folders_named_after_its_guests_are_each_proposed():
+    tracks = [{**track, "folder": folder} for track, folder in zip(_spread(), (
+        *("X:/Music/Northern Tales",) * 3, "X:/Music/Northern Tales (feat. Ada Reed)", "X:/Music/Northern Tales (feat. Tom Vale)"))]
+    assert [(row["current_value"], row["proposed_value"], row["mode"])
+            for row in album_folder_rows(tracks, source="musicbrainz", exceptions={})] == [
+        ("Northern Tales (feat. Ada Reed)", "Northern Tales", "review"),
+        ("Northern Tales (feat. Tom Vale)", "Northern Tales", "review")]
+
+
+def test_two_discs_side_by_side_outside_the_album_folder_are_not_moved_as_one():
+    discs = [{**track, "folder": f"X:/Inbox/Northern Tales CD{track['track_number'] - 3}"}
+             if track["track_number"] > 3 else track for track in _spread()]
+    assert album_folder_rows(discs, source="musicbrainz", exceptions={}) == []
 
 
 def test_one_folder_a_found_track_or_a_move_the_user_removed_makes_no_row():
@@ -1772,6 +1917,7 @@ def _moved(title, edition, plain="Quiet Harbour", *, held="", mode="auto"):
 
 @pytest.mark.parametrize("title, edition", [
     ("Quiet Harbour (Deluxe Edition)", "Deluxe Edition"), ("Quiet Harbour [2011 Remaster]", "2011 Remaster"),
+    ("Quiet Harbour (20th Anniversary Edition Remix)", "20th Anniversary Edition Remix"),
     ("Quiet Harbour - Limited Edition", "Limited Edition"), ("Quiet Harbour 30th Anniversary Edition", "30th Anniversary Edition"),
 ])
 def test_an_edition_in_an_albums_title_moves_to_its_edition_tag(title, edition):

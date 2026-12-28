@@ -144,14 +144,18 @@ _JAPANESE_RUN = re.compile("[　-〿぀-ヿㇰ-ㇿ㐀-䶿一-鿿豈-﫿"
 
 
 def _romaji(title: str) -> str | None:
-    """Each Japanese run in romaji, the rest kept; None when cutlet cannot read a run (its "?")."""
+    """Each Japanese run in romaji, the rest kept; None when cutlet cannot read a run: its "?", or a KeyError for a
+    character whose reading its dictionary gives as the character itself."""
     katsu = _cutlet()
     if katsu is None:
         return None
     title = _MIDDLE_DOT.sub(" ", title)
     pieces, end = [], 0
     for run in _JAPANESE_RUN.finditer(title):
-        latin = str(katsu.romaji(run.group()) or "").strip()
+        try:
+            latin = str(katsu.romaji(run.group()) or "").strip()
+        except KeyError:
+            return None
         if not latin or latin.count("?") > run.group().count("?"):
             return None
         # cutlet capitalizes the start of what it reads; mid-title that is not a sentence start.

@@ -349,8 +349,8 @@ def test_a_folder_of_an_edition_s_live_bonus_songs_is_that_edition(bonus, refuse
 
 
 def test_the_guard_counts_the_source_s_own_titles_where_the_tag_keeps_its_words():
-    # Two of four titles the source rewrites, each kept as tagged; the third differs in its case alone.
-    ours = ["Chapter One - Copper Lantern", "Chapter Two - Hollow Weather", "Paper lighthouse", SONGS[3]]
+    # Two of four titles the source rewrites, each kept as tagged; the third tag is a placeholder.
+    ours = ["Chapter One - Copper Lantern", "Chapter Two - Hollow Weather", "Track 03", SONGS[3]]
     theirs = ["Copper Lantern", "Hollow Weather", "Paper Lighthouse", SONGS[3]]
     result = _compared("Lantern Gate", "Lantern Gate", ours, theirs)
     assert [(row["field"], row["track_number"], row["mode"]) for row in result["rows"]] == [("title", 3, "review")]

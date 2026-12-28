@@ -31,7 +31,7 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
-from music_app.services.musicbrainz_corrections_search import search_patterns
+from music_app.services.musicbrainz_corrections_search import QUERY_MAX_LENGTH, search_patterns
 from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
 from music_app.services.musicbrainz_loose_track_edits import KEY_PREFIX as LOOSE_KEY_PREFIX
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
@@ -50,6 +50,9 @@ _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value",
 _QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom")
 # Only on a finished split or conversion: the format it made and what became of its old files.
 _FINISHED_ROW_FIELDS = ("made", "old_file")
+# Only on some rows: a change stored since the queue was read; one change of the album artist and its tracks' artists;
+# why its last write left it as it was; the folder an album's outside files leave, and the path of the one they move to.
+_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "late", "artists_joined", "reason", "move_from", "move_home")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
@@ -74,21 +77,24 @@ async def get_album_correction(album_key: str, request: Request):
 
 
 @router.get("/albums")
-async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100, after: str = ""):
+async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100, after: str = "", query: str = ""):
     """A page of Problematic Files rows for albums needing a correction, in title order,
     for the "Data Correction Needed" filter: read by key after the previous page's ``next_after``; ``offset``
-    counts the rows before it."""
+    counts the rows before it. With a ``query``, only the albums whose title,
+    artist (the tags' or those the app shows) or year holds it, in any case."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
-    if offset < 0 or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None):
+    holding = query.strip()
+    if offset < 0 or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
+            or len(holding) > QUERY_MAX_LENGTH or "\x00" in holding:
         raise HTTPException(400, "Invalid page.")
     result = await _call(request, "list_correction_summaries", offset=offset, limit=limit,
-                         **({"after": cursor} if cursor else {}))
+                         **({"after": cursor} if cursor else {}), **({"holding": holding} if holding else {}))
     if not isinstance(result, Mapping):
         raise _unavailable()
     items = [_problematic_correction_item(row) for row in result.get("items") or () if isinstance(row, Mapping)]
     total = int(result.get("total") or 0)
-    more = bool(items) and offset + len(items) < total
+    more = bool(items) and (result.get("more") is True if holding else offset + len(items) < total)
     return {"items": items, "total": total, "next_offset": offset + len(items) if more else None,
             **({"next_after": _cursor_text(result["last"])} if more and result.get("last") else {})}
 
@@ -115,6 +121,7 @@ async def get_edits_queue(request: Request, section: str = "applied", collapsed:
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
+            "flat_ready": result.get("flat_ready") is True,
             "refreshing": _queue_progress(result.get("refreshing")), "deciding": result.get("deciding"),
             **({"seen": _seen_text(result["seen"])} if result.get("seen") else {}), **_write_state(request)}
 
@@ -209,6 +216,39 @@ async def matcher_notice(request: Request) -> dict[str, object] | None:
     return {"raised_at": notice["raised_at"].isoformat(), "albums": int(notice["albums"])} if notice else None
 
 
+@router.get("/flat")
+async def get_edits_queue_flat_page(request: Request, after: str = "", limit: int = 50, through: str = ""):
+    """A page of the Flat view: every kind's changes of at most ``limit`` albums and loose tracks (ending at about 50
+    rows) in the stored order, each album once per section and kind; ``after`` is the previous page's ``next_after``.
+    Read through an album (``through``, its key), the page says whether it ``reached`` it. Read only while the queue
+    says ``flat_ready``."""
+    await _require_current_library_owner(request)
+    cursor = _flat_cursor(after) if after else None
+    if not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
+            or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)):
+        raise HTTPException(400, "Invalid page.")
+    page = await _call(request, "edits_queue_flat_page", after=cursor, limit=limit, through=through or None)
+    after_page = page["next"]
+    return {"albums": [{**shown, "section": album["section"]}
+                       for album, shown in zip(page["albums"], _queue_page(page)["albums"], strict=True)],
+            "next_after": _cursor_text((*after_page["place"], after_page["moved_at"].isoformat(), after_page["moved_key"]))
+            if after_page else None, **({"reached": page["reached"] is True} if through else {})}
+
+
+def _flat_cursor(after: str) -> dict[str, object] | None:
+    """Where a Flat page ended (artist, title, key) and the last moved album it knew (when, key)."""
+    try:
+        value = json.loads(after) if len(after) <= 8192 else None
+        artist, title, key, moved_at, moved_key = value if isinstance(value, list) else ()
+        moment = datetime.fromisoformat(moved_at)
+    except (TypeError, ValueError):
+        return None
+    texts = (artist, title, key, moved_key)
+    if not all(isinstance(text, str) and "\x00" not in text for text in texts) or moment.tzinfo is None:
+        return None
+    return {"place": (artist, title, key), "moved_at": moment, "moved_key": moved_key}
+
+
 @router.get("/edits/{kind}")
 async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
                                limit: int = 50, through: str = "", seen: str = ""):
@@ -239,7 +279,7 @@ def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
             if page.get("more") and albums else None}
 
 
-def _cursor_text(place: tuple[object, object]) -> str:
+def _cursor_text(place: tuple[object, ...]) -> str:
     return json.dumps(list(place), ensure_ascii=False)
 
 
@@ -614,7 +654,10 @@ def _correction_payload(album: Mapping[str, object]) -> dict[str, object]:
 
 
 def _problematic_correction_item(album: Mapping[str, object]) -> dict[str, object]:
+    # The names the app shows in place of the tags: the page's own filter finds the row by them, as its search does.
+    corrected = "\n".join(str(album[name]) for name in ("corrected_title", "corrected_album_artist") if album.get(name))
     return {
+        **({"search_text": corrected} if corrected else {}),
         "key": f"musicbrainz-correction:{album['album_key']}",
         "entity_kind": "musicbrainz_correction",
         "name": str(album.get("album_title") or "").strip() or "Unknown Album",
@@ -634,7 +677,7 @@ def _rows(value: object, fields: tuple[str, ...] = _ROW_FIELDS) -> list[dict[str
 
 
 def _queue_rows(value: object) -> list[dict[str, object]]:
-    return [{**kept, **{field: row[field] for field in (*_FINISHED_ROW_FIELDS, "late") if row.get(field)}}
+    return [{**kept, **{field: row[field] for field in _OPTIONAL_ROW_FIELDS if row.get(field)}}
             for row, kept in zip(value or (), _rows(value, _QUEUE_ROW_FIELDS))]
 
 
@@ -646,9 +689,24 @@ def _service(request: Request):
 async def _call(request: Request, method_name: str, **kwargs):
     try:
         return await run_in_threadpool(getattr(_service(request), method_name), **kwargs)
-    except Exception:
-        _logger(request).warning("MusicBrainz correction request failed safely.")
+    except Exception as error:
+        _logger(request).warning("MusicBrainz correction request failed safely: %s in %s.", _failure(error), method_name)
         raise _unavailable() from None
+
+
+def _failure(error: BaseException) -> str:
+    """An error's class and SQLSTATE, the line that raised it and the app's own line it came through. Never its message,
+    which can quote a statement or a tag."""
+    raised = own = ""
+    trace = error.__traceback__
+    while trace is not None:
+        module = str(trace.tb_frame.f_globals.get("__name__") or "?")
+        raised = f"{module}:{trace.tb_lineno}"
+        own = raised if module.startswith("music_app.") else own
+        trace = trace.tb_next
+    state = getattr(error, "sqlstate", None)
+    return (type(error).__name__ + (f" ({state})" if state else "") + f" at {raised}"
+            + (f", from {own}" if own and own != raised else ""))
 
 
 def _logger(request: Request) -> logging.Logger:

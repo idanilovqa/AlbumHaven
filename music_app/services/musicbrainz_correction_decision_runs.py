@@ -16,9 +16,9 @@ from datetime import datetime
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
-    _DECIDED_AT_SQL, _KEEP_BONUS_DISCS_APART_SQL, _LISTED_SQL, _LOCK_SQL, _QUEUE_STATE_SQL,
+    _DECIDED_AT_SQL, _KEEP_BONUS_DISCS_APART_SQL, _LISTED_SQL, _LOCK_SQL, _MAY_BE_DECIDED_SQL, _QUEUE_STATE_SQL,
     _RECORD_DECISION_SQL, MusicBrainzCorrectionsPostgresRepository, _active_library_cte, _aware_utc, _leaves_at_sql,
-    _row_mapping, _transaction)
+    _row_mapping, _transaction, hold_albums)
 from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_loose_track_edits import KIND as LOOSE_KIND
 from music_app.services.musicbrainz_loose_track_edits_postgres import (
@@ -101,7 +101,7 @@ _CHOSEN_ALBUMS_SQL = _active_library_cte() + f"""
         and correction.album_key = any(%(album_keys)s::text[]) and correction.id <= %(last_row_id)s
         and queue.state = any(%(from_states)s::text[]) and not {_CLEARED_SQL}
         and {_leaves_at_sql("queue.state", _DECIDED_AT_SQL)} > %(now)s
-        and not correction.kind = any(%(passed_by)s::text[])
+        and not correction.kind = any(%(passed_by)s::text[]) and {_MAY_BE_DECIDED_SQL}
 """
 # The same of the kinds a selection's rests name: the rows the queue lists under one of the album's groups the run
 # decides, and what is decided together with them, as for picked rows (_CHOSEN_ROWS_SQL).
@@ -116,6 +116,7 @@ _CHOSEN_RESTS_SQL = _LISTED_SQL + f"""
       from listed correction
       where correction.state = any(%(from_states)s::text[]) and not correction.cleared
         and correction.id <= %(last_row_id)s and not correction.kind = any(%(passed_by)s::text[])
+        and {_MAY_BE_DECIDED_SQL}
         -- One decided after the page's read, in another tab, stays as it was decided.
         and (correction.decided_at is null or correction.decided_at <= %(seen_at)s::timestamptz)
         and (correction.id in (select id from named)
@@ -210,6 +211,8 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
 
     def _decide_albums(self, connection, album_keys: list[str], now: datetime, *, run: Mapping[str, object],
                        decision: str | None, passed_by: list[str], from_states: list[str]) -> tuple[int, tuple[str, ...]]:
+        renamed = hold_albums(connection, album_keys, library_id=run["library_id"])
+        album_keys = [renamed.get(key, key) for key in album_keys]
         params = {"decision": decision, "from_states": from_states, "account_id": run["account_id"], "now": now,
                   "album_keys": album_keys, "last_row_id": run["last_row_id"], "passed_by": passed_by,
                   "rests": _rests_json(run["rests"]), "seen_at": _seen_at(run), **dict.fromkeys(_APPROVED_PLAN_KEYS)}

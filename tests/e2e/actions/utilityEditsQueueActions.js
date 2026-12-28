@@ -92,6 +92,19 @@ export class UtilityEditsQueueActions {
     return this.utilityEditsQueueTab.kindRows(kind).filter({ hasText: album }).filter({ hasText: value });
   }
 
+  // The artist of `album` and of all its songs changing alike is one row, and no row of its own names either alone.
+  async expectOneArtistRow(album, { from, to }) {
+    const rows = this.utilityEditsQueueTab.rows.filter({ hasText: album }).filter({ hasText: /artist/iu }).filter({ hasText: '→' })
+      .filter({ hasText: to });
+    await expect(rows).toHaveCount(1);
+    for (const part of ['Artist and album artist', from, to]) await expect(rows).toContainText(part);
+  }
+
+  async switchView(name) {
+    await this.utilityEditsQueueTab.viewButton(name).click();
+    await expect(this.utilityEditsQueueTab.viewButton(name)).toHaveAttribute('aria-pressed', 'true');
+  }
+
   // That row shows `label` (Applied, Undone) beside its buttons.
   async expectChangeState(kind, album, value, label, { timeout = 30000 } = {}) {
     const row = this.changeRow(kind, album, value);

@@ -125,6 +125,48 @@ for (const [name, album, changes, title] of [
   });
 }
 
+// A title too long ends after a whole word, with "…" a
+// space apart, and hovering it shows all of it. A redraw with the same details keeps Close, and another width fits it again.
+test('a long title ends after a whole word, shows itself whole on hover, and its edition is a label', async ({ page }) => {
+  const name = 'Songs of the Quiet Harbour and Its Lantern Keepers in the Long Winter of the Northern Lights, Volume Two';
+  const album = { ...card, display_title: name, display_edition: '20th Anniversary Edition Remix' };
+  const details = await openFromCard(page, album);
+  await details.answer({ display_title: name, display_edition: album.display_edition });
+  await expect(page.locator('#track-modal .album-details-header__tag')).toHaveText(['20th Anniversary Edition Remix']);
+  const whole = `Sample Artist • ${name} • 2002`;
+  await expect(details.title).toHaveText(whole);
+  const cut = () => details.title.evaluate((title) => {
+    const rest = title.querySelector('.album-details-header__rest');
+    if (!rest) return null;
+    const range = document.createRange();
+    range.setStart(title, 0);
+    range.setEndBefore(rest);
+    const shown = range.toString();
+    const last = range.getBoundingClientRect().right;
+    const dots = rest.getBoundingClientRect();
+    return { shown, gap: parseFloat(getComputedStyle(rest, '::before').marginInlineStart), dotsEnd: dots.right, last,
+      end: title.getBoundingClientRect().right, overflow: title.scrollWidth - title.clientWidth };
+  });
+  const first = await cut();
+  expect(whole.startsWith(first.shown)).toBe(true);
+  expect(whole[first.shown.length], 'cut after a whole word').toBe(' ');
+  expect(first.gap).toBeGreaterThanOrEqual(4);
+  expect(first.dotsEnd).toBeLessThanOrEqual(first.end + 0.5);
+  expect(first.overflow).toBeLessThanOrEqual(1);
+  await details.title.hover();
+  await expect(page.locator('.hover-label')).toHaveText(whole);
+
+  const close = await details.close.elementHandle();
+  await page.evaluate(() => renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex || 0]));
+  expect(await close.evaluate((element) => element.isConnected), 'the same header was rebuilt').toBe(true);
+  expect((await cut()).shown).toBe(first.shown);
+
+  await page.setViewportSize({ width: 700, height: 800 });
+  await expect.poll(async () => (await cut()).shown.length).toBeLessThan(first.shown.length);
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await expect.poll(async () => (await cut()).shown).toBe(first.shown);
+});
+
 test('details with other genres draw the list again, closed', async ({ page }) => {
   const details = await openFromCard(page);
   await details.more.click();

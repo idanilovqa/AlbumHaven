@@ -58,6 +58,8 @@ YIELD_SECONDS = 0.001
 YIELD_WORK_RATIO = 9
 _gives_up: ContextVar[bool] = ContextVar("album_haven_gives_the_interpreter_up", default=False)
 _yielded = local()
+# Inside `holding_a_lock` nothing steps aside: a request in flight can be waiting for that very lock.
+_holds_a_lock: ContextVar[bool] = ContextVar("album_haven_holds_a_lock", default=False)
 # A request whose response starts later than this after its arrival is logged with the time of each step
 # (FTC-GALLERY-NAV-032: a gallery page waited 3.07 s before its handler ran, and nothing said where).
 SLOW_REQUEST_LOG_SECONDS = 1.0
@@ -72,6 +74,10 @@ _STEPS = (
     "authenticated", "threadpool_queued", "handler_started", "cover_source_found", "cover_preview_ready",
     "status_background_read", "status_background_warning_logged", "status_catch_up_read",
     "status_watcher_health_read", "status_history_revision_read",
+    # The Edits Queue's opening read (one took 15.6 s on 1 s of processor time, and nothing said in which part).
+    "edits_queue_started", "edits_queue_settings_read", "edits_queue_searched", "edits_queue_loose_tracks_counted",
+    "edits_queue_review_counted", "edits_queue_applied_counted", "edits_queue_review_page_read",
+    "edits_queue_applied_page_read",
     "handler_finished",
 )
 
@@ -81,6 +87,13 @@ def mark_request_step(step: str) -> None:
     steps = _request_steps.get()
     if steps is not None:
         steps[step] = perf_counter()
+
+
+def note_lease_wait(waited_ms: float) -> None:
+    """Notes how long the current request waited for one database connection; nothing outside a request."""
+    steps = _request_steps.get()
+    if steps is not None:
+        steps["lease_waits"].append(waited_ms)
 
 
 def current_request():
@@ -118,9 +131,13 @@ def _log_slow_request(scope, steps: dict, status: int) -> None:
     process_started, loop_started = steps["cpu_at_arrival"]
     cpu = {"process": round((process_time() - process_started) * 1000),
            "event_loop_thread": round((thread_time() - loop_started) * 1000)}
+    # Its database connections: how many it took and how long it waited for them in all. The rest of a step that used
+    # little processor time went to the statements themselves.
+    leases = {"count": len(steps["lease_waits"]), "waited_ms": round(sum(steps["lease_waits"]))}
     # The thread pool's part is counts only.
-    _LOGGER.warning("Slow request %s status=%s total_ms=%s steps_ms=%s cpu_ms=%s threadpool_at_arrival=%s",
-                    request_route(scope), status, round(total * 1000), durations, cpu, steps["threadpool_at_arrival"])
+    _LOGGER.warning("Slow request %s status=%s total_ms=%s steps_ms=%s leases=%s cpu_ms=%s threadpool_at_arrival=%s",
+                    request_route(scope), status, round(total * 1000), durations, leases, cpu,
+                    steps["threadpool_at_arrival"])
 
 
 def _threadpool_counts() -> dict[str, int]:
@@ -187,7 +204,7 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
     competing with it for the interpreter and the database. Request code never waits here (11-29: a search
     during a full rescan was twice as slow while the scan loaded and grouped its whole file cache).
     Returns the seconds it waited."""
-    if _handling_request.get() or not busy():
+    if _handling_request.get() or _holds_a_lock.get() or not busy():
         return 0.0
     started = monotonic()
     wait_until_idle(max_wait_seconds)
@@ -257,6 +274,17 @@ def giving_the_interpreter_up() -> Iterator[None]:
         yield
     finally:
         _gives_up.reset(token)
+
+
+@contextmanager
+def holding_a_lock() -> Iterator[None]:
+    """For a transaction that holds a lock requests can wait for: `pause` no longer steps aside for them, which only
+    made both wait. In `giving_the_interpreter_up` it still gives way, a quarter of its work at most."""
+    token = _holds_a_lock.set(True)
+    try:
+        yield
+    finally:
+        _holds_a_lock.reset(token)
 
 
 @contextmanager
@@ -344,7 +372,7 @@ class ForegroundRequestMiddleware:
             return
         # The response start is sent on this same thread, the event loop's, so its thread clock is read there again.
         steps = {"arrived": perf_counter(), "scope": scope, "threadpool_at_arrival": _threadpool_counts(),
-                 "cpu_at_arrival": (process_time(), thread_time())}
+                 "cpu_at_arrival": (process_time(), thread_time()), "lease_waits": []}
         _started()
         counted = True
         handling = _handling_request.set(True)

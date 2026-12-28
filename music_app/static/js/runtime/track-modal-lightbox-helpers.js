@@ -62,6 +62,7 @@ function renderTrackModalLoadingState(album) {
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (els.header && typeof buildTrackModalHeaderHtml === 'function') {
     els.header.innerHTML = buildTrackModalHeaderHtml(album);
+    if (typeof watchAlbumDetailsTitle === 'function') watchAlbumDetailsTitle(els.header);
     els = getTrackModalElements();
   } else {
     els.title.textContent = [album.display_artist || album.album_artist || '', album.display_title || album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');

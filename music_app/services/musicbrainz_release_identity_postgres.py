@@ -405,10 +405,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         each compared album's decision. A library owner's manual choice is kept; albums no longer
         present simply have no row."""
         observed = _aware_utc(observed_at)
-        groups, releases, albums, editions = {}, {}, [], {}
+        groups, releases, albums, editions, originals = {}, {}, [], {}, {}
         for outcome in outcomes:
             groups.update(outcome.get("release_groups") or {})
             editions.update(outcome.get("group_editions") or {})
+            originals.update(outcome.get("group_originals") or {})
             releases.update(outcome.get("releases") or {})
             for album in outcome.get("albums") or []:
                 albums.append({**album, "artist_mbid": outcome.get("artist_mbid")})
@@ -420,6 +421,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     connection.execute(_UPSERT_RELEASE, _release_params(release, groups, observed))
                 _replace_series(connection, groups.values(), releases.values(), observed)
                 _store_group_editions(connection, editions, observed)
+                _store_group_originals(connection, originals, observed)
                 # An album the user unlinked is never matched automatically: what the look up found is
                 # its suggestion, and it keeps no decision, song sets or proposals of that release.
                 albums = _store_suggestions(connection, albums, observed)
@@ -887,6 +889,17 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             connection.execute(_STORE_READ_EDITIONS, {"rows": json.dumps(placements)})
             return int(_row_mapping(connection.execute(_EDITIONS_LEFT).fetchone())["left"])
 
+    def due_group_originals(self, *, limit: int) -> list[str]:
+        """Up to ``limit`` release groups a series lists in several local editions whose original is not stored
+        (0957). Only the few hidden editions are read."""
+        with self._connect(self._database_url) as connection:
+            return [str(_row_mapping(row)["mbid"]) for row in connection.execute(
+                _DUE_GROUP_ORIGINALS, {"limit": max(1, min(int(limit), 100))}).fetchall()]
+
+    def store_group_originals(self, originals: dict[str, dict[str, object]], *, observed_at: datetime) -> None:
+        with self._connect(self._database_url) as connection:
+            _store_group_originals(connection, originals, _aware_utc(observed_at))
+
     def unsized_series(self, *, limit: int, now: datetime) -> list[str]:
         """Series whose size can still decide their kind, never counted or last counted more
         than 30 days ago, and not failed in the last day; never counted first. A series its
@@ -1045,6 +1058,34 @@ def _store_group_editions(connection, editions: dict[str, list[dict[str, object]
     if editions:
         connection.execute(_UPSERT_GROUP_EDITIONS, {"observed_at": observed, "rows": json.dumps(
             [{"release_group_mbid": mbid, "releases": rows} for mbid, rows in editions.items()])})
+
+
+_DUE_GROUP_ORIGINALS = """
+    select distinct hidden.release_group_mbid::text as mbid
+    from library.series_hidden_editions hidden
+    where not exists (select 1 from integration.musicbrainz_release_group_originals originals
+                      where originals.release_group_mbid = hidden.release_group_mbid)
+    order by mbid
+    limit %(limit)s
+"""
+_UPSERT_GROUP_ORIGINALS = """
+    insert into integration.musicbrainz_release_group_originals (release_group_mbid, release_mbid, tracks, read_at)
+    select rows.release_group_mbid, rows.release_mbid, rows.tracks, %(observed_at)s
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(release_group_mbid uuid, release_mbid uuid, tracks jsonb)
+    order by rows.release_group_mbid
+    on conflict (release_group_mbid) do update
+      set release_mbid = excluded.release_mbid, tracks = excluded.tracks, read_at = excluded.read_at
+      where (integration.musicbrainz_release_group_originals.release_mbid,
+             integration.musicbrainz_release_group_originals.tracks)
+            is distinct from (excluded.release_mbid, excluded.tracks)
+"""
+
+
+def _store_group_originals(connection, originals: dict[str, dict[str, object]], observed: datetime) -> None:
+    """Each browsed group's original release and its songs, one row per group (0957)."""
+    if originals:
+        connection.execute(_UPSERT_GROUP_ORIGINALS, {"observed_at": observed, "rows": json.dumps(
+            [{"release_group_mbid": mbid, **original} for mbid, original in originals.items()])})
 
 
 def _replace_track_order_proposals(connection, album_ids: list[int], observed_at: datetime) -> None:
@@ -1652,7 +1693,8 @@ _STORE_BONUS_JOINS = """
                            > cardinality(apart.bonus_track_ids)) as user_apart
       from jsonb_to_recordset(%(rows)s::jsonb) as rows(
         bonus_album_id bigint, main_album_id bigint, state text, reason text, release_mbid uuid,
-        bonus_track_ids bigint[], bonus_signature text, main_signature text, bonus_places jsonb, bonus_disc integer)
+        bonus_track_ids bigint[], bonus_signature text, main_signature text, bonus_places jsonb, bonus_disc integer,
+        main_track_ids bigint[])
       join library.local_albums bonus on bonus.id = rows.bonus_album_id
       left join library.local_albums main on main.id = rows.main_album_id and main.library_id = bonus.library_id
     ), left_key as (
@@ -1667,18 +1709,20 @@ _STORE_BONUS_JOINS = """
     ), stored as (
       insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, source, main_album_key,
                                              release_mbid, bonus_track_ids, bonus_signature, main_signature, decided_at,
-                                             bonus_places, bonus_disc)
+                                             bonus_places, bonus_disc, main_track_ids)
       select library_id, bonus_album_key, case when user_apart then 'apart' else state end,
              case when user_apart then 'user_apart' else reason end, 'musicbrainz',
              case when not user_apart then main_album_key end, case when not user_apart then release_mbid end,
              bonus_track_ids, bonus_signature, case when not user_apart then main_signature end, %(observed_at)s,
-             case when not user_apart then bonus_places end, case when not user_apart then bonus_disc end
+             case when not user_apart then bonus_places end, case when not user_apart then bonus_disc end,
+             case when not user_apart then main_track_ids end
       from incoming
       on conflict (library_id, bonus_album_key) do update
       set state = excluded.state, reason = excluded.reason, source = excluded.source,
           main_album_key = excluded.main_album_key, release_mbid = excluded.release_mbid,
           bonus_track_ids = excluded.bonus_track_ids, bonus_signature = excluded.bonus_signature,
-          main_signature = excluded.main_signature, decided_at = excluded.decided_at,
+          main_signature = excluded.main_signature, main_track_ids = excluded.main_track_ids,
+          decided_at = excluded.decided_at,
           bonus_places = excluded.bonus_places, bonus_disc = excluded.bonus_disc
       -- A join the user took apart stays apart: only the user joins it again.
       where album_bonus_joins.reason is distinct from 'user_apart'
@@ -1702,7 +1746,7 @@ def _store_bonus_joins(connection, outcomes, album_ids: list[int], observed: dat
         for row in outcome.get("bonus_joins") or []:
             if row["state"] == "joined" and not {row["bonus_album_id"], row["main_album_id"]} <= stored:
                 row = {**row, "state": "apart", "reason": "uncertain_match", "main_album_id": None,
-                       "release_mbid": None, "main_signature": None}
+                       "release_mbid": None, "main_signature": None, "main_track_ids": None}
             if row["bonus_album_id"] in stored:
                 rows.append(row)
     if album_ids:

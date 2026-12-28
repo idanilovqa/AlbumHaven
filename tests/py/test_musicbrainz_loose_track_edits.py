@@ -22,14 +22,16 @@ def _stored(track_id=7, state="applied", *more, **changes):
 
 
 def test_a_loose_track_is_one_queue_item_named_by_its_track():
-    item = edits.queue_item(_stored())
+    item = edits.queue_item({**_stored(), "asked_at": "2026-12-27T10:00:00+00:00"})
 
     assert item["album_key"] == "loose-track:7"
     assert (item["artist_name"], item["album_title"]) == ("Copper Tide", "")
     assert item["rows"] == [{
         "field": "title", "disc_number": 0, "track_number": 0, "current_value": "Harbuor Glass",
         "proposed_value": "Harbour Glass", "kind": "loose_track", "mode": "auto", "state": "applied",
-        "source": "musicbrainz", "track_title": "Harbuor Glass", "local_track_id": 7}]
+        "source": "musicbrainz", "track_title": "Harbuor Glass", "local_track_id": 7,
+        # When its change was found: a Shift-click covers none found after the list was read.
+        "asked_at": "2026-12-27T10:00:00+00:00"}]
 
 
 def test_each_corrected_tag_is_a_row_of_its_own_in_one_order():
@@ -124,9 +126,10 @@ class _Albums:
 
 class _Loose:
     def __init__(self, stored=()):
-        self.stored, self.calls = list(stored), []
+        self.stored, self.calls, self.counted = list(stored), [], 0
 
     def counts(self, *, now):
+        self.counted += 1
         counted = {}
         for row in self.stored:
             for change in row["changes"]:
@@ -171,6 +174,17 @@ def test_a_section_without_loose_tracks_lists_no_such_kind_and_reads_no_page():
 
     assert queue["kinds"] == [] and queue["pages"] == {}
     assert loose.calls == []
+
+
+def test_the_open_queue_counts_the_loose_tracks_once_for_both_sections():
+    loose = _Loose([_stored(7, "pending"), _stored(8), _stored(9)])
+
+    queue = _service(loose).edits_queue_sections()
+
+    assert queue["sections"]["review"]["kinds"] == [{"kind": "loose_track", "albums": 1, "rows": 1}]
+    assert {"kind": "loose_track", "albums": 2, "rows": 2} in queue["sections"]["applied"]["kinds"]
+    assert queue["write_count"] == 5, "the albums' four and the loose tracks' one, not one a section"
+    assert loose.counted == 1
 
 
 def test_a_collapsed_loose_kind_is_counted_but_its_page_is_not_read():

@@ -1098,7 +1098,8 @@
 .utility-section-toggle:hover .utility-section-chevron {
   color: var(--text);
 }
-.utility-detail-section.is-collapsed .utility-section-chevron {
+.utility-detail-section.is-collapsed .utility-section-chevron,
+details:not([open]) > .utility-section-toggle > .utility-section-chevron {
   transform: rotate(0deg);
 }
 .utility-problem-list {
@@ -2060,11 +2061,14 @@
 .utility-detail-summary { min-width: 0; overflow-wrap: anywhere; }
 .utility-detail-header > .utility-detail-cover { grid-column: 1; grid-row: 1; }
 .utility-detail-header > .utility-detail-summary { grid-column: 2; grid-row: 1; }
-.utility-detail-header > .utility-detail-header-actions { grid-column: 3; grid-row: 1; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.utility-detail-header > .utility-detail-header-actions { grid-column: 3; grid-row: 1; align-self: start; display: flex; align-items: center; gap: 4px; }
 .utility-detail-service-actions,
 .utility-detail-context-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+/* One line, except where it would leave the title no room. */
+#utility-modal.is-mobile-page .utility-detail-header-actions { flex-direction: column; align-items: flex-end; }
 @media (max-width: 760px) {
   #utility-modal:not(.is-mobile-page)[data-active-tab="problematic-files"] { --utility-detail-cover-size: 84px; }
+  .utility-detail-header > .utility-detail-header-actions { flex-direction: column; align-items: flex-end; }
 }
 
 .utility-rule-problem-labels { flex-wrap: wrap; }.utility-rule-target { display: flex; align-items: center; gap: 10px; min-width: 0; }

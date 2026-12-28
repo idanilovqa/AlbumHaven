@@ -55,7 +55,7 @@ from psycopg.rows import dict_row
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
 database_url, audio, artist, album, group, release = sys.argv[1:7]
-songs, held = json.loads(sys.argv[7]), int(sys.argv[8])
+songs, held = json.loads(sys.argv[7]), int(sys.argv[8])  # artist: the one the release credits
 connect = lambda url: psycopg.connect(url, row_factory=dict_row)
 with connect(database_url) as connection:
     found = connection.execute(
@@ -134,13 +134,14 @@ export async function createWriteUndoFixture({
 }
 
 // Matches the scanned album to its release; each song's title change is then applied in the Edits Queue. A `missing`
-// song is on the release after the album's own, so Problematic Files lists the album for it.
-export async function matchWriteUndoFixture(fixture, { missing = null } = {}) {
+// song is on the release after the album's own, so Problematic Files lists the album for it. With `releasedArtist` the
+// release credits another artist for the album and every song: that name applies to them all.
+export async function matchWriteUndoFixture(fixture, { missing = null, releasedArtist = fixture.artist } = {}) {
   const databaseUrl = String(process.env.DATABASE_MIGRATOR_URL || '').trim();
   resolveIsolatedE2ESetupConnection(databaseUrl);
   const group = `00000000-0000-4000-8000-${fixture.token.padStart(12, '0')}`;
   const release = `00000000-0000-4000-9000-${fixture.token.padStart(12, '0')}`;
-  const { albumKey } = await runPython(MATCH, [databaseUrl, fixture.files[0], fixture.artist, fixture.album, group,
+  const { albumKey } = await runPython(MATCH, [databaseUrl, fixture.files[0], releasedArtist, fixture.album, group,
     release, JSON.stringify(missing ? [...WRITE_UNDO_SONGS, { released: missing }] : WRITE_UNDO_SONGS),
     String(WRITE_UNDO_SONGS.length)]);
   return albumKey;

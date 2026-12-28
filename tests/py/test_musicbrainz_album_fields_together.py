@@ -1,6 +1,6 @@
 """An album's own fields (its title, year and album artist) are corrected together: all of them apply, with Undo,
-when the album is certainly its release (a perfect match), and all of them wait otherwise. A song's small spelling
-fix is the song's own and keeps applying where its song is paired."""
+when the album is certainly its release (a perfect match), and all of them wait otherwise. A small fix, the same name
+written otherwise, applies on every match: the album's own and a paired song's."""
 from __future__ import annotations
 
 import pytest
@@ -66,10 +66,86 @@ def test_the_artist_a_person_chose_with_the_release_never_waits():
     assert _modes({**doubtful, "artist_chosen": True, "exceptions": kept})[("album_artist", 0)] == "review"
 
 
-def test_an_album_title_spelled_differently_waits_on_an_uncertain_match():
-    album = _uncertain_lengths(_album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT,
-                                      title="harbour lantern", release_title="Harbour Lantern"))
-    assert _modes(album) == {("album", 0): "review"}
+_DOUBTFUL = {
+    "uncertain": lambda album: {**_uncertain_lengths(album), "certain_match": False},
+    "discogs": lambda album: {**_uncertain_lengths(album), "source": "discogs"},
+    "ambiguous pairing": lambda album: {**album, "pairing": {"match_quality": "ambiguous", "pairing": {}},
+                                        "certain_match": False},
+    "review whole": lambda album: {**album, "certain_match": False, "tracks": [
+        *album["tracks"][:1], {**album["tracks"][1], "title": "The Window"}]},
+}
+
+
+@pytest.mark.parametrize("doubt", _DOUBTFUL)
+@pytest.mark.parametrize("field,tag,released,kind", [
+    ("album", "harbour lantern", "Harbour Lantern", "case"),
+    ("album", "Harbour  Lantern", "Harbour Lantern", "spacing"),
+    ("album", "harbour  lantern", "Harbour Lantern", "case_spacing"),
+    ("album", "Harbour Lantern", "Harbour: Lantern", "punctuation"),
+    ("album", "Harbour Lanterne", "Harbour Lanterné", "accents"),
+    ("album", "Harbor Lanterns", "Harbour Lanterns", "small_edit"),
+    ("album_artist", "robin example", "Robin Example", "case"),
+    ("album_artist", "Paper Lamps", "The Paper Lamps", "leading_the"),
+])
+def test_a_small_fix_of_the_albums_own_applies_on_every_match_and_never_where_the_user_kept_the_tag(
+        doubt, field, tag, released, kind):
+    names = ({"title": tag, "release_title": released} if field == "album"
+             else {"artist_name": tag, "release_credit": released})
+    album = _DOUBTFUL[doubt](_album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, **names))
+    result = compare_album(album)
+    if (doubt, field, kind) == ("discogs", "album_artist", "case"):
+        assert result["rows"] == [], "Discogs' capitals of a name are never proposed"
+        return
+    assert [(row["kind"], row["mode"]) for row in result["rows"] if row["field"] == field] == [(kind, "auto")]
+    assert result["review_whole"] is (doubt == "review whole"), "only what still waits makes an album wait whole"
+    kept = {(field, 0, 0, tag, released): "removed_correction"}
+    assert _modes({**album, "exceptions": kept})[(field, 0)] == "review"
+
+
+@pytest.mark.parametrize("doubt", ["uncertain", "discogs", "review whole"])
+def test_a_paired_songs_small_fix_applies_on_every_match(doubt):
+    album = _DOUBTFUL[doubt](_album(["sail out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT))
+    assert _modes(album)[("title", 1)] == "auto"
+
+
+@pytest.mark.parametrize("tag,mode", [("01. Sail Out", "auto"), ("07. Sail Out", "review")])
+def test_a_songs_own_track_number_before_its_title_is_a_small_fix_and_another_number_is_not(tag, mode):
+    # On an album sent to review whole, where no other rule applies a song's title.
+    album = _DOUBTFUL["review whole"](_album([tag, "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT))
+    assert _modes(album)[("title", 1)] == mode
+
+
+def test_a_title_that_takes_another_script_is_no_small_fix():
+    album = _DOUBTFUL["review whole"](_album(["01. Kawa", "Low Tide"], ["\u5ddd [KAWA]", "Low Tide"], pairing=ORDER_EXACT))
+    assert _modes(album)[("title", 1)] == "review"
+
+
+@pytest.mark.parametrize("tag,released", [
+    ("No Day", "No Way"), ("Harbour Lantern, Part 1", "Harbour Lantern, Part 2"), ("Harbour Lantern", "Low Tide Hymns"),
+])
+def test_a_name_that_may_be_another_ones_still_waits_on_an_uncertain_match(tag, released):
+    names = {"title": tag, "release_title": released}
+    album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, **names)
+    # A title of another part is not proposed at all.
+    expected = {} if "Part" in tag else {("album", 0): "review"}
+    assert _modes({**_uncertain_lengths(album), "certain_match": False}) == expected
+
+
+def test_a_title_that_names_an_edition_still_waits_with_its_edition():
+    names = {"title": "harbour lantern (Deluxe Edition)", "release_title": "Harbour Lantern"}
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, certain_match=False, **names)
+    assert _modes(album) == {("album", 0): "review", ("edition", 0): "review"}
+
+
+@pytest.mark.parametrize("tag,released,proposed", [
+    ("Low-Lantern", "Low\u05beLantern", None),               # a Hebrew hyphen in a Latin title
+    ("low-lantern", "Low\u05beLantern", "Low-Lantern"),       # the rest of the change stays
+    ("Low\u05beLantern", "Low\u05beLantern", None),           # the tag's own
+    ("\u05d0-\u05d1", "\u05d0\u05be\u05d1", "\u05d0\u05be\u05d1"),  # a Hebrew title's own mark
+])
+def test_a_mark_of_another_script_that_only_looks_like_the_tags_is_not_proposed(tag, released, proposed):
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title=tag, release_title=released)
+    assert [row["proposed_value"] for row in compare_album(album)["rows"]] == ([proposed] if proposed else [])
 
 
 def test_a_songs_small_fix_still_applies_on_an_uncertain_match():

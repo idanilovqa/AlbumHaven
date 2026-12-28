@@ -181,12 +181,11 @@
     },
     {
       "id": "js:admin-members.js#mount",
-      "action": "album-haven:surface-opening/change/click/resize/scroll/submit/wheel listeners, requestJson requests installed by mount",
+      "action": "album-haven:surface-opening/change/click/scroll/submit/wheel listeners, requestJson requests installed by mount",
       "entrypoints": [
         "js:music_app/static/js/admin-members.js#mount:event:album-haven:surface-opening",
         "js:music_app/static/js/admin-members.js#mount:event:change",
         "js:music_app/static/js/admin-members.js#mount:event:click",
-        "js:music_app/static/js/admin-members.js#mount:event:resize",
         "js:music_app/static/js/admin-members.js#mount:event:scroll",
         "js:music_app/static/js/admin-members.js#mount:event:submit",
         "js:music_app/static/js/admin-members.js#mount:event:wheel",
@@ -1365,22 +1364,20 @@
     },
     {
       "id": "js:runtime/account-menu.js#on",
-      "action": "click/focusout/keydown/pointerdown/resize listeners installed by on",
+      "action": "click/focusout/keydown/pointerdown listeners installed by on",
       "entrypoints": [
         "js:music_app/static/js/runtime/account-menu.js#on:event:click",
         "js:music_app/static/js/runtime/account-menu.js#on:event:focusout",
         "js:music_app/static/js/runtime/account-menu.js#on:event:keydown",
-        "js:music_app/static/js/runtime/account-menu.js#on:event:pointerdown",
-        "js:music_app/static/js/runtime/account-menu.js#on:event:resize"
+        "js:music_app/static/js/runtime/account-menu.js#on:event:pointerdown"
       ],
       "owners": [
         "music_app/static/js/runtime/account-menu.js"
       ],
       "rules": [
-        "BI-01",
         "BI-03"
       ],
-      "workClass": "delta",
+      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -1533,6 +1530,22 @@
         "BI-03"
       ],
       "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/album-details-components.js#watchAlbumDetailsTitle",
+      "action": "fit the open album's title again when its header gets another width: one title, one observer",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-details-components.js#watchAlbumDetailsTitle:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-details-components.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-09"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -2815,13 +2828,12 @@
     },
     {
       "id": "js:runtime/browser-dialog-helpers.js#listen",
-      "action": "click/input/keydown/pointerdown/resize/submit listeners installed by listen",
+      "action": "click/input/keydown/pointerdown/submit listeners installed by listen",
       "entrypoints": [
         "js:music_app/static/js/runtime/browser-dialog-helpers.js#listen:event:click",
         "js:music_app/static/js/runtime/browser-dialog-helpers.js#listen:event:input",
         "js:music_app/static/js/runtime/browser-dialog-helpers.js#listen:event:keydown",
         "js:music_app/static/js/runtime/browser-dialog-helpers.js#listen:event:pointerdown",
-        "js:music_app/static/js/runtime/browser-dialog-helpers.js#listen:event:resize",
         "js:music_app/static/js/runtime/browser-dialog-helpers.js#listen:event:submit"
       ],
       "owners": [
@@ -2832,21 +2844,6 @@
         "BI-03"
       ],
       "workClass": "delta",
-      "proof": "static"
-    },
-    {
-      "id": "js:runtime/browser-dialog-helpers.js#showAppFormDialog",
-      "action": "ResizeObserver observers installed by showAppFormDialog",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/browser-dialog-helpers.js#showAppFormDialog:observer:ResizeObserver"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/browser-dialog-helpers.js"
-      ],
-      "rules": [
-        "BI-09"
-      ],
-      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -4107,12 +4104,10 @@
     },
     {
       "id": "js:runtime/date-range-picker.js#mountDateRangePicker",
-      "action": "click/pointerdown/resize/scroll listeners installed by mountDateRangePicker",
+      "action": "click/pointerdown listeners installed by mountDateRangePicker",
       "entrypoints": [
         "js:music_app/static/js/runtime/date-range-picker.js#mountDateRangePicker:event:click",
-        "js:music_app/static/js/runtime/date-range-picker.js#mountDateRangePicker:event:pointerdown",
-        "js:music_app/static/js/runtime/date-range-picker.js#mountDateRangePicker:event:resize",
-        "js:music_app/static/js/runtime/date-range-picker.js#mountDateRangePicker:event:scroll"
+        "js:music_app/static/js/runtime/date-range-picker.js#mountDateRangePicker:event:pointerdown"
       ],
       "owners": [
         "music_app/static/js/runtime/date-range-picker.js",
@@ -4131,7 +4126,6 @@
         "music_app/static/js/appearance-device-profiles.js"
       ],
       "rules": [
-        "BI-01",
         "BI-03"
       ],
       "workClass": "delta",
@@ -5349,6 +5343,30 @@
       }
     },
     {
+      "id": "js:runtime/gallery-refresh-and-status.js#readAlbumCovers",
+      "action": "Read the covers of the held albums a cover run or several cover saves changed: one request for at most 100 of them, at any gallery size",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#readAlbumCovers:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "affected-set",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/album-covers"
+        ],
+        "forbidden": [
+          "/view-data"
+        ]
+      }
+    },
+    {
       "id": "js:runtime/gallery-refresh-and-status.js#redrawArtistInfoAfterRefresh",
       "action": "An applied background refresh redraws the open artist information panel: one frame, one pass over the view's loaded artists to find its artist, one panel written, no request",
       "entrypoints": [
@@ -5785,14 +5803,33 @@
         "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:scroll"
       ],
       "owners": [
-        "music_app/static/js/runtime/hover-label.js"
+        "music_app/static/js/runtime/hover-label.js",
+        "music_app/static/js/runtime/trigger-anchor.js"
       ],
       "rules": [
         "BI-01",
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "itemsVisited": 20,
+        "domQueries": 640,
+        "observers": 10,
+        "animationFrames": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/trigger-follower.test.js",
+      "testIdentity": "bounded interaction: a hover label reads one element and watches at most 64 at any page length",
+      "performanceTargets": [],
+      "rollback": "Revert the label's following of its element; it would again stay behind when the page moves."
     },
     {
       "id": "js:runtime/in-page-tabs.js#mountInPageTabs",
@@ -5937,12 +5974,11 @@
     },
     {
       "id": "js:runtime/library-settings.js#openUtilityChoiceDropdown",
-      "action": "Position, size and keyboard-navigate one open choice dropdown from its own rows (resize, keydown, click, outside pointerdown, MutationObserver)",
+      "action": "Position, size and keyboard-navigate one open choice dropdown from its own rows (keydown, click, outside pointerdown, MutationObserver)",
       "entrypoints": [
         "js:music_app/static/js/runtime/library-settings.js#openUtilityChoiceDropdown:event:click",
         "js:music_app/static/js/runtime/library-settings.js#openUtilityChoiceDropdown:event:keydown",
         "js:music_app/static/js/runtime/library-settings.js#openUtilityChoiceDropdown:event:pointerdown",
-        "js:music_app/static/js/runtime/library-settings.js#openUtilityChoiceDropdown:event:resize",
         "js:music_app/static/js/runtime/library-settings.js#openUtilityChoiceDropdown:observer:MutationObserver"
       ],
       "owners": [
@@ -6197,7 +6233,7 @@
     },
     {
       "id": "js:runtime/mobile-navigation.js#initMobileNavigation",
-      "action": "album-haven:preferences-sync/change/click/keydown/resize/scroll listeners, ResizeObserver observers installed by initMobileNavigation",
+      "action": "album-haven:preferences-sync/change/click/keydown/resize/scroll listeners installed by initMobileNavigation",
       "entrypoints": [
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:event:album-haven:preferences-sync",
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:event:change",
@@ -6208,7 +6244,6 @@
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:event:scroll",
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:event:touchstart",
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:event:wheel",
-        "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:observer:ResizeObserver",
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:timer:requestAnimationFrame"
       ],
       "owners": [
@@ -6216,8 +6251,7 @@
       ],
       "rules": [
         "BI-01",
-        "BI-03",
-        "BI-09"
+        "BI-03"
       ],
       "workClass": "delta",
       "proof": "contract",
@@ -6227,7 +6261,7 @@
       },
       "budgets": {
         "listeners": 8,
-        "observers": 1,
+        "observers": 0,
         "animationFrames": 0,
         "itemsVisited": 0
       },
@@ -6942,9 +6976,8 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#decideEditsQueueRows",
-      "action": "readEditsQueueJson/sendEditsQueueChange requests installed by decideEditsQueueRows",
+      "action": "sendEditsQueueChange requests installed by decideEditsQueueRows",
       "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#decideEditsQueueRows:request:readEditsQueueJson",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#decideEditsQueueRows:request:sendEditsQueueChange"
       ],
       "owners": [
@@ -6958,8 +6991,7 @@
       "proof": "static",
       "requestOwnership": {
         "allowed": [
-          "/api/musicbrainz/corrections/rows/*",
-          "/api/musicbrainz/corrections/edits"
+          "/api/musicbrainz/corrections/rows/*"
         ],
         "forbidden": []
       }
@@ -7069,28 +7101,6 @@
       }
     },
     {
-      "id": "js:runtime/musicbrainz-corrections.js#loadMusicBrainzCorrectionDetail",
-      "action": "fetch requests installed by loadMusicBrainzCorrectionDetail",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#loadMusicBrainzCorrectionDetail:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-corrections.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/corrections"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/musicbrainz-corrections.js#loadNextMusicBrainzCorrectionPage",
       "action": "fetch requests installed by loadNextMusicBrainzCorrectionPage",
       "entrypoints": [
@@ -7179,6 +7189,28 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueFlatPage",
+      "action": "Read one page of the Flat view: the next as its list nears the end, or from the top as far as the reader has come",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueFlatPage:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/flat"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueJson",
       "action": "Read the Edits Queue sections and one page of a kind",
       "entrypoints": [
@@ -7221,8 +7253,45 @@
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#readEditsQueuePage",
+      "action": "A page read of the Edits Queue that failed waits once per retry (at most two), then reads the same page again",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueuePage:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#readMusicBrainzCorrectionDetail",
+      "action": "read one album's waiting changes for its open detail",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readMusicBrainzCorrectionDetail:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue",
-      "action": "Opening or collapsing an Edits Queue kind: an opened kind not yet read reads its first page, once; a changed New folder saves that one row",
+      "action": "Opening or collapsing an Edits Queue kind: a kind the user opens reads its first page, once; the toggle of every open kind a render puts on the page reads nothing, and two of the queue's reads are on their way at most; a changed New folder saves that one row",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:change",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:click",
@@ -7235,7 +7304,22 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 19
+      },
+      "budgets": {
+        "requests": 2
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: the open kinds a render puts on the page, and one the user opens beside them, have two reads on their way at most, however many kinds are open",
+      "performanceTargets": [],
+      "rollback": "Remove the two-at-once limit (editsQueueTurns) and the closed-kind check in toggleEditsQueueKind, and make this entry static again."
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#saveEditsQueueMoveTarget",
@@ -7335,6 +7419,30 @@
       },
       "testIdentity": "request capture: Edits Queue changes reach only their own endpoints, once per action",
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#sendEditsQueueDecisions",
+      "action": "The decisions on given rows, then the queue's counts read once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:readEditsQueueJson",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:sendEditsQueueChange"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/rows/*",
+          "/api/musicbrainz/corrections/edits"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#setEditsQueueAutoSubmit",
@@ -9416,6 +9524,40 @@
       "rollback": "Test-only registration; removing the contract returns the entry to static proof, which the validator rejects while helper hazards remain reachable."
     },
     {
+      "id": "js:runtime/problematic-files-virtual-list.js#pressBar",
+      "action": "While a scroll bar is held: four listeners tell when it is let go, once; the lists then draw in their next frame",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointercancel",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointermove",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointerup",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:scrollend"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/problematic-files-virtual-list.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/problematic-files-virtual-list.js#registerProblematicFilesVirtualList",
+      "action": "A press on the page: whether it is on a scroll bar, from the pressed element's own box",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#registerProblematicFilesVirtualList:event:pointerdown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/problematic-files-virtual-list.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/problematic-files-virtual-list.js#schedule",
       "action": "requestAnimationFrame timers installed by schedule",
       "entrypoints": [
@@ -10687,12 +10829,14 @@
     },
     {
       "id": "js:runtime/trigger-anchor.js#<top-level>",
-      "action": "album-haven-appearance-change/album-haven:surface-opening/resize/scroll listeners installed by <top-level>",
+      "action": "A resize, a scroll, or a transition or animation that starts places each open panel at its trigger again; an appearance change repaints the joins",
       "entrypoints": [
         "js:music_app/static/js/runtime/trigger-anchor.js#<top-level>:event:album-haven-appearance-change",
         "js:music_app/static/js/runtime/trigger-anchor.js#<top-level>:event:album-haven:surface-opening",
+        "js:music_app/static/js/runtime/trigger-anchor.js#<top-level>:event:animationstart",
         "js:music_app/static/js/runtime/trigger-anchor.js#<top-level>:event:resize",
-        "js:music_app/static/js/runtime/trigger-anchor.js#<top-level>:event:scroll"
+        "js:music_app/static/js/runtime/trigger-anchor.js#<top-level>:event:scroll",
+        "js:music_app/static/js/runtime/trigger-anchor.js#<top-level>:event:transitionrun"
       ],
       "owners": [
         "music_app/static/js/runtime/trigger-anchor.js"
@@ -10702,7 +10846,128 @@
         "BI-03"
       ],
       "workClass": "delta",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "domMutations": 38,
+        "itemsVisited": 43,
+        "domQueries": 64,
+        "observers": 4,
+        "animationFrames": 30
+      },
+      "growth": {
+        "metric": "domMutations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/trigger-follower.test.js",
+      "testIdentity": "bounded interaction: an open panel watches at most 64 elements and is placed once per event or frame that moves its trigger",
+      "performanceTargets": [],
+      "rollback": "Revert the shared follower: each panel would again listen for resize and scroll itself and stay behind while the side bar folds."
+    },
+    {
+      "id": "js:runtime/trigger-anchor.js#followFrames",
+      "action": "Start following an open panel's trigger frame by frame once it moves",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/trigger-anchor.js#followFrames:timer:requestAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/trigger-anchor.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "domMutations": 38,
+        "itemsVisited": 43,
+        "domQueries": 64,
+        "observers": 4,
+        "animationFrames": 30
+      },
+      "growth": {
+        "metric": "domMutations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/trigger-follower.test.js",
+      "testIdentity": "bounded interaction: an open panel watches at most 64 elements and is placed once per event or frame that moves its trigger",
+      "performanceTargets": [],
+      "rollback": "Revert the shared follower: each panel would again listen for resize and scroll itself and stay behind while the side bar folds."
+    },
+    {
+      "id": "js:runtime/trigger-anchor.js#followNextFrame",
+      "action": "Place each open panel at its trigger in one frame, and go on until the trigger stands still",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/trigger-anchor.js#followNextFrame:timer:requestAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/trigger-anchor.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "domMutations": 38,
+        "itemsVisited": 43,
+        "domQueries": 64,
+        "observers": 4,
+        "animationFrames": 30
+      },
+      "growth": {
+        "metric": "domMutations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/trigger-follower.test.js",
+      "testIdentity": "bounded interaction: an open panel watches at most 64 elements and is placed once per event or frame that moves its trigger",
+      "performanceTargets": [],
+      "rollback": "Revert the shared follower: each panel would again listen for resize and scroll itself and stay behind while the side bar folds."
+    },
+    {
+      "id": "js:runtime/trigger-anchor.js#followTrigger",
+      "action": "Place an open panel again when its trigger, an ancestor or a neighbour of one changes size",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/trigger-anchor.js#followTrigger:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/trigger-anchor.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "domMutations": 38,
+        "itemsVisited": 43,
+        "domQueries": 64,
+        "observers": 4,
+        "animationFrames": 30
+      },
+      "growth": {
+        "metric": "domMutations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/trigger-follower.test.js",
+      "testIdentity": "bounded interaction: an open panel watches at most 64 elements and is placed once per event or frame that moves its trigger",
+      "performanceTargets": [],
+      "rollback": "Revert the shared follower: each panel would again listen for resize and scroll itself and stay behind while the side bar folds."
     },
     {
       "id": "js:runtime/trigger-anchor.js#installPanelSelectionBoundary",
@@ -10729,10 +10994,9 @@
     },
     {
       "id": "js:runtime/trigger-anchor.js#syncTriggerAnchor",
-      "action": "MutationObserver/ResizeObserver observers installed by syncTriggerAnchor",
+      "action": "MutationObserver observers installed by syncTriggerAnchor",
       "entrypoints": [
-        "js:music_app/static/js/runtime/trigger-anchor.js#syncTriggerAnchor:observer:MutationObserver",
-        "js:music_app/static/js/runtime/trigger-anchor.js#syncTriggerAnchor:observer:ResizeObserver"
+        "js:music_app/static/js/runtime/trigger-anchor.js#syncTriggerAnchor:observer:MutationObserver"
       ],
       "owners": [
         "music_app/static/js/runtime/trigger-anchor.js"
@@ -10742,6 +11006,40 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/trigger-anchor.js#watchTriggerBox",
+      "action": "Notice any other movement of an open panel's trigger, a frame late",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/trigger-anchor.js#watchTriggerBox:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/trigger-anchor.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "domMutations": 38,
+        "itemsVisited": 43,
+        "domQueries": 64,
+        "observers": 4,
+        "animationFrames": 30
+      },
+      "growth": {
+        "metric": "domMutations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/trigger-follower.test.js",
+      "testIdentity": "bounded interaction: an open panel watches at most 64 elements and is placed once per event or frame that moves its trigger",
+      "performanceTargets": [],
+      "rollback": "Revert the shared follower: each panel would again listen for resize and scroll itself and stay behind while the side bar folds."
     },
     {
       "id": "js:runtime/utility-list-builders.js#assignMusicBrainzAlbumArtist",
@@ -11465,9 +11763,8 @@
     },
     {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#openTagEditorExceptionMenu",
-      "action": "resize/scroll listeners installed by openTagEditorExceptionMenu",
+      "action": "scroll listeners installed by openTagEditorExceptionMenu",
       "entrypoints": [
-        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#openTagEditorExceptionMenu:event:resize",
         "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#openTagEditorExceptionMenu:event:scroll"
       ],
       "owners": [
@@ -12171,11 +12468,10 @@
     },
     {
       "id": "js:runtime/utility-loop-playback.js#toggleUtilityLoopSettingMenu",
-      "action": "keydown/pointerdown/resize/scroll listeners installed by toggleUtilityLoopSettingMenu",
+      "action": "keydown/pointerdown/scroll listeners installed by toggleUtilityLoopSettingMenu",
       "entrypoints": [
         "js:music_app/static/js/runtime/utility-loop-playback.js#toggleUtilityLoopSettingMenu:event:keydown",
         "js:music_app/static/js/runtime/utility-loop-playback.js#toggleUtilityLoopSettingMenu:event:pointerdown",
-        "js:music_app/static/js/runtime/utility-loop-playback.js#toggleUtilityLoopSettingMenu:event:resize",
         "js:music_app/static/js/runtime/utility-loop-playback.js#toggleUtilityLoopSettingMenu:event:scroll"
       ],
       "owners": [
@@ -13758,6 +14054,38 @@
       ],
       "workClass": "affected-set",
       "proof": "static"
+    },
+    {
+      "id": "py:routes/api_read_asgi_routes.py#album_covers",
+      "action": "Serve GET /album-covers: the covers of at most 100 named albums, in one read by primary key",
+      "entrypoints": [
+        "py:music_app/routes/api_read_asgi_routes.py#album_covers:route:GET /album-covers"
+      ],
+      "owners": [
+        "music_app/routes/api_read_asgi_routes.py",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "selected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 30
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
+      "rollback": "Remove the route; a page whose changed covers it cannot read loads its whole view, as before it."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#album_details",
@@ -17531,6 +17859,38 @@
       "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the bounded data-correction commits together with migration 0260's readers."
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page",
+      "action": "Serve GET /flat: one page of the Edits Queue's Flat view, by the stored order's indexes",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page:route:GET /flat"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py",
+        "music_app/services/edits_queue_flat_pages.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 1400
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the Flat page's commits; migration 0950 may stay."
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page",
@@ -24603,7 +24963,7 @@
     },
     {
       "id": "py:services/stall_watch.py#StallWatch._run",
-      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms with thread stacks (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
+      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms once it is over, with where each thread was (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
       "entrypoints": [
         "py:music_app/services/stall_watch.py#StallWatch._run:background:thread"
       ],

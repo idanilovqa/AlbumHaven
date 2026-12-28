@@ -563,6 +563,7 @@ def _lease_connection(
 
             acquired_at = perf_counter()
             acquired = True
+            foreground_requests.note_lease_wait((acquired_at - wait_started) * 1000)
             _log_slow_lease(pool, workload, borrower, wait_started, held_at_start)
             lease_id = next(_lease_ids)
             _lease_holders[lease_id] = (pool, borrower, acquired_at)
@@ -582,6 +583,7 @@ def _lease_connection(
             yield _PooledLease(connection, replace)
     except PoolTimeout:
         if not acquired:
+            foreground_requests.note_lease_wait((perf_counter() - wait_started) * 1000)
             _log_slow_lease(pool, workload, borrower, wait_started, held_at_start)
             _observe_pool_lease(
                 lease_observer,

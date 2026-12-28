@@ -628,7 +628,7 @@ test('R4: one page lists every kind, waiting first, each row with its own state'
   await expect(detail.locator('.album-track-table__disc-heading')).toHaveText([
     'Edition or version suffix1 album, 1 change', 'Album artist: a different name3 albums, 3 changes',
     'Track title: substantial change1 album, 2 changes', 'Case only1 album, 2 changes', 'Accents1 album, 1 change']);
-  // A change applied automatically says so and can be undone; an undone one says so, with no button.
+  // A change applied automatically says so and can be undone; an undone one says so and can be redone.
   const quiet = queueRow(detail, 'quiet water');
   await expect(quiet.locator('[data-cdt-column="track"]')).toHaveText('1 · quiet water');
   await expect(quiet.locator('.ui-status-badge')).toHaveText('Applied');
@@ -642,8 +642,9 @@ test('R4: one page lists every kind, waiting first, each row with its own state'
   expect(Math.abs(badge.height - undo.height)).toBeLessThanOrEqual(1);
   expect(Math.abs(badge.middle - undo.middle)).toBeLessThanOrEqual(1);
   expect(badge.size).toBe(undo.size);
-  await expect(queueRow(detail, 'Café Lune').locator('.ui-status-badge')).toHaveText('Undone');
-  await expect(queueRow(detail, 'Café Lune').getByRole('button')).toHaveCount(0);
+  const undone = queueRow(detail, 'Café Lune');
+  await expect(undone.locator('.ui-status-badge')).toHaveText('Undone');
+  await expect(undone.getByRole('button')).toHaveText(['Redo']);
   // A change waiting for approval shows its Approve.
   await expect(queueRow(detail, 'Copper Hills').getByRole('button')).toHaveText(['Approve', 'Undo']);
   await expect(queueRow(detail, 'Copper Hills').locator('.ui-status-badge')).toHaveCount(0);
@@ -776,14 +777,14 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
   await page.evaluate(() => {
     window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move'].includes(action) };
     const row = { section: 'review', album_key: 'ember season', album_title: 'Ember Season', artist_name: 'Fixture Avenue',
-      field: 'folder', disc_number: 0, track_number: 0, current_value: 'Ember Season (bonus tracks)', proposed_value: 'Ember Season',
-      kind: 'album_folder', state: 'pending', local_track_id: 7, move_parent: 'X:/Fixture Library/Fixture Avenue',
+      field: 'folder', disc_number: 0, track_number: 0, current_value: 'shared', proposed_value: '1:7',
+      kind: 'release_folder', state: 'pending', local_track_id: 7, move_parent: 'X:/Fixture Library/Fixture Avenue',
       folder_name: '2018 - Fixture Avenue - Ember Season', release_mbid: '00000000-0000-4000-8000-0000000000c3' };
     const listed = { ...row, id: editsQueueRowId(row) };
     Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 0, selected: new Set(),
-      sections: { review: [{ kind: 'album_folder', albums: 1, rows: 1 }] },
-      kinds: [{ kind: 'album_folder', albums: 1, rows: 1, sections: ['review'] }],
-      pages: { 'review:album_folder': { rows: [listed], nextAfter: null } } });
+      sections: { review: [{ kind: 'release_folder', albums: 1, rows: 1 }] },
+      kinds: [{ kind: 'release_folder', albums: 1, rows: 1, sections: ['review'] }],
+      pages: { 'review:release_folder': { rows: [listed], nextAfter: null } } });
     renderUtilityEditsQueue();
   });
   const detail = page.locator('#utility-problematic-detail');
@@ -830,6 +831,52 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
   // 1/64 px layout grid separately and they may differ by a few of those steps. Half a pixel is not a visible lift.
   expect(field.top).toBeGreaterThanOrEqual(moveBox.top - 0.5);
 });
+
+// A folder row's Move to box: the whole path where it is known; else empty, with no Approve to press and why.
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844, phone: true }]) {
+  test(`a folder row shows its whole target path; one without a folder cannot be approved and says why (${viewport.width} px)`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
+    await page.evaluate(() => {
+      window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move'].includes(action) };
+      const base = { section: 'review', artist_name: 'Fixture Avenue', field: 'folder', state: 'pending', mode: 'review',
+        move_parent: null, move_folder: null, release_mbid: '00000000-0000-4000-8000-0000000000c3' };
+      const rows = [
+        { ...base, album_key: 'ember season', album_title: 'Ember Season', folder_name: '2018 - Fixture Avenue - Ember Season',
+          kind: 'album_folder', disc_number: 0, track_number: 0, current_value: 'Ember Season (bonus tracks)',
+          proposed_value: 'Ember Season', local_track_id: 7, move_home: 'X:/Fixture Library/Fixture Avenue/Ember Season' },
+        { ...base, album_key: 'quiet harbor', album_title: 'Quiet Harbor', folder_name: '2020 - Fixture Avenue - Quiet Harbor',
+          kind: 'release_folder', disc_number: 1, track_number: 3, current_value: 'shared', proposed_value: '1:3',
+          track_title: 'Lantern Song', local_track_id: 9 },
+      ].map((row) => ({ ...row, id: editsQueueRowId(row) }));
+      const groups = rows.map((row) => ({ kind: row.kind, albums: 1, rows: 1 }));
+      Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 0, selected: new Set(),
+        sections: { review: groups }, kinds: groups.map((group) => ({ ...group, sections: ['review'] })),
+        pages: Object.fromEntries(rows.map((row) => [`review:${row.kind}`, { rows: [row], nextAfter: null }])) });
+      renderUtilityEditsQueue();
+    });
+    const detail = page.locator('#utility-problematic-detail');
+    const rowOf = (title) => detail.locator('[data-edits-queue-row]').filter({ hasText: title });
+    const boxes = detail.locator('[data-edits-queue-move] input');
+
+    await expect(boxes).toHaveCount(2);
+    await expect(detail.getByRole('textbox', { name: 'Folder to move the files to' })).toHaveValue('X:/Fixture Library/Fixture Avenue/Ember Season');
+    await expect(detail.getByRole('textbox', { name: 'Folder to hold the album folder' })).toHaveValue('');
+    await expect(rowOf('Ember Season').getByRole('button', { name: 'Approve' })).toBeEnabled();
+    await expect(rowOf('Ember Season')).not.toContainText('Choose a folder first');
+    await expect(rowOf('Quiet Harbor').getByRole('button', { name: 'Approve' })).toBeDisabled();
+    // The table keeps its other layout's change cell hidden: the reason is on screen once.
+    const reasonShown = rowOf('Quiet Harbor').getByText('Choose a folder first').filter({ visible: true });
+    await expect(reasonShown).toHaveCount(1);
+    // The reason stays inside its row and the screen.
+    const [row, reason] = await Promise.all([rowOf('Quiet Harbor'), reasonShown]
+      .map((part) => part.evaluate((node) => node.getBoundingClientRect().toJSON())));
+    expect(reason.top).toBeGreaterThanOrEqual(row.top);
+    expect(reason.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+    expect(reason.right).toBeLessThanOrEqual(viewport.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+}
 
 // At 390 px every table of the queue fits the screen, and every row's actions are inside it.
 const insideScreen = async (page, scope) => {
@@ -1531,6 +1578,275 @@ test('a Shift-click across kinds selects the unread changes between its rows, co
     [undefined, [{ section: 'applied', kind: 'case', after: '["x","99"]', before: 100, changes: 84900 }], '[31, "2026-12-27T10:00:00+00:00"]']]);
 });
 
+// A queue of 150 albums with one change each, in the order Flat stores them: its pages of 50, and the first page of
+// their one kind, which holds every third. Album 10 comes again with the second page, renamed.
+// Every kind open in both sections, on a server that answers slowly: `refuse` says how often the reads of a section's
+// kind get a 503 first. `window.reads` counts what is on its way; the messages shown are in `window.toasts`.
+async function mountSlowQueue(page, viewport, { refuse = {}, closed = [] } = {}) {
+  await mount(page, viewport);
+  await page.evaluate(async ({ phone, refused, collapsed }) => {
+    if (!phone) {
+      document.querySelector('.utility-modal-dialog').style.height = '800px';
+      document.querySelector('.utility-modal-body').style.height = '100%';
+    }
+    const kinds = Object.keys(MUSICBRAINZ_CORRECTION_KINDS).filter((kind) => kind !== 'loose_track').slice(0, 16);
+    const albums = (kind, section) => Array.from({ length: 3 }, (_, index) => ({ album_key: `${section} ${kind} ${index}`,
+      album_title: `${section} ${kind} ${index}`, artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1,
+        track_title: `song ${index}`, current_value: `song ${index}`, proposed_value: `Song ${index}`, kind,
+        state: section === 'review' ? 'pending' : 'applied' }] }));
+    const listed = kinds.map((kind) => ({ kind, albums: 3, rows: 3 }));
+    window.toasts = [];
+    window.showToast = (message) => window.toasts.push(message);
+    window.reads = { flying: 0, most: 0, asked: [], refused: { ...refused } };
+    window.fetch = async (url, options = {}) => {
+      const [, kind] = String(url).match(/\/corrections\/edits\/(\w+)\?/) || [];
+      if (options.method === 'POST') return { ok: true, status: 200, json: async () => ({ decided: 1 }) };
+      const section = new URL(url, 'http://queue').searchParams.get('section');
+      const name = kind ? `${section}:${kind}` : 'queue';
+      window.reads.flying += 1;
+      window.reads.most = Math.max(window.reads.most, window.reads.flying);
+      window.reads.asked.push(name);
+      await new Promise((resolve) => { setTimeout(resolve, 40); });
+      window.reads.flying -= 1;
+      if (window.reads.refused[name] > 0) {
+        window.reads.refused[name] -= 1;
+        return { ok: false, status: 503, json: async () => ({ detail: 'MusicBrainz corrections are unavailable.' }) };
+      }
+      const body = kind ? { albums: albums(kind, section), next_after: null } : { write_count: 0, settings: {},
+        sections: { review: { kinds: listed, pages: {} }, applied: { kinds: listed, pages: {} } } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    Object.assign(editsQueue, { selected: new Set(), collapsed: new Set(collapsed) });
+    await loadUtilityEditsQueue(true);
+  }, { phone: Boolean(viewport.phone), refused: refuse, collapsed: closed });
+}
+const queueReads = (page) => page.evaluate(() => window.reads);
+const kindGroup = (page, kind) => page.locator(`[data-edits-queue-kind-group="${kind}"]`);
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`EQ-READS: on ${name} a queue with every kind open reads two pages at once at most, and one refused read shows no alert and brings its rows later`, async ({ page }) => {
+    await mountSlowQueue(page, viewport, { refuse: { 'applied:accents': 1 } });
+    const groups = page.locator('[data-edits-queue-kind-group]');
+    await expect(groups).toHaveCount(16);
+    // The kind on screen comes before the ones below it; the page can be used meanwhile.
+    await expect(groups.first().locator('[data-edits-queue-row]').first()).toBeInViewport();
+    await groups.first().locator('summary').click();
+    await expect(groups.first()).not.toHaveAttribute('open', /.*/);
+    await groups.first().locator('summary').click();
+    await expect(groups.first().locator('[data-edits-queue-row]')).toHaveCount(6);
+
+    await expect.poll(() => groups.evaluateAll((all) => all.map((group) => group.querySelectorAll('[data-edits-queue-row]').length)),
+      { message: 'every kind gets the rows of both its sections', timeout: 15_000 }).toEqual(Array(16).fill(6));
+    const reads = await queueReads(page);
+    expect(reads.most, 'reads on their way at once').toBeLessThanOrEqual(2);
+    expect(reads.asked.filter((read) => read === 'applied:accents'), 'the refused page is asked for once more').toHaveLength(2);
+    expect(reads.asked, 'and every other page once').toHaveLength(1 + 32 + 1);
+    expect(await page.evaluate(() => window.toasts)).toEqual([]);
+    await expect(page.locator('[data-edits-queue-read-again]')).toHaveCount(0);
+
+    // Drawn again as after a decision, no kind that has its rows is read again.
+    await page.evaluate(async () => {
+      renderUtilityEditsQueue();
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+    });
+    expect((await queueReads(page)).asked).toHaveLength(34);
+  });
+
+  test(`EQ-READS: on ${name} a page that keeps failing says so in its kind with Try again, and no alert is shown, also for a kind the user opened`, async ({ page }) => {
+    await mountSlowQueue(page, viewport, { refuse: { 'review:accents': 2, 'review:spacing': 2, 'applied:spacing': 2 }, closed: ['spacing'] });
+    const failed = kindGroup(page, 'accents');
+    const again = failed.getByRole('button', { name: 'Try again' });
+    await expect(again).toBeVisible({ timeout: 15_000 });
+    await expect(failed.getByRole('status')).toContainText('These changes could not be loaded.');
+    await expect(failed.locator('[data-edits-queue-row]'), 'the section that could be read is listed').toHaveCount(3);
+    expect(await page.evaluate(() => window.toasts)).toEqual([]);
+    await again.scrollIntoViewIfNeeded();
+    const box = await again.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    await again.click();
+    await expect(failed.locator('[data-edits-queue-row]')).toHaveCount(6);
+    await expect(again).toHaveCount(0);
+
+    // The user opens a closed kind: the same line in its place once its second try failed too, and no alert.
+    const opened = kindGroup(page, 'spacing');
+    await opened.locator('summary').click();
+    await expect(opened.getByRole('button', { name: 'Try again' })).toBeVisible({ timeout: 10_000 });
+    expect(await page.evaluate(() => window.toasts)).toEqual([]);
+    await expect(opened.getByText('Loading…')).toBeHidden();
+    await opened.getByRole('button', { name: 'Try again' }).click();
+    await expect(opened.locator('[data-edits-queue-row]')).toHaveCount(6);
+    await expect(opened.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    expect((await queueReads(page)).most).toBeLessThanOrEqual(2);
+  });
+}
+
+// An album in several folders names the folder its files leave and the one they go to, with nothing to type; a song of a
+// release of its own has the folder of its artist's other albums filled in, and a folder that can't be used says so at once.
+for (const [name, viewport] of VIEWPORTS) {
+  test(`EQ-FOLDERS: on ${name} folder rows show exactly where files go, and a missing or wrong folder is said and keeps the change unapproved`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
+    await page.evaluate(async () => {
+      window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move',
+        'library.filesystem.browse'].includes(action) };
+      const folder = (values) => ({ field: 'folder', disc_number: 0, track_number: 0, state: 'pending', source: 'musicbrainz', ...values });
+      const found = { kind: 'release_folder', disc_number: 1, current_value: 'shared' };
+      const album = (key, title, artist, rows, facts = {}) => ({ album_key: key, album_title: title, artist_name: artist, year: 2018,
+        source: 'musicbrainz', release_mbid: '00000000-0000-4000-8000-0000000000c3', track_count: 9, rows, ...facts });
+      window.toasts = [];
+      window.showToast = (message) => window.toasts.push(message);
+      window.sent = [];
+      const review = { album_folder: [album('ember', 'Ember Season', 'Fixture Avenue', [folder({ kind: 'album_folder', local_track_id: 7,
+        current_value: 'Ember Season', proposed_value: 'Ember Season', move_from: 'New downloads/Ember Season', move_home: 'X:/Library/Fixture Avenue/Ember Season' })])],
+      release_folder: [
+        album('northern', 'Northern Tales', null, [folder({ ...found, track_number: 7, proposed_value: '1:7', track_title: 'Lantern Song',
+          local_track_id: 41, move_parent: 'X:/Library/Compilations', move_folder: '2019 - Various Artists - Northern Tales',
+          move_folder_custom: false })], { folder_name: '2019 - Various Artists - Northern Tales' }),
+        album('quay', 'Quay at Dusk', 'Harbor Lights', [folder({ ...found, track_number: 3, proposed_value: '1:3', track_title: 'Night Ferry',
+          local_track_id: 42, move_parent: null, move_folder: null, move_folder_custom: null })], { folder_name: '2011 - Harbor Lights - Quay at Dusk' })] };
+      window.fetch = async (url, options = {}) => {
+        const body = options.body ? JSON.parse(options.body) : null;
+        if (options.method) window.sent.push([options.method, url, body]);
+        const refused = options.method === 'PUT' && body.parent_path === 'X:/Libary';
+        return { ok: !refused, status: refused ? 400 : 200, json: async () => (refused ? { detail: "That folder doesn't exist" }
+          : options.method === 'PUT' ? { saved: true, folder_name: body.folder_name } : options.method ? { decided: 1 }
+            : { write_count: 0, settings: {}, sections: { applied: { kinds: [], pages: {} }, review: {
+              kinds: Object.entries(review).map(([kind, albums]) => ({ kind, albums: albums.length, rows: albums.length })),
+              pages: Object.fromEntries(Object.entries(review).map(([kind, albums]) => [kind, { albums, next_after: null }])) } } }) };
+      };
+      Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+      await loadUtilityEditsQueue(true);
+    });
+    const spread = kindGroup(page, 'album_folder');
+    await expect(spread.locator('[data-edits-queue-row]')).toContainText('New downloads/Ember Season');
+    await expect(spread.locator('[data-edits-queue-row] .alert-label')).toHaveText('New folder');
+    await expect(spread.getByRole('textbox', { name: 'Folder to move the files to' })).toHaveValue('X:/Library/Fixture Avenue/Ember Season');
+
+    const found = kindGroup(page, 'release_folder');
+    const boxes = found.getByRole('textbox', { name: 'Folder to hold the album folder' });
+    await expect(boxes.nth(0)).toHaveValue('X:/Library/Compilations');
+    await expect(found.locator('[data-path-input-suffix]').nth(0)).toHaveText('/2019 - Various Artists - Northern Tales');
+    await expect(boxes.nth(1)).toHaveValue('');
+    await expect(boxes.nth(1)).toHaveAttribute('placeholder', 'Folder to hold the album folder');
+    if (process.env.EDITS_QUEUE_PICTURES) await page.screenshot({ path: path.join(process.env.EDITS_QUEUE_PICTURES, `folders-${viewport.width}.png`) });
+
+    // No folder named: the row says so, and its Approve is off.
+    const quay = found.locator('[data-edits-queue-row]').filter({ hasText: 'Night Ferry' });
+    await expect(quay.getByRole('button', { name: /^Approve/ })).toBeDisabled();
+    await expect(quay).toContainText('Choose a folder first');
+    const said = found.getByRole('alert');
+
+    // A folder that isn't there: said at once when the box is left, and the text stays.
+    await boxes.nth(1).fill('X:/Libary');
+    await boxes.nth(1).press('Tab');
+    await expect(said).toHaveText("That folder doesn't exist");
+    await expect(boxes.nth(1)).toHaveValue('X:/Libary');
+    await expect(quay.getByRole('button', { name: /^Approve/ })).toBeDisabled();
+    expect(await page.evaluate(() => window.toasts)).toEqual([]);
+    if (process.env.EDITS_QUEUE_PICTURES) await page.screenshot({ path: path.join(process.env.EDITS_QUEUE_PICTURES, `folders-wrong-${viewport.width}.png`) });
+    const [box, message, screen] = [await boxes.nth(1).boundingBox(), await said.boundingBox(), viewport.width];
+    expect(message.y).toBeGreaterThanOrEqual(box.y + box.height - 1);
+    expect(message.x + message.width).toBeLessThanOrEqual(screen);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+
+    // Put right, the message goes and Approve sends the change.
+    await boxes.nth(1).fill('X:/Library/Harbor Lights');
+    await boxes.nth(1).press('Tab');
+    await expect(said).toHaveCount(0);
+    await quay.getByRole('button', { name: /^Approve/ }).click();
+    await expect.poll(() => page.evaluate(() => window.sent.filter(([method]) => method === 'POST').map(([, url, body]) => [url,
+      body.rows.map((row) => row.album_key)]))).toEqual([['/api/musicbrainz/corrections/rows/approve', ['quay']]]);
+  });
+}
+
+async function mountFlatQueue(page, { ready = true } = {}) {
+  await page.evaluate(async (isReady) => {
+    document.querySelector('.utility-modal-dialog').style.height = '800px';
+    document.querySelector('.utility-modal-body').style.height = '100%';
+    const album = (index, artist = 'Glass Orchard') => ({ section: 'applied', album_key: `album ${index}`,
+      album_title: `album ${String(index).padStart(3, '0')}`, artist_name: artist, rows: [{ field: 'title', disc_number: 1,
+        track_number: 1, track_title: 'song', current_value: `song ${index}`, proposed_value: `Song ${index}`, kind: 'case',
+        mode: 'auto', state: 'applied' }] });
+    const run = (from, count, step = 1) => Array.from({ length: count }, (_, index) => album(from + index * step));
+    window.toasts = [];
+    window.showToast = (message) => window.toasts.push(message);
+    window.flatReady = isReady;
+    window.sent = [];
+    window.fetch = async (url, options = {}) => {
+      if (options.method === 'POST') window.sent.push(JSON.parse(options.body));
+      const start = Number(new URL(url, 'http://queue').searchParams.get('after') || 0);
+      const body = options.method === 'POST' ? { decided: 59 }
+        : url.includes('/corrections/flat?') ? { albums: [...(start === 50 ? [album(10, 'Yarrow Lane')] : []), ...run(start, 50)],
+          next_after: start < 100 ? String(start + 50) : null, reached: start >= 50 }
+          : { write_count: 0, seen: '[31, "2026-12-27T10:00:00+00:00"]', settings: {}, flat_ready: window.flatReady, sections: {
+            review: { kinds: [], pages: {} }, applied: { kinds: [{ kind: 'case', albums: 150, rows: 150 }],
+              pages: { case: { albums: run(0, 50, 3), next_after: null } } } } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    Object.assign(editsQueue, { view: 'grouped', selected: new Set(), collapsed: new Set() });
+    await loadUtilityEditsQueue(true);
+  }, ready);
+}
+
+// Flat reads one order from the top, so a Shift-click takes what stands between its two rows, without a message, also
+// when an album in the range is renamed while it is open and comes again on the next page.
+test('in Flat a Shift-click takes exactly the rows between its two, through a page that arrives and a renamed album', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await mountFlatQueue(page);
+  await page.locator('[data-edits-queue-view="flat"]').click();
+  await expect(page.locator('[data-edits-queue-flat-count]')).toHaveText('150 changes');
+  const row = (index) => page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: new RegExp(`Song ${index}(?!\\d)`) });
+  const reveal = (index) => page.evaluate((at) => editsQueue.lists.get('flat').reveal(editsQueueListRows('flat')[at].id), index);
+  const place = { position: { x: 4, y: 8 } };
+  await holdRow(page, row(2));
+  await expect(undoPair(page)).toHaveText('Undo selected (1)');
+
+  // Album 10, on screen already, is renamed: the second page brings it again under its new name.
+  await reveal(49);
+  await expect.poll(() => page.evaluate(() => editsQueueListRows('flat').length)).toBeGreaterThanOrEqual(100);
+  await reveal(60);
+  await row(60).locator('[data-cdt-column="field"]').click({ ...place, modifiers: ['Shift'] });
+  await expect(undoPair(page)).toHaveText('Undo selected (59)');
+  expect(await page.evaluate(() => window.toasts), 'without a message').toEqual([]);
+
+  await undoPair(page).click();
+  await expect.poll(() => page.evaluate(() => window.sent.length)).toBe(1);
+  const sent = await page.evaluate(() => window.sent);
+  expect(sent[0].rests).toBeUndefined();
+  expect(sent[0].rows.map((entry) => entry.album_key)).toEqual(Array.from({ length: 59 }, (_, index) => `album ${index + 2}`));
+});
+
+test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await mountFlatQueue(page, { ready: false });
+  await page.locator('[data-edits-queue-view="flat"]').click();
+  // Only every third change is loaded with its kind: the stored order puts many rows above the one at the top.
+  await page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: /Song 90(?!\d)/ }).scrollIntoViewIfNeeded();
+  expect(await page.evaluate(() => editsQueueListRows('flat').length)).toBe(50);
+  const first = () => page.evaluate(() => {
+    const row = [...document.querySelectorAll('#edits-queue-flat [data-edits-queue-row]')]
+      .find((node) => node.getBoundingClientRect().bottom > editsQueueVisibleTop());
+    return { id: row.dataset.editsQueueRow, top: Math.round(row.getBoundingClientRect().top) };
+  });
+  const before = await first();
+  expect(await page.evaluate((id) => editsQueueListRows('flat').findIndex((row) => row.id === id), before.id)).toBeGreaterThan(10);
+
+  await page.evaluate(async () => { window.flatReady = true; await loadUtilityEditsQueue(true); });
+  await expect.poll(() => page.evaluate(() => editsQueueListRows('flat').length)).toBeGreaterThanOrEqual(100);
+  await expect(page.locator('[data-edits-queue-flat-count]')).toHaveText('150 changes');
+  expect(await first()).toEqual(before);
+  // The rows around it are now the stored order's: the next album follows it.
+  expect(await page.evaluate((id) => { const rows = editsQueueListRows('flat'); const at = rows.findIndex((row) => row.id === id);
+    return Number(rows[at + 1].album_key.slice(6)) - Number(rows[at].album_key.slice(6)); }, before.id)).toBe(1);
+
+  // A decision draws the list again: it stays there too.
+  await page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: /Song 70(?!\d)/ }).getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.sent.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => editsQueue.busy)).toBeFalsy();
+  expect(await first()).toEqual(before);
+});
+
 // Kinds are listed by name, so long kinds stand above others. One the user has scrolled past asked for its next page
 // while its end was still near: the page arrives above everything on screen. What is on screen stays where it is, the
 // kind reads no further while it is out of view, and reads on once its end is back.
@@ -1722,6 +2038,184 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
 });
 
 // Redo of an undone change, in the queue and in Problematic Files.
+// Watches every row but the decided ones, in every frame and every change of the page between two, until `stop`: a row
+// that is another node, or a button that is switched off or on, is reported by its text.
+async function watchOtherRows(page, decided) {
+  await page.evaluate((ids) => {
+    const table = document.querySelector('.edits-queue-tables');
+    const others = [...table.querySelectorAll('[data-edits-queue-row]')].filter((row) => !ids.includes(row.dataset.editsQueueRow));
+    const off = (row) => [...row.querySelectorAll('button')].map((button) => button.disabled).join();
+    const before = others.map((row) => ({ row, id: row.dataset.editsQueueRow, off: off(row), html: row.querySelector('[data-cdt-column="actions"]').textContent }));
+    const changed = new Set();
+    let frames = 0;
+    let going = true;
+    const look = () => before.forEach(({ row, id, off: was, html }) => {
+      if (table.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`) !== row) changed.add(`another node: ${row.textContent}`);
+      else if (off(row) !== was || row.querySelector('[data-cdt-column="actions"]').textContent !== html) changed.add(`its buttons: ${row.textContent}`);
+    });
+    const observer = new MutationObserver((records) => records.forEach((record) => {
+      const own = others.find((row) => row.contains(record.target));
+      if (own && record.attributeName === 'disabled') changed.add(`its buttons: ${own.textContent}`);
+      [...record.removedNodes].filter((node) => others.some((row) => node.contains(row))).forEach((node) => changed.add(`taken off: ${node.textContent}`));
+    }));
+    observer.observe(document.getElementById('utility-problematic-detail'), { subtree: true, childList: true, attributes: true });
+    const sample = () => { look(); frames += 1; if (going) requestAnimationFrame(sample); };
+    requestAnimationFrame(sample);
+    window.otherRows = () => { going = false; look(); observer.disconnect(); return { rows: others.length, frames, changed: [...changed] }; };
+  }, decided);
+  return () => page.evaluate(() => window.otherRows());
+}
+
+// The example queue in a view, its decisions answered when the test lets them go (window.answers), in their order asked.
+async function showHeldQueue(page, view) {
+  await mount(page);
+  await showQueue(page);
+  await page.evaluate(() => {
+    Object.values(editsQueue.pages).forEach((queued) => queued.rows.forEach((row) => { row.mode = row.section === 'applied' ? 'auto' : 'review'; }));
+    renderUtilityEditsQueue();
+    window.toasts = [];
+    window.showToast = (message) => window.toasts.push(message);
+    window.answers = [];
+    const counts = window.fetch;
+    window.fetch = (url, options = {}) => (options.method === 'POST' ? new Promise((resolve) => {
+      window.answers.push((status = 200) => resolve({ ok: status === 200, status,
+        json: async () => (status === 200 ? { decided: JSON.parse(options.body).rows.length } : { detail: 'The change was refused.' }) }));
+    }) : counts(url, options));
+  });
+  if (view === 'Flat') await page.getByRole('button', { name: 'Flat', exact: true }).click();
+  await expect(page.locator('[data-edits-queue-row]')).toHaveCount(9);
+}
+
+const listedRow = (page, ...texts) => texts.reduce((rows, hasText) => rows.filter({ hasText }), page.locator('[data-edits-queue-row]'));
+const answerDecision = (page, index, status = 200) => page.evaluate(([at, code]) => window.answers[at](code), [index, status]);
+// The answer, the read of the counts and what they draw.
+const settleFrames = (page) => page.waitForTimeout(250);
+
+for (const view of ['Grouped', 'Flat']) {
+  for (const [action, texts, after] of [['Approve', ['Copper Hills'], 'Approve'], ['Undo', ['Quiet Water'], 'Undone'], ['Redo', ['Café Lune'], 'Applied']]) {
+    test(`EQ-DECIDE: in ${view} ${action} on one row changes that row alone, in every frame`, async ({ page }) => {
+      await showHeldQueue(page, view);
+      const row = listedRow(page, ...texts);
+      const id = await row.getAttribute('data-edits-queue-row');
+      const stop = await watchOtherRows(page, [id]);
+
+      await row.getByRole('button', { name: action, exact: true }).click();
+      await expect(row.getByRole('button', { name: action, exact: true })).toBeDisabled();
+      await settleFrames(page);
+      await answerDecision(page, 0);
+      await expect(row.locator('[data-cdt-column="actions"]')).toContainText(after);
+      if (action === 'Approve') await expect(row.getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(row.getByRole('button').first()).toBeEnabled();
+      await settleFrames(page);
+
+      const seen = await stop();
+      expect(seen.rows).toBe(8);
+      expect(seen.frames).toBeGreaterThan(5);
+      expect(seen.changed).toEqual([]);
+    });
+  }
+
+  for (const action of ['Approve', 'Undo']) {
+    test(`EQ-DECIDE: in ${view} ${action} on a selection changes the selected rows alone, in every frame`, async ({ page }) => {
+      await showHeldQueue(page, view);
+      const [first, second] = [listedRow(page, 'Copper Hills'), listedRow(page, 'Night Ferry', 'Quay Choir')];
+      await holdRow(page, first);
+      await second.locator('[data-cdt-column="field"]').click();
+      const button = page.getByRole('button', { name: `${action} selected (2)`, exact: true });
+      const ids = [await first.getAttribute('data-edits-queue-row'), await second.getAttribute('data-edits-queue-row')];
+      const stop = await watchOtherRows(page, ids);
+
+      await button.click();
+      await expect(button).toBeDisabled();
+      for (const row of [first, second]) await expect(row.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+      await answerDecision(page, 0);
+      if (action === 'Undo') for (const row of [first, second]) await expect(row).toHaveCount(0);
+      else for (const row of [first, second]) await expect(row.getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('button', { name: 'Undo all', exact: true })).toBeEnabled();
+      await settleFrames(page);
+
+      const seen = await stop();
+      expect(seen.rows).toBe(7);
+      expect(seen.changed).toEqual([]);
+    });
+  }
+
+  test(`EQ-DECIDE: in ${view} a second row is approved while the first is on its way, and a refused one goes back and says so`, async ({ page }) => {
+    await showHeldQueue(page, view);
+    const approve = (row) => row.getByRole('button', { name: 'Approve', exact: true });
+    const [first, second] = [listedRow(page, 'Copper Hills'), listedRow(page, 'Quay at Dusk')];
+    const ids = [await first.getAttribute('data-edits-queue-row'), await second.getAttribute('data-edits-queue-row')];
+    const stop = await watchOtherRows(page, ids);
+    await approve(first).click();
+    await expect(approve(first)).toBeDisabled();
+    await expect(approve(second)).toBeEnabled();
+    await approve(second).click();
+    await expect.poll(() => page.evaluate(() => window.answers.length)).toBe(2);
+
+    await answerDecision(page, 1);
+    await expect(approve(second)).toHaveAttribute('aria-pressed', 'true');
+    await expect(approve(first)).toBeDisabled();
+    await answerDecision(page, 0, 503);
+    await expect(approve(first)).toBeEnabled();
+    await settleFrames(page);
+    await expect(approve(first)).toHaveAttribute('aria-pressed', 'false');
+    await expect(approve(second)).toHaveAttribute('aria-pressed', 'true');
+    expect(await page.evaluate(() => window.toasts)).toEqual(['The change was refused.']);
+    expect((await stop()).changed).toEqual([]);
+  });
+}
+
+// A track order row beside another change of the same album.
+async function showOrderedQueue(page, viewport) {
+  await mount(page, viewport);
+  await page.evaluate(async () => {
+    const move = (n, to) => ({ kind: 'track_order', field: 'track_number', disc_number: 1, track_number: n, track_title: `Song ${n}`,
+      current_value: String(n), proposed_value: String(to), mode: 'review', state: 'pending' });
+    const album = { album_key: 'ferry', album_title: 'Night Ferry', artist_name: 'Harbor Lights', track_count: 9 };
+    const rows = { track_order: [move(1, 2), move(2, 1)], case: [{ kind: 'case', field: 'title', disc_number: 1, track_number: 3,
+      track_title: 'lantern song', current_value: 'lantern song', proposed_value: 'Lantern Song', mode: 'review', state: 'pending' }] };
+    window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ write_count: 0, settings: {}, sections: {
+      applied: { kinds: [], pages: {} },
+      review: { kinds: Object.keys(rows).map((kind) => ({ kind, albums: 1, rows: rows[kind].length })),
+        pages: Object.fromEntries(Object.keys(rows).map((kind) => [kind, { next_after: null, albums: [{ ...album, rows: rows[kind] }] }])) } } }) });
+    await loadUtilityEditsQueue(true);
+  });
+  return page.locator('[data-edits-queue-row]').filter({ has: page.locator('.edits-queue-order') });
+}
+
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`EQ-ORDER: on ${name} a click on a track order opens its moves with nothing selected and with a row selected, never selects the row, and it stays open when the list is drawn again`, async ({ page }) => {
+    const row = await showOrderedQueue(page, viewport);
+    const summary = row.locator('.edits-queue-order > summary').filter({ visible: true });
+    const moves = row.locator('.edits-queue-order__moves').filter({ visible: true });
+    const turned = () => summary.locator('.utility-section-chevron').evaluate((node) => getComputedStyle(node).transform);
+    await expect(moves).toHaveCount(0);
+    const closed = await turned();
+
+    await summary.click();
+    await expect(moves).toHaveCount(1);
+    await expect(moves).toContainText('Song 1');
+    await expect.poll(turned, 'the triangle turns').not.toBe(closed);
+    await expect(row).not.toHaveAttribute('aria-selected', 'true');
+    await summary.click();
+    await expect(moves).toHaveCount(0);
+
+    await holdRow(page, page.locator('[data-edits-queue-row]', { hasText: 'Lantern Song' }));
+    await expect(page.locator('[data-edits-queue-row][aria-selected="true"]')).toHaveCount(1);
+    await summary.click();
+    await expect(moves).toHaveCount(1);
+    await expect(row).not.toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('[data-edits-queue-row][aria-selected="true"]')).toHaveCount(1);
+
+    await page.evaluate(() => { editsQueue.drawn = null; renderUtilityEditsQueue(); });
+    await expect(moves).toHaveCount(1);
+    await summary.click();
+    await expect(moves).toHaveCount(0);
+    await page.evaluate(() => { editsQueue.drawn = null; renderUtilityEditsQueue(); });
+    await expect(moves, 'closed, it stays closed too').toHaveCount(0);
+  });
+}
+
 for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]]) {
   const change = (n, state, from, to) => ({ kind: 'case', field: 'title', label: `Track ${n} title`, disc_number: 1, track_number: n,
     track_title: from, current_value: from, proposed_value: to, mode: 'auto', state });

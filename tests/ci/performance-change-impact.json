@@ -186,8 +186,10 @@
     "music_app/static/js/runtime/library-live-events.js",
     "music_app/static/js/runtime/session-csrf-fetch.js",
     "music_app/services/series_tree_projection.py",
+    "music_app/services/series_editions.py",
     "migrations/postgres/0398_create_series_tree_projection.sql",
     "migrations/postgres/0943_store_the_order_of_series_albums.sql",
+    "migrations/postgres/0957_show_one_edition_of_an_album_in_a_series.sql",
     "music_app/static/js/runtime/shell-navigation-drawer.js",
     "tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js",
     "tests/e2e/helpers/seriesTreeFixture.js",
@@ -848,8 +850,10 @@
     {
       "paths": [
         "music_app/services/series_tree_projection.py",
+        "music_app/services/series_editions.py",
         "migrations/postgres/0398_create_series_tree_projection.sql",
         "migrations/postgres/0943_store_the_order_of_series_albums.sql",
+        "migrations/postgres/0957_show_one_edition_of_an_album_in_a_series.sql",
         "music_app/static/js/runtime/shell-navigation-drawer.js",
         "music_app/static/js/runtime/render-markup-helpers.js",
         "music_app/static/js/navigation-tree.js",

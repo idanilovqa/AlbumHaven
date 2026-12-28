@@ -153,6 +153,17 @@ def test_each_finished_pass_is_reported_with_its_duration_and_result(monkeypatch
     assert all(seconds >= 0 for _name, seconds, _result in finished)
 
 
+@pytest.fixture()
+def named(monkeypatch):
+    """The id ranges whose joins the pass names the main songs of (name_main_songs, tested on real Postgres)."""
+    from music_app.services import album_bonus_join_apply
+
+    ranges = []
+    monkeypatch.setattr(album_bonus_join_apply, "name_main_songs",
+                        lambda _connection, library_id, after, last: ranges.append((library_id, after, last)) or 0)
+    return ranges
+
+
 class _JoinRows:
     """The pass's statements over stored joins with ids 1..``stored``, every third one joined and not applied."""
 
@@ -195,7 +206,7 @@ class _JoinRows:
         pass
 
 
-def test_the_bonus_joins_pass_queues_stored_joins_in_keyed_batches_and_wakes_the_separation_pass_once(monkeypatch):
+def test_the_bonus_joins_pass_queues_stored_joins_in_keyed_batches_and_wakes_the_separation_pass_once(monkeypatch, named):
     from music_app.services import album_bonus_join_queue_pass as queue_pass
     from music_app.services import album_separation_drain
 
@@ -209,6 +220,7 @@ def test_the_bonus_joins_pass_queues_stored_joins_in_keyed_batches_and_wakes_the
     assert result == {"ready": True, "done": 7, "total": 7, "queued": 2}
     assert connection.batches == [[1, 2, 3], [4, 5, 6], [7], []], "by id after the last batch, never from the start"
     assert connection.commits == 4, "each batch commits with its resume point"
+    assert named == [(7, 0, 3), (7, 3, 6), (7, 6, 7)], "each batch names the main songs of its own joins"
     assert woken == [config], "the separation pass is woken once, when the pass is ready"
     assert lines[0] == "Checked 3 of 7 stored bonus joins (1 queued in this batch)"
     # Ready at this version: one read, nothing queued, nothing woken.
@@ -217,7 +229,7 @@ def test_the_bonus_joins_pass_queues_stored_joins_in_keyed_batches_and_wakes_the
     assert again.batches == [] and woken == [config]
 
 
-def test_the_bonus_joins_pass_stopped_resumes_after_its_last_committed_batch(monkeypatch):
+def test_the_bonus_joins_pass_stopped_resumes_after_its_last_committed_batch(monkeypatch, named):
     from music_app.services import album_bonus_join_queue_pass as queue_pass
     from music_app.services import album_separation_drain
 

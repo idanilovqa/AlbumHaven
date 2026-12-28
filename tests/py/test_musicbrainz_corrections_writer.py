@@ -48,6 +48,33 @@ ALBUM = {"library_id": 1, "album_id": 5,
          "tracks": [_track("/fixture/a/01.flac", 1, 1), _track("/fixture/a/02.flac", 1, 2)]}
 
 
+def test_a_title_and_an_edition_leave_out_a_joined_disc_with_a_name_of_its_own(monkeypatch, saves, logged):
+    """Its files keep the album tag that names the disc; every other change reaches them, and the Log History entry
+    and Undo's record name only the files a change was written to."""
+    main, disc = "/fixture/a/01.flac", "/fixture/ferry/01.flac"
+    tracks = [_track(main, 1, 1), {**_track(disc, 1, 1), "track_id": 9, "named_disc": True}]
+    title = [_row("album", "Harbour Field"), _row("edition", "Deluxe Edition")]
+    both = {**ALBUM, "tracks": tracks, "rows": [*title, _row("album_artist", "Fixture Band")]}
+    named = {"album": "Harbour Field", "edition": "Deluxe Edition"}
+    assert album_updates(both) == ({main: {**named, "album_artist": "Fixture Band"}, disc: {"album_artist": "Fixture Band"}}, 3)
+    assert album_updates(both, title)[0] == {main: named}, "picked rows alone"
+    # A disc without a name of its own is a part of the album under the album's name.
+    assert album_updates({**both, "tracks": [tracks[0], {**tracks[1], "named_disc": False}], "rows": title})[0] == {
+        main: named, disc: named}
+
+    read, recorded = [], []
+    monkeypatch.setattr(writer_module, "read_fields", lambda updates: read.append(set(updates)) or {
+        path: {"album": f"{len(read)}"} for path in updates})
+    monkeypatch.setattr(writer_module, "record_tag_write", lambda _config, **kwargs: recorded.append(kwargs) or "tags:5")
+    repository = Repository({"lumor": {**both, "rows": title}})
+    repository.other_edition_holds = lambda **_identity: False
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=2)
+    assert [payload["updates"] for payload, _scope in saves] == [{main: named}]
+    [(_event, _album, entry)] = logged
+    assert (list(entry["files"]), read) == ([main], [{main}, {main}])
+    assert {field["path"] for field in recorded[0]["fields"]} == {main}
+
+
 def test_an_albums_rows_become_one_edit_tags_update_per_file():
     updates, count = album_updates(ALBUM)
 
@@ -659,6 +686,9 @@ class Steps:
         self.events.append(("relocate", dict(move)))
         return getattr(self, "refusals", {}).get(move["source"])
 
+    def keep_folder(self, *, library_id, album_key, track, reason):
+        self.events.append(("keep", track["track_id"], reason))
+
     def remove_broken(self, *, library_id, album_key, track):
         self.events.append(("remove", track["path"]))
         return self.refusals.get(track["path"]) if hasattr(self, "refusals") else None
@@ -1082,11 +1112,91 @@ def test_an_outside_folders_files_move_into_the_album_folder_keeping_their_names
     assert album_folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
 
 
+@pytest.mark.parametrize("custom", [False, True])
+def test_the_folder_a_found_tracks_row_shows_is_the_one_its_file_goes_to(custom):
+    from music_app.services.musicbrainz_corrections_postgres import _page_album
+
+    album = _found_album()
+    album["rows"][0].update(move_folder="2019 - - Northern Tales", move_folder_custom=custom, folder_year=2019,
+                            folder_artist=None, folder_album="Northern Tales", folder_edition=None, folder_compilation=True)
+    page = _page_album({"album_title": "Northern Tales", **album["rows"][0], "rows": album["rows"]}, None)
+    [row] = page["rows"]
+    shown = row["move_folder"] if row["move_folder_custom"] else page["folder_name"]
+    assert shown == ("2019 - - Northern Tales" if custom else "2019 - Various Artists - Northern Tales")
+    assert folder_moves(album)[0]["folder_name"] == shown, "a name stored before is not the user's own"
+
+
+@pytest.mark.parametrize("current", ["Ember extra", "Ember"])
+def test_the_folder_an_outside_folders_row_shows_is_the_one_its_files_go_to(current):
+    # Two folders may have one name: they are told apart by the folders above them, and the smaller one's files move.
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+    album = _spread_album()
+    for track in album["tracks"][3:]:
+        track.update(folder=track["folder"].replace("Ember extra", current), path=track["path"].replace("Ember extra", current))
+    album["rows"][0]["current_value"] = current
+    moves = album_folder_moves(album)
+    assert [(move["source"], move["parent_path"]) for move in moves] == [
+        (f"X:/Inbox/{current}/04 - Song 4.flac", "X:/Music/Ember"), (f"X:/Inbox/{current}/CD2/05 - Song 5.flac", "X:/Music/Ember")]
+
+    class Files:
+        def execute(self, _statement, _params):
+            return self
+
+        def fetchall(self):
+            return [{"album_key": "lumor", **track} for track in album["tracks"]]
+
+    repository = MusicBrainzCorrectionsPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "unused"}, connect=lambda _url: None)
+    repository._add_move_homes(Files(), [{"album_key": "lumor", "rows": album["rows"]}])
+    [row] = album["rows"]
+    assert row["move_home"] == moves[0]["parent_path"]
+    assert row["move_from"] == ("Inbox/Ember" if current == "Ember" else current)
+
+
 def test_an_outside_folder_already_moved_or_renamed_moves_nothing():
     album = _spread_album()
     for track in album["tracks"]:
         track.update(folder="X:/Music/Ember", path=track["path"].replace("X:/Inbox/Ember extra", "X:/Music/Ember"))
     assert album_folder_moves(album) == []
+
+
+def _stayed(change):
+    """The album's approved outside folder after ``change`` to its songs since the row was stored."""
+    album = _spread_album()
+    for track in album["tracks"][3:]:
+        track.update({key: value(track) for key, value in change.items()})
+    return album
+
+
+_NO_LONGER_A_MOVE = [
+    ({"title": lambda track: f"Song {track['track_number'] - 3}"}, "FOLDER_HOLDS_COPIES"),
+    ({"track_number": lambda track: track["track_number"] - 3}, "FOLDER_PLACE_TAKEN"),
+    ({"disc_number": lambda _track: 2}, "FOLDER_IS_A_DISC"),
+    # The disc folders of one album folder.
+    ({"disc_number": lambda _track: 2, "folder": lambda _track: "X:/Music/Ember extra"}, "FOLDER_IS_A_DISC"),
+]
+
+
+@pytest.mark.parametrize(("change", "why"), _NO_LONGER_A_MOVE)
+def test_an_approved_row_of_copies_a_disc_or_a_taken_place_moves_nothing_and_says_why(monkeypatch, saves, logged, change, why):
+    from music_app.services import album_separation
+
+    steps, repository = _with_steps(monkeypatch, Steps()), Repository({"lumor": _stayed(change)})
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=1)
+
+    reason = getattr(album_separation, why)
+    assert steps.events and [event for event in steps.events if event[0] in ("relocate", "keep")] == [("keep", 4, reason)]
+    assert writer.progress()["failed"] == 1 and repository.refreshed == [], "its row stays, with the reason"
+    assert [entry["reason"] for event, _album, entry in logged if event == "musicbrainz_write_failed"] == [reason]
+
+
+def test_an_approved_row_of_two_discs_side_by_side_moves_nothing():
+    album = _spread_album()
+    for track, folder in zip(album["tracks"][3:], ("X:/Inbox/Ember CD1", "X:/Inbox/Ember CD2")):
+        track.update(folder=folder, path=f"{folder}/0{track['track_id']} - Song.flac")
+    album["rows"][0].update(current_value="Ember CD1")
+    assert album_folder_moves(album) == [], "the second disc would land beside the album folder"
 
 
 def test_an_approved_outside_folder_moves_its_files_and_writes_no_tag(monkeypatch, saves):

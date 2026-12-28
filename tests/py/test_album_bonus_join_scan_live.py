@@ -1,10 +1,12 @@
 """A bonus-only join through real scans on isolated PostgreSQL: the pass applies it and publishes it at once (the
 bonus songs are the main album's in the gallery, the empty bonus album row stays and is listed nowhere), a full
 scan keeps it, a join the user took apart stays apart through the pass and a full scan, a main album retagged
-to another title or whose files are gone ends the join with a Log History line, an Edit Tags rename of the joined
-album takes the bonus songs with it, and Undo from Log History puts the songs back on their own album in one
-published change that stays apart."""
+to another title, by Edit Tags or outside the app, keeps its joined songs, one whose files are gone ends the join with
+a Log History line, and Undo from Log History puts the songs back on their own album in one published change that
+stays apart."""
 from __future__ import annotations
+
+import pytest
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_album_bonus_join_apply_live import _logged, _on, _songs, _stored
@@ -17,11 +19,11 @@ from music_app.services.album_bonus_joins import songs_signature
 from music_app.services.album_separation_drain import drain
 
 
-def _entries(fixture, album, count, *, folder=None, mtime=0.0):
+def _entries(fixture, album, count, *, folder=None, mtime=0.0, songs=None):
     entries = []
     for number in range(1, count + 1):
         entry = fixture.entry(f"Library/{folder or album}/{number:02}.flac", album=album)
-        entry.update(title=f"{album} song {number}", track_number=number, duration_seconds=200 + number)
+        entry.update(title=f"{songs or album} song {number}", track_number=number, duration_seconds=200 + number)
         entry["mtime"] += mtime
         entries.append(entry)
     return entries
@@ -47,20 +49,21 @@ def _albums(connection, *titles):
                 " where albums.title = any(%s) group by albums.id", (list(titles),)).fetchall()}
 
 
-def _join(fixture, *others):
-    """The two albums scanned (with any ``others``) and a decided join between them, applied by the pass."""
-    main_entries, bonus_entries = _entries(fixture, "Solenium", 3), _entries(fixture, "Solenium Extras", 2)
+def _join(fixture, *others, bonus_title="Solenium Extras", bonus_disc=None, bonus_songs=None):
+    """The two albums scanned (with any ``others``) and a decided join between them, applied by the pass. The bonus
+    songs are named after their album, or after ``bonus_songs``."""
+    main_entries, bonus_entries = _entries(fixture, "Solenium", 3), _entries(fixture, bonus_title, 2, songs=bonus_songs)
     fixture.seed(*main_entries, *bonus_entries, *others)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        albums = _albums(connection, "Solenium", "Solenium Extras")
-        main, bonus = albums["Solenium"], albums["Solenium Extras"]
+        albums = _albums(connection, "Solenium", bonus_title)
+        main, bonus = albums["Solenium"], albums[bonus_title]
         library_id = main["library_id"]
         connection.execute("""insert into library.album_bonus_joins (library_id, bonus_album_key, state,
-              main_album_key, release_mbid, bonus_track_ids, bonus_signature, main_signature)
-            values (%s, %s, 'joined', %s, gen_random_uuid(), %s, %s, %s)""",
+              main_album_key, release_mbid, bonus_track_ids, bonus_signature, main_signature, bonus_disc)
+            values (%s, %s, 'joined', %s, gen_random_uuid(), %s, %s, %s, %s)""",
             (library_id, bonus["album_key"], main["album_key"], bonus["track_ids"],
              songs_signature(_songs(connection, bonus["track_ids"])),
-             songs_signature(_songs(connection, main["track_ids"]))))
+             songs_signature(_songs(connection, main["track_ids"])), bonus_disc))
         connection.commit()
     drain(fixture.config, connect=isolatedPostgres._connect)
     return main_entries, bonus_entries, library_id, main, bonus
@@ -133,36 +136,54 @@ def test_live_a_join_taken_apart_stays_apart_through_the_pass_and_a_full_scan(wa
         assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "user_apart", None)
 
 
-def test_live_a_main_album_retagged_to_another_title_ends_the_join_with_a_log_line(watcher_repair_inventory):
+def test_live_a_main_album_retagged_outside_the_app_keeps_its_joined_songs(watcher_repair_inventory):
+    """A rescan finds the main album's files under another album title: the join follows it in the scan's own save,
+    and the join's Undo still works on the album under its new title."""
     fixture = watcher_repair_inventory
-    main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
-    retagged = [{**entry, "album": "Solenium (Remaster)", "mtime": entry["mtime"] + 10} for entry in main_entries]
+    main_entries, _bonus_entries, library_id, main, bonus = _join(fixture, bonus_title="Night Ferry", bonus_disc=2)
+    retagged = [{**entry, "album": "Solenium Harbour", "mtime": entry["mtime"] + 10} for entry in main_entries]
 
     _rescan(fixture, *retagged)
     drain(fixture.config, connect=isolatedPostgres._connect)
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
-        assert _albums(connection, "Solenium Extras")["Solenium Extras"]["id"] == bonus["id"]
+        albums = _albums(connection, "Solenium", "Solenium Harbour")
+        assert set(albums) == {"Solenium Harbour"}, "the album its songs left is no empty row"
+        renamed = albums["Solenium Harbour"]
+        assert _on(connection, [*main["track_ids"], *bonus["track_ids"]]) == {renamed["album_key"]}
         stored = _stored(connection, library_id, bonus)
-        assert (stored["state"], stored["reason"]) == ("apart", "album_changed")
-        (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
-        assert ended["album"] == "Solenium Extras" and "its main album was renamed or removed" in ended["message"]
-        assert _albums(connection, "Solenium") == {}, "the album its songs left is no empty row"
+        assert (stored["state"], stored["main_album_key"], stored["bonus_disc"]) == ("joined", renamed["album_key"], 2)
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        assert _logged(connection, library_id, "album_bonus_join_ended") == []
     _finish_live_startup(fixture.config)  # the scan's own publication of its changed inventory
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {bonus["album_key"]}
+        assert _gallery(connection, library_id, main["album_key"], renamed["album_key"], bonus["album_key"]) == {
+            renamed["album_key"]}, "one card, under the new title"
+
+    assert _undo(fixture, joined["undo_ref"]) == {"undone": True}
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert undone["count"] == 2
+
+    # Renamed once more, the album does not take back what the user separated.
+    _rescan(fixture, *({**entry, "album": "Solenium Dock", "mtime": entry["mtime"] + 10} for entry in retagged))
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _stored(connection, library_id, bonus)["reason"] == "user_apart"
 
 
-def test_live_an_edit_tags_rename_of_the_joined_album_takes_the_bonus_songs_with_it(watcher_repair_inventory):
-    """Edit Tags lists the joined album's songs, the bonus songs among them, and writes the new album title to
-    every file: through the real save, they are all songs of the renamed album, the emptied bonus album leaves no
-    row, and the Log History line says where the bonus songs are."""
+@pytest.mark.parametrize("bonus_files_too", [True, False], ids=["every file", "its own files"])
+def test_live_an_edit_tags_rename_of_the_joined_album_takes_the_bonus_songs_with_it(
+        watcher_repair_inventory, bonus_files_too):
+    """Through the real save, the album under its new title still holds its joined songs, whether or not their files
+    got the title too (an extra disc without a name of its own does), and the join stands."""
     from music_app.services.gallery_projection_postgres import drain_journaled_relations
 
     fixture = watcher_repair_inventory
     main_entries, bonus_entries, library_id, main, bonus = _join(fixture)
-    listed = [*main_entries, *bonus_entries]
+    listed = [*main_entries, *(bonus_entries if bonus_files_too else ())]
     renamed = {entry["path"]: {**entry, "album": "Solenium II"} for entry in listed}
 
     fixture.adapter.persist_structural_tag_edit(
@@ -173,20 +194,21 @@ def test_live_an_edit_tags_rename_of_the_joined_album_takes_the_bonus_songs_with
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         albums = _albums(connection, "Solenium", "Solenium Extras", "Solenium II")
-        assert set(albums) == {"Solenium II"}, "no empty row of the bonus album or the old title"
+        assert set(albums) == {"Solenium II", "Solenium Extras"}, "no empty row of the old title"
+        assert albums["Solenium Extras"]["track_ids"] == [], "the joined album's row, kept for its Undo"
         assert sorted(albums["Solenium II"]["track_ids"]) == sorted([*main["track_ids"], *bonus["track_ids"]])
         stored = _stored(connection, library_id, bonus)
-        assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "album_changed", None)
-        (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
-        assert ended["message"] == ("The bonus songs of Solenium Extras now belong to Solenium II, where you moved "
-                                    "them. No file was moved.")
+        assert (stored["state"], stored["main_album_key"]) == ("joined", albums["Solenium II"]["album_key"])
+        assert stored["applied_at"] is not None and _logged(connection, library_id, "album_bonus_join_ended") == []
         assert _gallery(connection, library_id, main["album_key"], bonus["album_key"],
                         albums["Solenium II"]["album_key"]) == {albums["Solenium II"]["album_key"]}
 
     _rescan(fixture)
     drain(fixture.config, connect=isolatedPostgres._connect)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert set(_albums(connection, "Solenium", "Solenium Extras", "Solenium II")) == {"Solenium II"}
+        albums = _albums(connection, "Solenium", "Solenium Extras", "Solenium II")
+        assert "Solenium" not in albums and albums["Solenium Extras"]["track_ids"] == []
+        assert _stored(connection, library_id, bonus)["state"] == "joined"
 
 
 def test_live_a_main_album_whose_own_files_are_gone_gives_the_bonus_songs_their_album_back(watcher_repair_inventory):

@@ -4312,6 +4312,7 @@ def test_problematic_files_origin_media_write_answers_with_its_album_entry(monke
 def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds(monkeypatch):
     """Owner (2026-11-29, "Fold immediately"): FTC-TAGS-039's saved copy folds at once on completion."""
     from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+    from music_app.services.edit_tag_timings import persistence_stage
 
     track_paths = ["C:/Music/Artist/Copy/01.mp3", "C:/Music/Artist/Copy/02.mp3"]
     fold = {"album_key": "artist::copy", "track_paths": track_paths, "folds_into_key": "artist::twin",
@@ -4322,6 +4323,8 @@ def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds
     def decide(config, updates):
         assert config == {"database": "isolated"}
         reads.append(sorted(updates))
+        with persistence_stage("connection"):
+            pass
         if answers["value"] is RuntimeError:
             raise RuntimeError("read failed")
         return answers["value"]
@@ -4331,24 +4334,30 @@ def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds
     asked = {"updates": {path: {"album": "Twin Copy"} for path in track_paths}}
     completed = {"ok": True, "save_task_id": "task", "save_task_status": "completed"}
 
+    steps: dict[str, float] = {}
+
     def answer(payload, value):
-        return asyncio.run(asgi_routes._with_committed_folds(request, payload, value))
+        steps.clear()
+        return asyncio.run(asgi_routes._with_committed_folds(request, payload, value, steps))
 
     # The folds are read by the save's own files, once it completed.
     assert answer(asked, completed)["folds"] == {"albums": [fold]}
     assert reads == [sorted(track_paths)]
+    # With the read's own steps, for the log line.
+    assert list(steps) == ["connection"]
 
     # A save still finishing reads nothing.
     reads.clear()
     finishing = ({"ok": True, "save_task_id": "task", "save_task_status": "finishing"}, 202)
     assert answer(asked, finishing) == finishing
-    assert reads == []
+    assert reads == [] and steps == {}
 
     # No fold, or a failed read, leaves the answer as it was; the save itself stands.
     answers["value"] = {"ok": True, "albums": []}
     assert answer(asked, completed) == completed
     answers["value"] = RuntimeError
     assert answer(asked, completed) == completed
+    assert list(steps) == ["connection"]
 
 
 def test_the_steps_after_a_save_task_are_timed_in_the_answer_and_in_one_log_line():
@@ -4366,16 +4375,19 @@ def test_the_steps_after_a_save_task_are_timed_in_the_answer_and_in_one_log_line
     completed = {"ok": True, "save_task_id": task_id, "save_task_status": "completed"}
 
     answer = asgi_routes._with_response_step_timings(
-        completed, {"problematic_origin_album": 1.5, "committed_folds": 2.0}, total_ms=30.0, logger=logger)
+        completed, {"problematic_origin_album": 1.5, "committed_folds": 2.0}, total_ms=30.0, logger=logger,
+        fold_steps_ms={"connection": 0.25, "planning": 1.5})
 
     assert answer["phase_timings_ms"] == {
         "postgres_commit": 4.25, "problematic_origin_album": 1.5, "committed_folds": 2.0}
     assert lines == ["Edit Tags save response timings request_ms=30.00"
-                     " phases={'problematic_origin_album': 1.5, 'committed_folds': 2.0}"]
+                     " phases={'problematic_origin_album': 1.5, 'committed_folds': 2.0}"
+                     " committed_folds={'connection': 0.25, 'planning': 1.5}"]
 
     # A refused or unfinished save has no such steps.
     refused = ({"ok": False, "error": "no"}, 409)
-    assert asgi_routes._with_response_step_timings(refused, {}, total_ms=1.0, logger=logger) is refused
+    assert asgi_routes._with_response_step_timings(
+        refused, {}, total_ms=1.0, logger=logger, fold_steps_ms={}) is refused
     assert len(lines) == 1
 
 

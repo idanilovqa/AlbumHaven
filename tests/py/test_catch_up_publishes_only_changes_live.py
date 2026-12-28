@@ -95,16 +95,18 @@ class Library:
             reservation = save_tasks.acquire_structural_tag_edit_reservation(
                 save_tasks.structural_tag_edit_resource_keys(album, {path}), caller="tag_edit")
             try:
-                previous = self.adapter.load_file_entries({path})
-                self.retag(path, title=title)
-                stat = Path(path).stat()
-                cache.persist_structural_tag_edit_for_config(
-                    self.fixture.config, changed_paths={path}, previous_file_entries=previous,
-                    updated_file_entries={
-                        path: {**previous[path], "title": title, "mtime": stat.st_mtime, "size": stat.st_size}},
-                    changed_field_names={"title"})
+                self.save_reserved(path, title)
             finally:
                 reservation.release()
+
+    def save_reserved(self, path: str, title: str) -> None:
+        previous = self.adapter.load_file_entries({path})
+        self.retag(path, title=title)
+        stat = Path(path).stat()
+        cache.persist_structural_tag_edit_for_config(
+            self.fixture.config, changed_paths={path}, previous_file_entries=previous,
+            updated_file_entries={path: {**previous[path], "title": title, "mtime": stat.st_mtime, "size": stat.st_size}},
+            changed_field_names={"title"})
 
     def scan(self) -> None:
         self.fixture.seed(*(self._read(path) for path in self.tags))
@@ -472,6 +474,47 @@ def test_a_tag_save_in_an_album_the_catch_up_will_publish_is_kept(library, monke
     try:
         library.catch_up()
         assert _titles(library) == {saved: "Saved By The User", beside: "Changed Outside"}
+    finally:
+        postgres_connections.close_pools()
+
+
+def test_a_save_and_a_catch_up_of_the_same_two_albums_both_end(library, monkeypatch):
+    """Each asks for all its files at once and holds none while it waits, and the catch-up gives a folder back before
+    it asks for the next: so neither can hold what the other waits for."""
+    tests_of_saves._hold_background_owners(monkeypatch)
+    first = library.add("Owner/One/01.flac", album="One")
+    second = library.add("Owner/Two/01.flac", album="Two")
+    library.scan()
+    for path in (first, second):
+        library.retag(path, title="Changed Outside")
+    keys = save_tasks.structural_tag_edit_resource_keys(None, {first, second})
+    read, saves = library.reconciler._metadata_reader, []
+
+    def save_both():
+        """The files of both albums, held at once, beginning with the one the catch-up reads last."""
+        reservation = save_tasks.acquire_structural_tag_edit_reservation(keys, caller="tag_edit")
+        try:
+            for path in (second, first):
+                library.save_reserved(path, "Saved By The User")
+        finally:
+            reservation.release()
+
+    def read_and_save(path):
+        # The catch-up holds the first album here, and the save asks for both.
+        if not saves:
+            saves.append(background.submit(save_both))
+            futures_wait(saves, timeout=1)
+        return read(path)
+
+    library.reconciler._metadata_reader = read_and_save
+    try:
+        with ThreadPoolExecutor(2) as background:
+            catching_up = background.submit(library.catch_up)
+            ended, running = futures_wait([catching_up], timeout=60)
+            assert not running
+            catching_up.result()
+            saves[0].result(timeout=60)
+        assert _titles(library) == {first: "Saved By The User", second: "Saved By The User"}
     finally:
         postgres_connections.close_pools()
 

@@ -345,15 +345,54 @@ def test_a_file_that_cannot_be_read_at_first_is_read_when_it_is_reserved(library
     assert library.published[-1]["entries"] == {path, changed}
 
 
-def test_a_file_that_stays_unreadable_ends_the_pass_and_releases(library):
-    library.change(_album(library, "One")[0], "Changed Outside")
-    library.reconciler._metadata_reader = lambda _path: (_ for _ in ()).throw(PermissionError("in use"))
+def test_an_album_with_a_file_that_stays_unreadable_is_left_out_and_the_root_stays_due(library):
+    unreadable, changed = _album(library, "One")[0], _album(library, "Two")[0]
+    before = dict(library.stored)
+    for path in (unreadable, changed):
+        library.change(path, "Changed Outside")
+    read, tries = library.reconciler._metadata_reader, []
 
-    with pytest.raises(PermissionError):
-        library.catch_up()
+    def busy(path):
+        if str(path) == unreadable:
+            tries.append(path)
+            raise PermissionError("in use")
+        return read(path)
 
-    assert library.reserved and not library.held
-    assert library.published == []
+    library.reconciler._metadata_reader = busy
+
+    assert library.catch_up().health == "stable_write_unavailable"
+
+    assert library.published[-1]["entries"] == {changed}
+    assert (library.published[-1]["gone"], library.stored[unreadable]) == (set(), before[unreadable])
+    assert len(tries) == 2 and not library.held
+
+
+@pytest.mark.parametrize("starts", ["before the listing", "after the reading"])
+def test_an_album_a_download_is_still_written_to_is_left_out_and_the_root_stays_due(library, starts):
+    """The pass gave up for such a file, so nothing of the root was published while a download ran."""
+    growing, changed = _album(library, "One")[0], _album(library, "Two")[0]
+    before = dict(library.stored)
+    library.change(changed, "Changed Outside")
+    stat_path, looks = library.reconciler._stat_path, []
+
+    def stat_of(path):
+        if str(path) == growing and (starts == "before the listing" or library.held and not library.reading):
+            looks.append(path)
+            library.change(growing, "Being Written")
+        return stat_path(path)
+
+    library.reconciler._stat_path = stat_of
+    if starts == "after the reading":
+        library.change(growing, "Being Written")
+
+    assert library.catch_up().health == "stable_write_unavailable"
+
+    assert library.published[-1]["entries"] == {changed}
+    assert (library.published[-1]["gone"], library.stored[growing]) == (set(), before[growing])
+    assert len(looks) <= 5, "looked at a fixed number of times, then left for the next pass"
+    library.reconciler._stat_path = stat_path
+    assert library.catch_up().health == "healthy"
+    assert library.stored[growing]["title"] == "Being Written"
 
 
 def test_a_newer_reading_a_full_scan_stored_meanwhile_stays(library):

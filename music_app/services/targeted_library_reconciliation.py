@@ -129,7 +129,9 @@ class TargetedLibraryReconciler:
         ``publish_only_changes=True`` (with ``reuse_unchanged_entries``, without moves; the catch-up of a whole
         root) hands over only the files whose entry differs from the stored one, its folder's cover included, and the
         stored files that are gone. The publication reads the other files of their albums itself, as for one watched
-        file. Handing over a whole root rebuilt all of its albums under the inventory lock.
+        file. Handing over a whole root rebuilt all of its albums under the inventory lock. An album folder with a file
+        that is still being written, or cannot be read, is left out: the rest is published, and the health is
+        "stable_write_unavailable", so the root stays due.
 
         ``require_stable_writes=False`` (a root added in Settings, owner 2026-12-01): no watcher event says
         its files are being written, so the stable-size sampling a watcher event needs is skipped."""
@@ -416,6 +418,23 @@ class TargetedLibraryReconciler:
                 )
             else:
                 disposition, stable_signatures = ("cancelled" if self._stop_event.is_set() else "ready"), {}
+            left_out: set[str] = set()
+
+            def leave_out(unsettled: set[str]) -> None:
+                """The albums of these files stay as they are stored; what is known of the other albums is published."""
+                left_out.update(album_files(unsettled) & active_by_path.keys())
+                for path in left_out & active_by_path.keys():
+                    del active_by_path[path]
+                    active_entries.pop(path, None)
+
+            active_entries: dict[str, dict[str, object]] = {}
+            if disposition == "stable_write_unavailable" and publish_only_changes:
+                unsettled = {
+                    path for path in (*active_by_path, *cue_paths) if Path(path) not in stable_signatures}
+                for path in unsettled & cue_paths.keys():
+                    del cue_paths[path]
+                leave_out(unsettled)
+                disposition = "ready"
             if disposition != "ready":
                 return TargetedReconciliationResult(0, (), disposition)
 
@@ -458,7 +477,6 @@ class TargetedLibraryReconciler:
                 self._repository.load_file_entries(set(active_by_path))
                 if reuse_unchanged_entries or self._reservation_acquirer is not None else {}
             )
-            active_entries: dict[str, dict[str, object]] = {}
             looked_at: dict[str, tuple[int, int] | None] = {}
             read_paths: set[str] = set()
             unread: set[str] = set()
@@ -491,7 +509,7 @@ class TargetedLibraryReconciler:
                             with known_cue_sheets(folder_cue_sheets):
                                 entry = self._metadata_reader(path)
                         except Exception:
-                            if reserved or self._reservation_acquirer is None:
+                            if self._reservation_acquirer is None or (reserved and not publish_only_changes):
                                 raise
                             # Another program may be writing it: read once more before the publication.
                             unread.add(key)
@@ -539,7 +557,8 @@ class TargetedLibraryReconciler:
                 return TargetedReconciliationResult(0, (), "unchanged")
             gone = {str(path) for path in deleted_paths}
             if publish_only_changes:
-                gone.update(self._repository.load_subtree_files_to_mark_missing(source_subtrees, set(active_by_path)))
+                gone.update(self._repository.load_subtree_files_to_mark_missing(
+                    source_subtrees, active_by_path.keys() | left_out))
                 reserved_paths = album_files({
                     *gone, *read_only, *unread,
                     *(path for path, entry in active_entries.items() if entry != stored_entries.get(path)),
@@ -566,6 +585,7 @@ class TargetedLibraryReconciler:
                 }
                 again = changed_on_disk | {path for path in kept if latest.get(path) != stored_entries.get(path)}
                 stored_entries.update({path: latest.get(path) for path in kept})
+                unread.clear()
                 if again:
                     removed = {path for path in changed_on_disk if not os.path.lexists(path)}
                     gone |= removed
@@ -574,11 +594,15 @@ class TargetedLibraryReconciler:
                         del active_by_path[path]
                         active_entries.pop(path, None)
                     if require_stable_writes:
-                        disposition, _signatures = self._stable_targets_disposition(changed_on_disk - removed)
-                        if disposition != "ready":
+                        written = changed_on_disk - removed
+                        disposition, stable = self._stable_targets_disposition(written)
+                        if disposition == "stable_write_unavailable" and publish_only_changes:
+                            leave_out({path for path in written if Path(path) not in stable})
+                        elif disposition != "ready":
                             return TargetedReconciliationResult(0, (), disposition)
-                    if (ended := read(again, reserved=True)) is not None:
+                    if (ended := read(again - left_out, reserved=True)) is not None:
                         return ended
+                    leave_out(unread)
                 if only_unchanged_files():
                     return TargetedReconciliationResult(0, (), "unchanged")
             effective_publication_guard = (
@@ -704,7 +728,7 @@ class TargetedLibraryReconciler:
             after_commit_started = perf_counter()
             if self._after_commit is not None and result.revision:
                 self._after_commit(result)
-            return replace(result, files=(
+            return replace(result, health="stable_write_unavailable" if left_out else result.health, files=(
                 ("listed", len(active_by_path)), ("read", len(read_paths)), ("reserved", len(reserved_paths)),
             ), timings=(
                 ("list_ms", round(prepared_ms, 1)), ("read_ms", round(read_ms - prepared_ms, 1)),
@@ -789,7 +813,7 @@ class TargetedLibraryReconciler:
                 self._wait(self._stable_sample_interval)
         if self._stop_event.is_set():
             return "cancelled", {}
-        return ("stable_write_unavailable", {}) if required else ("ready", stable)
+        return ("stable_write_unavailable" if required else "ready"), stable
 
     def _root_by_id(
         self,

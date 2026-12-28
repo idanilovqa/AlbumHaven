@@ -236,3 +236,8 @@ def test_live_looking_for_an_approval_reads_nothing_while_suggestions_wait(
         store.finish(approved, {"result": "suggested", "release_group_mbid": found, "release_group_title": "Harbour Glass"},
                      due_at=LATER, now=LATER)
         assert (store.claim_approved(now=LATER, lease=LEASE) is not None) is waits
+    # Nothing found: the release group, its title and the approval go.
+    store.finish(approved, {"result": "not_found"}, due_at=LATER, now=LATER)
+    [stored] = _run(fixture, "select result, release_group_mbid, release_group_title, approved_at, leased_until"
+                             " from library.sound_lookups where album_key = 'open-7'")
+    assert tuple(stored.values()) == ("not_found", None, None, None, None)

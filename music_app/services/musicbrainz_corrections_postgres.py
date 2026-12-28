@@ -2166,10 +2166,16 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
 # Every row of one Edits Queue section in one of the given states: the albums come from the page index.
 _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
     , queued as (
-      select distinct groups.library_id, groups.album_key
-      from library.local_album_musicbrainz_correction_groups groups
-      join active_library on active_library.library_id = groups.library_id
-      where groups.section = %(section)s
+      -- Held in a scan's order before a row that follows their key is written (_HOLD_ALBUMS_SQL): Postgres reads a
+      -- part that takes locks once, whole, before the parts that need it. An album whose key
+      -- changed while this waited keeps its rows in the queue: the next click takes them.
+      select albums.library_id, albums.album_key from library.local_albums albums
+      where (albums.library_id, albums.album_key) in (
+        select groups.library_id, groups.album_key from library.local_album_musicbrainz_correction_groups groups
+        join active_library on active_library.library_id = groups.library_id
+        where groups.section = %(section)s)
+      order by albums.id
+      for key share of albums
     ), chosen as ({_CHOSEN_COLUMNS_SQL}
       from queued
       cross join lateral (

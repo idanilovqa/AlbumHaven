@@ -39,6 +39,15 @@ function musicBrainzInfoFieldActionHtml(value, known = null) {
     disabledTitle: 'Enter a valid release group or release URL or MBID first' });
 }
 
+// A credit's artists as links, with the credit's own joining words between them.
+function musicBrainzInfoCreditParts(credits) {
+  const credited = (credits || []).filter((credit) => credit.artist_mbid);
+  return credited.flatMap((credit, index) => [
+    ['musicbrainz', 'artist', credit.artist_mbid, credit.artist_name || credit.name],
+    ...(index < credited.length - 1 && String(credit.join_phrase || '').trim() ? [String(credit.join_phrase).trim()] : []),
+  ]);
+}
+
 function musicBrainzInfoStoredHtml(info) {
   const release = info.release;
   const lines = [];
@@ -46,21 +55,20 @@ function musicBrainzInfoStoredHtml(info) {
     const [page, id] = release.release_mbid ? ['release', release.release_mbid] : ['release-group', release.release_group_mbid];
     lines.push(musicBrainzInfoLineHtml(['Release:', ['musicbrainz', page, id, musicBrainzInfoTitle(release.title, release.year)]]));
   }
+  // The album's artist; without one, the artists its release credits.
+  const credited = musicBrainzInfoCreditParts(info.credits);
   lines.push(info.identity
     ? musicBrainzInfoLineHtml(['This album belongs to',
       ['musicbrainz', 'artist', info.identity.artist_mbid, musicBrainzInfoBandName(info.identity)]])
-    : musicBrainzInfoLineHtml(['No MusicBrainz artist match was found']));
+    : musicBrainzInfoLineHtml(credited.length ? ['This album belongs to', ...credited]
+      : ['No MusicBrainz artist match was found']));
   return lines.join('');
 }
 
 // What saving a verified reference would make of the album (S4, S5, S6) and a tracklist that differs.
 function buildMusicBrainzInfoVerifiedHtml(verified) {
   const [page, id] = verified.release_mbid ? ['release', verified.release_mbid] : ['release-group', verified.release_group_mbid];
-  const credits = (verified.credits || []).filter((credit) => credit.artist_mbid);
-  const bands = credits.flatMap((credit, index) => [
-    ['musicbrainz', 'artist', credit.artist_mbid, credit.artist_name || credit.name],
-    ...(index < credits.length - 1 && String(credit.join_phrase || '').trim() ? [String(credit.join_phrase).trim()] : []),
-  ]);
+  const bands = musicBrainzInfoCreditParts(verified.credits);
   const line = verified.artist_line || {};
   const artistLine = line.case === 'no_artist' || !bands.length ? ['No MusicBrainz artist match was found']
     : line.case === 'will_belong' ? ['This album will now belong to', ...bands]

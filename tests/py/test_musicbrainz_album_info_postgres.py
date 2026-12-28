@@ -76,6 +76,23 @@ def test_the_album_names_its_artist_from_its_own_identity_then_its_artists_match
                   " on conflict (mbid) do nothing returning mbid")
     assert read() is None
 
+    # A release crediting two artists, for an album the application knows no artist of: both are named.
+    album["rows"]("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, release_date,"
+                  f" artist_credit, refreshed_at) values ('{RELEASE}', '{GROUP}', 'Harbour Lights', '1998',"
+                  f" '[{{\"name\": \"Tidewater\", \"artist_mbid\": \"{GUEST}\", \"artist_name\": \"Tidewater Signal\","
+                  f" \"join_phrase\": \" & \"}}, {{\"name\": \"Harbourline\", \"artist_mbid\": \"{BAND}\","
+                  f" \"artist_name\": \"Harbourline\", \"join_phrase\": \"\"}}]'::jsonb, now())"
+                  " on conflict (mbid) do nothing returning mbid")
+    album["rows"]("insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                  " release_group_mbid, release_mbid, signals, decision_source, matcher_version, observed_at)"
+                  f" values ({album['library_id']}, 'info-album', 'release', '{GROUP}', '{RELEASE}',"
+                  " '{track_list}', 'automatic', 18, now()) returning album_key")
+    whole = album["repository"].read(album_key="info-album", actor_account_id=album["account"])
+    assert whole["identity"] is None
+    assert [(part["artist_mbid"], part["artist_name"], part["join_phrase"]) for part in whole["credits"]] == [
+        (GUEST, "Tidewater Signal", " & "), (BAND, "Harbourline", "")]
+    album["rows"](f"delete from library.local_album_musicbrainz_releases where {where} returning album_key")
+
     # Only the album's release names an artist.
     album["rows"]("insert into library.local_album_musicbrainz_releases (library_id, album_key, state, artist_mbid,"
                   " release_group_mbid, signals, decision_source, matcher_version, observed_at)"

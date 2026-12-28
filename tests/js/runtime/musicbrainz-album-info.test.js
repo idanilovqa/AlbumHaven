@@ -112,6 +112,23 @@ test('S1: a matched album shows its release and the band it belongs to, each a M
   assert.doesNotMatch(html, /on-page-alert/);
 });
 
+test('an album with a release and no artist of its own names every artist the release credits', () => {
+  const { context } = loadContext();
+  const credits = [{ name: 'Tidewater', artist_mbid: BAND, artist_name: 'Tidewater Signal', join_phrase: ' & ' },
+    { name: 'Ada North', artist_mbid: PREVIOUS, artist_name: 'Ada North', join_phrase: '' }];
+  const html = context.buildMusicBrainzAlbumInfoHtml(info({ release: RELEASE_ROW, credits }));
+  assert.match(text(html), /This album belongs to Tidewater Signal & Ada North/);
+  assert.doesNotMatch(text(html), /No MusicBrainz artist match was found/);
+  assert.match(html, new RegExp(`href="https://musicbrainz.org/artist/${BAND}"`));
+  assert.match(html, new RegExp(`href="https://musicbrainz.org/artist/${PREVIOUS}"`));
+  // The album's own artist comes first; a release crediting nobody known leaves the plain line.
+  const own = text(context.buildMusicBrainzAlbumInfoHtml(info({ release: RELEASE_ROW, identity: IDENTITY, credits })));
+  assert.match(own, /This album belongs to Harbourline \(Swedish trio\)/);
+  assert.doesNotMatch(own, /Tidewater Signal/);
+  assert.match(text(context.buildMusicBrainzAlbumInfoHtml(info({ release: RELEASE_ROW, credits: [] }))),
+    /No MusicBrainz artist match was found/);
+});
+
 test('S2: an unmatched album says so in the compact info note and keeps its band line', () => {
   const html = loadContext().context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY }));
   assert.match(text(html), /^Add MusicBrainz release/);

@@ -195,6 +195,12 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
         "identity": {"artist_mbid": text(row["artist_mbid"]), "name": row["artist_name"],
                      "disambiguation": row["artist_disambiguation"], "decision_source": row["identity_source"]}
         if row.get("artist_mbid") else None,
+        # Whom the album's release credits, for an album the application knows no artist of: every credited
+        # MusicBrainz artist in credit order, as a verified reference's credits read.
+        "credits": [] if row.get("artist_mbid") else [
+            {"name": part.get("name"), "artist_mbid": part["artist_mbid"], "artist_name": part.get("artist_name"),
+             "join_phrase": part.get("join_phrase") or ""}
+            for part in row.get("release_credit") or [] if isinstance(part, dict) and part.get("artist_mbid")],
         "release": {"state": row["release_state"], "release_group_mbid": text(row["release_group_mbid"]),
                     "release_mbid": text(row["release_mbid"]), "title": row["release_title"] or row["group_title"],
                     "year": row["group_year"], "decision_source": row["release_source"]}
@@ -245,6 +251,7 @@ _READ_SQL = _active_library_cte(owner=True) + """
            remote.canonical_name as artist_name, remote.disambiguation as artist_disambiguation,
            releases.state as release_state, releases.release_group_mbid, releases.release_mbid,
            releases.decision_source as release_source, groups.title as group_title,
+           editions.artist_credit as release_credit,
            left(groups.first_release_date, 4)::integer as group_year, editions.title as release_title,
            exists (select 1 from library.local_album_release_unlinks unlinks
                    where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key) as unlinked,

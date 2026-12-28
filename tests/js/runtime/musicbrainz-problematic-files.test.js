@@ -654,7 +654,7 @@ test('every album detail draws its name as the link that opens Album Details, fr
 
   // The label-only item is no album of the list's own: it opens by its album's key; an ordinary album opens as it is.
   const target = context.problematicAlbumDetailsTarget(item);
-  assert.deepEqual({ ...target }, { album_key: 'a', key: 'a', title: 'Example <One>', preview_only: true, tracks: [] });
+  assert.equal(JSON.stringify(target), JSON.stringify({ album_key: 'a', key: 'a', title: 'Example <One>', preview_only: true, tracks: [] }));
   const ordinary = { key: 'album-key', name: 'Plain', musicbrainz_album_key: 'album-key', problem_reasons: ['Missing year'] };
   assert.equal(context.problematicAlbumDetailsTarget(ordinary), ordinary);
 });

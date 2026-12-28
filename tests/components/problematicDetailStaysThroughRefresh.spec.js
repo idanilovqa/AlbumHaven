@@ -49,8 +49,9 @@ function installLibrary({ changedRow = false } = {}) {
     }
     if (url.pathname === '/api/musicbrainz/corrections/albums') {
       const from = Number(params.get('offset'));
-      const items = corrections.slice(from, from + 100);
-      return respond({ items, total: corrections.length, next_offset: from + 100 < corrections.length ? from + 100 : null });
+      const found = corrections.filter((entry) => entry.key.includes(params.get('query') || ''));
+      const items = found.slice(from, from + 100);
+      return respond({ items, total: found.length, next_offset: from + 100 < found.length ? from + 100 : null });
     }
     if (url.pathname === '/api/musicbrainz/corrections') {
       return respond({ correction: { album_key: params.get('album_key'), corrections: [{ field: 'title', label: 'Track 3 title',

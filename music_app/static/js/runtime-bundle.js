@@ -84439,6 +84439,21 @@ async function returnToGalleryPlace(attempt, place) {
     if (found) await alignReturnAlbum(attempt, place, found);
   }
 
+
+
+
+  const scroll = document.getElementById('albums-scroll');
+  const atLoadedEnd = () => scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 2;
+  for (let page = 0; found && page < RETURN_PAGE_LIMIT; page += 1) {
+    if (!attempt.active || !isPagedRootGallery() || !state.view.gallery_page?.has_more || !atLoadedEnd()) break;
+    const onItsWay = isRootGalleryPageRequestLoading();
+    if (!await loadNextRootGalleryPage() && !onItsWay) break;
+    if (!await waitWhileReturning(attempt, isRootGalleryPageRequestLoading)) return;
+    found = findReturnAlbum(place.album, place.artist);
+    if (found) await alignReturnAlbum(attempt, place, found);
+  }
+  if (!attempt.active) return;
+
   if (attempt.active && isPagedRootGallery()) void loadNextRootGalleryPage();
 }
 

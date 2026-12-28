@@ -301,8 +301,11 @@ def test_live_a_join_whose_main_album_is_gone_ends(pair):
 def _rekey(connection, library_id, album, key):
     """The album's row given another key and title in place, as a scan adopting another key does; its mark kept."""
     connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
-    connection.execute("update library.local_albums set album_key = %s, title = title || ' Harbour' where id = %s",
-                       (key, album["id"]))
+    connection.execute("""with rated as (
+          update app.album_ratings ratings set album_key = %(key)s, updated_at = now() from library.local_albums albums
+          where albums.id = %(id)s and ratings.library_id = albums.library_id and ratings.album_key = albums.album_key)
+        update library.local_albums set album_key = %(key)s, title = title || ' Harbour' where id = %(id)s""",
+        {"key": key, "id": album["id"]})
 
 
 def test_live_an_applied_join_follows_its_main_album_given_another_key_in_place(pair):
@@ -320,7 +323,7 @@ def test_live_an_applied_join_follows_its_main_album_given_another_key_in_place(
                                   " where library_id = %s and album_id = %s",
                                   (library_id, bonus["id"])).fetchone()["count"] == 1, "queued by the new key"
 
-        assert renamed in apply_bonus_joins(connection, library_id, [bonus["id"]])
+        assert apply_bonus_joins(connection, library_id, [bonus["id"]]) == (), "no song moved: nothing to publish"
 
         assert _on(connection, [*main["track_ids"], *bonus["track_ids"]]) == {renamed}
         stored = _stored(connection, library_id, bonus)

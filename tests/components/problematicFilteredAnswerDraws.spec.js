@@ -72,8 +72,9 @@ function installServer() {
     const record = { path: url.pathname, query: url.search, at: performance.now() };
     window.pf.requests.push(record);
     if (url.pathname === '/utilities/problematic-files') {
-      if (params.get('artists') === 'true' && !window.pf.holdArtists) return respond({ complete: true, has_more: false, items: [] });
-      if (!params.has('q') && !params.has('reason') && params.has('cursor')) return respond(listPage(Number(params.get('cursor')), 50));
+      const artists = params.get('artists') === 'true';
+      if (artists && !window.pf.holdArtists) return respond({ complete: true, has_more: false, items: [] });
+      if (!artists && !params.has('q') && !params.has('reason') && params.has('cursor')) return respond(listPage(Number(params.get('cursor')), 50));
     }
     if (url.pathname !== '/utilities/problematic-files' && url.pathname !== '/utilities/problematic-files/detail') return respond({});
     return new Promise(resolve => window.pf.held.push({ ...record, kind: kindOf(url), arrive: (body, gate) => resolve(respond(body, gate)) }));

@@ -26,6 +26,15 @@ def _no_artist_facts(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_credited_guests(monkeypatch):
+    """These fake connections answer every statement with their album rows, and no track of theirs credits a guest by a
+    correction or a title alone; test_credited_guests_postgres covers that read on a real store."""
+    from music_app.services import library_browse_postgres
+
+    monkeypatch.setattr(library_browse_postgres, "credited_guest_albums", lambda _connection, _artists: {})
+
+
+@pytest.fixture(autouse=True)
 def _search_answers_without_the_loose_tracks_store(monkeypatch):
     """This module's fake connections do not model the Loose Tracks store, so a search answer here carries no
     loose-match flag; test_loose_track_search_match_postgres.py proves that flag on a real store."""
@@ -8702,7 +8711,7 @@ def test_postgres_selected_artist_payload_reuses_one_read_snapshot_for_every_pro
     monkeypatch.setattr(
         repository,
         "_load_selected_artist_rows",
-        lambda _artists, _state, *, connection=None: seen.append(("selected", connection))
+        lambda _artists, _state, *, connection=None, credited_guests=False: seen.append(("selected", connection))
         or [_browse_album_row(artist="Joseph", album_id=1, album_key="joseph", title="Joseph")],
     )
     monkeypatch.setattr(

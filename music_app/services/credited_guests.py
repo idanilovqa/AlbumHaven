@@ -1,10 +1,11 @@
-"""The albums whose shown track credits name an artist only through a MusicBrainz correction.
+"""The albums whose shown track credits name an artist only through a MusicBrainz correction or a song's title.
 
 A guest a tag names has a stored credit (``library.local_album_featured_artists``), and with it a place in the artist
-tree and a gallery. A guest only a correction names has neither: opening the name reads the corrected artists the
-"feat." lines show (``local_tracks.corrected_artist``), through their own index (0198), when the gallery is opened.
-Nothing is stored for the guest, so what stores, applies or undoes a correction, unmatches an album or rescans it
-changes the line and the gallery together, and the tree gains no names.
+tree and a gallery. A guest only a correction or a title ("Song (feat. …)") names has neither: opening the name reads,
+each through its own index, the corrected artists the "feat." lines show (``local_tracks.corrected_artist``, 0198) and
+the titles that name a guest (0092), when the gallery is opened. Nothing is stored for the guest, so what stores,
+applies or undoes a correction, edits a title, unmatches an album or rescans it changes the line and the gallery
+together, and the tree gains no names.
 """
 from __future__ import annotations
 
@@ -13,9 +14,11 @@ from typing import Any
 
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 
-# The tracks whose corrected artist holds one of the names, one row per album and corrected artist. A library artist is
-# looked for under its MusicBrainz name and aliases too, each with the MusicBrainz artist the credit has to name. ``credits``: the matched release's track credits that may be that text,
-# each once (``corrected_credit_parts`` compares them).
+# The tracks whose corrected artist holds one of the names, one row per album and corrected artist, and those whose
+# title holds one with a guest marker (every marker starts with "feat"), with the title and the artist tag. A library
+# artist is looked for under its MusicBrainz name and aliases too in a corrected artist, each with the MusicBrainz
+# artist the credit has to name. ``credits``: the matched release's track credits that may be that text, each once
+# (``corrected_credit_parts`` compares them).
 CREDITED_GUEST_TRACKS_SQL = """
     with active_library as materialized (
       select library.libraries.id as library_id
@@ -44,7 +47,7 @@ CREDITED_GUEST_TRACKS_SQL = """
       ) spelled
     ), credited as materialized (
       select distinct names.artist, names.credited, names.artist_mbid,
-             tracks.library_id, tracks.album_id, tracks.corrected_artist
+             tracks.library_id, tracks.album_id, tracks.corrected_artist, null::text as title, null::text as tag_artist
       from active_library
       cross join names
       cross join lateral (
@@ -55,9 +58,28 @@ CREDITED_GUEST_TRACKS_SQL = """
         offset 0
       ) tracks
       where btrim(names.credited) <> ''
+      union
+      select names.artist, names.credited, names.artist_mbid,
+             tracks.library_id, tracks.album_id, tracks.corrected_artist, tracks.title, tracks.tag_artist
+      from active_library
+      cross join names
+      cross join lateral (
+        select keyed.library_id, keyed.album_id, keyed.corrected_artist, keyed.title,
+               (select files.metadata -> 'scan_cache' -> 'file_entry' ->> 'artist'
+                from library.local_track_files files
+                where files.track_id = keyed.id order by files.id limit 1) as tag_artist
+        from library.local_tracks keyed
+        where keyed.library_id = active_library.library_id
+          and library.search_utf8_hex(lower(btrim(coalesce(keyed.title, ''))))
+              like '%%' || library.search_utf8_hex('feat') || '%%'
+          and library.search_utf8_hex(lower(btrim(coalesce(keyed.title, ''))))
+              like '%%' || library.search_utf8_hex(lower(names.credited)) || '%%'
+        offset 0
+      ) tracks
+      where btrim(names.credited) <> '' and names.artist_mbid is null
     )
     select credited.artist, credited.credited, credited.artist_mbid::text as artist_mbid, credited.album_id,
-           credited.corrected_artist,
+           credited.corrected_artist, credited.title, credited.tag_artist,
            coalesce(nullif(albums.metadata ->> 'album_artist', ''), (
              select owners.name from library.local_artists owners where owners.id = albums.artist_id)) as album_artist,
            (select jsonb_agg(distinct found.credit)
@@ -82,18 +104,20 @@ CREDITED_GUEST_TRACKS_SQL = """
       join library.local_artists artists on artists.id = stored.artist_id
       where stored.album_id = credited.album_id and stored.library_id = credited.library_id
         and artists.artist_key = any(%(artist_keys)s::text[]) offset 0)
-    order by credited.album_id, credited.corrected_artist, credited.artist
+    order by credited.album_id, credited.corrected_artist, credited.title, credited.artist
 """
 
 
 def credited_guest_albums(connection: Any, artists: Iterable[object]) -> dict[str, list[Any]]:
     """The albums a gallery of ``artists`` shows beside their stored credits, as the parameters the gallery's
     statement takes: for each album its id, the artist's key and the name to show. A name counts where the credit line
-    shows it as a name of its own ("Rain" is not on a track by "Smith & Rain", one band to its release), and one of
-    MusicBrainz's spellings only where the release credits that MusicBrainz artist, as the line's link does."""
+    shows it as a name of its own ("Rain" is not on a track by "Smith & Rain", one band to its release, nor on a song
+    titled "Defeat the Rain"), and one of MusicBrainz's spellings only where the release credits that MusicBrainz
+    artist, as the line's link does."""
     from music_app.services.library_browse_postgres import corrected_credit_parts
     from music_app.services.musicbrainz_corrections_postgres import _json
     from music_app.services.musicbrainz_enrichment_postgres import _row_mapping
+    from music_app.services.track_rows import _track_row_display_values
 
     names = list(dict.fromkeys(name for artist in artists if (name := str(artist or "").strip())))
     found: dict[tuple[int, str], str] = {}
@@ -102,8 +126,11 @@ def credited_guest_albums(connection: Any, artists: Iterable[object]) -> dict[st
     }).fetchall() if names else ():
         row: Mapping[str, Any] = _row_mapping(raw)
         credited = local_inventory_identity_key(row["credited"])
-        for part in corrected_credit_parts(str(row["corrected_artist"]), _json(row["credits"]) or [],
-                                           {"album_artist": row["album_artist"] or ""}):
+        album = {"album_artist": row["album_artist"] or ""}
+        track = {"title": row["title"] or "", "artist": row["tag_artist"] or album["album_artist"]}
+        parts = (corrected_credit_parts(str(row["corrected_artist"]), _json(row["credits"]) or [], album, track)
+                 if row["corrected_artist"] else _track_row_display_values(track, album=album)[1])
+        for part in parts:
             if (local_inventory_identity_key(part["name"]) == credited
                     and row["artist_mbid"] in (None, part.get("artist_mbid"))):
                 found.setdefault((row["album_id"], local_inventory_identity_key(row["artist"])), part["name"])

@@ -12529,15 +12529,22 @@ def _album_track_credit_keys(album: Mapping[str, object]) -> list[str]:
 def _link_track_credits(album: dict[str, object] | None,
                         galleries: Mapping[str, object] | None) -> dict[str, object] | None:
     """Each name on a track's credit line that has a gallery in the library opens it: the library artist matched to
-    the credited MusicBrainz artist, else the one of that name, else, for a name a correction shows, the gallery of
-    that name. The galleries come with the album's MusicBrainz detail statement, so this reads nothing."""
+    the credited MusicBrainz artist, else the one of that name, else, for a name a correction or the song's title
+    shows, the gallery of that name. The galleries come with the album's MusicBrainz detail statement, so this reads
+    nothing."""
+    from music_app.services.track_rows import title_guest_name
+
     galleries = galleries or {}
+    titles = {str(track.get("path") or ""): track.get("title") for track in (album or {}).get("tracks") or []
+              if isinstance(track, Mapping)}
     for row in (album or {}).get("track_rows") or []:
         parts, mbids = row.get("secondary_credit") or [], row.pop("corrected_credit_mbids", None)
+        title_guest = local_inventory_identity_key(title_guest_name(titles.get(str(row.get("path") or ""))) or "")
         for part, mbid in zip(parts, mbids or [""] * len(parts)):
-            # A name a corrected line shows always has a gallery: this album is in it (credited_guests).
-            part["artist"] = (galleries.get(mbid) or galleries.get(local_inventory_identity_key(part["name"]))
-                              or (None if mbids is None else part["name"]))
+            key = local_inventory_identity_key(part["name"])
+            # A name a corrected line or a title shows always has a gallery: this album is in it (credited_guests).
+            part["artist"] = (galleries.get(mbid) or galleries.get(key)
+                              or (part["name"] if mbids is not None or key == title_guest else None))
     return album
 
 

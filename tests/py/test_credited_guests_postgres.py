@@ -1,6 +1,6 @@
 """A guest a track's credit line names has a gallery (credited_guests), on real isolated PostgreSQL: one only a
-MusicBrainz correction names, one a tag names who owns no album, and a library artist the release spells another way.
-Nothing is stored for a guest, and an artist nobody's correction names reads no track."""
+MusicBrainz correction or a song's title names, one a tag names who owns no album, and a library artist the release spells another way.
+Nothing is stored for a guest, and an artist no correction and no title names reads no track."""
 from __future__ import annotations
 
 import json
@@ -11,8 +11,8 @@ from psycopg.types.json import Jsonb
 
 from music_app.services import library_browse_postgres as browse
 from music_app.services.credited_guests import CREDITED_GUEST_TRACKS_SQL, credited_guest_albums
+from music_app.services.track_rows import build_track_row_payload
 from tests.e2e.support import isolatedPostgres
-from tests.py.bounded_interactions import scanned_table_rows
 from tests.py.test_gallery_page_artist_facts_postgres import _library
 from tests.py.test_musicbrainz_release_identity_postgres import AMBER, NOW
 
@@ -147,23 +147,55 @@ def test_live_a_tag_guest_who_owns_no_album_has_a_link_and_a_gallery(library):
     assert _gallery(connection, "Sela Marsh") == {("Sela Marsh", albums["plain"], "featured_track_artist")}
 
 
-def _rows_read(connection, artist):
+@pytest.mark.parametrize(("title", "tag_artist", "guest"), [
+    ("Song (feat. Sela Marsh)", "Fictional plain", "Sela Marsh"),
+    ("Song [Featuring Sela Marsh]", "Other Singer", "Sela Marsh"),
+    ("Song featuring Sela Marsh", "Fictional plain", "Sela Marsh"),
+    ("Defeat Sela Marsh", "Fictional plain", None),
+    ("Song (feat. Sela Marshall)", "Fictional plain", None),
+])
+def test_live_a_guest_only_a_songs_title_names_has_a_gallery_where_the_line_shows_it(
+        library, title, tag_artist, guest):
+    connection, albums = library
+    before = _stored(connection)
+    connection.execute("update library.local_tracks set title = %s where track_key = 'rel-plain-1'", (title,))
+    connection.execute(
+        "update library.local_track_files files set metadata = jsonb_set(files.metadata,"
+        " '{scan_cache,file_entry}', jsonb_build_object('artist', %s::text)) from library.local_tracks tracks"
+        " where tracks.id = files.track_id and tracks.track_key = 'rel-plain-1'", (tag_artist,))
+    line = build_track_row_payload({"path": "1", "title": title, "artist": tag_artist},
+                                   album={"album_artist": "Fictional plain"})["secondary_credit"] or []
+    assert ("Sela Marsh" in {part["name"] for part in line}) is bool(guest), "the line under the song"
+    assert _gallery(connection, "sela marsh") == (
+        {(guest, albums["plain"], "featured_track_artist")} if guest else set())
+    assert _stored(connection) == before
+
+
+def _tracks_read(connection, artist):
     params = {"names": [artist], "artist_keys": [artist.casefold()]}
     plan = next(iter(connection.execute("explain (analyze, format json) " + CREDITED_GUEST_TRACKS_SQL, params)
                      .fetchone().values()))
-    return scanned_table_rows((json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"])
+
+    def read(node):
+        own = (node.get("Actual Rows", 0) + node.get("Rows Removed by Filter", 0)
+               + node.get("Rows Removed by Index Recheck", 0)) * node.get("Actual Loops", 1)
+        return (own if node.get("Relation Name") == "local_tracks" else 0) + sum(map(read, node.get("Plans", ())))
+
+    return read((json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"])
 
 
-@pytest.mark.parametrize("songs", [400, 8000])
+# From the sizes a library has: PostgreSQL rightly reads a table of a few pages whole.
+@pytest.mark.parametrize("songs", [8000, 32000])
 def test_live_opening_an_artist_reads_the_tracks_that_name_it_and_no_others(library, songs):
     connection, _albums = library
     _correct(connection, "rel-cedar", [_part("Amberline", " feat. "), _part("Mira Halden")])
     connection.execute(
         "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number, track_number,"
         " duration_seconds, corrected_artist) select albums.library_id, albums.id, albums.artist_id, 'many-' || number,"
-        " 'Tune', 1, number, 200, 'Fictional plain feat. Singer ' || number from library.local_albums albums,"
+        " 'Tune (feat. Singer ' || number || ')', 1, number, 200, 'Fictional plain feat. Singer ' || number from library.local_albums albums,"
         " generate_series(1, %s) number where albums.album_key = 'rel-plain'", (songs,))
+    connection.execute("update library.local_tracks set title = 'Coda (feat. Mira Halden)' where track_key = 'rel-plain-1'")
     connection.execute("analyze library.local_tracks")
-    assert _rows_read(connection, "Mira Halden") <= 20
-    assert _rows_read(connection, "Nobody Named So") <= 20
+    assert _tracks_read(connection, "Mira Halden") == 2, "one by its correction, one by its title"
+    assert _tracks_read(connection, "Nobody Named So") == 0
     assert credited_guest_albums(connection, ["Nobody Named So"]) == {}

@@ -124,7 +124,7 @@ test('FTC-MBID-059 a guest only a correction names opens a gallery of its albums
         await galleryActions.waitForContextName(OUTSIDE_GUEST);
         await galleryActions.waitForAlbumVisible(seeded.album);
         await expect(galleryPage.albumCards).toHaveCount(1);
-        await expect(galleryPage.galleryContextMetadata).toContainText(/(^|\D)1 album(?!s)/u);
+        await expect(galleryPage.galleryContextSummaryCount).toHaveText('1 album');
         expect(new URL(page.url()).searchParams.get('artist')).toBe(OUTSIDE_GUEST);
         await expect(navigationPanel.activeOrCurrentTreeRows, 'the tree has no row of the guest').toHaveCount(0);
         await expect(navigationPanel.sidebarList).not.toContainText(OUTSIDE_GUEST);

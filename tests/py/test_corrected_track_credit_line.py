@@ -106,6 +106,17 @@ def test_the_matched_release_names_each_guest_of_a_corrected_credit_though_they_
     assert [part["artist"] for part in linked["secondary_credit"]] == ["Mira Halden", "Oren Vale"], "two links"
 
 
+def test_a_guest_the_title_names_links_to_the_gallery_of_its_name_and_a_tags_name_without_a_gallery_does_not():
+    album = _album(_track(1, title="Song (feat. Mira Halden)", artist="Solo Voice"),
+                   _track(2, title="Song featuring Oren Vale"))
+
+    rows = _link_track_credits(album, {"oren vale": "Oren Vale Trio"})["track_rows"]
+
+    assert [(part["name"], part["artist"]) for part in rows[0]["secondary_credit"]] == [
+        ("Solo Voice", None), ("Mira Halden", "Mira Halden")]
+    assert [part["artist"] for part in rows[1]["secondary_credit"]] == ["Oren Vale Trio"], "the library's own first"
+
+
 def test_a_band_whose_name_holds_an_ampersand_stays_one_name_as_the_release_credits_it():
     credit = _credit(("Stonewake", " feat. "), ("Halden & Vale", ""))
     album = _album(_track(1, display_artist="Stonewake feat. Halden & Vale"))

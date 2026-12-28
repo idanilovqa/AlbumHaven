@@ -92,6 +92,9 @@ function allCardsShownAtMs(samples, { includeRemote }) {
 }
 
 test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
+  // It checks the candidate's and the saved picture; the gallery's covers would be read along with them for nothing.
+  test.use({ readsCoverBytes: 'when asked' });
+
   test('opens, renders a candidate, selects it, and accepts Save within the interaction budgets', async ({
     coverLookupActions,
     coverLookupLocalReport,
@@ -176,7 +179,7 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
     expect(saved?.remoteSource).toBe('spotify');
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
 
-    // Owner 2026-11-21: "After album cover save Cover Look Up loads tremendously slow".
+    // Cover Look Up opens as fast after a cover was saved as before it.
     await trackModalActions.prepareCoverLookup();
     const reopenAfterSave = await stepLogger.step('Measure Cover Lookup reopening with its gallery after the save', async () => (
       measureInteractionToPaint(

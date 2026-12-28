@@ -33,6 +33,7 @@ import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-UTIL-PROBLEMS-010';
 const READY_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.readyMs'));
+const BOUNDED_RESPONSE_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.boundedResponseMs'));
 const READY_TARGET_MS = READY_BUDGET.targetMaximum;
 const READY_GRACE_MS = READY_BUDGET.graceMs;
 const SUMMARY_PATHNAME = '/utilities/problematic-files';
@@ -338,6 +339,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       viewDataSource: summary.view_data_source,
     };
     problematicFilesFocusedLocalReport.setMetricsPayload(focusedMetrics);
+    const boundedResponseOutcome = evaluateTimingBudget(focusedMetrics.boundedResponseMs, BOUNDED_RESPONSE_BUDGET);
 
     await stepLogger.step('Verify runtime failures are clean or authenticated intentional cover cancellations', async () => {
       const runtimePartition = partitionProblematicFilesRuntimeLogs(
@@ -353,26 +355,27 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         selectedContract: READY_BUDGET.contractName,
         functionalChecksComplete: true,
         nonTimingChecksComplete: true,
-        expectedMetricIds: [READY_BUDGET.metricId],
-        results: [{
-          key: 'readyMs',
-          metricId: READY_BUDGET.metricId,
-          contractName: READY_BUDGET.contractName,
+        expectedMetricIds: [READY_BUDGET.metricId, BOUNDED_RESPONSE_BUDGET.metricId],
+        results: [['readyMs', readinessOutcome], ['boundedResponseMs', boundedResponseOutcome]].map(([key, outcome]) => ({
+          key,
+          metricId: outcome.metricId,
+          contractName: outcome.contractName,
           units: 'ms',
-          actual: readyMs,
-          targetMaximum: READY_BUDGET.targetMaximum,
-          graceMs: READY_BUDGET.graceMs,
-          hardCeiling: READY_BUDGET.hardCeiling,
-          allowedMaximum: READY_BUDGET.hardCeiling,
-          performanceStatus: readinessOutcome.status,
-          passed: readinessOutcome.passed,
-        }],
+          actual: outcome.actualMs,
+          targetMaximum: outcome.targetMaximum,
+          graceMs: outcome.graceMs,
+          hardCeiling: outcome.hardCeiling,
+          allowedMaximum: outcome.hardCeiling,
+          performanceStatus: outcome.status,
+          passed: outcome.passed,
+        })),
       },
     });
     // Timing verdicts follow the retained metrics so a hard failure keeps its evidence.
     expectTimingBudgetOutcome(expect, readinessOutcome, 'Problematic Files populated detail readiness');
     expectTimingBudgetOutcome(expect, detailReadinessOutcome, 'Problematic Files selected detail readiness');
     expectTimingBudgetOutcome(expect, missingAlbumReadinessOutcome, 'Problematic Files Missing Albums readiness');
+    expectTimingBudgetOutcome(expect, boundedResponseOutcome, 'Problematic Files first page response');
   });
 
   test('Problematic Files paints its bounded first page before the complete tree and keeps the filter icon stable', async ({

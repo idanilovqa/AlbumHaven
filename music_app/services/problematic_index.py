@@ -1451,7 +1451,7 @@ def library_scan_running(database_url: str) -> bool:
         return database_url in _SCANNING
 
 
-def _scan_running_anywhere(repository: Any) -> bool:
+def scan_running_anywhere(repository: Any) -> bool:
     """``library_scan_running``, also for a scan the background worker runs (worker mode): its job row."""
     if library_scan_running(repository._database_url):
         return True
@@ -1514,7 +1514,7 @@ def duplicate_results_readable(repository: Any, *, evaluate: bool = True) -> boo
         _DUPLICATES_READY.add(database_url)
     if not evaluate:
         return True
-    if library_scan_running(database_url):
+    if scan_running_anywhere(repository):
         _queue_waiting_marks(repository)
     else:
         refresh(repository)
@@ -1746,7 +1746,7 @@ def revision(repository: Any) -> str | None:
         raise
     if row is None:
         return None
-    if _value(row, "marked") and not _scan_running_anywhere(repository):
+    if _value(row, "marked") and not scan_running_anywhere(repository):
         queue_maintenance(repository)
     return str(_value(row, "revision"))
 

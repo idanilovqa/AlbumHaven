@@ -405,6 +405,17 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       maxAllowed: 800,
     },
     {
+      key: 'selectedArtistCoversMs',
+      checkpointKey: 'selected-artist-visible-covers',
+      metricPath: 'selectedArtistCoversMs',
+      units: 'ms',
+      description: 'The visible covers of a selected artist should be decoded within their budget of the click.',
+      // Not judged before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 260,
+    },
+    {
       key: 'allArtistsSelectionMs',
       checkpointKey: 'all-artists-selection-visible',
       metricPath: 'allArtistsSelectionMs',
@@ -650,6 +661,17 @@ export const ARTIST_FAMILY_LOCAL_BENCHMARK = defineBenchmark({
       observedBaseline: 500,
       observedRange: { min: 0, max: 500 },
       maxAllowed: 100,
+    },
+    {
+      key: 'numericArtistFamilyGalleryReadyMs',
+      checkpointKey: 'numeric-artist-family-gallery-ready',
+      metricPath: 'numericArtistFamilyGalleryReadyMs',
+      units: 'ms',
+      description: 'The family gallery of an artist whose name starts with a digit should become ready within its budget of the click.',
+      // Not judged before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 390,
     },
     {
       key: 'treeNealSelectionMs',
@@ -1006,11 +1028,11 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
   },
   expectations: [
     {
-      key: 'coldProblematicApiMs',
+      key: 'firstOpenProblematicApiMs',
       checkpointKey: 'problematic-files-cold-api',
-      metricPath: 'coldProblematicApiMs',
+      metricPath: 'firstOpenProblematicApiMs',
       units: 'ms',
-      description: 'The bounded cold Problematic Files API targets one second and must remain within the 1200 ms hard ceiling.',
+      description: 'The API answer of the first Problematic Files open of a page targets one second and must remain within the 1200 ms hard ceiling.',
       // Historical 15-row HTTP-probe timings are retained in the benchmark notes;
       // native fetch timing on the 706-row fixture has no established baseline.
       observedBaseline: null,
@@ -1018,6 +1040,17 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       targetMaximum: 1000,
       graceMs: 200,
       maxAllowed: 1200,
+    },
+    {
+      key: 'firstOpenVisibleMs',
+      checkpointKey: 'problematic-files-cold-first-visible-observed',
+      metricPath: 'firstOpenVisibleMs',
+      units: 'ms',
+      description: 'The first detail of the first Problematic Files open of a page should be visible within its budget of the click.',
+      // Not judged before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 320,
     },
     {
       key: 'problematicResponseBytes',

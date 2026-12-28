@@ -485,3 +485,80 @@ def test_an_identical_inventory_upsert_keeps_updated_at_and_a_change_moves_it():
         with psycopg.connect(setup_url) as connection:
             connection.execute("delete from app.generated_preview_inventory where managed_relative_path = %s", (relative,))
             connection.commit()
+
+
+def test_a_move_stages_only_previews_that_change_place_and_records_what_was_moved():
+    # Real Postgres: one file written with \ and with / is no move, as when a preview is recorded.
+    import os
+    from uuid import uuid4
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from tests.e2e.support import isolatedPostgres
+
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs are not configured.")
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    repository = PostgresGeneratedPreviewStorageRepository({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url})
+    operation_id, mark = str(uuid4()), uuid4().hex
+    root = f"D:\\Previews {mark}"
+    in_place = [f"v1/cover_variants/ab/{mark}{number}.jpg" for number in range(3)]
+    elsewhere = f"v1/cover_variants/ab/{mark}9.jpg"
+
+    def execute(sql, params=()):
+        with psycopg.connect(setup_url, row_factory=dict_row) as connection:
+            cursor = connection.execute(sql, params)
+            return cursor.fetchall() if cursor.description else []
+
+    def begin(current_operation):
+        execute(
+            "update app.generated_preview_storage set mode = 'custom', active_root = %s, requested_mode = 'custom',"
+            " requested_root = %s, operation_id = %s, operation_state = 'queued', total_count = 0, completed_count = 0,"
+            " failed_count = 0, total_bytes = 0, completed_bytes = 0, cancel_requested = false where storage_key = 1",
+            (root, root, current_operation),
+        )
+
+    def record(relative, current_path):
+        execute(
+            "insert into app.generated_preview_inventory"
+            " (current_path, album_preview_path, managed_relative_path, byte_count, sha256) values (%s, %s, %s, 123, %s)",
+            (current_path, f"D:/Music/{relative}", relative, "b" * 64),
+        )
+
+    (before,) = execute("select * from app.generated_preview_storage where storage_key = 1")
+    # Other tests' previews would count as moves to this test's folder.
+    assert execute("select count(*) as rows from app.generated_preview_inventory") == [{"rows": 0}]
+    try:
+        for relative in in_place:
+            record(relative, f"{root}/{relative}".replace("/", "\\"))
+        begin(operation_id)
+        assert repository.stage_inventory(operation_id=operation_id) == 0
+        assert repository.claim_batch(operation_id=operation_id, limit=10) == []
+        state = repository.finish_operation(operation_id)
+        assert (state["operation_state"], state["total_count"], state["requested_mode"]) == ("completed", 0, None)
+        assert execute(
+            "select 1 from app.generated_preview_relocation_items where operation_id = %s", (operation_id,)) == []
+
+        record(elsewhere, f"D:\\Music\\{mark}.jpg")
+        second_operation = str(uuid4())
+        begin(second_operation)
+        assert repository.stage_inventory(operation_id=second_operation) == 1
+        (claimed,) = repository.claim_batch(operation_id=second_operation, limit=10)
+        assert claimed["target_path"] == f"{root}/{elsewhere}"
+        repository.complete_item(
+            operation_id=second_operation, item_id=claimed["id"], status="completed", byte_count=124, sha256="c" * 64,
+            error=None,
+        )
+        assert execute(
+            "select current_path, byte_count, sha256 from app.generated_preview_inventory where managed_relative_path = %s",
+            (elsewhere,),
+        ) == [{"current_path": f"{root}/{elsewhere}", "byte_count": 124, "sha256": "c" * 64}]
+    finally:
+        execute("delete from app.generated_preview_inventory where managed_relative_path like %s", (f"%{mark}%",))
+        columns = [name for name in before if name not in ("storage_key", "failure_summary")]
+        execute(
+            f"update app.generated_preview_storage set {', '.join(f'{name} = %s' for name in columns)} where storage_key = 1",
+            [before[name] for name in columns],
+        )

@@ -42,6 +42,20 @@ test('a functional job reports each planned case it ran, its invocation setups a
   });
 });
 
+test('a job of one lane reports its setups under their own names, and its summary row shows them', () => {
+  const { formatSummaryRow } = require('../../scripts/ci/functional-times-report.cjs');
+  const alone = { jobs: [{ ...plan.jobs[0], lanes: [plan.jobs[0].lanes[0]], predicted: { usual: 500 } }] };
+  const report = finishFunctionalReport({
+    plan: alone, job: 'functional-job-3', seconds: 400, run: 7, attempt: 1,
+    lanes: { 'functional-5': [
+      { config: CONFIG, project: 'functional', wallSeconds: 100, tests: [result('a.functional.spec.js', 'FTC-A-001 one', 80)] },
+      { config: CONFIG, project: 'functional', wallSeconds: 68, tests: [result('a.functional.spec.js', 'FTC-A-002 two', 50)] },
+    ] },
+  });
+  assert.deepEqual(report.setups, { 'functional:invocation:one-lane': 18, 'functional:job:one-lane': 234 });
+  assert.match(formatSummaryRow(alone, report), /\| 3\.9 min \| not sampled/);
+});
+
 test('a result no planned case owns is reported under its own unit, so the exactly-once check names it', () => {
   const report = finishFunctionalReport({
     plan, job: 'functional-job-3', seconds: 300, run: 7, attempt: 1,

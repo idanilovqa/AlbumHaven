@@ -14,6 +14,9 @@ from music_app.services.scan_state import QUEUED_ROOT_CHANGE_KEY
 class _FakeControl:
     def __init__(self, *, running=True):
         self.running = running
+        self.queued_job = 0
+        self.job = None
+        self.reads = 0
         self.enqueued: list[dict[str, object]] = []
         self.cancelled = 0
 
@@ -27,6 +30,10 @@ class _FakeControl:
     def cancel(self):
         self.cancelled += 1
         return 1
+
+    def latest_scan(self):
+        self.reads += 1
+        return self.job() if callable(self.job) else self.job
 
 
 class _Logger:
@@ -142,6 +149,86 @@ def test_a_root_change_saved_during_a_worker_scan_queues_the_forced_scan_after_i
     assert marked == ["roots-b", "roots-c"], "the pending root change is persisted first, as in process"
     assert control.enqueued[-1] == {"force": True, "scan_mode": "library_settings_update"}
     assert QUEUED_ROOT_CHANGE_KEY not in library_state, "the queue holds it, not web's memory"
+
+
+@pytest.fixture
+def running_scan(web_state):
+    library_state, control, _submitted = web_state
+    state_service.start_background_refresh_for_state(library_state, {}, _Logger(), force=True)
+    return library_state, control, library_scan_job.scan_status_check(library_state, threading.Lock(), _Logger())
+
+
+@pytest.mark.parametrize("job, outcome, error", [
+    ({"id": 1, "state": "failed", "last_error": "RuntimeError: private detail"}, "failed",
+     "The scan stopped before it finished."),
+    ({"id": 1, "state": "succeeded", "last_error": None}, "completed", None),
+    ({"id": 1, "state": "cancelled", "last_error": None}, "cancelled", None),
+    (None, "failed", "The scan stopped before it finished."),
+])
+def test_a_scan_that_ended_without_telling_web_ends_there_too(running_scan, job, outcome, error):
+    library_state, control, check = running_scan
+    control.job = job
+
+    check()
+
+    assert library_state["scan_in_progress"] is False, "web shows a scan nobody runs"
+    assert (library_state["scan_phase"], library_state["scan_outcome"]) == ("idle", outcome)
+    assert library_state["last_error"] == error
+    assert state_service.start_background_refresh_for_state(library_state, {}, _Logger()) is True
+
+
+@pytest.mark.parametrize("state", ("queued", "running", "retry_wait"))
+def test_a_scan_with_a_living_job_stays_running(running_scan, state):
+    library_state, control, check = running_scan
+    control.job = {"id": 1, "state": state, "last_error": None}
+
+    for _ in range(4):
+        check()
+
+    assert library_state["scan_in_progress"] is True
+
+
+def test_a_scan_whose_worker_is_gone_ends_at_the_second_check(running_scan):
+    library_state, control, check = running_scan
+    control.job, control.running = {"id": 1, "state": "running", "last_error": None}, False
+
+    check()
+    assert library_state["scan_in_progress"] is True, "a worker that is being restarted takes its scan up again"
+    control.running = True
+    check()
+    control.running = False
+    check()
+    assert library_state["scan_in_progress"] is True, "the two checks are in a row"
+    check()
+
+    assert library_state["scan_in_progress"] is False and library_state["scan_outcome"] == "failed"
+    assert library_state["last_error"] == "The background worker stopped before the scan finished."
+
+
+def test_the_check_reads_nothing_while_no_scan_runs_or_one_is_being_queued(web_state):
+    library_state, control, _submitted = web_state
+    check = library_scan_job.scan_status_check(library_state, threading.Lock(), _Logger())
+    check()
+    control.enqueue = lambda **_options: check() or 7  # the row does not exist yet
+
+    state_service.start_background_refresh_for_state(library_state, {}, _Logger())
+
+    assert control.reads == 0 and control.queued_job == 7
+    assert library_state["scan_in_progress"] is True
+
+
+def test_a_scan_started_while_the_old_row_was_read_is_left_alone(running_scan):
+    library_state, control, check = running_scan
+
+    def old_row():
+        library_state["scan_in_progress"] = False  # its end was announced, and the user starts another one
+        state_service.start_background_refresh_for_state(library_state, {}, _Logger())
+        return {"id": 1, "state": "succeeded", "last_error": None}
+
+    control.job = old_row
+    check()
+
+    assert control.queued_job == 2 and library_state["scan_in_progress"] is True
 
 
 def test_web_keeps_no_library_copy_in_worker_mode(web_state):
@@ -350,25 +437,61 @@ class _FakeDatabase:
 
 
 def test_a_worker_stop_during_the_jobs_load_of_the_library_hands_the_job_back(monkeypatch):
-    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, _read_stop
+    from music_app.services import foreground_requests
     from music_app.worker.runner import JobStopped
 
     database = _FakeDatabase(job_state="running")
     monkeypatch.setattr(library_scan_job, "_connection", database.connection)
-    asked_with = []
+    asked = []
 
     def load(_config, _logger):
-        asked_with.append(_read_stop.get())  # the read is told whom to ask
-        raise ScanCacheReadStopped()
+        foreground_requests.pause()  # a pause point of the read: it asks the job
+        pytest.fail("the read goes on after the stop")
 
     monkeypatch.setattr(library_scan_job, "_hydrated_library_state", load)
     monkeypatch.setattr(state_service, "_refresh_library_worker",
                         lambda *_a, **_k: pytest.fail("a job stopped while loading starts no scan"))
     context = _Context({"force": True})
+    context.stop_requested = lambda: asked.append(True) or True
 
     with pytest.raises(JobStopped):
         library_scan_job.run_scan_job(context)
 
-    assert asked_with == [context.stop_requested]
+    assert asked, "the read asked whether the worker stops"
     assert database.announced == [], "nothing was announced for a scan that never started"
 
+
+def _library_entries(albums: int, tracks: int = 10) -> dict[str, dict[str, object]]:
+    return {
+        path: {"path": path, "filename": f"{track}.mp3", "title": f"Track {track}", "track_number": track,
+               "artist": f"Artist {album % 50}", "album_artist": f"Artist {album % 50}", "album": f"Album {album}",
+               "year": 2000}
+        for album in range(albums) for track in range(tracks)
+        for path in [f"/music/Artist {album % 50}/Album {album}/{track}.mp3"]
+    }
+
+
+def test_a_stop_during_the_grouping_of_the_loaded_library_ends_it_at_its_next_pause():
+    # A worker stopped while it grouped 160,000 loaded files answered only after the grouping, over 8 s later,
+    # and was killed.
+    from music_app.services.library import build_albums_from_file_cache
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, stoppable_snapshot_read
+
+    entries = _library_entries(200)
+    asked = []
+    with stoppable_snapshot_read(lambda: asked.append(True) or False):
+        assert len(build_albums_from_file_cache(entries)) == 200, "a grouping nobody stops is complete"
+    pauses = len(asked)
+    assert pauses >= 4 * len(entries) // 250, "every pass over the files asks"
+
+    for stop_at in range(1, pauses + 1):
+        asked.clear()
+        with pytest.raises(ScanCacheReadStopped), stoppable_snapshot_read(
+            lambda: asked.append(True) or len(asked) >= stop_at
+        ):
+            build_albums_from_file_cache(entries)
+        assert len(asked) == stop_at, "nothing goes on after the pause that saw the stop"
+
+    asked.clear()
+    build_albums_from_file_cache(entries)
+    assert asked == [], "outside the block nobody is asked"

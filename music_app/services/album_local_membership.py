@@ -51,7 +51,7 @@ def rejected_local_album_paths(
     untagged: dict[str, str] = {}
     for count, entry in enumerate(entries, start=1):
         if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
-            foreground_requests.pause_every(count)
+            foreground_requests.pause_every(count, max_wait_seconds=0.05)
         if (
             normalize_exception_value(entry.get("exception_type"))
             in NON_ALBUM_EXCEPTION_VALUES.values()
@@ -93,17 +93,25 @@ def rejected_local_album_paths(
     rejected: dict[str, str] = {}
     sources: dict[tuple[str, str, str, str], list[list[Mapping[str, object]]]] = defaultdict(list)
 
+    count = 0
     for files in physical_sources.values():
         groups: dict[tuple[str, str, str, str], list[Mapping[str, object]]] = defaultdict(list)
         for entry in files:
+            count += 1
+            if cooperative:
+                foreground_requests.pause_every(count, max_wait_seconds=0.05)
             groups[(_text(entry.get("album_artist") or entry.get("artist")), _text(entry.get("album")), _text(entry.get("edition")), _text(entry.get("year")))].append(entry)
         for identity, group in groups.items():
             sources[identity].append(group)
+    compared = 0
     for source_groups in sources.values():
         # Strict subsets require competing physical sources. Ordinary albums do
         # not need per-track signatures during a browse projection.
         if len(source_groups) < 2:
             continue
+        compared += 1
+        if cooperative:
+            foreground_requests.pause_every(compared, 10, 0.05)
         copies = [
             (group, {
                 (_text(entry.get("title")), _text(entry.get("artist") or entry.get("album_artist")), _duration(entry.get("duration_seconds")))

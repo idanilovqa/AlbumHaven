@@ -63,8 +63,18 @@
   "search-during-scan.idleSearchMs": { "local": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 }, "ci": { "targetMs": 500, "graceMs": 247, "hardCeilingMs": 747 } },
   "search-during-scan.scanSearchMs": { "local": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 }, "ci": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 } },
   "search-during-scan.scanArtistSearchMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 920, "graceMs": 459, "hardCeilingMs": 1379 } },
+  "search-during-scan.loadPressP50Ms": { "local": { "targetMs": 50, "graceMs": 200, "hardCeilingMs": 250 }, "ci": { "targetMs": 20, "graceMs": 9, "hardCeilingMs": 29 } },
+  "search-during-scan.loadPressP95Ms": { "local": { "targetMs": 80, "graceMs": 200, "hardCeilingMs": 280 }, "ci": { "targetMs": 50, "graceMs": 22, "hardCeilingMs": 72 } },
+  "search-during-scan.loadPressMaxMs": { "local": { "targetMs": 250, "graceMs": 200, "hardCeilingMs": 450 }, "ci": { "targetMs": 75, "graceMs": 36, "hardCeilingMs": 111 } },
+  "search-during-scan.groupingPressP50Ms": { "local": { "targetMs": 60, "graceMs": 200, "hardCeilingMs": 260 }, "ci": { "targetMs": 40, "graceMs": 16, "hardCeilingMs": 56 } },
+  "search-during-scan.groupingPressP95Ms": { "local": { "targetMs": 80, "graceMs": 200, "hardCeilingMs": 280 }, "ci": { "targetMs": 55, "graceMs": 23, "hardCeilingMs": 78 } },
+  "search-during-scan.groupingPressMaxMs": { "local": { "targetMs": 350, "graceMs": 200, "hardCeilingMs": 550 }, "ci": { "targetMs": 320, "graceMs": 159, "hardCeilingMs": 479 } },
+  "search-during-scan.publicationPressP50Ms": { "local": { "targetMs": 50, "graceMs": 200, "hardCeilingMs": 250 }, "ci": { "targetMs": 26, "graceMs": 13, "hardCeilingMs": 39 } },
+  "search-during-scan.publicationPressP95Ms": { "local": { "targetMs": 200, "graceMs": 200, "hardCeilingMs": 400 }, "ci": { "targetMs": 190, "graceMs": 92, "hardCeilingMs": 282 } },
+  "search-during-scan.publicationPressMaxMs": { "local": { "targetMs": 760, "graceMs": 200, "hardCeilingMs": 960 }, "ci": { "targetMs": 640, "graceMs": 318, "hardCeilingMs": 958 } },
   "presses-during-scan-worker.scanSearchMs": { "local": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 }, "ci": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 } },
   "presses-during-scan-worker.scanArtistSearchMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 920, "graceMs": 459, "hardCeilingMs": 1379 } },
+  "presses-during-scan-worker.pressP50Ms": { "local": { "targetMs": 50, "graceMs": 200, "hardCeilingMs": 250 }, "ci": { "targetMs": 16, "graceMs": 8, "hardCeilingMs": 24 } },
   "presses-during-scan-worker.pressP95Ms": { "local": { "targetMs": 50, "graceMs": 200, "hardCeilingMs": 250 }, "ci": { "targetMs": 30, "graceMs": 20, "hardCeilingMs": 50 } },
   "presses-during-scan-worker.pressMaxMs": { "local": { "targetMs": 250, "graceMs": 200, "hardCeilingMs": 450 }, "ci": { "targetMs": 40, "graceMs": 50, "hardCeilingMs": 90 } },
   "search-during-scan.idleSearchLongTaskMs": { "local": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 }, "ci": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 } },
@@ -135,8 +145,8 @@
   "all-artists-local-managed-chrome.jumpScrollSettledMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 410, "graceMs": 202, "hardCeilingMs": 612 } },
   "all-artists-local-managed-chrome.jumpScrollVisibleCoversMs": { "local": { "targetMs": 4200, "graceMs": 400, "hardCeilingMs": 4600 }, "ci": { "targetMs": 420, "graceMs": 200, "hardCeilingMs": 620 } },
   "all-artists-local-managed-chrome.albumDetailsOpenMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 130, "graceMs": 60, "hardCeilingMs": 190 } },
-  "all-artists-local-managed-chrome.albumDetailsShellMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
-  "all-artists-local-managed-chrome.albumDetailsCoverMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
+  "all-artists-local-managed-chrome.albumDetailsShellMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 90, "graceMs": 49, "hardCeilingMs": 139 } },
+  "all-artists-local-managed-chrome.albumDetailsCoverMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 270, "graceMs": 132, "hardCeilingMs": 402 } },
   "all-artists-local-managed-chrome.albumDetailsCloseMs": { "local": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 }, "ci": { "targetMs": 70, "graceMs": 46, "hardCeilingMs": 116 } },
   "app-open-all-artists.visibleUiReadyMs": { "local": { "targetMs": 2100, "graceMs": 400, "hardCeilingMs": 2500 }, "ci": { "targetMs": 950, "graceMs": 468, "hardCeilingMs": 1418 } },
   "artist-family-local-managed-chrome.searchAutoSelectionMs": { "local": { "targetMs": 75, "graceMs": 200, "hardCeilingMs": 275 }, "ci": { "targetMs": 45, "graceMs": 48, "hardCeilingMs": 93 } },
@@ -167,7 +177,7 @@
   "search-all-artists-local-managed-chrome.jumpScrollVisibleCoversMs": { "local": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 }, "ci": { "targetMs": 390, "graceMs": 188, "hardCeilingMs": 578 } },
   "search-all-artists-local-managed-chrome.bi2SelectionMs": { "local": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 }, "ci": { "targetMs": 100, "graceMs": 58, "hardCeilingMs": 158 } },
   "search-all-artists-local-managed-chrome.bi2GalleryReadyMs": { "local": { "targetMs": 25, "graceMs": 200, "hardCeilingMs": 225 }, "ci": { "targetMs": 15, "graceMs": 46, "hardCeilingMs": 61 } },
-  "utility-problematic-files-isolated-postgres.coldProblematicApiMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 170, "graceMs": 79, "hardCeilingMs": 249 } },
+  "utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 170, "graceMs": 79, "hardCeilingMs": 249 } },
     "utility-problematic-files-isolated-postgres.problematicReadyMs": { "local": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 }, "ci": { "targetMs": 450, "graceMs": 222, "hardCeilingMs": 672 } },
     "utility-problematic-files-isolated-postgres.problematicCachedEnterMs": { "local": { "targetMs": 175, "graceMs": 200, "hardCeilingMs": 375 }, "ci": { "targetMs": 80, "graceMs": 47, "hardCeilingMs": 127 } },
     "utility-problematic-files-isolated-postgres.problematicCachedExitMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 100, "graceMs": 47, "hardCeilingMs": 147 } },
@@ -191,5 +201,129 @@
   "gallery-source-switch.selectionReadyMs": {
     "local": { "targetMs": 1297, "graceMs": 400, "hardCeilingMs": 1697 },
     "ci": { "targetMs": 180, "graceMs": 81, "hardCeilingMs": 261 }
+  },
+  "all-artists-local-managed-chrome.selectedArtistCoversMs": {
+    "local": { "targetMs": 260, "graceMs": 200, "hardCeilingMs": 460 },
+    "ci": { "targetMs": 260, "graceMs": 123, "hardCeilingMs": 383 }
+  },
+  "artist-family-local-managed-chrome.numericArtistFamilyGalleryReadyMs": {
+    "local": { "targetMs": 390, "graceMs": 200, "hardCeilingMs": 590 },
+    "ci": { "targetMs": 390, "graceMs": 192, "hardCeilingMs": 582 }
+  },
+  "utility-problematic-files-isolated-postgres.firstOpenVisibleMs": {
+    "local": { "targetMs": 320, "graceMs": 200, "hardCeilingMs": 520 },
+    "ci": { "targetMs": 320, "graceMs": 160, "hardCeilingMs": 480 }
+  },
+  "problematic-files-focused.boundedResponseMs": {
+    "local": { "targetMs": 150, "graceMs": 200, "hardCeilingMs": 350 },
+    "ci": { "targetMs": 150, "graceMs": 66, "hardCeilingMs": 216 }
+  },
+  "cold-start.htmlResponseMs": {
+    "local": { "targetMs": 170, "graceMs": 200, "hardCeilingMs": 370 },
+    "ci": { "targetMs": 170, "graceMs": 73, "hardCeilingMs": 243 }
+  },
+  "cold-start.galleryPopulatedMs": {
+    "local": { "targetMs": 2400, "graceMs": 400, "hardCeilingMs": 2800 },
+    "ci": { "targetMs": 1900, "graceMs": 900, "hardCeilingMs": 2800 }
+  },
+  "cold-start.firstArtistOpenMs": {
+    "local": { "targetMs": 1069, "graceMs": 400, "hardCeilingMs": 1469 },
+    "ci": { "targetMs": 980, "graceMs": 489, "hardCeilingMs": 1469 }
+  },
+  "cold-start.relationBuildObservedMs": {
+    "local": { "targetMs": 36199, "graceMs": 400, "hardCeilingMs": 36599 },
+    "ci": { "targetMs": 24400, "graceMs": 12199, "hardCeilingMs": 36599 }
+  },
+  "cold-start.relationsReadyAtMs": {
+    "local": { "targetMs": 38536, "graceMs": 400, "hardCeilingMs": 38936 },
+    "ci": { "targetMs": 26000, "graceMs": 12936, "hardCeilingMs": 38936 }
+  },
+  "gallery-source-switch.firstAddedAlbumMs": {
+    "local": { "targetMs": 6581, "graceMs": 400, "hardCeilingMs": 6981 },
+    "ci": { "targetMs": 4700, "graceMs": 2281, "hardCeilingMs": 6981 }
+  },
+  "gallery-source-switch.lastAddedAlbumMs": {
+    "local": { "targetMs": 6587, "graceMs": 400, "hardCeilingMs": 6987 },
+    "ci": { "targetMs": 4700, "graceMs": 2287, "hardCeilingMs": 6987 }
+  },
+  "gallery-source-switch.removedRootGoneMs": {
+    "local": { "targetMs": 1990, "graceMs": 400, "hardCeilingMs": 2390 },
+    "ci": { "targetMs": 1600, "graceMs": 790, "hardCeilingMs": 2390 }
+  },
+  "gallery-source-switch.firstAlbumServedMs": {
+    "local": { "targetMs": 1421, "graceMs": 400, "hardCeilingMs": 1821 },
+    "ci": { "targetMs": 1250, "graceMs": 571, "hardCeilingMs": 1821 }
+  },
+  "gallery-source-switch.lastAlbumServedMs": {
+    "local": { "targetMs": 2477, "graceMs": 400, "hardCeilingMs": 2877 },
+    "ci": { "targetMs": 1950, "graceMs": 927, "hardCeilingMs": 2877 }
+  },
+  "scan-cold.loaderVisibleMs": {
+    "local": { "targetMs": 877, "graceMs": 400, "hardCeilingMs": 1277 },
+    "ci": { "targetMs": 860, "graceMs": 417, "hardCeilingMs": 1277 }
+  },
+  "scan-cold.discoveryVisibleMs": {
+    "local": { "targetMs": 400, "graceMs": 200, "hardCeilingMs": 600 },
+    "ci": { "targetMs": 400, "graceMs": 193, "hardCeilingMs": 593 }
+  },
+  "scan-cold.indexingVisibleMs": {
+    "local": { "targetMs": 2963, "graceMs": 400, "hardCeilingMs": 3363 },
+    "ci": { "targetMs": 2250, "graceMs": 1113, "hardCeilingMs": 3363 }
+  },
+  "scan-cold.elapsedTimerStartedMs": {
+    "local": { "targetMs": 3044, "graceMs": 400, "hardCeilingMs": 3444 },
+    "ci": { "targetMs": 2300, "graceMs": 1144, "hardCeilingMs": 3444 }
+  },
+  "scan-cold.browseReadyMs": {
+    "local": { "targetMs": 12497, "graceMs": 400, "hardCeilingMs": 12897 },
+    "ci": { "targetMs": 8600, "graceMs": 4297, "hardCeilingMs": 12897 }
+  },
+  "scan-cold.browseLoadMs": {
+    "local": { "targetMs": 5159, "graceMs": 400, "hardCeilingMs": 5559 },
+    "ci": { "targetMs": 3750, "graceMs": 1809, "hardCeilingMs": 5559 }
+  },
+  "scan-cold.scanPageReturnMs": {
+    "local": { "targetMs": 230, "graceMs": 200, "hardCeilingMs": 430 },
+    "ci": { "targetMs": 230, "graceMs": 108, "hardCeilingMs": 338 }
+  },
+  "scan-cold.selectedArtistReadyMs": {
+    "local": { "targetMs": 3583, "graceMs": 400, "hardCeilingMs": 3983 },
+    "ci": { "targetMs": 2700, "graceMs": 1283, "hardCeilingMs": 3983 }
+  },
+  "scan-cold.allArtistsReturnMs": {
+    "local": { "targetMs": 640, "graceMs": 319, "hardCeilingMs": 959 },
+    "ci": { "targetMs": 640, "graceMs": 319, "hardCeilingMs": 959 }
+  },
+  "scan-cold.scanCompleteMs": {
+    "local": { "targetMs": 80257, "graceMs": 400, "hardCeilingMs": 80657 },
+    "ci": { "targetMs": 53800, "graceMs": 26857, "hardCeilingMs": 80657 }
+  },
+  "scan-add-album.scanStartedMs": {
+    "local": { "targetMs": 170, "graceMs": 200, "hardCeilingMs": 370 },
+    "ci": { "targetMs": 170, "graceMs": 81, "hardCeilingMs": 251 }
+  },
+  "scan-metadata.scanStartedMs": {
+    "local": { "targetMs": 210, "graceMs": 200, "hardCeilingMs": 410 },
+    "ci": { "targetMs": 210, "graceMs": 98, "hardCeilingMs": 308 }
+  },
+  "scan-metadata.uiUpdatedMs": {
+    "local": { "targetMs": 14837, "graceMs": 400, "hardCeilingMs": 15237 },
+    "ci": { "targetMs": 10200, "graceMs": 5037, "hardCeilingMs": 15237 }
+  },
+  "search-browse.repeatedSearchCoversMs": {
+    "local": { "targetMs": 330, "graceMs": 200, "hardCeilingMs": 530 },
+    "ci": { "targetMs": 330, "graceMs": 158, "hardCeilingMs": 488 }
+  },
+  "edit-tags-post-edit.searchResponseMs": {
+    "local": { "targetMs": 260, "graceMs": 200, "hardCeilingMs": 460 },
+    "ci": { "targetMs": 260, "graceMs": 118, "hardCeilingMs": 378 }
+  },
+  "edit-tags-post-edit.searchCoverReadyMs": {
+    "local": { "targetMs": 770, "graceMs": 382, "hardCeilingMs": 1152 },
+    "ci": { "targetMs": 770, "graceMs": 382, "hardCeilingMs": 1152 }
+  },
+  "edit-tags-post-edit.treeCoverReadyMs": {
+    "local": { "targetMs": 130, "graceMs": 200, "hardCeilingMs": 330 },
+    "ci": { "targetMs": 130, "graceMs": 55, "hardCeilingMs": 185 }
   }
 }

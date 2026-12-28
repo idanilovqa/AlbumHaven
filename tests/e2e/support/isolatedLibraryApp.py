@@ -6092,9 +6092,10 @@ class ProviderFixtureService:
         # with fail-pasted-cover-save, its cover.jpg write fails inside the save's own transaction, so the save
         # rolls back and answers its own error exactly as a real write failure does.
         from music_app.routes import api_wave_d_asgi_routes
+        from music_app.services import user_cover_save
 
         save = api_wave_d_asgi_routes._save_pasted_cover
-        write = api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion
+        write = user_cover_save.begin_prepared_remote_cover_promotion
         failing = threading.local()
 
         def gated_save(*args, **kwargs):
@@ -6110,7 +6111,7 @@ class ProviderFixtureService:
             return write(*args, **kwargs)
 
         api_wave_d_asgi_routes._save_pasted_cover = gated_save
-        api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion = gated_write
+        user_cover_save.begin_prepared_remote_cover_promotion = gated_write
 
     def gate_problematic_complete_list(self) -> None:
         # The real complete list is still built and returned; it only starts once the test releases it.
@@ -6529,10 +6530,11 @@ def main() -> None:
                 worker_stop = {'exit': worker_exit, 'exitedByItself': worker_exit == 0}
                 print(f"[isolated-app-worker-stop] {json.dumps(worker_stop)}", file=sys.stderr, flush=True)
                 worker_killed = worker_exit != 0
-                if worker_exit != 0:
-                    # The worker's own log names why; the temp root is removed below.
-                    log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
-                    print(f"Background worker exited with {worker_exit}:\n" + "\n".join(log_tail), file=sys.stderr)
+                # The worker's own log names why it was killed, or at which step a clean stop met it; the temp root
+                # is removed below.
+                log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                log_tail = log_tail[-40:] if worker_killed else log_tail[-8:]
+                print(f"Background worker exited with {worker_exit}:\n" + "\n".join(log_tail), file=sys.stderr)
             except Exception as cleanup_exc:
                 cleanup_failure = cleanup_exc
                 if original_failure is not None:

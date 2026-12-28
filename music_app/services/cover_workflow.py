@@ -909,24 +909,6 @@ def begin_prepared_remote_cover_promotion(
     return promotion
 
 
-def begin_remote_cover_promotion(
-    album_root: Path,
-    raw_bytes: bytes,
-    *,
-    serialize_selection: bool = False,
-    reuse_matching_local: bool = False,
-) -> LocalCoverPromotion | None:
-    prepared_bytes = prepare_remote_cover_bytes_for_authoritative_write(raw_bytes)
-    if prepared_bytes is None:
-        return None
-    return begin_prepared_remote_cover_promotion(
-        album_root,
-        prepared_bytes,
-        serialize_selection=serialize_selection,
-        reuse_matching_local=reuse_matching_local,
-    )
-
-
 def begin_external_cover_write_promotion(
     album_root: Path,
     *,

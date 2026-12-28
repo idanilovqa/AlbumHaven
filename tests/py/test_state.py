@@ -12,6 +12,7 @@ import pytest
 from music_app.services import cover_refresh_execution, deferred_missing_marks, edit_state
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services import state as state_module
+from tests.py.fake_server_cursor import NamedCursors
 from tests.py.runtime_testing import configure_test_app_paths
 
 
@@ -2810,7 +2811,7 @@ def test_scan_cancelled_during_postgres_publication_rolls_back_before_rating_see
         def fetchone(self):
             return self._rows[0] if self._rows else None
 
-    class TransactionConnectionStub:
+    class TransactionConnectionStub(NamedCursors):
         def __init__(self):
             self.cancelled_during_publication = False
             self.rolled_back = False
@@ -6755,7 +6756,7 @@ def test_startup_republishes_only_the_albums_whose_stored_credits_lost_their_cha
         def load_lost_text_candidate_entries(self):
             return dict(candidates)
 
-        def persist_targeted_inventory_mutation(self, *, root_id, active_file_entries, rebase_under_lock):
+        def persist_targeted_inventory_mutation(self, *, root_id, active_file_entries, rebase_under_lock, caller):
             # Under the inventory lock the latest stored entries are re-derived, so a newer write is never undone.
             latest = {path: candidates[path] for path in active_file_entries}
             published.append((root_id, rebase_under_lock(latest)))

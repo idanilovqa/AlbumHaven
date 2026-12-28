@@ -31,6 +31,38 @@ def clear_read_only_flag(path: Path | str) -> bool:
     return True
 
 
+# ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION: another program holds the file, or a part of it.
+HELD_BY_ANOTHER_PROGRAM = frozenset({32, 33})
+
+
+def windows_open_error(path: Path | str, *, writing: bool) -> int | None:
+    """Windows' error number for opening ``path`` now, 0 when it opens; None outside Windows.
+
+    Python's open() reports a held file and a refused permission alike, as errno 13. This asks once with the access
+    and sharing that open() uses, closes at once and changes nothing.
+    """
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = (
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+        wintypes.HANDLE,
+    )
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    generic_read, generic_write, share_read_and_write, open_existing = 0x80000000, 0x40000000, 0x3, 3
+    handle = kernel32.CreateFileW(
+        str(path), generic_read | (generic_write if writing else 0), share_read_and_write, None, open_existing, 0, None,
+    )
+    if handle == wintypes.HANDLE(-1).value:
+        return ctypes.get_last_error()
+    kernel32.CloseHandle(handle)
+    return 0
+
+
 # Waits before each retry of a refused replace: about two seconds in all.
 _REPLACE_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.25, 0.5, 1.0)
 

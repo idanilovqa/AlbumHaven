@@ -105,6 +105,88 @@ test('short initial page fills viewport but full buffer does not idle-drain', as
   for (const callback of f.timers.splice(0)) await callback();
   assert.equal(f.pending.length, 1);
 });
+test('a next page answered after another gallery view was chosen is asked for again, as the view is now', async () => {
+  const f = fixture(); f.scroll.scrollHeight = 300;
+  f.context.buildApiUrl = view => `/view-data?surface=albums${view.gallery_display_mode === 'covers' ? '&gallery_display=covers' : ''}`;
+  f.state.view.gallery_display_mode = 'covers';
+  const first = f.context.loadNextRootGalleryPage();
+  assert.match(f.pending[0].url, /gallery_display=covers/);
+  // Cards is chosen while the page is on its way; nothing replaces or cancels the request.
+  f.state.view.gallery_display_mode = 'cards';
+  assert.equal(await f.context.loadNextRootGalleryPage(), false, 'one request owner while it is under way');
+  f.pending[0].resolve(page([{ artist: 'B', albums: [{ key: 'b1' }] }]));
+  assert.equal(await first, false, 'an answer for the other view is not mixed in');
+  assert.equal(f.renders.length, 0);
+  assert.equal(f.pending.length, 2, 'the gallery is not left on its first page with nothing under way');
+  assert.match(f.pending[1].url, /gallery_cursor=page-1/);
+  assert.doesNotMatch(f.pending[1].url, /gallery_display/);
+  f.pending[1].resolve(page([{ artist: 'B', albums: [{ key: 'b1' }] }]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.state.view.artist_groups.map(group => group.artist), ['A', 'B']);
+});
+const viewAddress = view => `/view-data?surface=albums${view.gallery_display_mode === 'cards' ? '' : `&gallery_display=${view.gallery_display_mode}`}`;
+const settle = () => new Promise(resolve => setImmediate(resolve));
+test('an earlier page answered after another gallery view was chosen is asked for again, as the view is now', async () => {
+  const f = fixture(); f.context.buildApiUrl = viewAddress;
+  f.state.view.gallery_display_mode = 'covers';
+  f.state.view.gallery_page = { next_cursor: 'forward-page', has_more: true, previous_cursor: 'earlier-page', has_previous: true, revision: 'r1', page_size: 50 };
+  f.scroll.scrollTop = 500;
+  const first = f.context.loadPreviousRootGalleryPage();
+  assert.match(f.pending[0].url, /gallery_display=covers/);
+  f.state.view.gallery_display_mode = 'cards';
+  assert.equal(await f.context.loadPreviousRootGalleryPage(), false, 'one request owner while it is under way');
+  const earlier = { artist_groups: [{ artist: '0', albums: [{ key: 'z1' }] }], gallery_page: { revision: 'r1', previous_cursor: null, has_previous: false } };
+  f.pending[0].resolve(earlier);
+  assert.equal(await first, false, 'an answer for the other view is not mixed in');
+  assert.equal(f.renders.length, 0);
+  assert.equal(f.pending.length, 2, 'the earlier page is not lost until the next scroll');
+  assert.match(f.pending[1].url, /gallery_cursor=earlier-page/);
+  assert.match(f.pending[1].url, /gallery_page_direction=previous/);
+  assert.doesNotMatch(f.pending[1].url, /gallery_display/);
+  f.pending[1].resolve(earlier);
+  await settle();
+  assert.deepEqual(f.state.view.artist_groups.map(group => group.artist), ['0', 'A']);
+});
+test('views switched three times while pages are held ask once per dropped answer and load the last view\'s page', async () => {
+  const f = fixture(); f.scroll.scrollHeight = 300; f.context.buildApiUrl = viewAddress;
+  f.state.view.gallery_display_mode = 'covers';
+  const answer = page([{ artist: 'B', albums: [{ key: 'b1' }] }]);
+  void f.context.loadNextRootGalleryPage();
+  for (const [held, view] of ['list', 'cards', 'list'].entries()) {
+    f.state.view.gallery_display_mode = view;
+    // Whatever asks while the request is held (a scroll, a redraw) starts nothing.
+    assert.equal(await f.context.loadNextRootGalleryPage(), false);
+    for (const callback of f.timers.splice(0)) callback();
+    assert.equal(f.pending.length, held + 1, 'one request under way');
+    f.pending[held].resolve(answer);
+    await settle();
+    assert.equal(f.renders.length, 0, 'no page of an earlier view is drawn');
+    assert.equal(f.pending.length, held + 2, 'one ask for one dropped answer');
+    for (const callback of f.timers.splice(0)) callback();
+    assert.equal(f.pending.length, held + 2, 'and nothing else asks behind it');
+  }
+  assert.match(f.pending[3].url, /gallery_display=list/);
+  f.pending[3].resolve(answer);
+  await settle();
+  assert.deepEqual(f.state.view.artist_groups.map(group => group.artist), ['A', 'B']);
+  for (const callback of f.timers.splice(0)) callback();
+  assert.equal(f.pending.length, 4, 'the last page is the end: nothing more is asked');
+});
+test('a next page that was cancelled, or belongs to a view the user left, is not asked for again', async () => {
+  const cancelled = fixture(); cancelled.scroll.scrollHeight = 300;
+  const first = cancelled.context.loadNextRootGalleryPage();
+  cancelled.context.cancelRootGalleryPageRequest();
+  cancelled.pending[0].resolve(page([{ artist: 'B', albums: [{ key: 'b1' }] }]));
+  assert.equal(await first, false);
+  assert.equal(cancelled.pending.length, 1);
+  const left = fixture(); left.scroll.scrollHeight = 300;
+  const second = left.context.loadNextRootGalleryPage();
+  left.state.view.selected_artist = 'A';
+  left.pending[0].resolve(page([{ artist: 'B', albums: [{ key: 'b1' }] }]));
+  assert.equal(await second, false);
+  for (const callback of left.timers.splice(0)) callback();
+  assert.equal(left.pending.length, 1, 'an artist page has no root pages');
+});
 for (const change of ['query', 'selected_artist', 'revision']) test(`stale root continuation cannot replace new ${change}`, async () => {
   const f = fixture(); const first = f.context.loadNextRootGalleryPage();
   if (change === 'revision') f.state.ui.viewStateRevision = 1; else f.state.view[change] = 'new';

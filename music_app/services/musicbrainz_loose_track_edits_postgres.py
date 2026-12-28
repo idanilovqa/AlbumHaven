@@ -25,30 +25,40 @@ _STATE_SQL = """case when changes.decision = 'undone' then 'undone'
                      when changes.written_at is not null or changes.state = 'certain' then 'applied'
                      when changes.decision = 'approved' then 'approved'
                      else 'pending' end"""
-# Its state as the albums' changes store theirs (0961). A certain change that is not written waits for the automatic
-# write; one whose last write left the file as it was says so.
-_STORED_STATE_SQL = f"""case when changes.decision = 'undone' then '{states.UNDONE}'
-                            when changes.written_at is not null then '{states.WRITTEN}'
-                            when changes.decision = 'approved' then
-                              case when changes.state = 'certain' then
-                                     case when changes.write_failed_at is null then '{states.CHOSEN}' else '{states.FAILED_CHOSEN}' end
-                                   when changes.write_failed_at is null then '{states.APPROVED}' else '{states.FAILED_APPROVED}' end
-                            when changes.state = 'certain' then
-                              case when changes.write_failed_at is null then '{states.APPLIED}' else '{states.FAILED_APPLIED}' end
-                            else '{states.PENDING}' end"""
-# Whether a filtered queue lists a change: of its states, in the queue or left it and still to be written;
-# without a filter, every state's in the queue.
-_LISTED_NOW = f"""(changes.leaves_at > %(now)s or {_STORED_STATE_SQL} = any(%(states_left)s::text[]))
-        and (%(states)s::text[] is null or {_STORED_STATE_SQL} = any(%(states)s::text[]))"""
-_NO_FILTER = {"states": None, "states_left": []}
-_STATE_COUNTS_SQL = _active_library_cte() + f"""
-    select {_STORED_STATE_SQL} as state, count(*) filter (where changes.leaves_at > %(now)s)::integer as rows,
-           count(*) filter (where changes.leaves_at <= %(now)s and changes.pending_write in ('approved', 'auto'))::integer
-             as left_rows
-    from active_library
-    join {_CHANGES} changes on changes.library_id = active_library.library_id
-    group by 1
-"""
+# A change's stored state (0961) is its row's own column, kept by the database: the state as the albums' changes store
+# theirs, or, once the refresh has marked the row as having left the queue (leaves_at '-infinity'), its state's section
+# for those still to be written. So a filtered read takes its rows by index, and never meets the ones that left.
+_IN_QUEUE = f"""(changes.leaves_at > %(now)s or left(changes.stored_state, {len(states.LEFT_PREFIX)}) = '{states.LEFT_PREFIX}'
+         or changes.stored_state = any(%(states_left)s::text[]))"""
+# Whether the queue lists a change: of a filter's states (``loose_states``: QueueFilter.stored), in the queue or left it
+# and still to be written; without a filter, every state's in the queue.
+_LISTED_NOW = f"""(case when %(loose_states)s::text[] is null then changes.leaves_at > %(now)s
+              else changes.stored_state = any(%(loose_states)s::text[]) and {_IN_QUEUE} end)"""
+_NO_FILTER = {"loose_states": None, "states_left": []}
+
+
+def filtered_page_sql(order: tuple[str, ...], after: str, *, section: bool) -> str:
+    """A filtered page's tracks: the next ones of each wanted state by that state's own index, then the first of them
+    all. ``order``: the page's order before the track, columns of ``changes``; ``after``: its place condition."""
+    columns = ("changes.library_id", *order, "changes.track_id")
+    places = [str(place) for place in range(1, len(columns) + 1)]
+    return f"""
+      select found.* from active_library
+      cross join unnest(%(loose_states)s::text[]) as wanted(state)
+      cross join lateral (
+        select {", ".join(columns)}
+        from {_CHANGES} changes
+        where changes.library_id = active_library.library_id and changes.stored_state = wanted.state
+          {"and changes.queue_section = %(section)s" if section else ""} and {_IN_QUEUE} and {after}
+        group by {", ".join(columns)}
+        order by {", ".join(columns[1:])}
+        limit %(limit)s
+      ) found
+      group by {", ".join(places)}
+      order by {", ".join(places[1:])}
+      limit %(limit)s"""
+
+
 # What Write to files writes: an approved change, and a certain one where the library writes automatic changes.
 _WRITTEN_NOW = f"(changes.pending_write = 'approved' or (changes.pending_write = 'auto' and {_WRITES_AUTOMATIC_SQL}))"
 _COUNTS_SQL = _active_library_cte() + f"""
@@ -63,17 +73,22 @@ _COUNTS_SQL = _active_library_cte() + f"""
     group by changes.queue_section
 """
 # The page's tracks first, in the order of the queue's index; then each one's changes of the section by its key.
-_PAGE_SQL = _active_library_cte() + f"""
-    , page as materialized (
+_PAGE_AFTER = """(%(after_title)s::text is null
+               or (changes.sort_title, changes.track_id) > (%(after_title)s, %(after_track)s))"""
+_PAGE_TRACKS = f"""
       select changes.library_id, changes.sort_title, changes.track_id
       from active_library
       join {_CHANGES} changes on changes.library_id = active_library.library_id
-      where changes.queue_section = %(section)s and {_LISTED_NOW}
-        and (%(after_title)s::text is null
-             or (changes.sort_title, changes.track_id) > (%(after_title)s, %(after_track)s))
+      where changes.queue_section = %(section)s and changes.leaves_at > %(now)s and {_PAGE_AFTER}
       group by changes.library_id, changes.sort_title, changes.track_id
       order by changes.sort_title, changes.track_id
-      limit %(limit)s
+      limit %(limit)s"""
+
+
+def _page_sql(tracks: str) -> str:
+    return _active_library_cte() + f"""
+    , page as materialized (
+{tracks}
     )
     select page.library_id, page.track_id, page.sort_title, matches.compared_title, matches.compared_artist,
            matches.compared_album, matches.observed_at as asked_at, listed.changes
@@ -91,6 +106,10 @@ _PAGE_SQL = _active_library_cte() + f"""
     ) listed
     order by page.sort_title, page.track_id
 """
+
+
+_PAGE_SQL = _page_sql(_PAGE_TRACKS)
+_FILTERED_PAGE_SQL = _page_sql(filtered_page_sql(("changes.sort_title",), _PAGE_AFTER, section=True))
 _LEAVES = leaving_hour_sql("%(now)s::timestamptz")
 # The decision's effect on a row in one of the states it may decide: an approval or its withdrawal leaves the row
 # where it is; an Undo ends it (it leaves with the applied rows) and, of a written change, owes the file its old value.
@@ -255,6 +274,11 @@ _KEEP_LOOSE_NO_MORE_SQL = f"""
 """
 
 
+def loose_filter(queue_filter: QueueFilter) -> dict[str, object]:
+    """The filter's parameters with the loose changes' own (``loose_states``)."""
+    return {**queue_filter.params, "loose_states": queue_filter.stored()}
+
+
 class LooseTrackEdits:
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None) -> None:
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
@@ -272,17 +296,14 @@ class LooseTrackEdits:
         return ({str(row["section"]): (int(row["tracks"]), int(row["rows"])) for row in counted if row["tracks"]},
                 sum(int(row["due"]) for row in counted))
 
-    def state_counts(self, *, now: datetime) -> list[dict[str, object]]:
-        """How many changes stand in each stored state (0961), as the albums' ``state_counts``."""
-        return [{**row, "kind": KIND} for row in self._rows(_STATE_COUNTS_SQL, {"now": now})]
-
     def page(self, *, section: str, after: tuple[str, int] | None, limit: int, now: datetime,
              queue_filter: QueueFilter | None = None) -> tuple[list[dict[str, object]], bool]:
         """The section's next tracks in artist and title order after ``after`` (sort title, track), at most
         ``limit``, each with its ``changes`` of the section, and whether more follow; of ``queue_filter`` alone."""
-        rows = self._rows(_PAGE_SQL, {"section": section, "now": now, "limit": int(limit) + 1,
+        rows = self._rows(_PAGE_SQL if queue_filter is None else _FILTERED_PAGE_SQL, {
+                                      "section": section, "now": now, "limit": int(limit) + 1,
                                       "after_title": after[0] if after else None,
-                                      **(_NO_FILTER if queue_filter is None else queue_filter.params),
+                                      **(_NO_FILTER if queue_filter is None else loose_filter(queue_filter)),
                                       "after_track": int(after[1]) if after else 0})
         return rows[:int(limit)], len(rows) > int(limit)
 

@@ -53,6 +53,8 @@ _START_RUN_SQL = _active_library_cte() + f"""
       from {_COUNTS_SQL} counts
       where counts.library_id = (select library_id from active_library) and counts.section = any(%(stored)s::text[])
         and not counts.grouping = any(%(passed_by)s::text[]) and {in_queue_sql("counts")}
+        -- The loose tracks' changes are counted from their own rows, beside this sum.
+        and counts.grouping <> %(loose_kind)s
         and (%(kinds)s::text[] is null or counts.grouping = any(%(kinds)s::text[]))
     ), rested as (
       -- Of a selection's rests what is still listed: each kind's count now, less what the page knows before its place.
@@ -191,7 +193,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                 row = connection.execute(_START_RUN_SQL, {
                     "action": action, "sections": sections, "passed_by": _passed_by(action),
                     "states": states, "kinds": kinds, "stored": _stored(sections, states, left),
-                    "states_left": left,
+                    "states_left": left, "loose_states": _loose_states(sections, states, left),
                     "account_id": actor_account_id, "now": now, "loose_kind": LOOSE_KIND,
                     "seen_row_id": seen_row_id, "rests": _rests_json(stored_rests)}).fetchone()
         return _row_mapping(row) if row is not None else None
@@ -234,6 +236,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
         batch = _row_mapping(connection.execute(DECIDE_NEXT_TRACKS_SQL, {
             "library_id": run["library_id"], "after": run["loose_track_id"], "limit": RUN_LOOSE_TRACKS,
             "sections": run["sections"], "states": run["states"], "states_left": run["states_left"],
+            "loose_states": _loose_states(run["sections"], run["states"], run["states_left"]),
             "kinds": run["kinds"], "from_states": [state for section in run["sections"] for state in states[section]],
             "rests": _rests_json(run["rests"]), "decision": decision, "account_id": run["account_id"],
             "started_at": _seen_at(run), "now": now}).fetchone())
@@ -285,6 +288,11 @@ def _stored(sections: Iterable[str], states: Iterable[str] | None, left: Iterabl
         return sections
     states, left = [state for state in states if SECTION_OF[state] in sections], set(left)
     return [*states, *(left_section(state) for state in states if state in left)]
+
+
+def _loose_states(sections: Iterable[str], states: Iterable[str] | None, left: Iterable[str]) -> list[str] | None:
+    """The same for the loose tracks' changes, whose rows hold their stored state: None for a queue with no filter."""
+    return None if states is None else _stored(sections, states, left)
 
 
 def _seen_at(run: Mapping[str, object]) -> object:

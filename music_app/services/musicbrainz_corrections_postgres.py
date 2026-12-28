@@ -1357,9 +1357,19 @@ def _fill_due_sql(libraries: str, reason: str) -> str:
 
 
 _ALL_LIBRARIES_SQL = "(select id as library_id from library.libraries)"
+# The loose tracks' changes whose hour to leave the queue has come: marked (leaves_at '-infinity'), a batch at a time by
+# 0961's index of them, so that their stored state says so and no filtered page reads them again.
+_LEFT_LOOSE_SQL = """select ctid from library.local_track_musicbrainz_corrections
+                     where leaves_at > '-infinity' and leaves_at <= %(now)s and leaves_at < 'infinity'"""
+_MARK_LEFT_LOOSE_SQL = f"""
+    update library.local_track_musicbrainz_corrections changes set leaves_at = '-infinity'
+    where changes.ctid = any(array({_LEFT_LOOSE_SQL} order by leaves_at limit %(limit)s))
+    returning 1;
+"""
 _UPKEEP_DUE_SQL = _active_library_cte() + f"""
     select exists (select 1 from library.local_album_musicbrainz_correction_groups
                    where leaves_at > '-infinity' and leaves_at <= %(now)s and leaves_at < 'infinity') as left_groups,
+           exists ({_LEFT_LOOSE_SQL} limit 1) as left_loose,
            {_fill_due_sql(_ALL_LIBRARIES_SQL, SEARCH_FILL_REASON)} as search_texts,
            {_fill_due_sql(_ALL_LIBRARIES_SQL, edits_queue_flat_order.FILL_REASON)} as flat_order,
            {_fill_due_sql("active_library", edits_queue_states.FILL_REASON)} as states,
@@ -2755,6 +2765,8 @@ class MusicBrainzCorrectionsPostgresRepository:
             due = _row_mapping(connection.execute(_UPKEEP_DUE_SQL, {"now": _utc_now()}).fetchone())
         if due["left_groups"]:
             self._remove_left_groups(connection)
+        if due["left_loose"]:
+            self._mark_left_loose(connection)
         if due["search_texts"]:
             self._fill_search_texts(connection)
         if due["flat_order"]:
@@ -2774,6 +2786,16 @@ class MusicBrainzCorrectionsPostgresRepository:
                     _REMOVE_LEFT_GROUPS_SQL, {"now": _utc_now(), "limit": LEFT_GROUPS_BATCH}).fetchall()]
                 _compact_counts(connection, touched)
             if sum(row["origin"] == "removed" for row in touched) < LEFT_GROUPS_BATCH:
+                return
+
+    @staticmethod
+    def _mark_left_loose(connection: Any) -> None:
+        """Mark the loose tracks' changes that have left the Edits Queue, a batch per transaction."""
+        while True:
+            foreground_requests.step_aside()
+            with _transaction(connection):
+                marked = connection.execute(_MARK_LEFT_LOOSE_SQL, {"now": _utc_now(), "limit": LEFT_GROUPS_BATCH}).fetchall()
+            if len(marked) < LEFT_GROUPS_BATCH:
                 return
 
     def _fill_search_texts(self, connection: Any) -> None:

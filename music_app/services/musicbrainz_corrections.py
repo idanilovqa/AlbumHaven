@@ -158,8 +158,11 @@ class MusicBrainzCorrectionService:
         return {"ready": ready, "choices": choices(automatic=automatic), "counts": counts}
 
     def _state_counts(self) -> list[dict[str, object]]:
-        loose = self._loose_tracks.state_counts(now=self._now()) if self._loose_tracks is not None else []
-        return [row for row in (*self._repository.state_counts(), *loose) if row["rows"] or row["left_rows"]]
+        from music_app.services.musicbrainz_loose_track_edits import KIND
+
+        # The loose tracks' changes are counted in the same stored totals, as a kind of their own.
+        return [row for row in self._repository.state_counts() if (row["rows"] or row["left_rows"])
+                and (self._loose_tracks is not None or row["kind"] != KIND)]
 
     def _filtered_kinds(self, wanted: QueueFilter) -> dict[str, list[dict[str, object]]]:
         """Each section's kinds with how many of their changes the filter lists. How many albums is not told: an album

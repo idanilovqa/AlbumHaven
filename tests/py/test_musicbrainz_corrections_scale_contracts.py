@@ -138,7 +138,7 @@ class _Library:
             return _Result([])  # the library's one-time fill is complete (0774, 0950): its run's row by key, no other
         if sql == _UPKEEP_DUE_SQL:
             # Every fill is complete and no group has left; the decisions since the last refresh moved totals.
-            return _Result([{"left_groups": False, "search_texts": False, "flat_order": False, "states": False,
+            return _Result([{"left_groups": False, "left_loose": False, "search_texts": False, "flat_order": False, "states": False,
                              "state_counts": True}])
         self.counts.candidate_rows += self._reached(sql, params)
         if "%(after_artist)s" in sql:

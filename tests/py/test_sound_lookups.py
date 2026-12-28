@@ -216,7 +216,7 @@ def test_with_nothing_due_the_matches_are_read_on(tmp_path):
 def test_without_both_keys_nothing_is_looked_up_and_nothing_is_said(missing, caplog):
     worker = build_sound_lookup_worker(config={
         "ACOUSTID_APP_KEY": "made-up", "ACOUSTID_USER_KEY": "made-up", missing: " "})
-    assert worker.processor._client is None and caplog.records == []
+    assert worker._processor._client is None and caplog.records == []
 
 
 def test_a_lane_that_looks_nothing_up_still_saves_what_was_approved(tmp_path):
@@ -235,6 +235,6 @@ def test_an_ffmpeg_without_fingerprints_is_said_once_without_its_path(monkeypatc
     monkeypatch.setattr(sound_fingerprint, "makes_fingerprints", lambda _ffmpeg: False)
     caplog.set_level("INFO")
     worker = build_sound_lookup_worker(config={"ACOUSTID_APP_KEY": "made-up", "ACOUSTID_USER_KEY": "made-up"})
-    assert worker.processor._client is None
+    assert worker._processor._client is None
     assert [record.getMessage() for record in caplog.records] == [
         "Songs are not looked up by sound: this FFmpeg makes no fingerprints."]

@@ -91,7 +91,7 @@ def _dates(text: str, posted: date) -> list[date]:
 
 def _headline_artist(headline: str) -> str:
     line = _SERIES.sub("", headline)
-    match = _ARTIST_VERB.match(line) or _ARTIST_DASH.match(line)
+    match = _REVIEWED.match(line) or _ARTIST_VERB.match(line) or _ARTIST_DASH.match(line)
     return re.sub(r"[’']s$", "", match[1].strip(" -–—:,")) if match else ""
 
 
@@ -133,14 +133,16 @@ def announced_album(source: str, genre: str, headline: str, markup: str, posted:
     if _NOT_NEW.search(headline):
         return None
     titles = _titles(headline)
-    review = _REVIEWED.match(headline) or _ARTIST_DASH.match(_REVIEW_TAIL.sub("", _SERIES.sub("", headline)))
+    line = _SERIES.sub("", headline)
+    reviewed = _REVIEWED.match(line)
+    review = reviewed or _ARTIST_DASH.match(_REVIEW_TAIL.sub("", line))
     dated = [(sentence, day) for sentence in sentences for day in _dates(sentence, posted)[:1]]
     if titles and dated:
         return _announcement(source, genre, artist, titles[0], dated[0][1], posted, plain)
     if titles and _OUT_TODAY.search(headline):
         return _announcement(source, genre, artist, titles[0], posted, posted, plain)
     labelled = next((day for sentence, day in dated if _DATE_LINE.search(sentence)), None)
-    if review and labelled and "single" not in headline.lower() and not _ARTIST_VERB.match(headline):
+    if review and labelled and "single" not in headline.lower() and (reviewed or not _ARTIST_VERB.match(headline)):
         return _announcement(source, genre, artist, (review[2], "Album"), labelled, posted, plain)
     return None
 

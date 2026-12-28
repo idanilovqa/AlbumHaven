@@ -5660,6 +5660,7 @@
       "requestOwnership": {
         "allowed": [
           "/home/recent-albums",
+          "/home/release-sources",
           "/home/releases",
           "/home/releases/*",
           "/home/releases/*/library",
@@ -5704,6 +5705,28 @@
       "requestOwnership": {
         "allowed": [
           "/home/releases/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/release-sites.js#loadUtilityReleaseSites",
+      "action": "Open Settings, New releases: the sites it reads and those it cannot",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/release-sites.js#loadUtilityReleaseSites:request:fetchHomeJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/release-sites.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home/release-sources"
         ],
         "forbidden": []
       }

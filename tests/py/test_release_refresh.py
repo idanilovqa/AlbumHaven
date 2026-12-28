@@ -134,7 +134,7 @@ def test_feed_posts_read_rss_and_atom_and_refuse_a_document_type():
     assert [(post.text, post.genre) for post in read_posts(feed, rss, TODAY)[0]] == [("Band & Co\nAlbum", "World")]
     assert [post.text for post in read_posts(feed, atom, TODAY)[0]] == ["One\nTwo"]
     with pytest.raises(ValueError):
-        read_posts(feed, '<!DOCTYPE x [<!ENTITY a "b">]><rss/>')
+        read_posts(feed, '<!DOCTYPE x [<!ENTITY a "b">]><rss/>', TODAY)
 
 
 def _mail(sender: str, body: str, *, subject: str = "News", kind: str = "html", mailing_list: bool = False) -> bytes:

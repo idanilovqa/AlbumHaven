@@ -3380,7 +3380,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/settingsRefactorShell.spec.js",
-      "case": "FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit testing",
+      "case": "FTC-SETTINGS-S01 seven tabs preserve keyboard wrapping and joined Close hit testing",
       "area": "settings",
       "suite": "gallery-search-visual"
     },

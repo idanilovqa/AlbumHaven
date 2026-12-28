@@ -1943,7 +1943,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/settingsRefactorShell.spec.js|FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved editors": [
       4.6
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/settingsRefactorShell.spec.js|FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit testing": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/settingsRefactorShell.spec.js|FTC-SETTINGS-S01 seven tabs preserve keyboard wrapping and joined Close hit testing": [
       9.4
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/settingsRefactorShell.spec.js|FTC-SETTINGS-S02 combined search and Filters retain selection and keyboard anchor focus": [

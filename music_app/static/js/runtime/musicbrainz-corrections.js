@@ -391,7 +391,21 @@ function editsQueueShownRows(rows) {
     row.section, row.save_id]);
   const albumArtists = new Set(rows.filter((row) => row.artists_joined && row.field === 'album_artist').map(change));
   const joined = (row) => Boolean(row.artists_joined) && albumArtists.has(change(row));
+  // An album's title and the edition changing with it are decided together: one row while they stand alike. A save
+  // still on this device lists its fields apart.
+  const titleChange = (row) => (row.track_number || row.save_id || !EDITS_QUEUE_TITLE_FIELDS.includes(row.field) ? ''
+    : JSON.stringify([row.album_key, row.state, row.section]));
+  const editions = new Map(rows.filter((row) => row.field === 'edition' && titleChange(row)).map((row) => [titleChange(row), row]));
+  const titled = new Set(rows.filter((row) => row.field === 'album' && editions.has(titleChange(row))).map(titleChange));
   for (const row of rows) {
+    if (titled.has(titleChange(row))) {
+      const edition = editions.get(titleChange(row));
+      if (row !== edition) {
+        shown.push({ ...row, members: [row, edition], fieldLabel: 'Album title and edition',
+          edition_change: { from: edition.current_value, to: edition.proposed_value } });
+      }
+      continue;
+    }
     // An album's album artist and every track's artist changing alike are one row (the server joins them): its
     // buttons decide them all.
     if (!row.track_number && !joined(row)) {
@@ -412,6 +426,7 @@ function editsQueueShownRows(rows) {
   }
   return shown.map((row) => {
     if (row.members.length === 1 && row.kind !== 'track_order') return { ...row, id: row.members[0].id };
+    if (row.edition_change) return { ...row, id: `tracks:${row.members.map((member) => member.id).join('|')}` };
     if (joined(row)) {
       const tracks = row.members.filter((member) => member.field === 'artist').length;
       return { ...row, id: `tracks:${row.members.map((member) => member.id).join('|')}`, fieldLabel: 'Artist and album artist',
@@ -588,7 +603,7 @@ function buildEditsQueueSourceHtml(row) {
 }
 
 // What a row's tag holds now: an empty disc number and a loose track's empty tag read "none".
-const editsQueueCurrentText = (row) => ((row.kind === 'loose_track' && !row.current_value)
+const editsQueueCurrentText = (row) => (((row.kind === 'loose_track' || row.field === 'edition') && !row.current_value)
   || (row.field === 'disc_number' && !Number(row.current_value || 0)) ? 'none' : row.current_value);
 
 // An album's proposed order: how many tracks move, opening to each move from old to new (collapsed at first).
@@ -776,6 +791,16 @@ async function editsQueueRowsWithFolders(rows) {
   return rows.filter((row) => !unnamed.includes(row));
 }
 
+// A change's old and new value. A loose track's tag or an album's edition that holds nothing reads "none"; the edition
+// changing with its album's title stands on a line of its own below it.
+function buildEditsQueueValuesHtml(row) {
+  const change = window.AlertComponent.buildAlertLabelChangeHtml;
+  const values = change({ from: editsQueueCurrentText(row), to: row.proposed_value });
+  if (!row.edition_change) return values;
+  return `<span class="edits-queue-change">${values}</span><br><span class="edits-queue-change">`
+    + `${change({ from: `Edition: ${row.edition_change.from || 'none'}`, to: row.edition_change.to })}</span>`;
+}
+
 function editsQueueTableRow(row, { moves = false } = {}) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
     : row.kind === 'broken_file' ? withStayedReasonHtml(row, escapeHtml('track will be deleted'))
@@ -784,7 +809,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
               : row.kind === 'sound_release' ? escapeHtml(row.sound?.title || '')
-              : window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(row), to: row.proposed_value });
+              : buildEditsQueueValuesHtml(row);
   // The user's own Edit Tags save says so after its change, and so does a change found by the songs' sound.
   const mark = row.save_id ? 'Manual edit' : row.sound ? soundLookupText('suggested', row.sound)
     : row.found_by === 'sound' ? soundLookupText('loose_track') : '';
@@ -974,9 +999,11 @@ function buildEditsQueuePartialHtml() {
 const EDITS_QUEUE_SEARCH_PAUSE_MS = 250;
 const EDITS_QUEUE_SEARCH_MAX_LENGTH = 200;
 const EDITS_QUEUE_SEARCH_MAX_WORDS = 8;
-// A search needs one word this long (the server's QUERY_WORD_MIN): its index answers nothing shorter, so shorter
-// words alone would read every change. Beside a longer word they narrow what it found.
+// A search for parts of names needs one word this long (the server's QUERY_WORD_MIN): its index answers nothing
+// shorter. Beside a longer word shorter ones narrow what it found; alone, they are one whole name together, of
+// at least two letters or digits (QUERY_NAME_MIN).
 const EDITS_QUEUE_SEARCH_WORD_MIN = 3;
+const EDITS_QUEUE_SEARCH_NAME_MIN = 2;
 
 function editsQueueSearchBox() {
   if (editsQueue.searchBox) return editsQueue.searchBox;
@@ -1019,20 +1046,44 @@ function mountEditsQueueSearch(detail, typing) {
 const editsQueueSearchKey = (value) => String(value ?? '').trim().toLowerCase().normalize('NFD')
   .replace(/([a-z])[\u0300-\u036f]+/g, '$1').normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '');
 
-// Whether the typed search finds something by these names: every word in one of them. What this device alone holds
-// (unsaved saves) is searched here; the stored changes are searched by the server.
+const isEditsQueueWholeName = (words) => words.length > 0
+  && !words.some((word) => editsQueueSearchKey(word).length >= EDITS_QUEUE_SEARCH_WORD_MIN);
+
+// Whether the typed search finds something by these names: every word in one of them, or a whole name. What this
+// device alone holds (unsaved saves) is searched here; the stored changes are searched by the server.
 function editsQueueSearchFinds(names) {
   const words = editsQueue.query.split(/\s+/).map(editsQueueSearchKey).filter(Boolean);
   if (!words.length) return true;
   const keys = names.map(editsQueueSearchKey).filter(Boolean);
+  if (isEditsQueueWholeName(words)) return keys.includes(editsQueueSearchKey(editsQueue.query));
   return words.every((word) => keys.some((key) => key.includes(word)));
 }
 
 function searchEditsQueue(value) {
   const words = String(value || '').slice(0, EDITS_QUEUE_SEARCH_MAX_LENGTH).split(/\s+/).filter((word) => editsQueueSearchKey(word))
     .slice(0, EDITS_QUEUE_SEARCH_MAX_WORDS);
-  const short = words.length > 0 && !words.some((word) => editsQueueSearchKey(word).length >= EDITS_QUEUE_SEARCH_WORD_MIN);
-  const query = short ? '' : words.join(' ');
+  const query = words.join(' ');
+  editsQueue.askedName = '';
+  if (isEditsQueueWholeName(words)) {
+    return editsQueueSearchKey(query).length < EDITS_QUEUE_SEARCH_NAME_MIN ? showEditsQueueSearch('') : searchEditsQueueName(query);
+  }
+  return showEditsQueueSearch(query);
+}
+
+// Letters this few are mostly a word still being typed: the list on screen stays until they are found to be a whole
+// name, and the whole queue is shown when they are none.
+async function searchEditsQueueName(name) {
+  if (name === editsQueue.query) return null;
+  editsQueue.askedName = name;
+  const answer = await readEditsQueueJson(editsQueueSectionUrl([], name)).catch(() => null);
+  if (editsQueue.askedName !== name) return null;
+  editsQueue.askedName = '';
+  const found = EDITS_QUEUE_SECTIONS.some((section) => answer?.sections?.[section]?.kinds?.length);
+  return found ? showEditsQueueSearch(name, answer) : showEditsQueueSearch('');
+}
+
+// Show what ``query`` finds, or the whole queue without one; ``answer``: its read, when it was already made.
+function showEditsQueueSearch(query, answer = null) {
   if (query === editsQueue.query) return null;
   editsQueue.query = query;
   // Nothing acts on a row the search no longer shows.
@@ -1046,7 +1097,7 @@ function searchEditsQueue(value) {
     return editsQueue.loading;
   }
   // One read of the found changes, drawn once when it arrives.
-  return loadUtilityEditsQueue(true, { render: false });
+  return loadUtilityEditsQueue(true, { render: false, answer });
 }
 
 // A refresh of every compared album (a new set of comparison rules) is checked off album by album as the
@@ -1633,16 +1684,17 @@ function endEditsQueuePageRead(key, failed = false) {
 
 // The page's address: both sections at once; collapsed kinds' first pages wait until they are opened. A search
 // brings everything it found, whichever kinds are closed.
-function editsQueueSectionUrl(collapsedKinds) {
-  const collapsed = collapsedKinds.length && !editsQueue.query ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
-  return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam()}`;
+function editsQueueSectionUrl(collapsedKinds, query = editsQueue.query) {
+  const collapsed = collapsedKinds.length && !query ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
+  return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam(query)}`;
 }
 
 // A read while the search box holds something asks for the changes it finds; they come whole, with no further page.
-const editsQueueQueryParam = () => (editsQueue.query ? `&query=${encodeURIComponent(editsQueue.query)}` : '');
+const editsQueueQueryParam = (query = editsQueue.query) => (query ? `&query=${encodeURIComponent(query)}` : '');
 
 // The page in one read of the corrections, with each open kind's first page. `render: false`: the caller renders the
-// page itself, with the rows of the last read; every render builds and measures every open kind.
+// page itself, with the rows of the last read; every render builds and measures every open kind. `answer`: the
+// corrections as already read.
 async function loadUtilityEditsQueue(force = false, options = {}) {
   if (editsQueue.loading) return editsQueue.loading;
   watchEditsQueueUnsavedSaves();
@@ -1656,7 +1708,8 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
   editsQueue.countsAsked += 1;
   // The flat list reads pages of its own: only the counts of the kinds are asked for.
   const closed = editsQueueReadsFlat() ? Object.keys(MUSICBRAINZ_CORRECTION_KINDS) : [...editsQueueClosedKinds()];
-  const corrections = readEditsQueueJson(editsQueueSectionUrl(closed)).then((payload) => {
+  const read = options.answer ? Promise.resolve(options.answer) : readEditsQueueJson(editsQueueSectionUrl(closed));
+  const corrections = read.then((payload) => {
     // An answer to an older search is dropped: the read after it (refreshEditsQueueAfterChange) asks the new one.
     // So is one from before a change made meanwhile: it is read again below.
     if (asked !== editsQueue.query || editsQueue.outdated) return;
@@ -2275,8 +2328,12 @@ async function setEditsQueueAutoSubmit(on) {
 // The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
-// An album's own fields (title, year, album artist) are applied together, undone together and redone together.
-const EDITS_QUEUE_ALBUM_FIELDS = ['album', 'year', 'album_artist'];
+// An album's own fields (title, edition, year, album artist) are applied together, undone together and redone together.
+const EDITS_QUEUE_ALBUM_FIELDS = ['album', 'edition', 'year', 'album_artist'];
+// Its title and its edition are decided together whatever the action, in one section and each while it stands where
+// the action starts.
+const EDITS_QUEUE_TITLE_FIELDS = ['album', 'edition'];
+const EDITS_QUEUE_DECIDED_STATES = { approve: ['pending'], unapprove: ['approved'], undo: ['pending', 'approved', 'applied'], redo: ['undone'] };
 const EDITS_QUEUE_ALBUM_SET_STATES = { undo: 'applied', redo: 'undone' };
 
 // What a change that left its album's proposals (its tag or its release changed since) answers to Redo.
@@ -2290,16 +2347,26 @@ function editsQueueWithWholeSets(rows, action) {
   const albumSetRow = (row) => row.mode === 'auto' && row.state === EDITS_QUEUE_ALBUM_SET_STATES[action]
     && EDITS_QUEUE_ALBUM_FIELDS.includes(row.field);
   const albums = keys(albumSetRow);
-  if (!orders.size && !albums.size) return rows;
+  const titleRow = (row) => EDITS_QUEUE_TITLE_FIELDS.includes(row.field) && !row.track_number && !row.save_id
+    && EDITS_QUEUE_DECIDED_STATES[action].includes(row.state);
+  const place = (row) => JSON.stringify([row.album_key, row.section]);
+  const titles = new Set(rows.filter(titleRow).map(place));
+  if (!orders.size && !albums.size && !titles.size) return rows;
   const ids = new Set(rows.map((row) => row.id));
   return [...rows, ...editsQueueListedRows().filter((row) => !ids.has(row.id)
     && ((row.kind === 'track_order' && orders.has(row.album_key))
+      || (titleRow(row) && titles.has(place(row)))
       || (albumSetRow(row) && albums.has(row.album_key))))];
 }
 
 // Whether deciding `rows` moves an album's changes to another kind: its album artist and its tracks' artists change
-// from one name to one other name and only a part of them is decided, so they join or part (the server's kinds).
-function editsQueueArtistsRegroup(rows, ids) {
+// from one name to one other name and only a part of them is decided, so they join or part (the server's kinds). So do
+// its title and its edition of another kind, where only one of them is.
+function editsQueueRegroups(rows, ids) {
+  const titles = new Map(rows.filter((row) => EDITS_QUEUE_TITLE_FIELDS.includes(row.field)).map((row) => [row.album_key, row]));
+  const parts = (row, other) => Boolean(other) && row.field !== other.field && row.kind !== other.kind;
+  if (titles.size && editsQueueListedRows().some((row) => !ids.has(row.id) && !row.track_number && !row.save_id
+    && EDITS_QUEUE_TITLE_FIELDS.includes(row.field) && parts(row, titles.get(row.album_key)))) return true;
   const artist = (row) => row.field === 'artist' || row.field === 'album_artist';
   const change = (row) => JSON.stringify([row.album_key, row.current_value, row.proposed_value]);
   const decided = new Map(rows.filter(artist).map((row) => [change(row), row]));
@@ -2395,7 +2462,7 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
   // A redone change that needed approval waits, approved, in the other section: the list is read again.
   const moved = action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto'));
-  if (moved || editsQueueArtistsRegroup(rows, ids)) {
+  if (moved || editsQueueRegroups(rows, ids)) {
     await readEditsQueueAgain();
     return;
   }
@@ -2627,6 +2694,7 @@ function openEditsQueueRow(key) {
   const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
   kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
   // The row is opened in the whole queue: a search would hide it.
+  editsQueue.askedName = '';
   if (editsQueue.query) {
     editsQueue.kinds = null;
     editsQueue.query = '';

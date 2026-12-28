@@ -73,6 +73,67 @@ def test_a_title_and_its_edition_wait_together_and_approving_either_approves_bot
     assert _own(repository) == _both("applied")
 
 
+RESPELLED = "Harber Field (Deluxe Edition)"
+
+
+def _listed(service, repository):
+    """rel-harbor's title and edition by the kind they are listed under, with their states; and each kind's count."""
+    kinds = {kind["kind"]: kind["rows"] for kind in repository.kinds(section="applied")[0]}
+    listed = {}
+    for kind in kinds:
+        page = service.edits_queue_page(section="applied", kind=kind, after=None, limit=50)
+        rows = [(row["field"], row["state"]) for album in page["albums"] if album["album_key"] == "rel-harbor"
+                for row in album["rows"] if row["field"] in ("album", "edition")]
+        if rows:
+            assert kinds[kind] >= len(rows)
+            listed[kind] = sorted(rows)
+    return listed
+
+
+def test_a_title_changed_beyond_its_edition_is_listed_with_its_edition_and_apart_while_only_one_is_undone(monkeypatch):
+    from music_app.services.musicbrainz_corrections_postgres import recount_albums
+
+    setup_url, repository, service = _titled(monkeypatch, title=RESPELLED)
+    together = {"album_title": [("album", "applied"), ("edition", "applied")]}
+    undone = {"album_title": [("album", "undone"), ("edition", "undone")]}
+    assert _listed(service, repository) == together
+    title = {**_change("album")[0], "current_value": RESPELLED}
+
+    assert service.decide_rows(action="undo", section="applied", rows=[title], actor_account_id=None) == 2
+    assert _listed(service, repository) == undone and _shown(setup_url) == (None, None), "both values are back"
+
+    # Only the title undone, as before the two were decided together.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_correction_decisions"
+                           " where album_key = 'rel-harbor' and field = 'edition'")
+        recount_albums(connection, ["rel-harbor"])
+    assert _listed(service, repository) == {"album_title": [("album", "undone")], "edition_suffix": [("edition", "applied")]}
+
+    assert service.decide_rows(action="undo", section="applied", rows=_change("edition"), actor_account_id=None) == 1
+    assert _listed(service, repository) == undone
+    assert service.decide_rows(action="redo", section="applied", rows=[title], actor_account_id=None) == 2
+    assert _listed(service, repository) == together and _shown(setup_url) == ("Harbor Field", "Deluxe Edition")
+
+
+def test_a_title_and_its_edition_stored_before_they_were_joined_join_as_the_one_time_fill_reaches_them(monkeypatch):
+    setup_url, repository, service = _titled(monkeypatch, title=RESPELLED)
+    together = _listed(service, repository)
+    with isolatedPostgres._connect(setup_url) as connection:
+        from music_app.services.musicbrainz_corrections_postgres import recount_albums
+
+        connection.execute("update library.local_album_musicbrainz_correction_rows set search_text = null, joined_kind = null")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = 'search-text'")
+        recount_albums(connection, ["rel-harbor"])
+    assert set(_listed(service, repository)) == {"album_title", "edition_suffix"}
+
+    repository.refresh(observed_at=NOW)  # Drains the fill.
+    assert _listed(service, repository) == together
+    # A search for either's values finds the whole change.
+    for typed in ("harber", "deluxe"):
+        found = service.edits_queue_sections(query=typed)["sections"]["applied"]["pages"]["album_title"]["albums"]
+        assert [row["field"] for album in found for row in album["rows"]] == ["album", "edition"]
+
+
 def test_an_edition_tag_is_read_and_added_to(monkeypatch):
     setup_url, repository, _service = _titled(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:

@@ -2829,6 +2829,12 @@ class MusicBrainzCorrectionsPostgresRepository:
         """Search, gallery and Problematic Files caches follow the changed corrected values."""
         notify_searchable_values_changed(self._database_url, album_keys, on_change=self._on_change)
 
+    def _decided(self, album_keys: tuple[str, ...]) -> None:
+        """After a decision: the caches follow, and the background folds the states' totals the decision moved
+        (_keep_up), so the filter reads one row for each total and not one for each decision since the last refresh."""
+        self._changed(album_keys)
+        schedule_correction_refresh(self._database_url, after_seconds=AFTER_SAVE_SECONDS, between_requests=True)
+
     def list_summaries(self, *, album_keys: Iterable[str] | None = None, offset: int = 0,
                        limit: int | None = None, after: tuple[str, str] | None = None,
                        holding: str = "") -> dict[str, object]:
@@ -3183,7 +3189,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 if decided and decision == "redo" and any(row["field"] == "bonus_disc" for row in rows):
                     connection.execute(_JOIN_BONUS_DISCS_AGAIN_SQL, {"rows": params["rows"]})
                 changed = self._store_derived(connection, decided_keys) if decided else ()
-        self._changed(changed)
+        self._decided(changed)
         return decided
 
     def undo_written(self, *, library_id: int, rows: list[Mapping[str, object]], actor_account_id: int | None,
@@ -3207,7 +3213,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 changed = self._store_derived(connection, decided_keys) if decided else ()
             if decided:
                 changed = {*changed, *self._compare_undone(connection, library_id, decided_keys, params["now"])}
-        self._changed(tuple(sorted(changed)))
+        self._decided(tuple(sorted(changed)))
         return decided
 
     def record_write_outcome(self, *, library_id: int, album_key: str, rows: list[Mapping[str, object]],
@@ -3264,6 +3270,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                     # What the app shows stays: a row that left the queue is as applied as before.
                     recount_albums(connection, sorted(
                         {str(key) for key in (*result["album_keys"], *finished["album_keys"])}))
+        if cleared:
+            self._decided(())
         return cleared
 
     def refresh(self, *, album_ids: Iterable[int] | None = None, observed_at: datetime | None = None) -> int:

@@ -366,6 +366,8 @@ def _applied_again(library) -> None:
         changed = {row["album_key"] for table in ("clears", "decisions") for row in connection.execute(
             f"delete from library.local_album_musicbrainz_correction_{table} returning album_key").fetchall()}
         library.corrections()._store_derived(connection, sorted(changed))
+        # As the background leaves them after a decision: one row for each of the states' totals.
+        library.corrections()._fold_state_counts(connection)
 
 
 def _clear(library) -> None:

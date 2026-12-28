@@ -222,7 +222,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                     # The last album decided, the loose tracks follow from the first.
                     "loose_track_id": 0 if len(batch) == len(albums) < RUN_ALBUMS else None,
                     "done": False, "now": now})
-        self._changed(changed)
+        self._decided(changed)
         return True, decided, None
 
     def _decide_loose_tracks(self, connection, run: Mapping[str, object], now: datetime, *, decision: str | None,

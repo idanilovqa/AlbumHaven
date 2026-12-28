@@ -627,12 +627,16 @@ def test_an_undo_from_log_history_compares_its_albums_after_the_decision_and_sur
     monkeypatch.setattr(repository, "_store_derived", lambda _connection, _keys: ())
     monkeypatch.setattr(repository, "_refresh_albums", compare)
     monkeypatch.setattr(repository, "_changed", told.append)
+    folds = []
+    monkeypatch.setattr(store, "schedule_correction_refresh", lambda url, **options: folds.append((url, options)))
     for fails in (False, True):
         steps.clear()
         assert repository.undo_written(library_id=7, rows=[{"album_key": "harbor"}], actor_account_id=3,
                                        observed_at=datetime(2026, 1, 2, tzinfo=timezone.utc)) == 1
         assert steps[:5] == ["begin", "decide", "commit", "begin", ("compare", [41])]
     assert told == [("harbor",), ()]
+    # Each decision asks the background for one pass: it folds the states' totals the decision moved.
+    assert folds == [("unused", {"after_seconds": store.AFTER_SAVE_SECONDS, "between_requests": True})] * 2
 
 
 def test_a_refresh_steps_aside_outside_its_transaction_and_never_waits_for_long(monkeypatch):

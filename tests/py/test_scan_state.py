@@ -3020,6 +3020,30 @@ def test_superseded_full_scan_republishes_with_newer_published_files(
     assert library_state["albums"][0].key == "albums-of-4"
 
 
+def _songs_of_one_file_time(**albums):
+    return {path: {"path": path, "album": album, "mtime": 100.0, "size": 20, "metadata_schema_version": 6}
+            for path, album in albums.items()}
+
+
+def test_a_save_during_the_scans_load_stays_in_the_live_library_at_equal_file_times():
+    at_start = _songs_of_one_file_time(saved="Old", untouched="Old", reloaded="Old")
+    live = {**at_start, **_songs_of_one_file_time(saved="New", reloaded="Old")}
+    loaded = _songs_of_one_file_time(saved="Old", untouched="Old", reloaded="Old")
+
+    assert scan_state._entries_saved_since(live, at_start, loaded) == {"saved": live["saved"]}
+
+
+def test_a_catch_up_keeps_a_tag_saved_since_its_reading_at_equal_file_times():
+    from music_app.services.targeted_library_reconciliation import _without_later_publications
+
+    stored = _songs_of_one_file_time(saved="Old", wrong="Wrong", reread="Before")
+    latest = _songs_of_one_file_time(saved="New", wrong="Wrong", reread="Old")
+    read = _songs_of_one_file_time(saved="Old", wrong="Old", reread="Old")
+
+    # A record nobody changed since is repaired; one that already holds this reading is written as before.
+    assert _without_later_publications(read, stored, latest) == {path: read[path] for path in ("wrong", "reread")}
+
+
 @pytest.mark.parametrize("loaded_by_the_scan", [True, False], ids=["loaded-by-the-scan", "already-in-memory"])
 def test_a_save_into_the_live_library_wins_over_the_scan_at_equal_file_times(
     runtime_config, runtime_logger, library_state, monkeypatch, loaded_by_the_scan,

@@ -23,18 +23,17 @@ function musicBrainzInfoBandName(identity) {
   return identity.disambiguation ? `${identity.name} (${identity.disambiguation})` : identity.name;
 }
 
+// A pasted page address says which page it is. A bare MBID does not: it has no page until the app knows its kind.
 function musicBrainzInfoReferenceUrl(value) {
-  const text = String(value || '').trim();
-  const mbid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text) ? text.toLowerCase() : '';
-  const link = text.match(/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)?musicbrainz\.org\/(release-group|release)\/([0-9a-f-]{36})(?:[/?#].*)?$/i);
-  if (link) return `https://musicbrainz.org/${link[1].toLowerCase()}/${link[2].toLowerCase()}`;
-  return mbid ? `https://musicbrainz.org/release-group/${mbid}` : '';
+  const link = String(value || '').trim()
+    .match(/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)?musicbrainz\.org\/(release-group|release)\/([0-9a-f-]{36})(?:[/?#].*)?$/i);
+  return link ? `https://musicbrainz.org/${link[1].toLowerCase()}/${link[2].toLowerCase()}` : '';
 }
 
-function musicBrainzInfoFieldActionHtml(value, verified = null) {
-  // A verified bare MBID links to the page of what it turned out to be.
-  const url = verified ? `https://musicbrainz.org/${verified.release_mbid ? 'release' : 'release-group'}/${
-    verified.release_mbid || verified.release_group_mbid}` : musicBrainzInfoReferenceUrl(value);
+// ``known`` is what the app knows the field's ID to be: the album's stored release, or a verified answer.
+function musicBrainzInfoFieldActionHtml(value, known = null) {
+  const url = known ? `https://musicbrainz.org/${known.release_mbid ? 'release' : 'release-group'}/${
+    known.release_mbid || known.release_group_mbid}` : musicBrainzInfoReferenceUrl(value);
   return buildMusicBrainzExternalLinkHtml(url, 'Open entered release on MusicBrainz', {
     disabled: !url, className: 'search-field-button', title: 'Open release page',
     disabledTitle: 'Enter a valid release group or release URL or MBID first' });
@@ -111,7 +110,7 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     <div class="musicbrainz-manual-field-row"><div class="search-field musicbrainz-manual-field">
       <div class="search-field-control ui-input-action">
         <input id="musicbrainz-info-reference" type="search" autocomplete="off" spellcheck="false" placeholder="Paste release group or release URL or MBID" value="${escapeHtml(shown)}" data-musicbrainz-info-reference="1">
-        <span class="search-field-action" data-musicbrainz-info-action>${musicBrainzInfoFieldActionHtml(shown)}</span>
+        <span class="search-field-action" data-musicbrainz-info-action>${musicBrainzInfoFieldActionHtml(shown, shown === stored ? release : null)}</span>
       </div></div></div>
     <div class="musicbrainz-manual-helper" role="status" aria-live="polite" data-musicbrainz-info-helper></div>
     <div class="musicbrainz-info__result" data-musicbrainz-info-result>${musicBrainzInfoStoredHtml(info)}</div>
@@ -182,9 +181,9 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
   };
   const changeValue = (value) => {
     clearTimeout(view.timer);
-    action.innerHTML = musicBrainzInfoFieldActionHtml(value);
     view.verified = null; view.verifying = false;
     const trimmed = value.trim();
+    action.innerHTML = musicBrainzInfoFieldActionHtml(trimmed, trimmed === stored ? info.release : null);
     if (trimmed && trimmed !== stored) view.timer = setTimeout(() => void verify(trimmed), MUSICBRAINZ_INFO_VERIFY_DELAY_MS);
     settle();
   };

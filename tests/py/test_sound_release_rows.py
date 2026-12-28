@@ -69,6 +69,7 @@ class _MusicBrainz:
     ({}, "ok", [BAND], {}, "saved", 1),
     ({"outcome": "unchanged"}, "ok", [BAND], {}, "saved", 1),
     ({"outcome": "changed"}, "ok", [BAND], {}, "later", 1),
+    ({"outcome": "withdrawn"}, "ok", [BAND], {}, "withdrawn", 1),
     ({"album": False}, "ok", [BAND], {}, "refused", 0),
     ({}, "unavailable", [], {}, "later", 0),
     ({}, "not_found", [], {}, "refused", 0),
@@ -85,7 +86,7 @@ def test_an_approved_release_is_saved_as_musicbrainz_info_saves_one(
     monkeypatch.setattr(musicbrainz_album_info, "verify_reference", lambda value, **_: asked.append(value) or {
         "status": status, "credits": [{"artist_mbid": mbid} for mbid in credits]})
     repository = _Info(**info)
-    assert sound_lookups.save_release({}, album_key="k", actor_account_id=7, release_group_mbid=GROUP, now=NOW,
+    assert sound_lookups.save_release({}, library_id=1, album_key="k", actor_account_id=7, release_group_mbid=GROUP, now=NOW,
                                       client=_MusicBrainz(artist), repository=repository) == outcome
     assert len(repository.saved) == saves and len(drained) == (repository.outcome == "saved") * saves
     assert all(value == f"https://musicbrainz.org/release-group/{GROUP}" for value in asked)

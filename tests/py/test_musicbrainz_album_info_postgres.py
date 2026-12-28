@@ -151,6 +151,61 @@ def test_a_repeat_writes_nothing_and_a_stale_revision_is_refused(album):
     assert release["state"] == "release", "nothing written on a stale revision"
 
 
+@pytest.mark.parametrize("taken_back", [
+    "delete from library.local_album_musicbrainz_correction_decisions",
+    "update library.local_album_musicbrainz_correction_decisions set decision = 'undone'"])
+def test_an_approval_taken_back_before_the_save_saves_nothing_and_frees_the_look_up(album, monkeypatch, taken_back):
+    from music_app.services import gallery_projection_postgres
+    from music_app.services.sound_lookups import save_release
+    from music_app.services.sound_lookups_postgres import SoundLookups
+
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda _config: None)
+    connected = {"connect": lambda _url: isolatedPostgres._connect(album["setup_url"])}
+    store = SoundLookups({"ALBUM_HAVEN_APP_DATABASE_URL": "isolated"}, **connected)
+
+    def run(sql, params=()):
+        with isolatedPostgres._connect(album["setup_url"]) as connection:
+            connection.execute(sql, params)
+
+    def approve():
+        run("insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+            " current_value, proposed_value, decision, decided_by_account_id, decided_at)"
+            " values (%s, 'info-album', 'release', '', %s, 'approved', %s, %s)"
+            " on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)"
+            " do update set decision = excluded.decision", (album["library_id"], GROUP, album["account"], NOW))
+        return store.claim_approved(now=NOW, lease=timedelta(minutes=10))
+
+    class Answering(Client):
+        """MusicBrainz, and what happens in the Edits Queue while it answers."""
+        def lookup_release_group(self, mbid, **named):
+            if meanwhile:
+                run(meanwhile)
+            return super().lookup_release_group(mbid, **named)
+
+        def lookup_artist(self, _mbid):
+            return {"classification": "matched", "artist": ARTIST}
+
+    def save(claimed):
+        return save_release({}, library_id=claimed["library_id"], album_key=claimed["album_key"],
+                            actor_account_id=claimed["decided_by_account_id"], now=NOW,
+                            release_group_mbid=claimed["release_group_mbid"], repository=album["repository"],
+                            client=Answering(groups={GROUP: _group()}, releases={RELEASE: _release()}))
+
+    def releases():
+        return album["rows"]("select release_group_mbid::text as mbid from library.local_album_musicbrainz_releases"
+                             " where album_key = 'info-album' and decision_source = 'manual'")
+
+    run("insert into library.sound_lookups (library_id, album_key, result, release_group_mbid, due_at)"
+        " values (%s, 'info-album', 'suggested', %s, %s)", (album["library_id"], GROUP, NOW + timedelta(days=30)))
+    claimed, meanwhile = approve(), taken_back
+    assert save(claimed) == "withdrawn" and releases() == []
+    store.hold(claimed, NOW)
+    # The look-up is free: approved again, it is taken at once, and saved.
+    claimed, meanwhile = approve(), None
+    assert claimed is not None and save(claimed) == "saved"
+    assert [row["mbid"] for row in releases()] == [GROUP]
+
+
 def test_a_different_tracklist_saves_as_a_pairing_nobody_trusts(album):
     client = Client(groups={GROUP: _group()}, releases={RELEASE: _release(titles=["Elsewhere", "Nowhere"])})
     assert album["save"](_verified(client)) == "saved"

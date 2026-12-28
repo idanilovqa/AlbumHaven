@@ -254,7 +254,6 @@ def test_a_lane_that_looks_nothing_up_still_saves_what_was_approved(tmp_path):
     lane = _Lane(tmp_path)
     lane.processor._client = None
     assert lane.step() is None and lane.asked == []
-    lane.now += timedelta(seconds=10)
     lane.approved = {**lane.lookup, "release_group_mbid": "group-album", "decided_by_account_id": 7}
     assert lane.step() == "release_saved"
 

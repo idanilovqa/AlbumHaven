@@ -16769,8 +16769,12 @@ def _problematic_files_sql(
             "select album_id from active_candidate_ids",
             "select album_id from cue_problem_album_ids",
             "select album_id from active_problem_rows where file_size = 0",
-            """select problem.album_id from library.local_track_file_read_problems unread
-               join active_problem_rows problem on problem.file_id = unread.track_file_id""",
+            # "Damaged audio file": only a track without a length can have one, so few stored entries are opened.
+            """select problem.album_id from library.local_tracks tracks
+               join active_problem_rows problem on problem.track_id = tracks.id
+               join library.local_track_files files on files.id = problem.file_id
+               where tracks.duration_seconds is null
+                 and jsonb_typeof(files.metadata #> '{scan_cache,file_entry,audio_read_problem}') = 'object'""",
             "select album_id from physical_file_context where file_identity_alias",
             """select problem.album_id from active_problem_rows problem
                join strict_mixed_folders mixed
@@ -17188,8 +17192,10 @@ def _problematic_files_sql(
             library.local_track_files.scan_file_text_mojibake_candidate as file_text_mojibake_candidate,
             (select text_corrections.text_corrections from library.local_track_file_text_corrections text_corrections
               where text_corrections.track_file_id = library.local_track_files.id) as file_text_corrections,
-            (select unread.audio_read_problem from library.local_track_file_read_problems unread
-              where unread.track_file_id = library.local_track_files.id) as file_audio_read_problem,
+            -- Only a track without a length can have one, so no other file's stored entry is opened for it.
+            case when selected_tracks.duration_seconds is null
+              then library.local_track_files.metadata #> '{scan_cache,file_entry,audio_read_problem}'
+            end as file_audio_read_problem,
             exception_override.override_payload ->> 'exception_type' as exception_type,
             exception_override.override_payload ->> 'custom_collection_name' as custom_collection_name,
             coalesce(

@@ -50,9 +50,10 @@ def test_a_readable_ape_tag_beside_unreadable_audio_is_noted(tmp_path):
 class _LostDrive(io.BytesIO):
     """An open file whose drive goes away after its first ``reads`` reads."""
 
-    def __init__(self, content, reads):
-        super().__init__(content)
-        self.name = "song.mp3"
+    def __init__(self, file, reads):
+        super().__init__(file.read())
+        self.name = file.name
+        self.fileno = file.fileno
         self.left = reads
 
     def read(self, *args):
@@ -62,11 +63,13 @@ class _LostDrive(io.BytesIO):
         return super().read(*args)
 
 
-@pytest.mark.parametrize("reads", range(4))
+@pytest.mark.parametrize("reads", [0, 1, 2, 3, 1_000_000])
 def test_a_drive_lost_during_the_read_is_not_damage(tmp_path, monkeypatch, reads):
     path = _write(tmp_path, "song.mp3", bytes(200_000))
-    monkeypatch.setattr("builtins.open", lambda *_args, **_kwargs: _LostDrive(bytes(200_000), reads))
-    assert metadata._READ_PROBLEM not in metadata.read_tags(path)
+    with path.open("rb") as file:
+        monkeypatch.setattr("builtins.open", lambda *_args, **_kwargs: _LostDrive(file, reads))
+        judged = metadata._READ_PROBLEM in metadata.read_tags(path)
+    assert judged is (reads == 1_000_000), "the same file is damaged only when its drive stayed"
 
 
 def test_a_file_that_cannot_be_reached_is_not_damage(tmp_path):
@@ -74,6 +77,25 @@ def test_a_file_that_cannot_be_reached_is_not_damage(tmp_path):
     assert metadata.read_tags(path) == {}
     with pytest.raises(OSError):
         metadata.audio_read_problem_of(path)
+
+
+@pytest.mark.parametrize("moment", ["during the read", "right after it"])
+def test_a_file_still_being_written_is_not_judged(tmp_path, monkeypatch, moment):
+    path = _write(tmp_path, "copying.mp3", bytes(5_000))
+
+    def grow():
+        with path.open("ab") as writer:
+            writer.write(bytes(5_000))
+
+    if moment == "during the read":
+        read = metadata.MutagenFile
+        monkeypatch.setattr(metadata, "MutagenFile", lambda source: (grow(), read(source))[1])
+        monkeypatch.setattr(metadata.time, "sleep", lambda _seconds: None)
+    else:
+        monkeypatch.setattr(metadata.time, "sleep", lambda _seconds: grow())
+    assert metadata._READ_PROBLEM not in metadata.read_tags(path)
+    monkeypatch.undo()
+    assert metadata.read_tags(path)[metadata._READ_PROBLEM]["cause"] == "HeaderNotFoundError", "judged once it is whole"
 
 
 def test_a_tag_that_cannot_be_read_says_nothing_about_the_audio(tmp_path, monkeypatch):

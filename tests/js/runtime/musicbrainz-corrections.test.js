@@ -2512,6 +2512,14 @@ function kindPageTraffic(context, { hold = null } = {}) {
   return traffic;
 }
 const settleEditsQueue = async () => { for (let turn = 0; turn < 60; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+// Lets the pauses between a failed page read and its next try end, until none is left.
+const runEditsQueuePauses = async (context) => {
+  await settleEditsQueue();
+  for (let pause = 0; context.timers.length && pause < 10; pause += 1) {
+    context.timers.splice(0).forEach((run) => run());
+    await settleEditsQueue();
+  }
+};
 const kindPage = (key) => ({ albums: [{ ...ALBUM, album_key: key, album_title: `Album ${key}`, rows: [{ ...CASE_ROW, kind: key }] }], next_after: null });
 const kindPageUrl = (kind) => `/api/musicbrainz/corrections/edits/${kind}?section=applied&limit=50`;
 const openedWithKinds = (kinds) => ({ section: 'all', write_count: 7, settings: APPLIED.settings, sections: { review: { kinds: [], pages: {} },
@@ -2854,26 +2862,93 @@ test('a Flat list read again keeps its rows until the new pages are here, and on
   assert.deepEqual(flat.listed(), ['a', 'b']);
   await settleEditsQueue();
   assert.deepEqual(flat.listed(), ['b']);
-  // No answer is left: the read fails.
+  // No answer is left: the read fails, twice more after a pause, and says so under the list, not in an alert.
   await flat.context.loadUtilityEditsQueue(true);
-  await settleEditsQueue();
+  await runEditsQueuePauses(flat.context);
   assert.deepEqual(flat.listed(), ['b']);
-  assert.equal(flat.asked.length, 3, 'a read that failed is not asked again until the queue is read again');
+  assert.equal(flat.asked.length, 5, 'a read that failed to the last is not asked again until the queue is read again');
+  assert.equal(flat.toasts.length, 0);
+  assert.match(flat.context.buildEditsQueueFlatHtml(), /could not be loaded\.[\s\S]*data-edits-queue-read-again="flat"/);
+  // Try again reads it, and what fails then was asked for by the user: an alert, after its second try.
+  void flat.context.readEditsQueueUnreadable('flat');
+  await runEditsQueuePauses(flat.context);
+  assert.equal(flat.asked.length, 7);
   assert.equal(flat.toasts.length, 1);
+  flat.answers.pages.push([[['c', 'Beryl', 'Three']], null]);
+  await flat.context.readEditsQueueUnreadable('flat');
+  assert.deepEqual(flat.listed(), ['c']);
+  assert.doesNotMatch(flat.context.buildEditsQueueFlatHtml(), /could not be loaded/);
 });
 
-test('a kind whose read fails is not asked for again by the chain, and the kinds after it are still read', async () => {
+test('a kind whose read fails is asked for twice more after a pause, without an alert, and the kinds after it are still read', async () => {
   const kinds = ['case', 'spacing', 'accents'];
-  const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) },
+  const { context, detail, requests, toasts } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) },
     [`GET ${kindPageUrl('spacing')}`]: { status: 500, body: { detail: 'The changes could not be read.' } }, ...kindPageRoutes(['accents']) });
   const tables = { querySelectorAll: () => [], addEventListener() {}, querySelector: () => null };
   detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
   context.installEditsQueueSelection = () => {};
   vm.runInContext("editsQueue.view = 'flat'", context);
   await context.loadUtilityEditsQueue(true);
-  await settleEditsQueue();
+  await runEditsQueuePauses(context);
   assert.equal(JSON.stringify(requests.map(([, url]) => url).filter((url) => /\/edits\/\w+\?/.test(url))),
-    JSON.stringify(['spacing', 'accents'].map(kindPageUrl)));
+    JSON.stringify(['spacing', 'spacing', 'spacing', 'accents'].map(kindPageUrl)));
+  assert.deepEqual(toasts, []);
+  // Reading on by itself leaves it alone; its own Try again is what asks once more.
+  await context.loadEditsQueueKindPage('applied', 'spacing');
+  assert.equal(requests.filter(([, url]) => url === kindPageUrl('spacing')).length, 3);
+  assert.match(context.buildEditsQueueKindTableHtml({ kind: 'spacing', sections: ['applied'] }),
+    /kind-loading hidden>[\s\S]*could not be loaded\.[\s\S]*data-edits-queue-read-again="spacing"/);
+});
+
+test('bounded interaction: the open kinds a render puts on the page, and one the user opens beside them, have two reads on their way at most, however many kinds are open', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const opened = async (openKinds) => {
+    const counter = createInteractionCounter();
+    const kinds = Array.from({ length: openKinds }, (_unused, index) => `kind_${index}`);
+    const listed = [...kinds, 'closed_kind'].map((kind) => ({ kind, albums: 1, rows: 1 }));
+    const { context, detail } = queueContext({ [`GET ${countsOnlyUrl('all', ['closed_kind'])}`]: { status: 200, body: { section: 'all',
+      write_count: 0, settings: APPLIED.settings, sections: { review: { kinds: listed, pages: {} }, applied: { kinds: listed, pages: {} } } } } });
+    const real = context.fetch;
+    const traffic = { flying: 0, most: 0, asked: [] };
+    context.fetch = async (url, options) => {
+      const [, kind, section] = String(url).match(/\/corrections\/edits\/(\w+)\?section=(\w+)/) || [];
+      if (!kind) return real(url, options);
+      traffic.asked.push(`${section}:${kind}`);
+      traffic.flying += 1;
+      traffic.most = Math.max(traffic.most, traffic.flying);
+      await new Promise((resolve) => setImmediate(resolve));
+      traffic.flying -= 1;
+      return { ok: true, status: 200, json: async () => kindPage(kind) };
+    };
+    // As a browser does: every open <details> a render puts on the page says "toggle".
+    const drawn = new Map(listed.map(({ kind }) => [kind, { open: kind !== 'closed_kind', getAttribute: () => kind,
+      addEventListener(type, run) { this.toggle = run; } }]));
+    const tables = { querySelectorAll: (selector) => (selector === '[data-edits-queue-kind-group]' ? [...drawn.values()] : []),
+      addEventListener() {}, querySelector: () => null };
+    detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
+    context.installEditsQueueSelection = () => {};
+    context.toggleEditsQueueKind('closed_kind', false);
+    await context.loadUtilityEditsQueue(true);
+    const measured = await counter.measure(async () => {
+      drawn.forEach((section) => { if (section.open) section.toggle(); });
+      const closed = drawn.get('closed_kind');
+      closed.open = true;
+      closed.toggle();
+      for (let turn = 0; turn < 4; turn += 1) await settleEditsQueue();
+      counter.count('requests', traffic.most);
+    });
+    assert.deepEqual([...traffic.asked].sort(), listed.flatMap(({ kind }) => [`applied:${kind}`, `review:${kind}`]).sort(), 'each page once');
+    assert.ok(traffic.asked.indexOf('applied:closed_kind') < 4 && traffic.asked.indexOf('review:closed_kind') < 4, 'what the user opened goes first');
+    return measured;
+  };
+  await measureScalePair({
+    id: 'js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue',
+    small: 1,
+    large: 19,
+    run: opened,
+    budgets: { requests: 2 },
+    growth: { metric: 'requests', largeMinusSmallMax: 0 },
+  });
 });
 
 test('bounded interaction: the background read of a kind draws only its own place and is the only read on its way, however many rows the queue lists', async () => {

@@ -7244,7 +7244,7 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue",
-      "action": "Opening or collapsing an Edits Queue kind: an opened kind not yet read reads its first page, once; a changed New folder saves that one row",
+      "action": "Opening or collapsing an Edits Queue kind: a kind the user opens reads its first page, once; the toggle of every open kind a render puts on the page reads nothing, and two of the queue's reads are on their way at most; a changed New folder saves that one row",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:change",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:click",
@@ -7257,7 +7257,22 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 19
+      },
+      "budgets": {
+        "requests": 2
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: the open kinds a render puts on the page, and one the user opens beside them, have two reads on their way at most, however many kinds are open",
+      "performanceTargets": [],
+      "rollback": "Remove the two-at-once limit (editsQueueTurns) and the closed-kind check in toggleEditsQueueKind, and make this entry static again."
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#saveEditsQueueMoveTarget",

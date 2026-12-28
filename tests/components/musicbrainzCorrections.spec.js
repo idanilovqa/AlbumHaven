@@ -1534,6 +1534,107 @@ test('a Shift-click across kinds selects the unread changes between its rows, co
 
 // A queue of 150 albums with one change each, in the order Flat stores them: its pages of 50, and the first page of
 // their one kind, which holds every third. Album 10 comes again with the second page, renamed.
+// Every kind open in both sections, on a server that answers slowly: `refuse` says how often the reads of a section's
+// kind get a 503 first. `window.reads` counts what is on its way; the messages shown are in `window.toasts`.
+async function mountSlowQueue(page, viewport, { refuse = {}, closed = [] } = {}) {
+  await mount(page, viewport);
+  await page.evaluate(async ({ phone, refused, collapsed }) => {
+    if (!phone) {
+      document.querySelector('.utility-modal-dialog').style.height = '800px';
+      document.querySelector('.utility-modal-body').style.height = '100%';
+    }
+    const kinds = Object.keys(MUSICBRAINZ_CORRECTION_KINDS).filter((kind) => kind !== 'loose_track').slice(0, 16);
+    const albums = (kind, section) => Array.from({ length: 3 }, (_, index) => ({ album_key: `${section} ${kind} ${index}`,
+      album_title: `${section} ${kind} ${index}`, artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1,
+        track_title: `song ${index}`, current_value: `song ${index}`, proposed_value: `Song ${index}`, kind,
+        state: section === 'review' ? 'pending' : 'applied' }] }));
+    const listed = kinds.map((kind) => ({ kind, albums: 3, rows: 3 }));
+    window.toasts = [];
+    window.showToast = (message) => window.toasts.push(message);
+    window.reads = { flying: 0, most: 0, asked: [], refused: { ...refused } };
+    window.fetch = async (url, options = {}) => {
+      const [, kind] = String(url).match(/\/corrections\/edits\/(\w+)\?/) || [];
+      if (options.method === 'POST') return { ok: true, status: 200, json: async () => ({ decided: 1 }) };
+      const section = new URL(url, 'http://queue').searchParams.get('section');
+      const name = kind ? `${section}:${kind}` : 'queue';
+      window.reads.flying += 1;
+      window.reads.most = Math.max(window.reads.most, window.reads.flying);
+      window.reads.asked.push(name);
+      await new Promise((resolve) => { setTimeout(resolve, 40); });
+      window.reads.flying -= 1;
+      if (window.reads.refused[name] > 0) {
+        window.reads.refused[name] -= 1;
+        return { ok: false, status: 503, json: async () => ({ detail: 'MusicBrainz corrections are unavailable.' }) };
+      }
+      const body = kind ? { albums: albums(kind, section), next_after: null } : { write_count: 0, settings: {},
+        sections: { review: { kinds: listed, pages: {} }, applied: { kinds: listed, pages: {} } } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    Object.assign(editsQueue, { selected: new Set(), collapsed: new Set(collapsed) });
+    await loadUtilityEditsQueue(true);
+  }, { phone: Boolean(viewport.phone), refused: refuse, collapsed: closed });
+}
+const queueReads = (page) => page.evaluate(() => window.reads);
+const kindGroup = (page, kind) => page.locator(`[data-edits-queue-kind-group="${kind}"]`);
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`EQ-READS: on ${name} a queue with every kind open reads two pages at once at most, and one refused read shows no alert and brings its rows later`, async ({ page }) => {
+    await mountSlowQueue(page, viewport, { refuse: { 'applied:accents': 1 } });
+    const groups = page.locator('[data-edits-queue-kind-group]');
+    await expect(groups).toHaveCount(16);
+    // The kind on screen comes before the ones below it; the page can be used meanwhile.
+    await expect(groups.first().locator('[data-edits-queue-row]').first()).toBeInViewport();
+    await groups.first().locator('summary').click();
+    await expect(groups.first()).not.toHaveAttribute('open', /.*/);
+    await groups.first().locator('summary').click();
+    await expect(groups.first().locator('[data-edits-queue-row]')).toHaveCount(6);
+
+    await expect.poll(() => groups.evaluateAll((all) => all.map((group) => group.querySelectorAll('[data-edits-queue-row]').length)),
+      { message: 'every kind gets the rows of both its sections', timeout: 15_000 }).toEqual(Array(16).fill(6));
+    const reads = await queueReads(page);
+    expect(reads.most, 'reads on their way at once').toBeLessThanOrEqual(2);
+    expect(reads.asked.filter((read) => read === 'applied:accents'), 'the refused page is asked for once more').toHaveLength(2);
+    expect(reads.asked, 'and every other page once').toHaveLength(1 + 32 + 1);
+    expect(await page.evaluate(() => window.toasts)).toEqual([]);
+    await expect(page.locator('[data-edits-queue-read-again]')).toHaveCount(0);
+
+    // Drawn again as after a decision, no kind that has its rows is read again.
+    await page.evaluate(async () => {
+      renderUtilityEditsQueue();
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+    });
+    expect((await queueReads(page)).asked).toHaveLength(34);
+  });
+
+  test(`EQ-READS: on ${name} a page that keeps failing says so in its kind with Try again, and only a kind the user opened shows an alert`, async ({ page }) => {
+    await mountSlowQueue(page, viewport, { refuse: { 'review:accents': 3, 'review:spacing': 2, 'applied:spacing': 2 }, closed: ['spacing'] });
+    const failed = kindGroup(page, 'accents');
+    const again = failed.getByRole('button', { name: 'Try again' });
+    await expect(again).toBeVisible({ timeout: 15_000 });
+    await expect(failed.getByRole('status')).toContainText('These changes could not be loaded.');
+    await expect(failed.locator('[data-edits-queue-row]'), 'the section that could be read is listed').toHaveCount(3);
+    expect(await page.evaluate(() => window.toasts), 'nobody asked for it: no alert').toEqual([]);
+    await again.scrollIntoViewIfNeeded();
+    const box = await again.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    await again.click();
+    await expect(failed.locator('[data-edits-queue-row]')).toHaveCount(6);
+    await expect(again).toHaveCount(0);
+
+    // The user opens a closed kind: an alert, once its second try failed too.
+    const opened = kindGroup(page, 'spacing');
+    await opened.locator('summary').click();
+    await expect.poll(() => page.evaluate(() => window.toasts.length), { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(await page.evaluate(() => [...new Set(window.toasts)])).toEqual(['MusicBrainz corrections are unavailable.']);
+    await expect(opened.getByText('Loading…')).toBeHidden();
+    await opened.getByRole('button', { name: 'Try again' }).click();
+    await expect(opened.locator('[data-edits-queue-row]')).toHaveCount(6);
+    await expect(opened.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    expect((await queueReads(page)).most).toBeLessThanOrEqual(2);
+  });
+}
+
 async function mountFlatQueue(page, { ready = true } = {}) {
   await page.evaluate(async (isReady) => {
     document.querySelector('.utility-modal-dialog').style.height = '800px';

@@ -11,9 +11,11 @@ to the drain, the folder passes publish the added root, and the drain publishes 
 """
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
+    _live_quick_scan,
     _loose_library,
     isolatedPostgres,
     watcher_repair_inventory,
@@ -164,3 +166,39 @@ def test_live_a_replay_conflict_leaves_the_journal_to_the_drain_and_the_added_ro
     assert _rows(fixture, """select count(*) as n from library.gallery_membership_entries
                              where scope_key=%s and payload->>'album_title'=%s""",
                  (moved[0], "Album Raced"))[0]["n"] >= 1, "the moved header never received the added root's album"
+
+
+def test_live_a_folder_saved_while_a_quick_scan_publishes_leaves_the_scan_completed(
+        watcher_repair_inventory, monkeypatch):
+    """The user saves a new library folder in Settings while a quick scan publishes its last albums. The save does
+    not wait for the scan's lock and raises the gallery's generation, so the scan's patch is refused. The scan
+    leaves the journal to its owner's drain, as the root change above does, and still ends as completed."""
+    from music_app.services import scan_cache_persistence
+
+    fixture = watcher_repair_inventory
+    kept = fixture.entry("Owner/Kept/01.flac", album="Kept")
+    renamed = fixture.entry("Owner/Renamed/01.flac", album="Old Name")
+    fixture.seed(kept, renamed)
+    previous = {entry["path"]: entry for entry in (kept, renamed)}
+    scanned = {**previous, renamed["path"]: {**renamed, "album": "New Name"}}
+    seen = {}
+
+    def the_user_saves_a_folder():
+        save = threading.Thread(target=_add_root_album, args=(fixture, "Raced"))
+        save.start()
+        save.join(timeout=10)
+        seen["save"], seen["during_the_replay"] = save, not save.is_alive()
+
+    replay_connect = scan_cache_persistence._replay_connect
+    monkeypatch.setattr(scan_cache_persistence, "_replay_connect",
+                        lambda url: _RaceBeforePatch(replay_connect(url), None if seen else the_user_saves_a_folder))
+    try:
+        _live_quick_scan(fixture, previous, scanned, [renamed["path"]])
+    finally:
+        if "save" in seen:
+            seen["save"].join(timeout=30)
+
+    assert seen, "the scan's replay patched nothing: the race never ran"
+    assert seen["during_the_replay"], "the save waited for the replay: it cannot cause the refusal"
+    assert _rows(fixture, "select count(*) as n from library.gallery_membership_entries where payload->>'album_title'=%s",
+                 ("New Name",))[0]["n"] >= 1, "the scan's album never reached the gallery"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import os
 import threading
 import time
 from pathlib import Path
@@ -2464,3 +2465,29 @@ def test_one_front_scan_is_no_cover_for_several_albums_of_a_folder(tmp_path, mon
         {}, roots=[folder], supported_extensions={".mp3"}, image_extensions={".png"}, exception_overrides={},
     )
     assert [entry["cover_path"] for entry in updated.values()] == [None, None]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows folder junctions")
+def test_scan_finds_the_cue_sheet_of_an_album_behind_a_folder_junction(tmp_path: Path, monkeypatch):
+    """The scan lists an album whose folder is a junction to another disk, so its CUE sheet counts too."""
+    import _winapi
+
+    root, elsewhere = tmp_path / "Music", tmp_path / "Other Disk" / "Album"
+    root.mkdir()
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "image.flac").write_bytes(b"synthetic audio")
+    (elsewhere / "image.cue").write_text(
+        'TITLE "Album"\nFILE "image.flac" WAVE\n  TRACK 01 AUDIO\n    TITLE "One"\n    INDEX 01 00:00:00\n',
+        encoding="utf-8")
+    _winapi.CreateJunction(str(elsewhere), str(root / "Album"))
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda path: {
+        "path": str(path), "album": "Album", "album_artist": "Owner", "artist": "Owner", "title": path.stem,
+        "duration_seconds": 60, "mtime": path.stat().st_mtime, "size": path.stat().st_size})
+
+    state: dict[str, object] = {}
+    updated, _ = library_indexing.scan_library_file_cache(
+        state, roots=[root], supported_extensions={".flac"}, image_extensions={".jpg"}, exception_overrides={},
+        root_definitions=[{"id": "main", "path": str(root), "category": "main_library_roots"}])
+
+    assert set(updated) == {str(root / "Album" / "image.flac")}, "the scan does not list the junction's song"
+    assert [candidate.source_identity for candidate in state["_cue_source_candidates"]] == ["Album/image.cue"]

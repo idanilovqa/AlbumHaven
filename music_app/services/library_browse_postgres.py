@@ -11703,23 +11703,22 @@ def _album_discogs_release_id_sql(album: str, *,
 # may name their discs, are in the same read.
 _ALBUM_DECISION_CTE = f"""
         read_decisions as materialized (
-          select decision.*
-          from library.local_album_musicbrainz_releases decision
-          where decision.library_id = (select library_id from library.local_albums where id = %(album_id)s)
-            and decision.album_key = any (array(
-              select album_key from library.local_albums where id = %(album_id)s
-              union all
-              select joins.bonus_album_key
-              from library.local_albums main
-              join library.album_bonus_joins joins
-                on joins.library_id = main.library_id and joins.main_album_key = main.album_key
-              where main.id = %(album_id)s and joins.state = 'joined' and joins.applied_at is not null))
-        ), album_decision as materialized (
-          select decision.*, {out_of_scope_decision_sql("decision", "album")} as out_of_scope
+          select decision.*, wanted.own,
+                 wanted.own and {out_of_scope_decision_sql("decision", "album")} as out_of_scope
           from library.local_albums album
-          join read_decisions decision
-            on decision.library_id = album.library_id and decision.album_key = album.album_key
+          cross join lateral (
+            select album.album_key, true as own
+            union all
+            select joins.bonus_album_key, false
+            from library.album_bonus_joins joins
+            where joins.library_id = album.library_id and joins.main_album_key = album.album_key
+              and joins.state = 'joined' and joins.applied_at is not null
+          ) wanted
+          join library.local_album_musicbrainz_releases decision
+            on decision.library_id = album.library_id and decision.album_key = wanted.album_key
           where album.id = %(album_id)s
+        ), album_decision as (
+          select * from read_decisions where own
         )"""
 _ALBUM_ARTIST_COLUMN = """(
       select jsonb_build_object('mbid', identity.artist_mbid::text, 'canonical_name', artist.canonical_name,

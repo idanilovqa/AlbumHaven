@@ -27,6 +27,8 @@ def test_album_details_read_the_release_decision_and_the_loose_tracks_rule_once(
                  - statement.count("library.local_album_musicbrainz_releases certain"))
     # The other read is the album this one is a bonus disc of, by its release group.
     assert (decisions, statement.count("library.local_album_musicbrainz_releases main_decision")) == (2, 1)
+    # The albums joined to it, which may name their discs, are found from the album's own row, read once for them all.
+    assert browse._ALBUM_DECISION_CTE.count("library.local_albums") == 1
     # The rule for an album of loose tracks alone asks for one such file and for no other file.
     assert statement.count("decision.decision_source = 'automatic'") == 1
 

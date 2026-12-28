@@ -75,13 +75,15 @@
   let heldBar = null;
   const barReleased = new Set();
   let afterRelease = [];
-  const RELEASES = ['pointerup', 'pointercancel', 'pointermove', 'scrollend'];
 
   function releaseBar(event) {
     if (event.type === 'pointermove' && event.buttons) return;
     if (event.type === 'scrollend' && event.target !== heldBar && event.target !== heldBar.ownerDocument) return;
     heldBar = null;
-    RELEASES.forEach((type) => global.removeEventListener(type, releaseBar, true));
+    global.removeEventListener('pointerup', releaseBar, true);
+    global.removeEventListener('pointercancel', releaseBar, true);
+    global.removeEventListener('pointermove', releaseBar, true);
+    global.removeEventListener('scrollend', releaseBar, true);
     const changes = afterRelease;
     afterRelease = [];
     changes.forEach((change) => change());
@@ -95,7 +97,10 @@
     if (event.clientX < box.left + node.clientLeft + node.clientWidth) return;
     if (node.scrollHeight <= node.clientHeight || event.clientX > box.right) return;
     heldBar = node;
-    RELEASES.forEach((type) => global.addEventListener(type, releaseBar, true));
+    global.addEventListener('pointerup', releaseBar, true);
+    global.addEventListener('pointercancel', releaseBar, true);
+    global.addEventListener('pointermove', releaseBar, true);
+    global.addEventListener('scrollend', releaseBar, true);
   }
   global.addEventListener?.('pointerdown', pressBar, true);
 

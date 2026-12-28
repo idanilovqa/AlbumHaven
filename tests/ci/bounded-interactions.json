@@ -7243,6 +7243,21 @@
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#readEditsQueuePage",
+      "action": "A page read of the Edits Queue that failed waits once per retry (at most two), then reads the same page again",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueuePage:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue",
       "action": "Opening or collapsing an Edits Queue kind: a kind the user opens reads its first page, once; the toggle of every open kind a render puts on the page reads nothing, and two of the queue's reads are on their way at most; a changed New folder saves that one row",
       "entrypoints": [
@@ -9451,6 +9466,40 @@
         "problematic-files-focused"
       ],
       "rollback": "Test-only registration; removing the contract returns the entry to static proof, which the validator rejects while helper hazards remain reachable."
+    },
+    {
+      "id": "js:runtime/problematic-files-virtual-list.js#pressBar",
+      "action": "While a scroll bar is held: four listeners tell when it is let go, once; the lists then draw in their next frame",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointercancel",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointermove",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointerup",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:scrollend"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/problematic-files-virtual-list.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/problematic-files-virtual-list.js#registerProblematicFilesVirtualList",
+      "action": "A press on the page: whether it is on a scroll bar, from the pressed element's own box",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#registerProblematicFilesVirtualList:event:pointerdown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/problematic-files-virtual-list.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/problematic-files-virtual-list.js#schedule",

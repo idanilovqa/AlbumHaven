@@ -99,6 +99,15 @@ export class UtilityEditsQueueActions {
     await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText(label);
   }
 
+  // Approve on that waiting row: its button stays pressed.
+  async approveChange(kind, album, value) {
+    const row = this.changeRow(kind, album, value);
+    await expect(row).toHaveCount(1);
+    const approve = row.getByRole('button', { name: 'Approve', exact: true });
+    await approve.click();
+    await expect(approve).toHaveAttribute('aria-pressed', 'true');
+  }
+
   // Undo on that row: it stays listed, as Undone.
   async undoChange(kind, album, value) {
     const row = this.changeRow(kind, album, value);

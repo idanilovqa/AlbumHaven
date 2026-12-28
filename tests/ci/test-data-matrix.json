@@ -89312,6 +89312,33 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/untaggedFolders.functional.spec.js",
+    "case": "FTC-MBID-055 a folder of untagged songs that is a whole release becomes its album and Undo takes it apart, one that is a release in part becomes it once approved, and one that is no release stays loose",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "untagged-folders",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:untagged-folders"
+    ],
+    "filesystemScenarios": [
+      "media-copy:untagged-folders"
+    ],
+    "expectedContracts": [
+      "untagged-whole-release-is-its-album-until-undone",
+      "untagged-release-in-part-is-its-album-once-approved",
+      "untagged-songs-of-no-release-stay-loose"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:untagged-folders",
+      "filesystemCopy": "media/cases/untagged-folders"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
     "case": "FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept",
     "profile": "functional-core",

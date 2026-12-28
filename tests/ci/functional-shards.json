@@ -3655,6 +3655,15 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/untaggedFolders.functional.spec.js",
+      "case": "FTC-MBID-055 a folder of untagged songs that is a whole release becomes its album and Undo takes it apart, one that is a release in part becomes it once approved, and one that is no release stays loose",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
       "case": "FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept",
       "area": "tag-edit",

@@ -427,6 +427,45 @@ def test_a_filtered_queue_reads_one_page_and_its_counts_at_production_album_coun
     assert {read: (small[read], rows) for read, rows in large.items() if rows > READ_BUDGET} == {}
 
 
+def test_the_fill_stores_an_album_whose_only_change_was_undone_while_it_waited(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    _add_albums(setup_url, 1, 1)
+    waited = next(key for key, state in _grouped(service, None).items() if key[0] == "scale::1" and state == "pending")
+    assert service.decide_rows(action="undo", section="review", rows=[_named(waited)], actor_account_id=None) == 1
+    undone = _choice(service, "undone")
+    assert _grouped(service, undone)[waited] == "undone"
+    # As before the states: such an album had no stored group at all.
+    _before_the_fill(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute(f"select count(*) as n from {GROUPS} where album_key = 'scale::1'").fetchone()["n"] == 0
+
+    service._repository.refresh(observed_at=NOW)
+
+    assert service.queue_filter_counts()["ready"] is True
+    assert _grouped(service, undone)[waited] == "undone"
+
+
+def test_a_search_under_a_filter_finds_its_few_changes_among_many_others_or_says_it_read_a_part(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    # The three that wait are stored last, behind a thousand applied ones the same words find.
+    _add_albums(setup_url, 4, 1000)
+    _add_albums(setup_url, 1, 3)
+    pending = _choice(service, "pending")
+    rare = {"scale::1", "scale::2", "scale::3"}
+
+    found = _grouped(service, pending, "amberline")
+    assert rare <= {key[0] for key in found} and set(found.values()) == {"pending"}
+    assert service.edits_queue_sections(wanted=pending, query="amberline")["partial"] is False
+
+    # More matches than a filtered search looks at: it lists them, or says that this is only a part.
+    _add_albums(setup_url, 1001, 5000)
+    queue = service.edits_queue_sections(wanted=pending, query="amberline")
+    listed = {album["album_key"] for part in queue["sections"].values() for page in part["pages"].values()
+              for album in page["albums"]}
+    assert rare <= listed or queue["partial"] is True
+    assert queue["partial"] is True, "more matched than it looked at"
+
+
 def test_the_fill_joins_a_title_and_its_edition_stored_before_they_were_one_change(monkeypatch):
     setup_url, service = _queue(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:

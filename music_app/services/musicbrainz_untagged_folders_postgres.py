@@ -411,7 +411,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         self._run("update library.untagged_folder_matches set observed_at = %(observed_at)s where id = %(id)s",
                   {**folder, "observed_at": observed_at})
 
-    def progress(self) -> tuple[int, int]:
+    def compared_counts(self) -> tuple[int, int]:
         """How many folders are compared and how many still wait for their first comparison."""
         row = self._one(_PROGRESS_SQL, {})
         return int(row.get("compared") or 0), int(row.get("waiting") or 0)

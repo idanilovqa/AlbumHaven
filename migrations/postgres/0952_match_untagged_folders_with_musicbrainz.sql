@@ -14,8 +14,8 @@
 -- that the folder changed while it was asked about.
 -- The first jobs come from the stored loose groups (0294), each asking the partial index of loose files once: no other
 -- song, album or decision is read, and none is changed. The jobs table's checks are replaced as in 0466.
--- A folder whose names give both an artist and an album is an album by them ("album_from_names" in its songs' stored
--- scan entries): its job groups the songs so and drops its row. Those names are no tags, so an album is compared
+-- A whole folder of such songs, and one whose names give both an artist and an album, is an album by its own and its
+-- files' names ("album_from_names" in its songs' stored scan entries): its job groups the songs so and drops its row. Those names are no tags, so an album is compared
 -- with its release once more when its songs get or lose them.
 -- library.placeholder_album_passes: where the one-time pass over the albums that only placeholder tags of other
 -- languages name stands; the worker takes it in steps by album id.

@@ -42,19 +42,65 @@ def test_a_folder_that_names_an_artist_and_an_album_is_that_album(folder, names,
         (album, artist, year)}
 
 
+@pytest.mark.parametrize("folder, names, album, artist", [
+    ("Amberline/Harbour", NUMBERED, "Harbour", "Amberline"),
+    ("Rock/Amberline/Harbour", NUMBERED, "Harbour", "Amberline"),
+    ("Amberline/Rock/Harbour", NUMBERED, "Harbour", "Amberline"),  # A genre is no artist: one folder up.
+    ("Amberline/Collection/Harbour", NUMBERED, "Harbour", "Amberline"),
+    ("Rock/Harbour", NUMBERED, "Harbour", None),
+    ("New/Harbour", NUMBERED, "Harbour", None),
+    ("Harbour", NUMBERED, "Harbour", None),
+    ("Quiet Cycle/01-First Opera", NUMBERED, "First Opera", "Quiet Cycle"),
+    ("01 - First Opera", NUMBERED, "First Opera", None),
+    ("Amberline/01 - 1998 - Harbour", NUMBERED, "Harbour", "Amberline"),
+    ("Box/Amberline/01 - 1998 - Harbour", NUMBERED, "Harbour", "Amberline"),
+    ("Amberline/Harbour", NUMBERED[:2] + NUMBERED[3:], "Harbour", "Amberline"),  # One song missing.
+    ("Amberline/Harbour", [f"Harbour - {title}.mp3" for title in SONGS], "Harbour", "Amberline"),
+    ("New/Harbour", [f"Amberline - Harbour - {title}.mp3" for title in SONGS], "Harbour", "Amberline"),
+    ("Mixes/Party", [f"{n:02d} - Singer {n} - Song {n}.mp3" for n in range(1, 6)], "Party", "Various Artists"),
+])
+def test_a_whole_folder_is_an_album_whatever_is_known_of_its_artist(folder, names, album, artist):
+    songs = _named(folder, names).values()
+    assert len(songs) == len(names)
+    assert {(song["album"], song.get("album_artist")) for song in songs} == {(album, artist)}
+
+
+def test_each_work_of_a_cycle_is_an_album_of_its_composer_with_its_discs():
+    for place, (work, discs) in enumerate((("First Opera", 2), ("Second Opera", 3), ("Third Opera", 4),
+                                           ("Fourth Opera", 2)), start=1):
+        songs = _named(f"Classical/Ada North/Quiet Cycle/{place:02d}-{work}", [
+            f"CD {disc}/{work} - Disk {disc} - {name}" for disc in range(1, discs + 1) for name in NUMBERED])
+        assert [(song["album"], song["album_artist"], song["disc_number"], song["track_number"], song["title"])
+                for song in songs.values()] == [
+            (work, "Ada North", disc, number, title) for disc in range(1, discs + 1)
+            for number, title in enumerate(SONGS, start=1)]
+
+
+def test_an_album_without_an_artist_is_shown_without_a_guess_and_never_as_unknown_album():
+    entries = _with_albums(*(_entry(f"New/Harbour/{name}") for name in NUMBERED))
+    assert _shown(entries) == ["Harbour"] * 4
+    for entry in entries.values():
+        assert in_its_folders_album(entry)["album_artist"] == "Unknown Artist"
+        assert missing_album_identity_tags(entry) is None
+
+
 @pytest.mark.parametrize("folder, names", [
-    ("New/Harbour", NUMBERED),  # An album alone.
-    ("Amberline", NUMBERED),  # An artist or a genre alone.
-    ("Amberline/Harbour", NUMBERED),  # A parent the file names do not confirm: as often a genre.
+    ("Amberline/Harbour", [f"{title}.flac" for title in SONGS]),  # No row, and nothing the names share.
+    ("Amberline/Harbour", ("01 - Oak.mp3", "07 - Elm.mp3", "19 - Ash.mp3")),
+    ("Amberline/Harbour", (*NUMBERED, "Oak.mp3")),
+    ("Amberline/Harbour", ("01 - Oak.mp3", "01 - Elm.mp3", "02 - Ash.mp3")),
+    ("Private tapes", ("Ada North - Oak.mp3", "Ben South - Elm.mp3", "Cy West - Ash.mp3")),
+    ("Amberline/Harbour", [f"Track {place:02d}.mp3" for place in range(1, 6)]),
+    ("Amberline/Harbour", ("01 - Copper Tide.mp3",)),
     ("Amberline/Live", NUMBERED),
-    ("Ada North/Quiet Cycle/01-First Opera/CD 1", NUMBERED),  # A numbered work: neither artist nor album.
-    ("01 - First Opera", NUMBERED),
-    ("New/Unknown Artist - Harbour", NUMBERED),
+    ("Rock", NUMBERED),
+    ("New/New 2", NUMBERED),
+    ("New/Unknown Artist - Unknown Album", NUMBERED),
     ("New/Amberline - Unknown Album", NUMBERED),
     ("Phone/REC001", ("AUD-2003.mp3", "AUD-2004.mp3")),
     ("Amberline - Harbour", ("Copper Tide.mp3",)),  # A single song.
 ])
-def test_a_folder_in_doubt_stays_loose_tracks(folder, names):
+def test_a_mixed_or_nameless_folder_and_a_single_song_stay_loose_tracks(folder, names):
     assert _named(folder, names) == {}
 
 
@@ -127,8 +173,9 @@ def test_untagged_songs_take_the_names_only_where_they_are_most_of_the_folder():
     assert _shown(folder(1)) == ["Evening Post"] + ["Harbour"] * 3
     assert _shown(folder(2)) == ["Evening Post"] * 2 + [""] * 2
     named = folder(0)
-    assert _shown(folder(3, stored=named)) == ["Evening Post"] * 3 + ["Harbour"], \
-        "an album by its names stays one when its songs get tags one after another"
+    for tagged in (1, 2, 3):
+        assert _shown(folder(tagged, stored=named)) == ["Evening Post"] * tagged + ["Harbour"] * (4 - tagged), \
+            "an album by its names stays one when its songs get tags one after another"
 
 
 def test_a_file_without_a_length_takes_no_names():
@@ -207,6 +254,47 @@ def test_what_a_scan_of_a_tagged_library_costs(record_property):
     record_property("scan_66000_tagged_400_untagged_songs_ms", round((perf_counter() - started) * 1000))
     assert _shown(named).count("Harbour") == 400
     assert len(database.asked) == 1, "the library roots, once; no folder is asked for one by one"
+
+
+def _bonus_songs(misnamed=()):
+    """24 files of placeholder tags, the last four named "(Bonus)" and those without a length on the release, which
+    lists the songs in another order; as decided, with the song each file was paired with."""
+    from music_app.services.filename_evidence import overlay_filename_evidence, parse_file_name
+    from music_app.services.musicbrainz_release_identity import resolve_album_releases
+    from tests.py.test_musicbrainz_untagged_folders import MusicBrainz
+
+    titles = [f"{colour} {place}" for colour in ("Amber", "Copper", "Silver", "Scarlet")
+              for place in ("Anchor", "Beacon", "Cove", "Drift", "Eddy", "Foam")]
+    names = [f"{number:02d} {'Other ' + str(number) if number in misnamed else title}"
+             f"{' (Bonus)' if number > 20 else ''}.mp3" for number, title in enumerate(titles, start=1)]
+    seconds = [150 + 11 * number for number in range(24)]
+    album = overlay_filename_evidence(
+        {"id": 1, "title": "Harbour", "year": 1998, "tracks": [
+            {"id": number, "title": f"Pista {number}", "track_number": number, "disc_number": None,
+             "duration_seconds": seconds[number - 1]} for number in range(1, 25)]},
+        {"state": "parsed", "tracks": [{"track_id": number, "file_name": name, **parse_file_name(name)}
+                                       for number, name in enumerate(names, start=1)]})
+    listed = [*range(7, 25), *range(1, 7)]
+    musicbrainz = MusicBrainz()
+    musicbrainz.add("Harbour", "Amberline", [
+        (titles[number - 1], seconds[number - 1] + number % 3 if number <= 20 else None) for number in listed])
+    (decided,) = resolve_album_releases(
+        {"local_name": "Amberline", "albums": [album]}, client=musicbrainz.client())["albums"]
+    return decided, {pair["local_track_id"]: listed[pair["release_position"] - 1]
+                     for pair in decided["edition"]["track_pairing"]}
+
+
+def test_songs_the_release_has_no_length_for_are_paired_by_their_files_titles_wherever_they_stand():
+    decided, paired = _bonus_songs()
+    assert decided["state"] == "release" and decided["edition"]["match_quality"] == "reordered"
+    assert paired == {number: number for number in range(1, 25)}
+
+
+def test_a_song_neither_title_nor_length_pairs_stays_unpaired_and_the_album_waits():
+    for misnamed in ((22,), (21, 22, 23, 24)):
+        decided, paired = _bonus_songs(misnamed)
+        assert paired == {number: number for number in range(1, 25) if number not in misnamed}
+        assert decided["edition"]["match_quality"] == "ambiguous", "such an album is sent to review whole"
 
 
 def _signals(songs, seconds, titles, lengths):

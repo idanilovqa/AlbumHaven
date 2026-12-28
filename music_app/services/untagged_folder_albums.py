@@ -8,7 +8,7 @@ kept as they were read, and one of the song's own always comes first.
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Collection, Mapping
 from typing import Any
 
@@ -140,8 +140,11 @@ def names_from_folders(connection: Any, file_cache: Mapping[str, Mapping[str, ob
             folders[album_folder(_directory(entry, key))][key] = entry
     if not folders:
         return {}
-    held = Counter(folder for key, entry in file_cache.items() if isinstance(entry, dict)
-                   and (folder := album_folder(_directory(entry, key))) in folders)
+    # A folder is judged by all its files, so what it is does not change as its songs get tags one after another.
+    files = defaultdict(list)
+    for key, entry in file_cache.items():
+        if isinstance(entry, dict) and (folder := album_folder(_directory(entry, key))) in folders:
+            files[folder].append(entry if entry.get("path") else {**entry, "path": key})
     roots = sorted((str(row["root_path"]).replace("\\", "/").rstrip("/") for row in
                     connection.execute(_ROOTS_SQL).fetchall()), key=len, reverse=True)
     found = {}
@@ -149,11 +152,11 @@ def names_from_folders(connection: Any, file_cache: Mapping[str, Mapping[str, ob
         root = next((root for root in roots if folder.casefold().startswith(f"{root.casefold()}/")), None)
         if root is None:
             continue
-        names = folder_named_songs(folder[len(root) + 1:], list(songs.values()))
+        names = folder_named_songs(folder[len(root) + 1:], files[folder])
         if not names:
             continue
-        if len(songs) * 2 > held[folder] or any((stored.get(key) or {}).get(BY_NAMES) for key in songs):
-            found.update((key, _where_missing(entry, names[str(entry["path"])])) for key, entry in songs.items())
+        if len(songs) * 2 > len(files[folder]) or any((stored.get(key) or {}).get(BY_NAMES) for key in songs):
+            found.update((key, _where_missing(entry, names[str(entry.get("path") or key)])) for key, entry in songs.items())
     return found
 
 

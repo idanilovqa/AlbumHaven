@@ -1247,7 +1247,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": [
       16.6
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/untaggedFolders.functional.spec.js|FTC-MBID-055 a folder of untagged songs is an album by the artist and album it names, which a release corrects and Undo brings back, one without such names is an album once it is a certain or approved release, and one that is no release stays loose": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/untaggedFolders.functional.spec.js|FTC-MBID-055 a whole folder of untagged songs is an album by the names of its folders and files, also each work of a cycle, which a release corrects and Undo brings back, a folder in doubt is an album once it is a certain or approved release, and one that is no release stays loose": [
       16.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueOneFileSplit.spec.js|FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept": [

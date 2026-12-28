@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import timedelta
 from pathlib import PurePosixPath
 
+from music_app.services.folder_named_albums import shared_start
 from music_app.services.filename_evidence import (
     comparable_title,
     is_placeholder,
@@ -87,23 +88,14 @@ def _shared_names(tracks: list[dict[str, object]]) -> list[str]:
     """Take what every untagged title of the folder starts with, up to its last " - ", out of the titles: the artist
     and the work, or the work alone; "Disk 1" among it is the song's disc."""
     read = [track for track in tracks if not track["tagged"] and track["title"]]
-    parts = {track["id"]: _PARTS.split(str(track["title"])) for track in read}
+    parts = [_PARTS.split(str(track["title"])) for track in read]
     if len(read) < 2:
         return []
-    shared = []
-    while all(len(held) > 1 for held in parts.values()):
-        first = [held[0] for held in parts.values()]
-        discs = [_DISC_NAME.fullmatch(name) for name in first]
-        if all(discs):
-            for track, disc in zip(read, discs):
-                track["disc_number"] = track["disc_number"] or int(disc.group(1))
-        elif len({name.casefold() for name in first}) == 1:
-            shared.append(first[0])
-        else:
-            break
-        parts = {track_id: held[1:] for track_id, held in parts.items()}
-    for track in read:
-        track["title"] = " - ".join(parts[track["id"]])
+    shared, discs, left = shared_start(parts)
+    for place, track in enumerate(read):
+        track["title"] = " - ".join(left[place])
+        if discs:
+            track["disc_number"] = track["disc_number"] or discs[place]
     return shared[:2]
 
 
@@ -299,7 +291,7 @@ class UntaggedFolderProcessor:
         finished = finish("succeeded", "matched")
         if job.get("reason") == "untagged_folder_backfill":
             logging.getLogger(__name__).info("Folders of untagged songs: %d compared, %d waiting.",
-                                             *self._jobs.progress())
+                                             *self._jobs.compared_counts())
         # Marked again since it was read, by its own regrouping or by a file changed meanwhile: looked at once more.
         self._jobs.ask_again_if_marked(folder)
         return finished

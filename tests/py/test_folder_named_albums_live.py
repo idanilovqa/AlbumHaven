@@ -1,4 +1,4 @@
-"""Folders whose names give an artist and an album, on real isolated PostgreSQL: albums at once, before any look-up,
+"""Folders that are albums by their own and their files' names, on real isolated PostgreSQL: albums at once, before any look-up,
 and through every later change of their files. Names and MusicBrainz invented."""
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def test_live_a_folder_with_an_artist_and_an_album_is_an_album_before_any_look_u
     library.add("New/Amberline - Harbour (1998)", HARBOUR, track_number=None)
     for entry, title in zip(library.entries, HARBOUR):  # as a scan stores a file without a title tag
         entry["title"] = entry["path"].replace("\\", "/").rsplit("/", 1)[1].removesuffix(".flac")
-    library.add("New/Private tapes", ("Oak", "Elm", "Ash"), seconds=71)
+    library.add("New/Private tapes", ("Oak", "Elm", "Ash"), seconds=71, step=10)
     library.scan()
 
     assert library.albums_of("Amberline - Harbour (1998)") == {NAMED}
@@ -105,7 +105,8 @@ def test_live_tags_that_say_what_the_names_said_are_one_album_with_the_rest(libr
 
 
 @pytest.mark.parametrize("new, album", [
-    ("Amberline - Harbour Nights", ("Harbour Nights", "Amberline")), ("Private tapes", None)])
+    ("Amberline - Harbour Nights", ("Harbour Nights", "Amberline")), ("Private tapes", ("Private tapes", "Unknown Artist")),
+    ("Unknown Album", None)])
 def test_live_a_renamed_folder_is_grouped_by_its_new_name(library, new, album):
     library.add("New/Amberline - Harbour", HARBOUR)
     library.scan()
@@ -162,6 +163,23 @@ def test_live_albums_of_placeholder_tags_are_regrouped_once(library, monkeypatch
     assert not library.jobs().regroup_placeholder_albums(), "once"
 
 
+def test_live_the_works_of_a_cycle_are_albums_of_their_composer_disc_by_disc(library):
+    works = (("First Opera", 2), ("Second Opera", 3), ("Third Opera", 4), ("Fourth Opera", 2))
+    for place, (work, discs) in enumerate(works, start=1):
+        for disc in range(1, discs + 1):
+            library.add(f"Ada North/Quiet Cycle/{place:02d}-{work}/CD {disc}", HARBOUR[:3], seconds=100 * disc,
+                        name=f"{work} - Disk {disc} - {{place:02d}} - {{title}}.flac", track_number=None)
+    library.scan()
+    assert {(row["title"], row["artist"], row["discs"], row["songs"]) for row in library.run(
+        "select albums.title, artists.name as artist, count(distinct tracks.disc_number) as discs,"
+        " count(*) as songs from library.local_albums albums"
+        " join library.local_artists artists on artists.id = albums.artist_id"
+        " join library.local_tracks tracks on tracks.album_id = albums.id"
+        " join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false"
+        " group by albums.id, artists.name")} == {(work, "Ada North", discs, 3 * discs) for work, discs in works}
+    assert not library.run("select 1 from library.untagged_folder_matches"), "none was ever loose"
+
+
 def test_live_a_release_corrects_the_empty_tags_and_the_album_stays_where_it_is(library):
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
@@ -193,6 +211,16 @@ def test_live_a_release_corrects_the_empty_tags_and_the_album_stays_where_it_is(
     assert rows()["title", 1] == ("", HARBOUR[0]) and rows()["track_number", 1] == ("", "1")
     assert [row["album_key"] for row in library.run("select album_key from library.local_albums where title = 'Harbor'")
             ] == [album["album_key"]]
+
+    # Undo brings the folder's names back, and the next comparison leaves them.
+    (change,) = [row for row in corrections.album_rows(album_key=album["album_key"]) if row["field"] == "album"]
+    assert corrections.decide(decision="undone", from_states=("applied", "pending"), actor_account_id=None,
+                              observed_at=library.now, rows=[{**{key: change[key] for key in (
+                                  "field", "disc_number", "track_number", "current_value", "proposed_value")},
+                                  "album_key": album["album_key"]}])
+    corrections.refresh(observed_at=library.now)
+    states = {row["field"]: row["state"] for row in corrections.album_rows(album_key=album["album_key"])}
+    assert states["album"] == "undone" and set(library.grouped().values()) == {("Harbor", "Amberlin")}
 
     # Tags that say what the names said: the shown album is the same, and only the real tags are corrected.
     for entry, title in zip(library.entries, HARBOUR):

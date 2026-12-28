@@ -23,10 +23,12 @@ class Library:
         self.musicbrainz = MusicBrainz()
         self.now = datetime.now(timezone.utc)
 
-    def add(self, folder, titles, seconds=200, name="{place:02d} - {title}.flac", **tags):
+    def add(self, folder, titles, seconds=200, name="{place:02d} - {title}.flac", step=1, **tags):
+        """``step`` 10 numbers the songs 1, 11, 21: too few of a row for their folder to be an album by its name."""
         for place, title in enumerate(titles):
-            entry = self.fixture.entry(f"{folder}/" + name.format(place=place + 1, title=title))
-            entry.update({**NO_TAGS, "duration_seconds": seconds + 7 * place, "track_number": place + 1,
+            number = 1 + step * place
+            entry = self.fixture.entry(f"{folder}/" + name.format(place=number, title=title))
+            entry.update({**NO_TAGS, "duration_seconds": seconds + 7 * place, "track_number": number,
                           "disc_number": None, **tags})
             if tags:
                 entry["title"] = title
@@ -117,16 +119,16 @@ def library(watcher_repair_inventory):  # noqa: F811
 
 
 def test_live_a_folder_that_is_a_whole_release_becomes_its_album_and_no_other_folder_does(library):
-    library.add("New/Harbour rip", HARBOUR)
-    library.add("New/Private tapes", ("Oak", "Elm", "Ash"), seconds=71)
+    library.add("New/Harbour rip", HARBOUR, step=10)
+    library.add("New/Private tapes", ("Oak", "Elm", "Ash"), seconds=71, step=10)
     library.add("Tagged", HARBOUR[:2], artist="Slow Lantern", album_artist="Slow Lantern", album="Evening Post")
     library.scan()
     before = library.grouped()
     assert library.albums_of("Harbour rip") == {None}
-    assert library.jobs().progress() == (0, 2)
+    assert library.jobs().compared_counts() == (0, 2)
 
     library.match()
-    assert library.jobs().progress() == (2, 0)
+    assert library.jobs().compared_counts() == (2, 0)
 
     assert library.albums_of("Harbour rip") == {("Harbour", "Amberline")}
     others = {path: album for path, album in before.items() if not path.startswith("Harbour rip")}
@@ -147,7 +149,7 @@ def test_live_a_folder_that_is_a_whole_release_becomes_its_album_and_no_other_fo
 
 
 def test_live_undo_of_one_song_takes_the_whole_folder_apart_and_redo_puts_it_back(library):
-    library.add("New/Harbour rip", HARBOUR)
+    library.add("New/Harbour rip", HARBOUR, step=10)
     library.scan()
     library.match()
 
@@ -165,7 +167,7 @@ def test_live_undo_of_one_song_takes_the_whole_folder_apart_and_redo_puts_it_bac
 
 
 def test_live_an_uncertain_folder_stays_loose_until_it_is_approved(library):
-    library.add("New/Harbour rip", HARBOUR[:-1])
+    library.add("New/Harbour rip", HARBOUR[:-1], step=10)
     library.scan()
     library.match()
 
@@ -179,8 +181,8 @@ def test_live_an_uncertain_folder_stays_loose_until_it_is_approved(library):
 
 
 def test_live_an_untagged_song_beside_tagged_ones_stays_as_it_is(library):
-    library.add("New/Harbour rip", HARBOUR[:-1])
-    library.add("New/Harbour rip", ("Glass Orchard",), seconds=228, name="05 - {title}.flac", **AMBERLINE)
+    library.add("New/Harbour rip", HARBOUR[:-1], step=10)
+    library.add("New/Harbour rip", ("Glass Orchard",), seconds=228, name="41 - {title}.flac", **AMBERLINE)
     library.scan()
     before = library.grouped()
     library.match()
@@ -200,7 +202,7 @@ def test_live_a_folder_the_library_holds_tagged_is_grouped_as_a_tagged_copy_of_i
     """The same two folders with tags in both say what the app makes of two copies; an untagged one ends so too."""
     held = {**AMBERLINE, "year": 1998}
     library.add("Amberline/Harbour", HARBOUR, **held)
-    library.add("New/Harbour rip", HARBOUR, **held)
+    library.add("New/Harbour rip", HARBOUR, **held, step=10)
     library.scan()
     both_tagged = _copy_labels(library)
     assert set(library.grouped().values()) >= {("Harbour", "Amberline")}
@@ -225,7 +227,7 @@ def test_live_a_folder_the_library_holds_tagged_is_grouped_as_a_tagged_copy_of_i
 
 
 def test_live_after_an_undo_another_release_found_only_waits_for_approval(library):
-    library.add("New/Harbour rip", HARBOUR)
+    library.add("New/Harbour rip", HARBOUR, step=10)
     library.scan()
     library.match()
     library.decide("undone", "applied")
@@ -247,7 +249,7 @@ def test_live_after_an_undo_another_release_found_only_waits_for_approval(librar
 
 
 def test_live_an_approved_folder_keeps_its_release_when_another_one_is_found(library):
-    library.add("New/Harbour rip", HARBOUR[:-1])
+    library.add("New/Harbour rip", HARBOUR[:-1], step=10)
     library.scan()
     library.match()
     library.decide("approved", "review")
@@ -264,7 +266,7 @@ def test_live_an_approved_folder_keeps_its_release_when_another_one_is_found(lib
 
 @pytest.mark.parametrize("old_folder_first", (True, False))
 def test_live_a_renamed_folder_keeps_its_undo(library, old_folder_first):
-    library.add("New/Harbour rip", HARBOUR)
+    library.add("New/Harbour rip", HARBOUR, step=10)
     library.scan()
     library.match()
     library.decide("undone", "applied")
@@ -283,7 +285,7 @@ def test_live_a_renamed_folder_keeps_its_undo(library, old_folder_first):
 
 
 def test_live_a_renamed_folder_keeps_its_approval(library):
-    library.add("New/Harbour rip", HARBOUR[:-1])
+    library.add("New/Harbour rip", HARBOUR[:-1], step=10)
     library.scan()
     library.match()
     library.decide("approved", "review")
@@ -298,7 +300,7 @@ def test_live_a_renamed_folder_keeps_its_approval(library):
 
 
 def test_live_a_decision_made_while_the_folder_is_compared_is_kept(library):
-    library.add("New/Harbour rip", HARBOUR)
+    library.add("New/Harbour rip", HARBOUR, step=10)
     library.scan()
     library.match()
     folder_id = library.run("select id from library.untagged_folder_matches")[0]["id"]
@@ -323,7 +325,7 @@ def test_live_folders_of_one_box_are_each_its_discs_once_all_were_asked(library)
 
 
 def test_live_nothing_is_regrouped_while_a_scan_runs(library):
-    library.add("New/Harbour rip", HARBOUR)
+    library.add("New/Harbour rip", HARBOUR, step=10)
     library.scan()
     library.scanning = True
     library.match()
@@ -335,7 +337,7 @@ def test_live_nothing_is_regrouped_while_a_scan_runs(library):
 
 
 def test_live_songs_that_get_other_tags_leave_the_folders_release(library):
-    library.add("New/Harbour rip", HARBOUR)
+    library.add("New/Harbour rip", HARBOUR, step=10)
     library.scan()
     library.match()
     for entry in library.entries:

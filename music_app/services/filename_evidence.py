@@ -185,6 +185,22 @@ def parse_album_folder(relative_folder: str) -> dict[str, object]:
     return {"artist_hint": artist or None, "album": album or None, "year": int(year) if year else None}
 
 
+# Folders that sort a library by kind of music, or gather it.
+_GENRE_FOLDERS = frozenset({
+    "alternative", "ambient", "blues", "chanson", "classic", "classical", "classics", "country", "dance", "disco",
+    "electronic", "electronica", "folk", "funk", "hard rock", "heavy metal", "hip hop", "hip-hop", "house", "indie",
+    "instrumental", "jazz", "k-pop", "j-pop", "latin", "metal", "new age", "opera", "operas", "oratorios", "other",
+    "ost", "pop", "progressive", "progressive rock", "prog", "prog rock", "punk", "r&b", "rap", "reggae", "rock",
+    "soul", "soundtrack", "spoken word", "symphonies", "techno", "trance", "various genres", "world", "world music",
+    "collection", "collections", "my music", "songs", "library", "audio", "box sets", "boxsets", "коллекция", "сборник",
+    "классика", "рок", "поп", "джаз", "блюз", "опера", "шансон", "народная", "разное", "саундтреки", "музыка",
+})
+
+
+def names_genre(name: str) -> bool:
+    return " ".join(name.casefold().split()) in _GENRE_FOLDERS
+
+
 def names_no_artist_folder(name: str) -> bool:
     """Whether a folder's name says nothing of an artist: empty, a placeholder, a number, a collection, a disc or a
     device's own name."""

@@ -89313,7 +89313,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/untaggedFolders.functional.spec.js",
-    "case": "FTC-MBID-055 a folder of untagged songs is an album by the artist and album it names, which a release corrects and Undo brings back, one without such names is an album once it is a certain or approved release, and one that is no release stays loose",
+    "case": "FTC-MBID-055 a whole folder of untagged songs is an album by the names of its folders and files, also each work of a cycle, which a release corrects and Undo brings back, a folder in doubt is an album once it is a certain or approved release, and one that is no release stays loose",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",

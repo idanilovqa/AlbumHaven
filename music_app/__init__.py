@@ -135,7 +135,10 @@ def _start_library_warmup(
         if freeze_startup_objects is None or stop_requested.is_set():
             return
         try:
-            runtime.logger.info("Start-up objects frozen for garbage collection: %s", freeze_startup_objects())
+            began = time.perf_counter()
+            frozen = freeze_startup_objects()
+            runtime.logger.info(
+                "Start-up objects frozen for garbage collection: %s elapsed_ms=%d", frozen, (time.perf_counter() - began) * 1000)
         except Exception:
             runtime.logger.exception("Freezing start-up objects failed.")
 
@@ -1065,7 +1068,9 @@ def create_asgi_app():
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
                                       roles=ROLES if web_hosts_background else (), logger=runtime.logger,
-                                      announcements=announcements)
+                                      announcements=announcements,
+                                      status_check=None if web_hosts_background else library_scan_job.scan_status_check(
+                                          runtime.library_state, state_cache_lock, runtime.logger))
                 await run_in_threadpool(runner.start)
                 _app.state.background_runner = runner
             except Exception:

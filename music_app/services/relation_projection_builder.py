@@ -9,6 +9,8 @@ import json
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 
+from music_app.services import foreground_requests
+
 
 _COOPERATIVE_YIELD_INTERVAL = 256
 
@@ -17,6 +19,7 @@ def _yield_periodically(
     cooperate: Callable[[], None] | None,
     index: int,
 ) -> None:
+    foreground_requests.give_way()
     if cooperate is not None and index % _COOPERATIVE_YIELD_INTERVAL == 0:
         cooperate()
 
@@ -495,11 +498,13 @@ def _build_alias_views(
 
     signature_groups: dict[str, list[str]] = defaultdict(list)
     for canonical in list(canonical_to_aliases):
+        foreground_requests.give_way()
         if canonical and not _is_va_name(canonical):
             signature = _low_value_artist_key(canonical)
             if signature:
                 signature_groups[signature].append(canonical)
     for names in signature_groups.values():
+        foreground_requests.give_way()
         unique = sorted(set(names), key=str.casefold)
         if len(unique) >= 2:
             canonical = _display_choice(unique, artist_counts)
@@ -507,6 +512,7 @@ def _build_alias_views(
                 _merge_artist_alias(canonical, alternate, alias_to_canonical, canonical_to_aliases)
 
     for artists in container_to_artists.values():
+        foreground_requests.give_way()
         if len(artists) < 2:
             continue
         local_signatures: dict[str, list[str]] = defaultdict(list)
@@ -569,6 +575,7 @@ def _build_alias_views(
             key=str.casefold,
         )
         for index, left in enumerate(solo_artists):
+            foreground_requests.give_way()
             for right in solo_artists[index + 1 :]:
                 if _are_probable_artist_typos(left, right):
                     canonical = _display_choice([left, right], artist_counts)
@@ -581,6 +588,7 @@ def _build_alias_views(
 
     artists_sidebar = []
     for canonical in sorted(canonical_to_aliases, key=str.casefold):
+        foreground_requests.give_way()
         count = sum(artist_counts.get(alias, 0) for alias in canonical_to_aliases[canonical])
         artists_sidebar.append({"artist": canonical, "count": int(count)})
     return {
@@ -652,6 +660,7 @@ def _build_family_views(
             value[1],
         ),
     ):
+        foreground_requests.give_way()
         if len(parts) <= 1:
             continue
         children = container_children.get((root_id, parts), set())

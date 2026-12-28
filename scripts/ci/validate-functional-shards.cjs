@@ -386,9 +386,9 @@ function loadFunctionalCaseMatrix(repoRoot) {
 // execution-wave budget wherever the packer places its cases.
 // Fixed on purpose: a case that leaves both its spec and the registry is caught only here. Adding or removing
 // a case raises or lowers these by hand, as a visible line in the diff.
-const FUNCTIONAL_CASE_COUNT = 428;
+const FUNCTIONAL_CASE_COUNT = 430;
 const FUNCTIONAL_SUITES = Object.freeze({
-  'gallery-search-visual': { cases: 166, maximumWave: 4 },
+  'gallery-search-visual': { cases: 168, maximumWave: 4 },
   'cover-providers': { cases: 75, maximumWave: 4 },
   'metadata-mutations': { cases: 64, maximumWave: 3 },
   'playback-utilities': { cases: 123, maximumWave: 6 },
@@ -1127,6 +1127,9 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
           PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile,
           PWTEST_CACHE_DIR: compileCacheRoot,
           NODE_COMPILE_CACHE: nodeCompileCacheRoot,
+          // Database and media are restored before the next invocation and before a rerun, so what an only case
+          // leaves is read by nobody: it need not start and rescan the app for a next one (libraryForNextCase.js).
+          ...(invocation.cases.length === 1 ? { ALBUM_HAVEN_E2E_LAST_CASE: '1' } : {}),
           ...marksEnv,
         },
         stdio: 'inherit',

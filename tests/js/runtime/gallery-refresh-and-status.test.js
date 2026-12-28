@@ -2749,6 +2749,9 @@ async function selectedStartupWithPendingRootTree() {
   context.scheduleBrowserTimeout = (callback) => { scheduled.push(callback); return scheduled.length; };
   const timers = [];
   context.setTimeout = (callback) => { timers.push(callback); return timers.length; };
+  const buildApiUrl = context.buildApiUrl;
+  context.buildApiUrl = (view, options = {}) => (options.payloadTier
+    ? `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier}` : buildApiUrl(view, options));
   context.state.view.selected_artist = 'Broadcast';
   const request = context.fetchAndRender('/view-data?artist=Broadcast', false, {
     startupRefresh: true,
@@ -2785,10 +2788,11 @@ test('the sidebar followup of a selected startup waits for its scope\'s publicat
   context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
   await flushMicrotasks();
   assert.equal(pendingRequests.length, 3);
-  assert.equal(pendingRequests[2].url, '/view-data?payload_tier=sidebar');
+  assert.equal(pendingRequests[2].url, '/view-data?artist=&payload_tier=artist_tree', 'the library\'s own tree read');
   const tree = [{ artist: 'Alpha', count: 2 }, { artist: 'Broadcast', count: 1 }];
-  pendingRequests[2].resolveWith({ artists_sidebar: tree, payload_tier: 'sidebar' });
-  await followups[1];
+  pendingRequests[2].resolveWith({ artists_sidebar: tree, payload_tier: 'artist_tree' });
+  for (let attempt = 0; attempt < 10; attempt += 1) await flushMicrotasks();
+  assert.equal(followups.length, 1, 'the start-up read itself is not repeated');
   assert.equal(context.startupMetrics.completed, 1);
   assert.deepEqual(context.state.view.artists_sidebar.map((item) => item.artist), ['Alpha', 'Broadcast']);
   assert.equal(context.state.view.selected_artist, 'Broadcast');
@@ -2798,14 +2802,22 @@ test('the sidebar followup of a selected startup waits for its scope\'s publicat
   assert.equal(pendingRequests.length, 3, 'a tree that arrived waits for nothing');
 });
 
-test('a waiting root tree is not asked again for a view the user has since left', async () => {
-  // FTC-GALLERY-STARTUP-005Q: the tree of a view no longer shown would bring its selection back.
-  const { context, pendingRequests } = await selectedStartupWithPendingRootTree();
+test('the tree a start-up waited for never brings back an artist the user has since left', async () => {
+  // FTC-GALLERY-STARTUP-005Q: the start-up read of a view no longer shown is not repeated, as it would bring that
+  // view's selection back; the library's tree arrives under the view now shown.
+  const { context, pendingRequests, followups } = await selectedStartupWithPendingRootTree();
   context.state.ui.viewStateRevision = Number(context.state.ui.viewStateRevision || 0) + 1;
+  context.state.view = { ...context.state.view, selected_artist: 'Alpha' };
 
   context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
   await flushMicrotasks();
-  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests.length, 3);
+  assert.equal(pendingRequests[2].url, '/view-data?artist=&payload_tier=artist_tree');
+  pendingRequests[2].resolveWith({ artists_sidebar: [{ artist: 'Alpha' }, { artist: 'Broadcast' }] });
+  for (let attempt = 0; attempt < 10; attempt += 1) await flushMicrotasks();
+  assert.equal(followups.length, 1);
+  assert.equal(context.state.view.selected_artist, 'Alpha');
+  assert.deepEqual(context.state.view.artists_sidebar.map((item) => item.artist), ['Alpha', 'Broadcast']);
 });
 
 test('fetchAndRender completes startup refresh after sidebar hydration when no followup endpoint is present', async () => {
@@ -9484,57 +9496,73 @@ test('request capture: the artist tree reads again only when its own revision mo
 // Owner 2026-12-16 ("All recs"): a root tree whose scope is not yet published waits for its publication, carried
 // by the status poll it already runs: one tree request per publication, none per poll, no retry and no timer.
 test('request capture: a pending root tree asks again once per publication, never per poll', async () => {
-  const id = 'js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree';
-  const pending = (revision) => jsonResponse(
-    { ok: false, code: 'gallery_projection_pending', publication_revision: String(revision) }, { status: 503 });
-  const waitForPublication = async (session) => {
-    const { context } = session.gallery;
-    context.state.ui.rootArtistTreeDeferred = true;
-    session.answer = () => pending(session.publication);
-    await context.loadDeferredRootArtistTree();
-    await settleRequests();
-    assert.equal(context.artistTreeAwaitsPublication('deferred-root'), true);
-  };
-  const poll = async (session) => {
-    const { context } = session.gallery;
-    context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: String(session.publication) });
-    await context.loadDeferredRootArtistTree();
-    await settleRequests();
-  };
-  await measureInteractionContract(id, {
-    setup(artists) {
-      const tree = Array.from({ length: artists }, (_, index) => ({ artist: `Artist ${index}` }));
-      const session = { publication: 3, tree };
-      session.gallery = capturedGallery((url) => session.answer(url));
-      session.gallery.context.state.view = { surface_request: 'albums', query: '', selected_artist: '', artists_sidebar: [] };
-      return session;
-    },
-    async act(session) {
-      const { gallery } = session;
-      const { context } = gallery;
-      const pass = await capturedPass(gallery, async () => {
+  // The two ways a page comes to wait for the tree: the library's own page, and an artist's page, whose start-up read
+  // once waited beside the library's (two reads before the publication and two at it).
+  for (const artistPage of [false, true]) {
+    const id = 'js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree';
+    const pending = (revision) => jsonResponse(
+      { ok: false, code: 'gallery_projection_pending', publication_revision: String(revision) }, { status: 503 });
+    const waitForPublication = async (session) => {
+      const { context } = session.gallery;
+      session.answer = () => pending(session.publication);
+      if (artistPage) {
+        context.state.view = { ...context.state.view, selected_artist: 'Artist 0' };
+        await context.fetchAndRender('/view-data?surface=albums&payload_tier=sidebar', false, {
+          startupRefresh: true, preserveScroll: true, startupHydrationTier: 'sidebar',
+          retainMountedSelectedViewState: { ...context.state.view }, skipPendingViewTransition: true,
+        });
+      } else {
+        context.state.ui.rootArtistTreeDeferred = true;
+        await context.loadDeferredRootArtistTree();
+      }
+      await settleRequests();
+      assert.equal(context.artistTreeAwaitsPublication('deferred-root'), true);
+    };
+    const poll = async (session) => {
+      const { context } = session.gallery;
+      context.state.status = { ...context.state.status, artist_tree_revision: String(session.publication) };
+      context.state.ui.pendingArtistTreeRefresh = true;
+      context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: String(session.publication) });
+      await context.loadDeferredRootArtistTree();
+      await context.refreshArtistTreeAfterInventoryMutation(session.publication);
+      await settleRequests();
+    };
+    await measureInteractionContract(id, {
+      setup(artists) {
+        const tree = Array.from({ length: artists }, (_, index) => ({ artist: `Artist ${index}` }));
+        const session = { publication: 3, tree };
+        session.gallery = capturedGallery((url) => session.answer(url));
+        session.gallery.context.state.view = { surface_request: 'albums', query: '', selected_artist: '', artists_sidebar: [] };
+        return session;
+      },
+      async act(session) {
+        const { gallery } = session;
+        const { context } = gallery;
+        const pass = await capturedPass(gallery, async () => {
+          await waitForPublication(session);
+          await poll(session);
+          session.answer = () => jsonResponse({ artists_sidebar: session.tree, artist_count: session.tree.length });
+          session.publication += 1;
+          await poll(session);
+        });
+        assert.deepEqual(pass.requests.map(url => new URL(url, 'http://localhost').searchParams.get('payload_tier')),
+          [artistPage ? 'sidebar' : 'artist_tree', 'artist_tree'],
+          'the miss, then one read for the publication; nothing for the poll before it');
+        assert.equal(context.state.view.artists_sidebar.length, session.tree.length);
+        assert.equal(gallery.timers.length, 0, 'no retry or give-up timer');
+        return pass;
+      },
+      // Polls report the same publication while the scope is still unpublished: the waiting tree asks nothing.
+      async unrelatedChange(session, polls) {
+        const { gallery } = session;
         await waitForPublication(session);
-        await poll(session);
-        session.answer = () => jsonResponse({ artists_sidebar: session.tree, artist_count: session.tree.length });
-        session.publication += 1;
-        await poll(session);
-      });
-      assert.deepEqual(pass.requests.map(url => new URL(url, 'http://localhost').searchParams.get('payload_tier')),
-        ['artist_tree', 'artist_tree'], 'the miss, then one read for the publication; nothing for the poll before it');
-      assert.equal(context.state.view.artists_sidebar.length, session.tree.length);
-      assert.equal(gallery.timers.length, 0, 'no retry or give-up timer');
-      return pass;
-    },
-    // Polls report the same publication while the scope is still unpublished: the waiting tree asks nothing.
-    async unrelatedChange(session, polls) {
-      const { gallery } = session;
-      await waitForPublication(session);
-      const before = gallery.capture.requests.length;
-      for (let move = 1; move <= polls; move += 1) await poll(session);
-      assert.equal(gallery.context.artistTreeAwaitsPublication('deferred-root'), true);
-      return { requests: gallery.capture.urls().slice(before) };
-    },
-  });
+        const before = gallery.capture.requests.length;
+        for (let move = 1; move <= polls; move += 1) await poll(session);
+        assert.equal(gallery.context.artistTreeAwaitsPublication('deferred-root'), true);
+        return { requests: gallery.capture.urls().slice(before) };
+      },
+    });
+  }
 });
 
 // Owner 2026-12-19 (question 13): the start-up tree read of a scope not yet published is the library view's own
@@ -9588,6 +9616,128 @@ test('a pending start-up tree waits for its publication across a navigation, the
   // The published tree replaces the preview rows the click kept, which the sidebar lists before the view's own.
   assert.deepEqual(context.state.gallery.sidebarArtistsOverride.map(item => item.artist), ['Northlight', 'Other']);
   assert.equal(context.state.view.selected_artist, 'Northlight');
+});
+
+// A page opened on an artist reads the library's tree after its gallery, keeping what it shows. While that tree is not
+// yet published it is the library's own wait too: one owner, so one read before the publication and one at it, and that
+// owner does all the start-up read did (FTC-GALLERY-PUBLICATION-001: a wait of its own beside it asked for the tree twice).
+const pendingTree = revision => ({ status: 503, ok: false, code: 'gallery_projection_pending', publication_revision: revision });
+const publishedTree = {
+  artists_sidebar: [{ artist: 'Northlight' }, { artist: 'Other' }], artists_sidebar_start: 0, artist_count: 2,
+  show_all_artists_sidebar_link: true, inventory_mutation_revision: 12,
+};
+async function artistPageWaitingForTheTree() {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => 1;
+  context.buildApiUrl = (view, options = {}) => `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`;
+  context.state.view = {
+    ...context.state.view, query: '', selected_artist: 'Northlight', artists_sidebar: [{ artist: 'Northlight' }],
+    show_all_artists_sidebar_link: false,
+  };
+  context.state.status = { ...context.state.status, artist_tree_revision: '6', inventory_mutation_revision: 11 };
+  context.state.ui.appliedArtistTreeRevision = '6';
+  const load = context.fetchAndRender('/view-data?surface=albums&payload_tier=sidebar', false, {
+    startupRefresh: true,
+    preserveScroll: true,
+    startupHydrationTier: 'sidebar',
+    retainMountedSelectedViewState: { ...context.state.view },
+    skipPendingViewTransition: true,
+  });
+  pendingRequests[0].resolveWith(pendingTree('0'));
+  assert.equal(await load, false);
+  const settle = async () => { for (let attempt = 0; attempt < 10; attempt += 1) await flushMicrotasks(); };
+  return {
+    context, calls, pendingRequests, settle,
+    urls: () => calls.fetchRequests.map(request => request.url),
+    // What a status poll asks of the tree, in its order; `between` is the gallery's own refresh.
+    async poll(revision, between = () => {}) {
+      if (revision !== '0') context.state.status = { ...context.state.status, artist_tree_revision: '7' };
+      context.state.ui.pendingArtistTreeRefresh = context.state.ui.appliedArtistTreeRevision !== context.state.status.artist_tree_revision;
+      context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: revision });
+      await between();
+      void context.loadDeferredRootArtistTree().catch(() => {});
+      if (context.state.ui.pendingArtistTreeRefresh) void context.refreshArtistTreeAfterInventoryMutation(12);
+      await settle();
+    },
+  };
+}
+
+test('an artist page whose tree is not yet published reads it once before the publication and once at it', async () => {
+  const page = await artistPageWaitingForTheTree();
+  const { context, pendingRequests } = page;
+  for (let poll = 0; poll < 3; poll += 1) await page.poll('0');
+  assert.deepEqual(page.urls(), ['/view-data?surface=albums&payload_tier=sidebar'], 'polls before the publication ask nothing');
+  assert.equal(context.startupMetrics.completed, 0);
+
+  // The poll that reports the publication asks before its own gallery refresh, so the start-up does not end after it.
+  await page.poll('1', () => assert.equal(pendingRequests.length, 2, 'asked at once'));
+  assert.deepEqual(page.urls().slice(1), ['/view-data?artist=&payload_tier=artist_tree']);
+  pendingRequests[1].resolveWith(publishedTree);
+  await page.settle();
+  await page.poll('1');
+  assert.equal(pendingRequests.length, 2, 'the tree just read is not read again for the library change that came with it');
+
+  assert.deepEqual(context.state.view.artists_sidebar.map(item => item.artist), ['Northlight', 'Other']);
+  assert.equal(context.state.view.selected_artist, 'Northlight');
+  assert.equal(context.state.view.show_all_artists_sidebar_link, true);
+  assert.equal(context.state.ui.appliedArtistTreeRevision, '7');
+  assert.equal(context.state.ui.appliedArtistTreeInventoryMutationRevision, 12);
+  assert.equal(context.startupMetrics.completed, 1, 'the tree ends the start-up');
+});
+
+test('a publication that fails, and one that comes later still, leave an artist page one read each', async () => {
+  const page = await artistPageWaitingForTheTree();
+  const { context, pendingRequests } = page;
+  await page.poll('1');
+  pendingRequests[1].resolveWith({ status: 500, responseOk: false, ok: false, error: 'broken' });
+  await page.settle();
+  assert.equal(context.startupMetrics.completed, 0);
+  await page.poll('1');
+  assert.equal(pendingRequests.length, 3, 'the next poll asks again after an error');
+  pendingRequests[2].resolveWith(pendingTree('1'));
+  await page.settle();
+  await page.poll('1');
+  assert.equal(pendingRequests.length, 3, 'still being prepared: no read until a later publication');
+  await page.poll('2', () => assert.equal(pendingRequests.length, 4, 'asked at once again'));
+  pendingRequests[3].resolveWith(publishedTree);
+  await page.settle();
+  assert.equal(pendingRequests.length, 4);
+  assert.equal(context.startupMetrics.completed, 1);
+});
+
+for (const [name, view] of [
+  ['another artist', { selected_artist: 'Other' }],
+  ['Home', { selected_artist: '' }],
+  ['a search', { selected_artist: '', query: 'north' }],
+]) {
+  test(`${name} opened while an artist page waits for its tree keeps the wait: one read, and the start-up ends`, async () => {
+    const page = await artistPageWaitingForTheTree();
+    const { context, pendingRequests } = page;
+    if (view.query) context.state.ui.preSearchView = { ...context.state.view };
+    context.state.ui.viewStateRevision = Number(context.state.ui.viewStateRevision || 0) + 1;
+    context.state.view = { ...context.state.view, ...view };
+    await page.poll('1');
+    assert.deepEqual(page.urls().slice(1), ['/view-data?artist=&payload_tier=artist_tree']);
+    pendingRequests[1].resolveWith(publishedTree);
+    await page.settle();
+    const listed = view.query ? context.state.ui.preSearchView : context.state.view;
+    assert.deepEqual(listed.artists_sidebar.map(item => item.artist), ['Northlight', 'Other']);
+    assert.equal(context.state.view.selected_artist, view.selected_artist);
+    assert.equal(context.startupMetrics.completed, 1);
+    assert.equal(pendingRequests.length, 2);
+  });
+}
+
+test('new Sources chosen while an artist page waits for its tree add no second read at the publication', async () => {
+  const page = await artistPageWaitingForTheTree();
+  const { context, pendingRequests } = page;
+  const change = context.fetchAndRender('/view-data?surface=albums&payload_tier=sidebar&category=hoard', false, {
+    preserveScroll: true, retainMountedSelectedViewState: { ...context.state.view }, skipPendingViewTransition: true,
+  });
+  pendingRequests[1].resolveWith(pendingTree('0'));
+  await change;
+  await page.poll('1');
+  assert.deepEqual(page.urls().slice(2), ['/view-data?artist=&payload_tier=artist_tree'], 'the library wait reads it for the Sources now chosen');
 });
 
 // The published root tree arrives as its first window (0374): rows an artist opened meanwhile kept are dropped, not

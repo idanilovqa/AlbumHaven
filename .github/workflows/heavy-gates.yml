@@ -338,6 +338,7 @@ jobs:
             scripts/ci/fetch-test-fixtures.ps1
             scripts/run-regression-gate.ps1
             scripts/ci/warm-system-fonts.cjs
+            scripts/playwright-runtime-flags.cjs
             .github/actions/windows-postgres/
             scripts/ci/cpu-sample.cjs
           sparse-checkout-cone-mode: false

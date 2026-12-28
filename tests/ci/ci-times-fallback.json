@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31, FTC-COVERS-075"
+    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31, FTC-COVERS-075, FTC-GALLERY-PUBLICATION-003"
   },
   "units": {
     "performance:album-title-search": [
@@ -1196,6 +1196,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js|FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list at once and updates in place once the rebuild publishes": [
       203.8
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js|FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a search opened before the gallery is published read its tree once each": [
+      117.0
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/gallerySoundtrackDuration.spec.js|FTC-GALLERY-030 counts each Mulan soundtrack track once across artist credits": [
       10.6
     ],
@@ -1780,6 +1783,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/problemExclusionHeldPublication.spec.js|FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies": [
       10.0
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/quietLibraryPage.functional.spec.js|FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks for its view once and never again at rest": [
+      60.0
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/relatedArtistCopies.spec.js|FTC-DUPES-005 one release copied under a band and under a member's solo name, the two linked in Artist Family, shows the Duplicate files marker on both albums, lists Album artist does not match track artist only for the band album whose tracks name the member, and Delete this copy removes the band copy": [
       76.2

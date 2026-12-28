@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import nullcontext
 import hashlib
+import os
 import time
 from pathlib import Path
 
@@ -343,6 +344,104 @@ def test_stale_checksum_preview_moves_with_its_current_checksum(tmp_path):
     result = repository.completed[0]
     assert result["status"] == "completed" and result["error"] is None
     assert (result["byte_count"], result["sha256"]) == (len(regenerated), hashlib.sha256(regenerated).hexdigest())
+
+
+def _other_spelling(path: Path, tmp_path: Path, spelling: str) -> str:
+    """The same file, written another way."""
+    if spelling == "slashes":
+        return path.as_posix()
+    if spelling == "case":
+        if os.path.normcase("A") != "a":
+            pytest.skip("This system tells upper from lower case in file names.")
+        return str(path).upper()
+    if spelling == "dots":
+        return os.path.join(str(path.parent), "..", path.parent.name, path.name)
+    return str(_link_to(path.parent, tmp_path / "alias") / path.name)
+
+
+def _link_to(folder: Path, alias: Path) -> Path:
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(alias))
+    else:
+        alias.symlink_to(folder, target_is_directory=True)
+    return alias
+
+
+@pytest.mark.parametrize("record_is_stale", [False, True])
+@pytest.mark.parametrize("spelling", ["slashes", "case", "dots", "link"])
+def test_a_preview_moved_onto_itself_stays_and_its_record_is_brought_up_to_date(tmp_path, spelling, record_is_stale):
+    content = _png("red")
+    preview = tmp_path / "custom/v1/cover_variants/ab/preview.png"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(content)
+    recorded = b"what the preview held when it was recorded" if record_is_stale else content
+    target = _other_spelling(preview, tmp_path, spelling)
+    repository = FakeRepository([{**item(preview, preview, recorded), "target_path": target}])
+
+    run_worker(repository)
+
+    assert preview.read_bytes() == content
+    (result,) = repository.completed
+    assert (result["status"], result["error"]) == ("completed", None)
+    assert (result["byte_count"], result["sha256"]) == (len(content), hashlib.sha256(content).hexdigest())
+
+
+def test_a_folder_requested_again_in_another_spelling_keeps_its_previews(tmp_path):
+    root = tmp_path / "custom"
+    preview = root / "v1/cover_variants/ab/preview.png"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"preview")
+    before = {"mode": "custom", "active_root": str(root)}
+
+    for spelling in (root.as_posix(), str(root) + os.sep, os.path.join(str(root), "v1", "..")):
+        relocation._remove_superseded_custom_previews(
+            before, {"mode": "custom", "active_root": spelling, "operation_state": "completed"},
+        )
+        assert preview.read_bytes() == b"preview", spelling
+
+
+@pytest.mark.parametrize("through_a_link", [False, True])
+@pytest.mark.parametrize("below", ["", "new", "new/deeper"])
+def test_a_new_folder_inside_the_old_preview_folder_keeps_its_previews(tmp_path, below, through_a_link):
+    old_root = tmp_path / "custom"
+    new_root = old_root / "v1/cover_variants" / below
+    preview = new_root / "v1/cover_variants/ab/preview.png"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"preview")
+    requested = _link_to(new_root, tmp_path / "alias") if through_a_link else new_root
+
+    relocation._remove_superseded_custom_previews(
+        {"mode": "custom", "active_root": str(old_root)},
+        {"mode": "custom", "active_root": str(requested), "operation_state": "completed"},
+    )
+
+    assert preview.read_bytes() == b"preview"
+
+
+def test_a_folder_in_place_of_a_moved_preview_is_never_removed(tmp_path):
+    kept = tmp_path / "source.png/keep.txt"
+    kept.parent.mkdir()
+    kept.write_bytes(b"keep")
+
+    with pytest.raises(OSError):
+        relocation._delete_moved_preview(kept.parent, tmp_path / "target.png")
+
+    assert kept.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("content", ["valid", "broken"])
+def test_the_cleanup_of_an_album_folder_that_is_the_new_folder_deletes_nothing(tmp_path, content):
+    cache = tmp_path / "album/.album-haven"
+    preview = cache / "v1/cover_variants/ab/preview.png"
+    preview.parent.mkdir(parents=True)
+    held = _png("red") if content == "valid" else b"broken"
+    preview.write_bytes(held)
+
+    relocation.clean_album_preview_folders([cache], cache, operation_id="operation")
+
+    assert preview.read_bytes() == held
 
 
 def test_missing_source_preview_is_left_to_be_regenerated(tmp_path):

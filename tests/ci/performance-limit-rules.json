@@ -59,6 +59,11 @@
  },
  "absentMeasuresReason": "A recorded run holds every measure the runs before it held. A run that lacks some is recorded only with the lacking measures named here and why they are absent; a run that selected only part of the performance jobs is not recorded at all.",
  "absentMeasures": {},
+ "renamedMeasuresReason": "A measure that got a truer name, by its old id: the old runs count for the new name, with the same clock and the same limit. The first open of Problematic Files was called cold, but the start-up warm-up has already read the first album's detail on the server by then; only the page is new to it. How it opens while the app is still starting is a measure of its own (duringStartupProblematicApiMs).",
+ "renamedMeasures": {
+  "utility-problematic-files-isolated-postgres.coldProblematicApiMs": "utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs",
+  "utility-problematic-files-isolated-postgres.coldFirstVisibleMs": "utility-problematic-files-isolated-postgres.firstOpenVisibleMs"
+ },
  "methodChangesReason": "A measure whose way of measuring changed starts a new history. A value counts for it only when its own run's report says the clock was taken the new way (its measure-method-changed checkpoint names it); every other value is kept in the recorded file beside the measure and counts for nothing. The measure keeps its ceiling until it has the minimum of runs again, then the rule lowers it.",
  "methodChanges": {
   "all-artists-local-managed-chrome.startupFullSidebarMs": {
@@ -84,7 +89,7 @@
   "cover-lookup.reopenAllCardsShownMs": "199 ms in run 51309807004, 148 ms allowed by the other nine; its first attempt there took 341 ms",
   "edit-tags-split-merge.splitSaveMs": "1567.6 ms in run 51228042432",
   "selected-artist.galleryReturnMs": "473 ms in run 51074597324",
-  "utility-problematic-files-isolated-postgres.coldProblematicApiMs": "270.7 ms in run 51051191244",
+  "utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs": "270.7 ms in run 51051191244",
   "utility-problematic-files-isolated-postgres.problematicCachedReenterMs": "122 ms in run 51228042432"
  },
  "exceptions": {
@@ -245,6 +250,45 @@
    "utility-rules-local-managed-chrome.loopsReadyMs",
    "utility-rules-local-managed-chrome.rulesReadyMs"
   ]
+ },
+ "reportedMaximaReason": "Values the reports held long before they had a limit. Each ceiling was set by this rule from the slowest value of these nine full runs, by hand, because the recorded file reads only judged rows. Once a measure has the minimum of recorded runs of its own, its entry here ends.",
+ "reportedMaxima": {
+  "runs": ["51819173370", "51861232732", "51875777653", "51891527715", "51900075134", "51942783847", "51961943140", "52000184000", "52012067942"],
+  "maximumMs": {
+   "all-artists-local-managed-chrome.selectedArtistCoversMs": 255.1,
+   "all-artists-local-managed-chrome.albumDetailsShellMs": 88.8,
+   "all-artists-local-managed-chrome.albumDetailsCoverMs": 267.8,
+   "artist-family-local-managed-chrome.numericArtistFamilyGalleryReadyMs": 388,
+   "utility-problematic-files-isolated-postgres.firstOpenVisibleMs": 320,
+   "problematic-files-focused.boundedResponseMs": 143.9,
+   "cold-start.htmlResponseMs": 162,
+   "cold-start.galleryPopulatedMs": 1866.4,
+   "cold-start.firstArtistOpenMs": 979.1,
+   "cold-start.relationBuildObservedMs": 24399,
+   "cold-start.relationsReadyAtMs": 25957,
+   "gallery-source-switch.firstAddedAlbumMs": 4654,
+   "gallery-source-switch.lastAddedAlbumMs": 4658,
+   "gallery-source-switch.removedRootGoneMs": 1593,
+   "gallery-source-switch.firstAlbumServedMs": 1214,
+   "gallery-source-switch.lastAlbumServedMs": 1918,
+   "scan-cold.loaderVisibleMs": 851,
+   "scan-cold.discoveryVisibleMs": 395,
+   "scan-cold.indexingVisibleMs": 2242,
+   "scan-cold.elapsedTimerStartedMs": 2296,
+   "scan-cold.browseReadyMs": 8598,
+   "scan-cold.browseLoadMs": 3706,
+   "scan-cold.scanPageReturnMs": 225,
+   "scan-cold.selectedArtistReadyMs": 2655,
+   "scan-cold.allArtistsReturnMs": 639,
+   "scan-cold.scanCompleteMs": 53771,
+   "scan-add-album.scanStartedMs": 167,
+   "scan-metadata.scanStartedMs": 205,
+   "scan-metadata.uiUpdatedMs": 10158,
+   "search-browse.repeatedSearchCoversMs": 325,
+   "edit-tags-post-edit.searchResponseMs": 251.6,
+   "edit-tags-post-edit.searchCoverReadyMs": 767.6,
+   "edit-tags-post-edit.treeCoverReadyMs": 122.8
+  }
  },
  "workList": [
   "search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule.",

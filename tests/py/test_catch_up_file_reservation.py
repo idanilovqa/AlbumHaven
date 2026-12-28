@@ -314,6 +314,32 @@ def test_a_file_deleted_between_the_reading_and_the_reservation_is_gone(library)
     assert path not in library.stored and other in library.stored
 
 
+def test_a_watcher_event_of_one_album_reserves_it_once_to_read_and_publish(library):
+    """Each reservation is a queue entry and connections of its own, and an event has only this one album."""
+    first, second = _album(library, "One")
+    library.change(first, "Changed Outside")
+    load, looks = library.load_file_entries, []
+    library.load_file_entries = lambda paths: looks.append((library.held, set(paths))) or load(paths)
+    library.under_the_lock = lambda: looks.append("publishing")
+
+    assert library.watch(first).health == "healthy"
+
+    assert (library.read_under, library.reserved) == ([], [_keys(first, second)])
+    assert looks[:2] == [(True, {first, second}), "publishing"], "nothing can have changed since the first look"
+    assert library.stored[first]["title"] == "Changed Outside" and not library.held
+
+
+def test_a_watcher_event_of_two_albums_opens_files_only_under_their_own_albums_reservation(library):
+    paths = [path for album in ("One", "Two") for path in _album(library, album)]
+    for path in paths:
+        library.change(path, "Changed Outside")
+
+    library.watch(paths[0], paths[2])
+
+    assert library.read_under == [_keys(*paths[:2]), _keys(*paths[2:])]
+    assert library.reserved == [_keys(*paths)]
+
+
 def test_a_watched_file_that_vanishes_before_the_reservation_is_no_complete_change_by_paths(library):
     """The gallery patches itself by the paths of a complete one, and such a patch would keep the removed track."""
     path, other = _album(library, "One")

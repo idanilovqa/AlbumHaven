@@ -484,6 +484,16 @@ class TargetedLibraryReconciler:
                 if self._exception_overrides_provider is not None
                 else self._exception_overrides
             )
+            gone = {str(path) for path in deleted_paths}
+            reserved_paths: set[str] = set()
+            if self._reservation_acquirer is not None and not (publish_only_changes or deleted_subtrees or normalized_moves):
+                # A watcher event of one album folder reads and publishes the same files: one reservation serves both.
+                reserved_paths = {*active_by_path, *gone}
+                if len({album_folder(path) for path in reserved_paths}) > 1:
+                    reserved_paths = set()
+            reserved_from_the_start = bool(reserved_paths)
+            if reserved_from_the_start:
+                reserving.enter_context(self._reserved(reserved_paths))
             # Before the folders' covers are looked at: a cover saved later than this wins over them.
             load_cover_revision = getattr(self._repository, "load_cover_mutation_revision", None)
             cover_revision = (
@@ -556,7 +566,7 @@ class TargetedLibraryReconciler:
                 paths = set(paths)
                 for _folder, files in sorted(files_by_album_folder.items()):
                     if wanted := files & paths:
-                        with self._reserved_once(files if not reserved else ()) as reserve_folder:
+                        with self._reserved_once(() if reserved or reserved_from_the_start else files) as reserve_folder:
                             ended = read_folder(
                                 wanted, reserve_folder, folder_cover_cache, cover_metadata_cache, reserved=reserved)
                         if ended is not None:
@@ -574,7 +584,6 @@ class TargetedLibraryReconciler:
                 return ended
             if only_unchanged_files() and not read_only:
                 return TargetedReconciliationResult(0, (), "unchanged")
-            gone = {str(path) for path in deleted_paths}
             if publish_only_changes:
                 gone.update(self._repository.load_subtree_files_to_mark_missing(
                     source_subtrees, active_by_path.keys() | left_out))
@@ -592,13 +601,14 @@ class TargetedLibraryReconciler:
             read_ms = (perf_counter() - pass_started) * 1000
             reserved_at = perf_counter()
             if self._reservation_acquirer is not None and reserved_paths:
-                reserving.enter_context(self._reserved(reserved_paths))
+                if not reserved_from_the_start:
+                    reserving.enter_context(self._reserved(reserved_paths))
                 reserved_at = perf_counter()
                 if (ended := stopped()) is not None:
                     return ended
                 prepare(read_only)
                 kept = reserved_paths & active_by_path.keys()
-                latest = self._repository.load_file_entries(kept)
+                latest = stored_entries if reserved_from_the_start else self._repository.load_file_entries(kept)
                 changed_on_disk = {
                     path for path in kept
                     if path in unread or self._signature(Path(path)) != looked_at[path]

@@ -588,7 +588,7 @@ def test_targeted_reconciler_reserves_what_it_read_until_it_has_published(
 
     class Repository(RecordingRepository):
         def persist_targeted_inventory_mutation(self, **kwargs):
-            assert events == ["acquired", "read", "read", "released", "acquired"]
+            assert events == ["acquired", "read", "read"]
             events.append("persisted")
             return super().persist_targeted_inventory_mutation(**kwargs)
 
@@ -619,8 +619,7 @@ def test_targeted_reconciler_reserves_what_it_read_until_it_has_published(
 
     reconciler.reconcile(_request(paths=(requested,)))
 
-    assert events == ["acquired", "read", "read", "released", "acquired", "persisted", "released"]
-    assert acquired_keys[0] == acquired_keys[1]
+    assert events == ["acquired", "read", "read", "persisted", "released"]
     expected_suffixes = {
         str(requested.resolve(strict=False)).casefold(),
         str(sibling.resolve(strict=False)).casefold(),

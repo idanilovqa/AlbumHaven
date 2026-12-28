@@ -28,8 +28,8 @@ def _add_files(connection, root, folder, count, label, **entry):
         "with added as (insert into library.local_tracks (library_id, track_key, title, metadata)"
         "   select %(library)s, %(folder)s || '/' || n, 'song ' || n, '{}'::jsonb from generate_series(1, %(count)s) n"
         "   returning id, track_key)"
-        " insert into library.local_track_files (track_id, library_root_id, private_path, scan_cache_stale, metadata)"
-        " select id, %(root)s, '/fixtures/untagged/' || track_key || '.flac', false, %(metadata)s::jsonb from added",
+        " insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+        " select id, %(root)s, '/fixtures/untagged/' || track_key || '.flac', %(metadata)s::jsonb from added",
         {"library": root["library_id"], "root": root["id"], "folder": folder, "count": count, "metadata": metadata})
 
 

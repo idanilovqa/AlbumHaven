@@ -184,6 +184,8 @@ def test_live_a_release_corrects_the_empty_tags_and_the_album_stays_where_it_is(
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
     library.add("New/Amberlin - Harbor", HARBOUR)
+    for entry in library.entries:
+        entry["track_number"] = None  # The files' names alone give it.
     library.scan()
     (album,) = library.run("select album_key from library.local_albums where title = 'Harbor'")
     media = [{"position": 1, "track_count": len(HARBOUR), "tracks": [
@@ -223,8 +225,8 @@ def test_live_a_release_corrects_the_empty_tags_and_the_album_stays_where_it_is(
     assert states["album"] == "undone" and set(library.grouped().values()) == {("Harbor", "Amberlin")}
 
     # Tags that say what the names said: the shown album is the same, and only the real tags are corrected.
-    for entry, title in zip(library.entries, HARBOUR):
-        entry.update(artist="Amberlin", album_artist="Amberlin", album="Harbor", title=title)
+    for place, (entry, title) in enumerate(zip(library.entries, HARBOUR), start=1):
+        entry.update(artist="Amberlin", album_artist="Amberlin", album="Harbor", title=title, track_number=place)
     _save(library, *library.entries)
     corrections.refresh(observed_at=library.now)
     assert rows()["album", 0] == ("Harbor", "Harbour"), "compared again though its shown names are unchanged"

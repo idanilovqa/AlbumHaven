@@ -7306,8 +7306,11 @@ def _inventory_rows_from_albums(
     # while its tags as read and its own track artist name none.
     lacking = {
         str(Path(str(entry.get("path") or key))) for key, entry in file_cache.items()
-        if isinstance(entry, dict) and entry.get("album_artist") in NO_ALBUM_ARTIST
-        and (held_album(entry) or missing_album_identity_tags(entry) == "Missing artist")
+        if isinstance(entry, dict) and (
+            entry.get("album_artist") in NO_ALBUM_ARTIST
+            and (held_album(entry) or missing_album_identity_tags(entry) == "Missing artist")
+            # A placeholder a ripping program wrote in another language, which its folder's album replaces.
+            or held_album(entry) and in_its_folders_album(entry).get("album_artist") != entry.get("album_artist"))
     }
     without_artist = {
         path: album.album_artist

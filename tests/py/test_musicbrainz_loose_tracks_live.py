@@ -220,8 +220,10 @@ def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written
     fixture = watcher_repair_inventory
     loose = fixture.entry("Copper Tide/Strays/Harbour Glass.flac", album="")
     fixture.seed(loose)
-    (file,) = _run(fixture, "select id, track_id from library.local_track_files where private_path = %s", (loose["path"],))
-    _edits(fixture).keep_loose({"file_id": file["id"], "changes": [
+    (file,) = _run(fixture, "select files.id, files.track_id, tracks.library_id from library.local_track_files files"
+                             " join library.local_tracks tracks on tracks.id = files.track_id"
+                             " where files.private_path = %s", (loose["path"],))
+    _edits(fixture).keep_loose({"file_id": file["id"], "track_id": file["track_id"], "library_id": file["library_id"], "changes": [
         {"field": "album", "current_value": "", "proposed_value": "Salt Roads", "put_back": False}]})
 
     def placed():

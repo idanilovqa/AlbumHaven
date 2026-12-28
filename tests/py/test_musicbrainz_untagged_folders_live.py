@@ -106,9 +106,11 @@ class Library:
         from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
 
         row = self.changes("artist")[0]
-        return LooseTrackEdits(self.fixture.config, connect=isolatedPostgres._connect).decide(
+        decided = LooseTrackEdits(self.fixture.config, connect=isolatedPostgres._connect).decide(
             decision=decision, from_states=(from_state,), actor_account_id=None, now=self.now, picked=[
                 {key: row[key] for key in ("track_id", "field", "current_value", "proposed_value")}])
+        assert decided, f"no {from_state} change was decided"
+        return decided
 
 
 @pytest.fixture
@@ -242,7 +244,7 @@ def test_live_after_an_undo_another_release_found_only_waits_for_approval(librar
     assert library.folder()[0] == "review" and not library.folder()[3], "and no later comparison applies it"
     assert library.albums_of("Harbour rip") == {None}
 
-    library.decide("approved", "review")
+    library.decide("approved", "pending")
     library.match()
     assert library.folder()[2:] == ("approved", True)
     assert library.albums_of("Harbour rip") == {("Harbour Nights", "Amberline")}
@@ -252,7 +254,7 @@ def test_live_an_approved_folder_keeps_its_release_when_another_one_is_found(lib
     library.add("New/Harbour rip", HARBOUR[:-1], step=10)
     library.scan()
     library.match()
-    library.decide("approved", "review")
+    library.decide("approved", "pending")
     library.match()
     assert library.albums_of("Harbour rip") == {("Harbour", "Amberline")}
 
@@ -288,7 +290,7 @@ def test_live_a_renamed_folder_keeps_its_approval(library):
     library.add("New/Harbour rip", HARBOUR[:-1], step=10)
     library.scan()
     library.match()
-    library.decide("approved", "review")
+    library.decide("approved", "pending")
     library.match()
 
     library.move("Harbour rip", "Harbour rip (old rip)")

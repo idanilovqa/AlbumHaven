@@ -55,7 +55,7 @@ test('FTC-MBID-057 scanned files without readable sound are listed as damaged or
     await utilityProblematicFilesActions.selectListItemByKey(cards[0].key);
     const { rows } = await utilityProblematicFilesActions.readDetectedTrackTable();
     return {
-      rows: new Map(rows.map((row) => [row.label.replace(/^\d+\.\s*/, ''), row])),
+      rows: new Map(rows.map((row) => [row.label, row])),
       problems: (await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons,
     };
   };
@@ -79,9 +79,9 @@ test('FTC-MBID-057 scanned files without readable sound are listed as damaged or
 
     await stepLogger.step('The label is a filter, and each file shows its own label and sentence alone', async () => {
       const { rows, problems } = await openFixtureFolder(DAMAGED);
-      expect([...rows.keys()].sort()).toEqual(['cut', 'empty', 'zeros']);
+      expect([...rows.keys()].sort()).toEqual(['cut.flac', 'empty.mp3', 'zeros.mp3']);
       for (const [name, reason, sentence] of [
-        ['zeros', DAMAGED, NO_SOUND], ['cut', DAMAGED, NO_SOUND], ['empty', EMPTY, 'The file is empty.'],
+        ['zeros.mp3', DAMAGED, NO_SOUND], ['cut.flac', DAMAGED, NO_SOUND], ['empty.mp3', EMPTY, 'The file is empty.'],
       ]) {
         expect(rows.get(name).reasons, name).toEqual([reason]);
         expect(rows.get(name).values, name).toBe(sentence);
@@ -92,9 +92,9 @@ test('FTC-MBID-057 scanned files without readable sound are listed as damaged or
     await stepLogger.step('An album lists by name its song of under a second', async () => {
       await settingsModalAppBarActions.closeSettings();
       const { rows, problems } = await openFixtureFolder(DAMAGED, SHORT_ALBUM);
-      expect([...rows.keys()]).toEqual(['Blip']);
-      expect(rows.get('Blip').reasons).toEqual([DAMAGED]);
-      expect(rows.get('Blip').values).toBe(NO_SOUND);
+      expect([...rows.keys()]).toEqual(['01. Blip']);
+      expect(rows.get('01. Blip').reasons).toEqual([DAMAGED]);
+      expect(rows.get('01. Blip').values).toBe(NO_SOUND);
       expect(problems).toContain(DAMAGED);
     });
 
@@ -104,10 +104,10 @@ test('FTC-MBID-057 scanned files without readable sound are listed as damaged or
       await appBarActions.triggerFullRescanAndWait();
       await appBarActions.waitForScanAndCoverRefreshIdle();
       const { rows } = await openFixtureFolder(DAMAGED);
-      expect(rows.get('zeros').reasons).not.toContain(DAMAGED);
-      expect(rows.get('zeros').reasons).toContain('Missing artist and album');
-      expect(rows.get('zeros').values).not.toContain(NO_SOUND);
-      expect(rows.get('cut').reasons).toEqual([DAMAGED]);
+      expect(rows.get('zeros.mp3').reasons).not.toContain(DAMAGED);
+      expect(rows.get('zeros.mp3').reasons).toContain('Missing artist and album');
+      expect(rows.get('zeros.mp3').values).not.toContain(NO_SOUND);
+      expect(rows.get('cut.flac').reasons).toEqual([DAMAGED]);
     });
   } catch (error) {
     originalFailure = error;

@@ -35870,13 +35870,17 @@ var TrackSelectionController = class {
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
     this.setOrder(this.rowOrder ? [] : [...this.rowByPath.keys()]);
     const rootHandlers = {
-      pointerdown: event => this.handlePointerDown(event),
+      pointerdown: event => { this.markInput(true); this.handlePointerDown(event); },
       pointermove: event => this.handlePointerMove(event),
       pointerup: event => this.handlePointerUp(event),
       pointercancel: event => this.handlePointerCancel(event),
       click: event => this.handleClick(event),
       dblclick: event => this.handleDoubleClick(event),
-      keydown: event => this.handleKeyDown(event),
+      keydown: event => {
+
+        if (!['Shift', 'Control', 'Alt', 'Meta'].includes(event?.key)) this.markInput(false);
+        this.handleKeyDown(event);
+      },
     };
 
     const onScroll = () => this.handleScroll();
@@ -35892,6 +35896,12 @@ var TrackSelectionController = class {
 
   rows() {
     return this.rowList;
+  }
+
+
+
+  markInput(pointer) {
+    if (this.root?.dataset) this.root.dataset.trackInput = pointer ? 'pointer' : 'keyboard';
   }
 
   setOrder(paths) {
@@ -36789,10 +36799,10 @@ function buildDetailServiceLinksHtml(album, { search = false } = {}) {
   const page = (service, href) => (href
     ? ButtonComponent.renderExternalServiceLink({ service, variant: 'icon', subject: 'this edition', href }) : '');
   return [
-    page('discogs', album?.musicbrainz_edition_missing?.discogs_url)
-      || (search ? ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', presentation: 'bare', className: 'ui-external-link--discogs', iconClass: 'ui-external-link__icon', attributes: { 'data-find-on-discogs': '1' } }) : ''),
     page('musicbrainz', release)
       || (search ? ButtonComponent.renderActionButton({ ariaLabel: 'Find on MusicBrainz', title: 'Find on MusicBrainz', presentation: 'bare', className: 'ui-external-link--musicbrainz', iconClass: 'ui-external-link__icon', attributes: { 'data-open-musicbrainz-url': buildMusicBrainzReleaseSearchUrl(album) } }) : ''),
+    page('discogs', album?.musicbrainz_edition_missing?.discogs_url)
+      || (search ? ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', presentation: 'bare', className: 'ui-external-link--discogs', iconClass: 'ui-external-link__icon', attributes: { 'data-find-on-discogs': '1' } }) : ''),
   ].join('');
 }
 

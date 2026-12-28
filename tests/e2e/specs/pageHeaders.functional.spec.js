@@ -200,7 +200,7 @@ test.describe('phone page headers', () => {
       const header = await headers.readHeader();
       const label = `Neal Morse family: ${JSON.stringify(header)}`;
       expect(header.info, `${label} the family header has no "i"`).toBeNull();
-      expect(Math.abs(header.menu.icon.middle - header.title.run.middle), `${label} hamburger centred on the family name`).toBeLessThanOrEqual(1);
+      expect(Math.abs(header.menu.icon.middle - ICON_DROP - header.title.run.middle), `${label} hamburger level with the family name's letters`).toBeLessThanOrEqual(1);
       expect(header.title.run.left, `${label} the name follows the hamburger`).toBeGreaterThanOrEqual(header.menu.box.right - 0.5);
       expect(header.summary.run.top, `${label} count under the name`).toBeGreaterThanOrEqual(header.title.run.bottom - 1);
       expect(Math.abs(header.summary.run.left - header.title.run.left), `${label} count under the name`).toBeLessThanOrEqual(1);

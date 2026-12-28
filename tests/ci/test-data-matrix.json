@@ -87306,6 +87306,55 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
+    "case": "FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line under it, and an undecided artist says how many share the name",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:short-tags"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-album-not-found-one-tag-one-line",
+      "mbid-edition-missing-only-with-a-known-release-group",
+      "mbid-artist-undecided-short-text"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-short-tags"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/filesMissing.functional.spec.js",
+    "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "watcher:files-missing-kept-and-removed"
+    ],
+    "filesystemScenarios": [
+      "media-copy:files-missing"
+    ],
+    "expectedContracts": [
+      "files-missing-two-buttons-no-musicbrainz-tag",
+      "files-missing-kept-until-the-files-change",
+      "files-missing-removed-after-confirmation"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:files-missing-keep-remove",
+      "filesystemCopy": "media/cases/files-missing"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
     "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
     "profile": "functional-core",

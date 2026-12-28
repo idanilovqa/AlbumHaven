@@ -4105,6 +4105,22 @@
       "case": "FTC-MBID-053 a look up of an album of loose tracks shows the release its songs are copies of",
       "area": "album-details",
       "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
+      "case": "FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line under it, and an undecided artist says how many share the name",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/filesMissing.functional.spec.js",
+      "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
     }
   ]
 }

@@ -833,6 +833,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/albumSourceOwnership.spec.js|FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search": [
       122.5
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumSourceOwnership.spec.js|FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again": [
+      102.0
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumTagRename.spec.js|FTC-TAGS-008 completes an album rename before reporting the save task complete": [
       22.2
     ],

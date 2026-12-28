@@ -37,8 +37,8 @@ function withPlanLanes(contract) {
 
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 170],
-  ['cover-providers', 75],
-  ['metadata-mutations', 99],
+  ['cover-providers', 76],
+  ['metadata-mutations', 100],
   ['playback-utilities', 135],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
@@ -200,7 +200,7 @@ function functionalJobSource() {
   return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 479 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds every counted case, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -210,7 +210,7 @@ test('functional registry holds all 479 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 479);
+  assert.equal(cases.length, require('../../scripts/ci/validate-functional-shards.cjs').FUNCTIONAL_CASE_COUNT);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -643,8 +643,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 97;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 99);
+  const invocationCount = 98;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 100);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -883,7 +883,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 99);
+  assert.equal(waveByCase.size, 100);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -955,20 +955,21 @@ validatorTest('cover baseline-sensitive cases use separate app processes after o
     "FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search",
     "FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cover inside the selected release folder",
     "FTC-COVERS-043 differently tagged CD siblings expose only their own local cover",
+    "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
     "SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files",
   ]);
   const isolatedInvocations = waves.flatMap((wave) => wave.invocations).filter(
     (invocation) => invocation.baselineMode === 'isolated-app-process',
   );
 
-  assert.equal(isolatedInvocations.length, 11);
+  assert.equal(isolatedInvocations.length, 12);
   assert.deepEqual(
     new Set(isolatedInvocations.flatMap((invocation) => invocation.cases.map(({ case: name }) => name))),
     expectedCases,
   );
   assert.deepEqual(
     isolatedInvocations.map((invocation) => invocation.cases.length),
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
   );
   const secondWaveInvocations = waves
     .filter((wave) => wave.wave === 2)
@@ -987,6 +988,7 @@ validatorTest('cover baseline-sensitive cases use separate app processes after o
       "FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search",
       "FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cover inside the selected release folder",
       "FTC-COVERS-043 differently tagged CD siblings expose only their own local cover",
+      "FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again",
       "SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files",
     ].sort(),
   );

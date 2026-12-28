@@ -288,3 +288,19 @@ test('bounded: a keystroke in MusicBrainz Info costs the same for one credited a
   });
   assert.deepEqual(large, small);
 });
+
+test('the field\'s open action shows the MusicBrainz badge, dimmed in place while the field names no page', () => {
+  const { context } = loadContext();
+  const action = (html) => html.match(/data-musicbrainz-info-action>(.*?<\/button>)/s)[1];
+  const open = action(context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, release: RELEASE_ROW })));
+  const off = action(context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, release: RELEASE_ROW }), PREVIOUS));
+
+  for (const html of [open, off]) {
+    assert.match(html, /class="[^"]*search-field-button ui-external-link--musicbrainz[^"]*"/);
+    assert.match(html, /<span class="action-button__icon ui-external-link__icon" aria-hidden="true"><\/span>/);
+    assert.doesNotMatch(html, /ui-icon--external|<svg/);
+  }
+  assert.match(open, /title="Open release page"/);
+  assert.doesNotMatch(open, / disabled/);
+  assert.match(off, / disabled/);
+});

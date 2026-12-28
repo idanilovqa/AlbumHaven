@@ -1,6 +1,6 @@
 """Library-table rows a request makes Postgres read, measured on a real library at both registered sizes
 (BI-20, audit 2026-12-09): the tag editor's fold decision, folder files and save, Fetch cover, Fetch unsuccessful
-covers, a missing album's re-scan, and reverting a version exception.
+covers, a missing album's re-scan and Keep, and reverting a version exception.
 
 Each request runs on a throwaway Postgres library grown by cloned filler albums. The registry budgets only
 `scanned_rows` here, which must not grow; statements and filesystem work stay proved
@@ -223,6 +223,29 @@ def test_live_rescan_missing_album_reads_only_that_album(watcher_repair_inventor
         return counts
 
     measure_live_scans("py:routes/api_wave_a_asgi_routes.py#rescan_missing_album", run)
+
+
+def test_live_keep_missing_album_reads_only_that_album(watcher_repair_inventory, tmp_path, monkeypatch):
+    fixture = watcher_repair_inventory
+
+    def run(album_count: int) -> OperationCounts:
+        tracks = _album(fixture, "I Found the F")
+        seed_scaled_library(fixture, album_count, tracks)
+        _missing(fixture, tracks)
+        album_key = _album_key(fixture)
+        app = live_app(fixture, tmp_path / f"keep-{album_count}", monkeypatch)
+        counts = OperationCounts()
+        with counting_library_sql(monkeypatch, counts):
+            status, body = _post(app, f"/api/library/albums/{album_key}/keep-missing")
+        assert status == 200, body
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            assert connection.execute(
+                "select metadata ? 'missing_kept_reason' as kept from library.local_albums where album_key = %s",
+                (album_key,),
+            ).fetchone()["kept"]
+        return counts
+
+    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#keep_missing_album", run)
 
 
 def test_live_revert_version_exception_reads_only_the_reverted_album(watcher_repair_inventory, tmp_path, monkeypatch):

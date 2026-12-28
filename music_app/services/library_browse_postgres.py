@@ -4059,7 +4059,7 @@ class PostgresLibraryBrowseRepository:
             if missing_rows is None
             else missing_rows
         )
-        missing_album_ids = {_row_mapping(row).get("album_id") for row in resolved_missing_rows}
+        missing_album_ids = {_row_mapping(row).get("album_id") for row in resolved_missing_rows} - {None}
         if missing_album_ids:
             rows = [row for row in rows if _row_mapping(row).get("album_id") not in missing_album_ids]
         albums = _problematic_album_projection_payloads(rows)

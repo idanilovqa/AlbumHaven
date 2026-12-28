@@ -14943,14 +14943,32 @@
         "py:music_app/routes/api_wave_a_asgi_routes.py#keep_missing_album:route:POST /api/library/albums/{album_key:path}/keep-missing"
       ],
       "owners": [
-        "music_app/routes/api_wave_a_asgi_routes.py"
+        "music_app/routes/api_wave_a_asgi_routes.py",
+        "music_app/services/missing_album_removal_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 40
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_scans_postgres.py::test_live_keep_missing_album_reads_only_that_album",
+      "testIdentity": "test_live_keep_missing_album_reads_only_that_album",
+      "rollback": "Reading a reason for more than the album named in the request makes scanned_rows grow with the library.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh"
+      ]
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#library_settings_browse",

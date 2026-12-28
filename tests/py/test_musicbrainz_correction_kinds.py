@@ -1349,6 +1349,28 @@ def test_two_tracks_at_one_place_neither_the_release_songs_stay_unpaired():
     assert [row for row in compare_album(album)["rows"] if row["track_number"] == 1] == []
 
 
+def _extra_modes(album):
+    return [mode for *_row, mode in _renumbers(album)]
+
+
+def test_an_own_song_as_long_as_a_release_track_is_never_renumbered_by_itself():
+    # It may be that track's file, left unpaired: its number waits. One of another length is the album's own song.
+    album = _perfect(_with_duplicate_extras())
+    assert _extra_modes(album) == ["review", "review"]
+    album["tracks"][10]["duration_seconds"] = album["tracks"][11]["duration_seconds"] = 90
+    assert _extra_modes(album) == ["auto", "auto"]
+
+
+def test_own_songs_in_another_folder_than_the_albums_wait_and_those_in_its_folder_follow_the_last_track():
+    album = _with_duplicate_extras()
+    for index, track in enumerate(album["tracks"]):
+        track["folder_key"] = "band/album" if index < 10 else "band/single"
+    assert _extra_modes(album) == ["review", "review"]
+    for track in album["tracks"]:
+        track["folder_key"] = "band/album"
+    assert _extra_modes(album) == ["auto", "auto"]
+
+
 def _two_copies():
     """Six release songs held twice under one album, the second copy numbering two of its titles its own way; the
     stored pairing names every file at its release song."""

@@ -824,9 +824,36 @@ def _shared_renumbers(album: Mapping[str, object], paired: set[int],
     return found
 
 
+_EXTRA_FITS_SECONDS = 3
+
+
+def _doubtful_extras(album: Mapping[str, object], pairs) -> set[int]:
+    """The album's own songs (files no pair holds) whose new number is never automatic: one as long as a release track
+    (it may be that track's file, left unpaired), and one in another folder than every paired file (another release
+    filed under the album)."""
+    paired = {id(local) for _disc, _number, local, _remote in pairs}
+    home = {local.get("folder_key") for _disc, _number, local, _remote in pairs} - {None, ""}
+    lengths = [float(track["length"]) / 1000 for medium in album.get("media") or ()
+               for track in medium.get("tracks") or () if track.get("length")]
+    found = set()
+    for local in album.get("tracks") or ():
+        seconds = float(local.get("duration_seconds") or 0)
+        if id(local) not in paired and local.get("track_id") and (
+                seconds and any(abs(seconds - length) <= _EXTRA_FITS_SECONDS for length in lengths)
+                or home and local.get("folder_key") and local["folder_key"] not in home):
+            found.add(int(local["track_id"]))
+    return found
+
+
 def _hold_taken_numbers(rows: list[dict[str, object]], album: Mapping[str, object], pairs) -> None:
     """An automatic track number that another file of the album keeps on that disc waits for approval: two files
-    would hold one number. A copy of the same release song may share it."""
+    would hold one number. A copy of the same release song may share it. So does the number of an own song that may
+    be a release track's file or another release's (``_doubtful_extras``)."""
+    doubtful = _doubtful_extras(album, pairs)
+    for row in rows:
+        if row["field"] == "track_number" and row.get("mode") == "auto" and row["kind"] == "disc_track_number" \
+                and int(row.get("local_track_id") or 0) in doubtful:
+            row["mode"] = "review"
     disc_tags = [local.get("disc_number") for local in album.get("tracks") or ()]
     untagged = untagged_disc(disc_tags)
     song = {id(local): id(remote) for _disc, _number, local, remote in pairs}

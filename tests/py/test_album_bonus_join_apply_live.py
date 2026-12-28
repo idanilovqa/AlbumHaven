@@ -147,6 +147,70 @@ def test_live_an_album_without_any_release_shows_its_joined_songs_as_their_bonus
         connection.rollback()
 
 
+def _release(connection, group, *titles):
+    mbid = str(uuid4())
+    connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                       " values (%s, 'Solenium', now()) on conflict (mbid) do nothing", (group,))
+    connection.execute("""insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,
+          refreshed_at) values (%s, %s, 'Solenium', '[]', %s, now())""",
+        (mbid, group, Jsonb([{"position": place, "title": title, "tracks": []} for place, title in enumerate(titles, 1)])))
+    return mbid
+
+
+def _decided(connection, library_id, album, group, release, disc, names):
+    connection.execute("""insert into library.local_album_musicbrainz_releases (library_id, album_key, state,
+          release_group_mbid, release_mbid, disc_position, disc_names, matcher_version, observed_at)
+        values (%s, %s, 'release', %s, %s, %s, %s, 1, now())""",
+        (library_id, album["album_key"], group, release, disc, Jsonb(names)))
+
+
+def _headings(connection, main):
+    from music_app.services import library_browse_postgres as browse
+
+    placed, _links, discs = browse._album_release_pages(connection, main["id"])
+    return {item["edition_disc"]["title"] for item in placed}, discs.get("main_discs")
+
+
+def test_live_a_disc_joined_by_its_name_bears_its_title_on_the_release_both_albums_are_matched_to(pair):
+    """Such a join names no edition. The disc's name comes from the bonus album's own release."""
+    from music_app.services import musicbrainz_corrections_postgres as corrections
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        group = str(uuid4())
+        release = _release(connection, group, None, "Origins of Tide")
+        names = [{"position": 2, "name": "Origins of Tide"}]
+        _decided(connection, library_id, main, group, release, 1, names)
+        _decided(connection, library_id, bonus, group, release, 2, names)
+        _record(connection, library_id, main, bonus, release_mbid=None)
+        connection.execute("update library.album_bonus_joins set bonus_disc = 2 where library_id = %s"
+                           " and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        assert _headings(connection, main) == ({"Origins of Tide"}, None), "the first disc has no name there"
+        (joined,) = connection.execute(f"select {corrections._JOINED_DISCS_SQL} as joined from library.local_albums"
+                                       " albums where albums.id = %s", (main["id"],)).fetchone()["joined"]
+        assert (joined["disc_title"], joined["track_ids"]) == ("Origins of Tide", bonus["track_ids"])
+        connection.rollback()
+
+
+def test_live_a_join_s_edition_names_the_joined_disc_and_the_album_s_first_disc(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        group = str(uuid4())
+        edition = _release(connection, group, "Ember", "Ash")
+        _decided(connection, library_id, main, group, _release(connection, group, None), None, [])
+        _record(connection, library_id, main, bonus, release_mbid=edition)
+        connection.execute("update library.album_bonus_joins set bonus_disc = 2, bonus_places = %s where library_id = %s"
+                           " and bonus_album_key = %s",
+                           (Jsonb([{"track_id": track_id, "disc": 2, "position": place}
+                                   for place, track_id in enumerate(bonus["track_ids"], 1)]), library_id, bonus["album_key"]))
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        assert _headings(connection, main) == ({"Ash"}, {1: ["Ember"]})
+        connection.rollback()
+
+
 def test_live_a_listen_on_a_joined_disc_names_the_main_album(pair):
     """Now playing, the scrobble and the saved listen take their names from this one function, whether the listen
     names its song by its file (web, Android) or as a CUE sheet's track."""

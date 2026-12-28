@@ -28,8 +28,9 @@ alter table library.local_album_musicbrainz_correction_groups
       'state_written', 'state_undone', 'state_held',
       'state_failed_approved', 'state_failed_applied', 'state_failed_chosen')) not valid;
 
--- The totals follow their groups once per statement and not once per row: a change of many albums, each with the groups
--- above besides its own, adds one row to each total it moves. A total is still never updated by two writers.
+-- The totals follow stored and removed groups once per statement and not once per row: a change of many albums, each
+-- with the groups above besides its own, adds one row to each total it moves. A group whose counts change keeps 0768's
+-- trigger, which a save that gives an album another key, and with it only its groups' key, does not fire.
 create or replace function library.count_musicbrainz_correction_groups()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
@@ -38,20 +39,11 @@ begin
       (library_id, section, grouping, leaves_at, album_count, row_count)
     select library_id, section, grouping, leaves_at, sum(album_count), sum(row_count) from added
     group by library_id, section, grouping, leaves_at;
-  elsif TG_OP = 'DELETE' then
+  else
     insert into library.musicbrainz_correction_group_counts
       (library_id, section, grouping, leaves_at, album_count, row_count)
     select library_id, section, grouping, leaves_at, -sum(album_count), -sum(row_count) from removed
     group by library_id, section, grouping, leaves_at;
-  else
-    insert into library.musicbrainz_correction_group_counts
-      (library_id, section, grouping, leaves_at, album_count, row_count)
-    select library_id, section, grouping, leaves_at, sum(album_count), sum(row_count)
-    from (select library_id, section, grouping, leaves_at, album_count, row_count from added
-          union all
-          select library_id, section, grouping, leaves_at, -album_count, -row_count from removed) moved
-    group by library_id, section, grouping, leaves_at
-    having sum(album_count) <> 0 or sum(row_count) <> 0;
   end if;
   return null;
 end;
@@ -59,7 +51,6 @@ $$;
 revoke all on function library.count_musicbrainz_correction_groups() from public;
 
 drop trigger if exists musicbrainz_correction_group_change on library.local_album_musicbrainz_correction_groups;
-drop trigger if exists musicbrainz_correction_group_recount on library.local_album_musicbrainz_correction_groups;
 drop trigger if exists musicbrainz_correction_groups_insert on library.local_album_musicbrainz_correction_groups;
 create trigger musicbrainz_correction_groups_insert after insert on library.local_album_musicbrainz_correction_groups
   referencing new table as added
@@ -67,10 +58,6 @@ create trigger musicbrainz_correction_groups_insert after insert on library.loca
 drop trigger if exists musicbrainz_correction_groups_delete on library.local_album_musicbrainz_correction_groups;
 create trigger musicbrainz_correction_groups_delete after delete on library.local_album_musicbrainz_correction_groups
   referencing old table as removed
-  for each statement execute function library.count_musicbrainz_correction_groups();
-drop trigger if exists musicbrainz_correction_groups_update on library.local_album_musicbrainz_correction_groups;
-create trigger musicbrainz_correction_groups_update after update on library.local_album_musicbrainz_correction_groups
-  referencing old table as removed new table as added
   for each statement execute function library.count_musicbrainz_correction_groups();
 
 -- Flat's order within one state and kind. A page reads the first rows of each wanted pair.

@@ -10,6 +10,7 @@ The rules read and write nothing themselves; ``UntaggedFolderProcessor``, at the
 """
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import timedelta
@@ -271,6 +272,9 @@ class UntaggedFolderProcessor:
         if not self._jobs.group_songs(int(folder["id"])):
             return finish("retry_wait", "scan_running", retry_at=self._now() + _SCAN_WAIT, attempted=False)
         finished = finish("succeeded", "matched")
+        if job.get("reason") == "untagged_folder_backfill":
+            logging.getLogger(__name__).info("Folders of untagged songs: %d compared, %d waiting.",
+                                             *self._jobs.progress())
         # Marked again since it was read, by its own regrouping or by a file changed meanwhile: looked at once more.
         self._jobs.ask_again_if_marked(folder)
         return finished

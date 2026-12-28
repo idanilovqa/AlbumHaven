@@ -126,6 +126,13 @@ _QUEUE_DUE_SQL = _active_library_cte() + """
     select library.ask_untagged_folder(due.id, 'untagged_folder_asked_again', -10) from due
 """
 
+_PROGRESS_SQL = _active_library_cte() + """
+    select count(*) filter (where folders.state <> 'waiting')::integer as compared,
+           count(*) filter (where folders.state = 'waiting')::integer as waiting
+    from active_library
+    join library.untagged_folder_matches folders on folders.library_id = active_library.library_id
+"""
+
 
 class UntaggedFolderJobs(EnrichmentJobQueue):
     job_kind = JOB_KIND
@@ -259,7 +266,9 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         self._run("select library.ask_untagged_folder(%(id)s, 'untagged_folder_box', 0)", folder)
 
     def ask_again_if_marked(self, folder: Mapping[str, object]) -> None:
-        self._run("select library.ask_untagged_folder(id, 'untagged_folder_changed', 0)"
+        """At once where the mark is of a decision made meanwhile."""
+        self._run("select library.ask_untagged_folder(id, 'untagged_folder_changed',"
+                  " case when decision is distinct from %(decision)s then 100 else 0 end)"
                   " from library.untagged_folder_matches where id = %(id)s and marked_xid::text <> %(mark)s", folder)
 
     def forget(self, folder: Mapping[str, object]) -> None:
@@ -277,6 +286,11 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         self._run("update library.untagged_folder_matches set observed_at = %(observed_at)s where id = %(id)s",
                   {**folder, "observed_at": observed_at})
 
+    def progress(self) -> tuple[int, int]:
+        """How many folders are compared and how many still wait for their first comparison."""
+        row = self._one(_PROGRESS_SQL, {})
+        return int(row.get("compared") or 0), int(row.get("waiting") or 0)
+
     def queue_due(self, *, observed_at: datetime) -> int:
         with self._connect(self._database_url) as connection:
             return len(connection.execute(_QUEUE_DUE_SQL, {
@@ -284,7 +298,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
 
     def _run(self, sql: str, folder: Mapping[str, object]) -> None:
         with self._connect(self._database_url) as connection:
-            connection.execute(sql, {key: folder.get(key) for key in ("id", "mark", "observed_at")})
+            connection.execute(sql, {key: folder.get(key) for key in ("id", "mark", "decision", "observed_at")})
 
 
 def _grouped(held: Mapping[str, object] | None, song: Mapping[str, object] | None,

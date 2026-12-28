@@ -42,14 +42,15 @@ class Library:
             connection.commit()
         return rows
 
-    def match(self, *, limit=40):
-        """Every folder job that is due; how many ran. One that queues itself without end fails."""
+    def jobs(self):
         from music_app.services.musicbrainz_untagged_folders_postgres import UntaggedFolderJobs
 
-        lane = UntaggedFolderProcessor(
-            jobs=UntaggedFolderJobs(self.fixture.config, connect=isolatedPostgres._connect,
-                                    scan_running=lambda _config: self.scanning),
-            client=self.musicbrainz.client(), now=lambda: self.now)
+        return UntaggedFolderJobs(self.fixture.config, connect=isolatedPostgres._connect,
+                                  scan_running=lambda _config: self.scanning)
+
+    def match(self, *, limit=40):
+        """Every folder job that is due; how many ran. One that queues itself without end fails."""
+        lane = UntaggedFolderProcessor(jobs=self.jobs(), client=self.musicbrainz.client(), now=lambda: self.now)
         for done in range(limit):
             self.now = max(self.now, datetime.now(timezone.utc)) + timedelta(milliseconds=1)
             if not lane.process_next(worker_id="folders")["processed"]:
@@ -102,8 +103,10 @@ def test_live_a_folder_that_is_a_whole_release_becomes_its_album_and_no_other_fo
     library.scan()
     before = library.grouped()
     assert library.albums_of("Amberline - Harbour") == {None}
+    assert library.jobs().progress() == (0, 2)
 
     library.match()
+    assert library.jobs().progress() == (2, 0)
 
     assert library.albums_of("Amberline - Harbour") == {("Harbour", "Amberline")}
     others = {path: album for path, album in before.items() if not path.startswith("Amberline")}
@@ -167,7 +170,8 @@ def test_live_an_untagged_song_beside_tagged_ones_stays_as_it_is(library):
 
 def _copy_labels(library):
     labels = {"/".join(row["private_path"].replace("\\", "/").split("/")[-2:]): row["label"] for row in library.run(
-        "select private_path, nullif(metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') as label"
+        "select private_path,"
+        " nullif(metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') as label"
         " from library.local_track_files where scan_cache_stale is false")}
     return {path: (album, labels[path]) for path, album in library.grouped().items()}
 

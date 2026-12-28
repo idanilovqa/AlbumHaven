@@ -82,6 +82,21 @@ def test_a_file_that_gets_its_own_tags_or_leaves_queues_its_folder_again(monkeyp
     assert asked_again("delete from library.local_track_files" + one % 3)
 
 
+def test_a_decision_passes_the_folders_still_to_be_compared(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _add_files(connection, _root(connection), "Harbour", 3, UNTAGGED)
+
+        def asked_with(priority):
+            connection.execute("select library.ask_untagged_folder(id, 'asked', %s) from library.untagged_folder_matches",
+                               (priority,))
+            return [row["priority"] for row in connection.execute(
+                "select priority from ops.metadata_enrichment_jobs where untagged_folder_id is not null").fetchall()]
+
+        assert asked_with(100) == [100], "the job that waited already goes first"
+        assert asked_with(0) == [100], "and stays first"
+
+
 def test_the_folders_that_exist_are_queued_without_reading_other_songs(monkeypatch):
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     folders, others = 20, 5000

@@ -34,8 +34,9 @@ class MusicBrainz:
         number = number or len(self.releases) + 1
         media = [{"position": position, "format": "CD", "track-count": len(songs), "tracks": [
             {"id": _mbid(number * 1000 + position * 100 + place), "position": place, "number": str(place),
-             "title": song, "length": seconds and seconds * 1000, "recording": {"id": _mbid(number * 2000 + position * 100 + place),
-                                                                 "title": song, "length": seconds and seconds * 1000},
+             "title": song, "length": seconds and seconds * 1000, "recording": {
+                 "id": _mbid(number * 2000 + position * 100 + place), "title": song,
+                 "length": seconds and seconds * 1000},
              "artist-credit": _credit(artist)} for place, (song, seconds) in enumerate(songs, start=1)]}
             for position, songs in enumerate(discs, start=1)]
         self.releases[_mbid(number)] = {
@@ -190,7 +191,8 @@ def test_an_unanswering_musicbrainz_decides_nothing(musicbrainz):
 
 def _works(musicbrainz_songs):
     return [_folder(f"New/Collected Works/{place} {name}",
-                    *(f"{n:02d} - {title}.flac" for n, title in enumerate(songs, 1)), number=place) for place, (name, songs) in enumerate(musicbrainz_songs, start=1)]
+                    *(f"{n:02d} - {title}.flac" for n, title in enumerate(songs, 1)), number=place)
+            for place, (name, songs) in enumerate(musicbrainz_songs, start=1)]
 
 
 def test_folders_beside_each_other_that_are_one_box_are_each_its_discs():

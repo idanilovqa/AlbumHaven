@@ -13,7 +13,7 @@
 -- that the folder changed while it was asked about.
 -- The first jobs come from the stored loose groups (0294), each asking the partial index of loose files once: no other
 -- song, album or decision is read, and none is changed. The jobs table's checks are replaced as in 0466.
--- Rollback: drop the four triggers, the five functions, the jobs of the kind, the added column of the jobs and of the
+-- Rollback: drop the four triggers, the four functions, the jobs of the kind, the added column of the jobs and of the
 -- matches, and the table.
 
 create table if not exists library.untagged_folder_matches (
@@ -80,17 +80,16 @@ alter table ops.metadata_enrichment_jobs
 create unique index if not exists metadata_enrichment_jobs_active_untagged_folder_idx
   on ops.metadata_enrichment_jobs (untagged_folder_id, job_kind)
   where state in ('queued', 'leased', 'retry_wait') and untagged_folder_id is not null;
--- Every job of a folder, for the cascade of its row, and how far the asking is, by when they were queued.
+-- Every job of a folder, for the cascade of its row.
 create index if not exists metadata_enrichment_jobs_untagged_folder_idx
   on ops.metadata_enrichment_jobs (untagged_folder_id) where untagged_folder_id is not null;
-create index if not exists metadata_enrichment_jobs_untagged_folder_progress_idx
-  on ops.metadata_enrichment_jobs (library_id, job_kind, created_at) where untagged_folder_id is not null;
 
--- One waiting job for a folder. A job that runs meanwhile finds the folder's new mark when it ends, and asks again.
+-- One waiting job for a folder, at the highest priority it was asked with: a decision passes the folders still to be
+-- compared. A job that runs meanwhile finds the folder's new mark when it ends, and asks again.
 create or replace function library.ask_untagged_folder(selected_folder_id bigint, selected_reason text,
   selected_priority integer)
 returns void language sql security definer set search_path = pg_catalog as $$
-  insert into ops.metadata_enrichment_jobs (
+  insert into ops.metadata_enrichment_jobs as jobs (
     library_id, untagged_folder_id, target_kind, job_kind, reason, state, priority, next_attempt_at, created_at,
     updated_at)
   select matches.library_id, matches.id, 'untagged_folder', 'musicbrainz_untagged_folder', selected_reason, 'queued',
@@ -98,7 +97,7 @@ returns void language sql security definer set search_path = pg_catalog as $$
   from library.untagged_folder_matches matches where matches.id = selected_folder_id
   on conflict (untagged_folder_id, job_kind)
     where state in ('queued', 'leased', 'retry_wait') and untagged_folder_id is not null
-  do nothing;
+  do update set priority = excluded.priority where jobs.priority < excluded.priority;
 $$;
 
 -- Marks the album folder of one file and queues its job; once a transaction, however many of its files change. A disc

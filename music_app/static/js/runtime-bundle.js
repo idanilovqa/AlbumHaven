@@ -61360,7 +61360,7 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
 function buildEditsQueueKindTableHtml(group) {
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
     MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueShownRows(editsQueueKindRows(group)))
-    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueUnreadableKeys(group.kind).length ? ' hidden' : ''}>Loading…</div>`;
+    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}>Loading…</div>`;
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
 
@@ -61368,7 +61368,16 @@ function buildEditsQueueKindTableHtml(group) {
 const editsQueueUnreadableKeys = (kind) => [...editsQueue.unreadable]
   .filter((key) => kind === 'flat' || EDITS_QUEUE_SECTIONS.some((section) => key === `${section}:${kind}`));
 
-const buildEditsQueueUnreadableHtml = (kind) => (editsQueueUnreadableKeys(kind).length
+
+
+const editsQueueShowsUnreadable = (kind) => {
+  const unreadable = editsQueueUnreadableKeys(kind);
+  const reading = [...editsQueue.pageReads.keys()]
+    .some((key) => kind === 'flat' || EDITS_QUEUE_SECTIONS.some((section) => key === `${section}:${kind}`));
+  return unreadable.length > 0 && !reading;
+};
+
+const buildEditsQueueUnreadableHtml = (kind) => (editsQueueShowsUnreadable(kind)
   ? `<div class="utility-empty-state compact" role="status"><span>These changes could not be loaded. ${ButtonComponent.renderButton({
     label: 'Try again', variant: 'tonal', size: 'small', attributes: { 'data-edits-queue-read-again': kind } })}</span></div>` : '');
 
@@ -61378,14 +61387,21 @@ function setEditsQueueUnreadable(key, unreadable) {
   if (editsQueue.unreadable.has(key) === unreadable) return;
   if (unreadable) editsQueue.unreadable.add(key);
   else editsQueue.unreadable.delete(key);
+  showEditsQueueUnreadable(key, true);
+}
+
+
+
+function showEditsQueueUnreadable(key, changed = false) {
   if (state.utility.activeTab !== 'edits-queue') return;
   const kind = editsQueue.view === 'flat' ? 'flat' : key.slice(key.indexOf(':') + 1);
+  if (!changed && !editsQueueUnreadableKeys(kind).length) return;
   const slot = getUtilityModalElements().detail?.querySelector?.(`[data-edits-queue-unreadable="${cssEscape(kind)}"]`);
-  if (!slot) return;
+  if (!slot || Boolean(slot.firstElementChild) === editsQueueShowsUnreadable(kind)) return;
   const change = () => {
     slot.innerHTML = buildEditsQueueUnreadableHtml(kind);
     const loading = slot.parentElement?.querySelector('[data-edits-queue-kind-loading]');
-    if (loading) loading.hidden = editsQueueUnreadableKeys(kind).length > 0;
+    if (loading) loading.hidden = editsQueueShowsUnreadable(kind);
   };
   const api = editsQueueVirtualList();
   if (api) api.keepPlaceBelow(slot, change, { visibleTop: editsQueueVisibleTop() });
@@ -62154,10 +62170,12 @@ async function readEditsQueuePage(wanted, read) {
 
 
 function endEditsQueuePageRead(key, failed = false) {
-  if (failed) setEditsQueueUnreadable(key, true);
   editsQueue.asked.delete(key);
   editsQueue.pageReads.delete(key);
   editsQueueReadsAhead.delete(key);
+  if (failed) editsQueue.unreadable.add(key);
+
+  showEditsQueueUnreadable(key);
 }
 
 
@@ -62636,6 +62654,8 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
       renderEditsQueueKind(kind, { ahead });
     }).then(() => endEditsQueuePageRead(key), () => endEditsQueuePageRead(key, true));
   editsQueue.pageReads.set(key, read);
+
+  showEditsQueueUnreadable(key);
   return read;
 }
 

@@ -8,6 +8,7 @@
 - Looking through a whole music folder for changes takes less than half the time when little has changed.
 - Problematic Files: the list keeps its place after a repair.
 - Phone: the menu icon and the back arrow stand level with the title.
+- Opening Settings is no longer held up by album preloads: preloads that have not been sent yet wait until the Settings list has answered. A click on an album never waits.
 
 ## 0.12.233 - 2026-12-27
 

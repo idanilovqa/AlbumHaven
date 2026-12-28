@@ -935,7 +935,9 @@ _SUMMARY_TOTAL_SQL = f"""
 """
 _SUMMARY_COUNT_SQL = _active_library_cte() + _SUMMARY_TOTAL_SQL + ";"
 # A search of the albums needing a correction, by the title and artist of their tags and those the app shows instead.
-# First the library's albums that hold the text, by each name's trigram index (0024, 0254), at most %(limit)s of each.
+# First the library's albums that hold the text, by each name's trigram index (0024, 0254), at most %(limit)s in all: a
+# name that finds so many ends the search. "+ 0" keeps the library's own indexes, which hold every album, from being read
+# in the place of the names'.
 def _holds_sql(name: str, spellings: int) -> str:
     """Whether a name holds the text in one of its ``spellings`` (%(holds0)s …), a condition each, as the index needs."""
     return "(" + " or ".join(f"lower(btrim(coalesce({name}, ''))) like %(holds{number})s" for number in range(spellings)) + ")"
@@ -945,16 +947,17 @@ def _holding_albums_sql(spellings: int) -> str:
     names = [f"""
     (select albums.album_key
      from library.local_albums albums
-     where albums.library_id = (select library_id from active_library) and {shown}{_holds_sql(f"albums.{name}", spellings)}
-     limit %(limit)s)""" for name, shown in (
+     where albums.library_id + 0 = (select library_id from active_library)
+       and {shown}{_holds_sql(f"albums.{name}", spellings)})""" for name, shown in (
         ("title", ""), ("corrected_title", "albums.corrected_title is not null and "),
         ("corrected_album_artist", "albums.corrected_album_artist is not null and "))]
-    return _active_library_cte() + " union all ".join([*names, f"""
+    names.append(f"""
     (select albums.album_key
      from library.local_artists artists
-     join library.local_albums albums on albums.artist_id = artists.id and albums.library_id = artists.library_id
-     where artists.library_id = (select library_id from active_library) and {_holds_sql("artists.name", spellings)}
-     limit %(limit)s)"""]) + ";"
+     cross join lateral (select album_key from library.local_albums
+                         where artist_id = artists.id and library_id + 0 = artists.library_id offset 0) albums
+     where artists.library_id + 0 = (select library_id from active_library) and {_holds_sql("artists.name", spellings)})""")
+    return _active_library_cte() + " union all ".join(names) + " limit %(limit)s;"
 
 
 HOLDING_ALBUMS_LIMIT = 1000
@@ -2937,6 +2940,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             return compared
         total = after = 0
         synced: list[str] = []
+        handed: set[int] = set()
         try:
             with self._connect(self._database_url) as connection:
                 while True:
@@ -2953,6 +2957,10 @@ class MusicBrainzCorrectionsPostgresRepository:
                         compared, changed = self._refresh_marked(connection, marks + later, now)
                         total += compared
                         synced.extend(changed)
+                        # Once, also when the new rules' own marks bring the album round again.
+                        if arrived := {int(mark["album_id"]) for mark in marks} - handed:
+                            _hand_over_sheets(connection, sorted(arrived))
+                            handed |= arrived
                         # Past this batch even where an album failed: it never holds back the albums after it.
                         after = marks[-1]["id"]
                     if len(marks) < REFRESH_BATCH_MARKS:
@@ -2979,7 +2987,6 @@ class MusicBrainzCorrectionsPostgresRepository:
                 run_ids = [int(mark["run_id"]) for mark in marks if mark.get("run_id") is not None]
                 if run_ids:
                     connection.execute(_CHECK_RUNS_SQL, {"run_ids": run_ids})
-            _hand_over_sheets(connection, album_ids)
             return compared, synced
         except Exception as exc:
             if not _album_data_error(exc):

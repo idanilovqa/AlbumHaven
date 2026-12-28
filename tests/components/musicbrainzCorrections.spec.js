@@ -1559,6 +1559,7 @@ test('a Shift-click across kinds selects the unread changes between its rows, co
   // 84,998 of the long kind from the third on, four of the kind below.
   await expect(undoPair(page)).toHaveText('Undo selected (85002)');
   expect(await page.evaluate(() => window.reads), 'the click reads nothing').toBe(reads);
+  await expect.poll(() => page.evaluate(() => typeof window.clicked), 'the click is over').toBe('number');
   expect(await page.evaluate(() => window.clicked), 'and holds the page up for no noticeable time').toBeLessThan(200);
 
   // The page that arrives is selected too, and the count stays.
@@ -1817,6 +1818,32 @@ test('in Flat a Shift-click takes exactly the rows between its two, through a pa
   const sent = await page.evaluate(() => window.sent);
   expect(sent[0].rests).toBeUndefined();
   expect(sent[0].rows.map((entry) => entry.album_key)).toEqual(Array.from({ length: 59 }, (_, index) => `album ${index + 2}`));
+});
+
+test('while the scroll bar is held Flat keeps its length through the rows that arrive, and lists them once it is let go', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await mountFlatQueue(page);
+  await page.locator('[data-edits-queue-view="flat"]').click();
+  await expect.poll(() => page.evaluate(() => editsQueue.pages[EDITS_QUEUE_FLAT_PAGE]?.rows.length)).toBeGreaterThanOrEqual(50);
+  await settleFrames(page);
+  const height = () => page.evaluate(() => window.queueScroller.scrollHeight);
+  // The press lands beside the content, where the area's bar is.
+  await page.evaluate(() => {
+    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+    const box = queueScroller.getBoundingClientRect();
+    queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
+  });
+  const held = await height();
+  await page.evaluate(() => { editsQueue.lists.get('flat').reveal(editsQueueListRows('flat')[49].id); });
+  await expect.poll(() => page.evaluate(() => editsQueue.pages[EDITS_QUEUE_FLAT_PAGE].rows.length), 'the next page came').toBeGreaterThanOrEqual(100);
+  // What nobody asked for meanwhile: a kind's page, and the queue drawn again.
+  await page.evaluate(() => { renderEditsQueueKind('case'); renderUtilityEditsQueue(); });
+  await settleFrames(page);
+  expect(await height(), 'the bar stays as long as it was').toBe(held);
+
+  await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0 })));
+  await expect.poll(height, 'let go, the rows are listed').toBeGreaterThan(held + 1000);
 });
 
 test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {
@@ -2215,6 +2242,13 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     await expect(moves).toHaveCount(0);
     await page.evaluate(() => { editsQueue.drawn = null; renderUtilityEditsQueue(); });
     await expect(moves, 'closed, it stays closed too').toHaveCount(0);
+
+    // The list drawn again right after the click, before the browser tells that the moves opened or closed.
+    const clickAndDraw = () => summary.evaluate((node) => { node.click(); editsQueue.drawn = null; renderUtilityEditsQueue(); });
+    await clickAndDraw();
+    await expect(moves, 'opened as it is drawn again').toHaveCount(1);
+    await clickAndDraw();
+    await expect(moves, 'closed as it is drawn again').toHaveCount(0);
   });
 }
 

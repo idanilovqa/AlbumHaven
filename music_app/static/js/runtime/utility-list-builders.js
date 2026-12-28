@@ -5176,7 +5176,7 @@ async function reloadProblematicCorrectionAlbum(album) {
   if (isMusicBrainzCorrectionProblem(album)) {
     await loadMusicBrainzCorrectionDetail(album, { changed: true });
     const rows = album.musicbrainz_correction.corrections;
-    if (rows && !rows.some((row) => row.mode === 'review' || row.state === 'undone')) removeMusicBrainzCorrectionListItem(album.key);
+    if (rows && !rows.some((row) => row.mode === 'review' || row.state === 'undone')) removeMusicBrainzCorrectionListItem(album.musicbrainz_correction.album_key);
   } else {
     const named = album.musicbrainz_correction;
     const loaded = await loadProblematicAlbumDetail(album.key, true);
@@ -5189,6 +5189,8 @@ async function reloadProblematicCorrectionAlbum(album) {
         state.utility[owner] = (state.utility[owner] || []).flatMap((item) => (item?.key !== album.key ? [item]
           : settled.problem_reasons.length ? [settled] : []));
       });
+      // Its row among the albums listed only for a correction, hidden while its own row named one, would come back.
+      if (named) removeMusicBrainzCorrectionListItem(named.album_key);
     }
   }
   renderProblematicFiles();

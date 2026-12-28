@@ -76,6 +76,14 @@
   const barReleased = new Set();
   let afterRelease = [];
 
+  function takeInWaiting() {
+    const changes = afterRelease;
+    afterRelease = [];
+    changes.forEach((change) => change());
+    barReleased.forEach((released) => released());
+  }
+
+  // Runs for every move of a held pointer: it only sees that the bar was let go, and the next frame does the rest.
   function releaseBar(event) {
     if (event.type === 'pointermove' && event.buttons) return;
     if (event.type === 'scrollend' && event.target !== heldBar && event.target !== heldBar.ownerDocument) return;
@@ -84,10 +92,7 @@
     global.removeEventListener('pointercancel', releaseBar, true);
     global.removeEventListener('pointermove', releaseBar, true);
     global.removeEventListener('scrollend', releaseBar, true);
-    const changes = afterRelease;
-    afterRelease = [];
-    changes.forEach((change) => change());
-    barReleased.forEach((released) => released());
+    global.requestAnimationFrame(takeInWaiting);
   }
 
   function pressBar(event) {
@@ -446,7 +451,7 @@
       list.removeEventListener('keydown', handleKeydown);
       global.removeEventListener?.('resize', schedule);
       resizeObserver?.disconnect();
-      barReleased.delete(schedule);
+      barReleased.delete(renderNow);
       if (frame) global.cancelAnimationFrame(frame);
       delete list.dataset.problematicMountedCount;
       delete list.dataset.problematicVirtualStart;
@@ -460,7 +465,7 @@
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
-    barReleased.add(schedule);
+    barReleased.add(renderNow);
     global.addEventListener?.('resize', schedule, { passive: true });
     // The caller moved the list (a restored scroll position): mount its window now, before the next paint.
     const sync = () => renderNow();

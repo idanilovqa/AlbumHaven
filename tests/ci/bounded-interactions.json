@@ -9477,6 +9477,21 @@
       }
     },
     {
+      "id": "js:runtime/problematic-files-virtual-list.js#<top-level>",
+      "action": "A press on the page: whether it is on a scroll bar, from the pressed element's own box",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#<top-level>:event:pointerdown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/problematic-files-virtual-list.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/problematic-files-virtual-list.js#create",
       "action": "keydown/resize/scroll listeners installed by create",
       "entrypoints": [
@@ -9526,7 +9541,7 @@
     },
     {
       "id": "js:runtime/problematic-files-virtual-list.js#pressBar",
-      "action": "While a scroll bar is held: four listeners tell when it is let go, once; the lists then draw in their next frame",
+      "action": "While a scroll bar is held: four listeners tell when it is let go, once; the lists then draw in the next frame",
       "entrypoints": [
         "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointercancel",
         "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointermove",
@@ -9540,14 +9555,33 @@
         "BI-01",
         "BI-03"
       ],
-      "workClass": "constant",
-      "proof": "static"
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 50,
+        "production": 706
+      },
+      "budgets": {
+        "itemsVisited": 11,
+        "animationFrames": 1
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/problematic-files-virtual-list.test.js",
+      "testIdentity": "bounded interaction: a held scroll bar works once, as it is let go, and only for the rows on screen of 706",
+      "performanceTargets": [
+        "utility-problematic-files",
+        "problematic-files-focused"
+      ],
+      "rollback": "Test-only registration; removing the contract returns the entry to static proof, which the validator rejects while the released lists' work remains reachable."
     },
     {
-      "id": "js:runtime/problematic-files-virtual-list.js#registerProblematicFilesVirtualList",
-      "action": "A press on the page: whether it is on a scroll bar, from the pressed element's own box",
+      "id": "js:runtime/problematic-files-virtual-list.js#releaseBar",
+      "action": "The frame after a scroll bar is let go: the lists take in what waited for it",
       "entrypoints": [
-        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#registerProblematicFilesVirtualList:event:pointerdown"
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#releaseBar:timer:requestAnimationFrame"
       ],
       "owners": [
         "music_app/static/js/runtime/problematic-files-virtual-list.js"

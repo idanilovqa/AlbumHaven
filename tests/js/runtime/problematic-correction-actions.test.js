@@ -133,6 +133,21 @@ test('an album that keeps another problem stays listed, without the label', asyn
   assert.equal(kept.musicbrainz_correction, undefined);
 });
 
+test('the redone album does not come back as the row of albums listed only for a correction', async () => {
+  const item = { ...albumItem([undone({ mode: 'auto' })]), problem_reasons: ['Missing year', 'Data Correction Needed'] };
+  const { context } = loadContext(item, { response: { ok: true, status: 200, body: { decided: 1 } } });
+  context.state.utility.musicBrainzCorrectionAlbumCount = 1;
+  context.listed = [{ ...item, key: 'musicbrainz-correction:lanterns', entity_kind: 'musicbrainz_correction' }];
+  vm.runInContext('musicBrainzCorrectionPages.items = listed', context);
+  assert.equal(context.musicBrainzCorrectionListItems().length, 0, 'hidden behind the album\'s own row');
+
+  click(context, 'data-problematic-edits-queue-redo');
+  await settle();
+
+  assert.equal(context.musicBrainzCorrectionListItems().length, 0);
+  assert.equal(context.state.utility.musicBrainzCorrectionAlbumCount, 0);
+});
+
 test('an album that still needs a correction keeps its label, and so does one whose detail did not load', async () => {
   for (const load of [(entry) => ({ ...entry, musicbrainz_correction: { album_key: 'lanterns', corrections: [row()] } }), () => null]) {
     const item = { ...albumItem([undone({ mode: 'auto' })]), problem_reasons: ['Data Correction Needed'] };

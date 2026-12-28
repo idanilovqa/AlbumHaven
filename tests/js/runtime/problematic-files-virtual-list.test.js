@@ -471,7 +471,10 @@ test('while its scroll bar is held a list takes in no rows read ahead, and lists
   frames.splice(0).forEach((frame) => frame());
   assert.equal(spacerAfter(), before);
 
-  pageListeners.get('scrollend')({ type: 'scrollend', target: list });
+  // The move that tells of the release does no work of its own: the lists draw in the next frame.
+  pageListeners.get('pointermove')({ type: 'pointermove', buttons: 0 });
+  assert.equal(spacerAfter(), before);
+  assert.equal(frames.length, 1);
   frames.splice(0).forEach((frame) => frame());
   assert.notEqual(spacerAfter(), before, 'the rows read ahead are listed');
   assert.equal(pageListeners.has('pointermove'), false);
@@ -632,6 +635,49 @@ test('utility navigation ownership avoids mutation records for an unchanged owne
   context.state.utility.activeTab = 'loops';
   context.renderUtilityModalContent();
   assert.deepEqual(writes, [['utilityNavigationOwner', 'problematic-files'], ['utilityNavigationOwner', 'loops']]);
+});
+
+test('bounded interaction: a held scroll bar works once, as it is let go, and only for the rows on screen of 706', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter.js');
+  const run = async (cardinality) => {
+    const counter = createInteractionCounter();
+    const pageListeners = new Map();
+    const { api, frames } = loadVirtualList({
+      addEventListener: (type, callback) => pageListeners.set(type, callback),
+      removeEventListener: (type) => pageListeners.delete(type),
+    });
+    const list = createList();
+    Object.assign(list, { clientLeft: 0, clientTop: 0, clientWidth: 285, scrollHeight: 5000,
+      getBoundingClientRect: () => ({ left: 0, right: 300, top: 0, bottom: 600 }) });
+    const virtualList = api.create({ list, renderRow: (item) => {
+      counter.count('renderCommits');
+      return `<button data-problematic-album-key="${item.key}"></button>`;
+    } });
+    virtualList.render(makeItems(20), '');
+    pageListeners.get('pointerdown')({ target: list, clientX: 292, clientY: 50 });
+    virtualList.render(countedCollection(makeItems(cardinality), counter), '', { ahead: true, pushes: false });
+    frames.splice(0).forEach((frame) => frame());
+    const work = await counter.measure(() => {
+      const move = pageListeners.get('pointermove');
+      for (let moves = 0; moves < cardinality; moves += 1) move({ type: 'pointermove', buttons: 1 });
+      assert.equal(frames.length, 0, 'the moves of a held bar do nothing');
+      move({ type: 'pointermove', buttons: 0 });
+      counter.count('animationFrames', frames.length);
+      frames.splice(0).forEach((frame) => frame());
+    });
+    assert.equal(pageListeners.has('pointermove'), false);
+    assert.match(list.children.at(-1).style.cssText, new RegExp(`:${(cardinality - 11) * 68}px`), 'the waiting rows are listed');
+    virtualList.dispose();
+    return work;
+  };
+  await measureScalePair({
+    id: 'js:runtime/problematic-files-virtual-list.js#pressBar',
+    small: 50,
+    large: 706,
+    run,
+    budgets: { itemsVisited: 11, animationFrames: 1 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
 });
 
 test('bounded interaction: list scroll mounts only the next window of 706 Problematic Files rows', async () => {

@@ -7,6 +7,7 @@ import ast
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 
 import pytest
 
@@ -15,13 +16,20 @@ from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService, build_musicbrainz_correction_service
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_corrections_asgi import app
+from tests.py.test_musicbrainz_corrections_asgi import app, owner
 from tests.py.test_musicbrainz_corrections_postgres import _credit, _decide, _medium, _store_release
 from tests.py.test_musicbrainz_lookup_asgi import request
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, RELEASE, _seed
 
 ROOT = "/api/musicbrainz/corrections"
 KEYS = ("field", "disc_number", "track_number", "current_value", "proposed_value")
+
+
+def _signed_in(setup_url):
+    """The library's owner as an account of this database: a decision is stored with who made it."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        account = connection.execute("insert into app.accounts (display_name) values ('Queue Test') returning id").fetchone()
+    return replace(owner(), account_id=account["id"])
 
 
 def _renamed_album(monkeypatch, *, certain):
@@ -49,7 +57,8 @@ def _renamed_album(monkeypatch, *, certain):
     repository.refresh(observed_at=NOW)
     flat_pages = EditsQueueFlatPages(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
-    return (app(corrections=MusicBrainzCorrectionService(repository, now=lambda: NOW, flat_pages=flat_pages)),
+    return (app(_signed_in(setup_url),
+                corrections=MusicBrainzCorrectionService(repository, now=lambda: NOW, flat_pages=flat_pages)),
             len(titles), setup_url)
 
 
@@ -94,7 +103,8 @@ def _busy_background_pool(database_url):
 
 def test_the_queue_opens_while_background_work_holds_every_connection_of_its_pool(monkeypatch):
     _built, songs, database_url = _renamed_album(monkeypatch, certain=False)
-    built = app(corrections=build_musicbrainz_correction_service({"ALBUM_HAVEN_APP_DATABASE_URL": database_url}))
+    built = app(_signed_in(database_url),
+                corrections=build_musicbrainz_correction_service({"ALBUM_HAVEN_APP_DATABASE_URL": database_url}))
     leased = []
     real = postgres_connections._lease_connection
 

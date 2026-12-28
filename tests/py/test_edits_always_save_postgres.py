@@ -470,6 +470,7 @@ def test_live_a_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes
     if not analysed:
         _set_statistics(fixture, analysed=False)
 
+    _work_off_the_seeds_marks(fixture, adapter)
     small = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_joint_artist)
     _seed_albums(fixture, 2000, analyse=analysed)
     large = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_joint_artist)
@@ -600,6 +601,7 @@ def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_l
     if not analysed:
         _set_statistics(fixture, analysed=False)
 
+    _work_off_the_seeds_marks(fixture, adapter)
     small = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_blank_album_joint_artist)
     _assert_blank_album_track_saved(fixture, "Wick Guest")
     _restore_blank_album_track(fixture)
@@ -830,6 +832,15 @@ COVER_IDENTITY_CHECK = "_assert_ordered_cover_structural_identity_preserved"
 def _rows_read_by(counted, caller):
     """Rows and index entries the last measured save read in the statements ``caller`` ran (those of 20 or more)."""
     return sum(read for read, statement in counted.heavy if f" {caller} | " in statement)
+
+
+def _work_off_the_seeds_marks(fixture, adapter):
+    """The seed's inserts mark its album's copy links (0948). The replay after a scan works them off, never the first
+    save, which would run that one statement more than the saves after it."""
+    from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+    ensure_pending_relation_projection_ready(fixture.config, connect=adapter._connect)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select count(*) as count from library.copy_link_marks").fetchone()["count"] == 0
 
 
 def _measure_save(fixture, title, adapter, counted, *, edit=None):

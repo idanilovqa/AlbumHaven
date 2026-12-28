@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.foreground_requests import mark_request_step
+from music_app.services.musicbrainz_correction_kinds import SOUND_KIND
 from music_app.services.musicbrainz_corrections_search import SEARCH_ROW_LIMIT, search_patterns
 from music_app.services.replaced_file_texts import old_files_text
 
@@ -40,7 +41,7 @@ _FIELD_LABELS = {"album": "Album title", "edition": "Edition", "album_artist": "
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
                  "year": "Year", "disc_subtitle": "disc name", "file": "file", "folder": "folder",
                  "cue": "CUE sheet", "cue_replace": "replace CUE sheet", "split": "file", "convert": "files",
-                 "bonus_disc": "bonus disc"}
+                 "bonus_disc": "bonus disc", "release": "release"}
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
@@ -113,7 +114,7 @@ class MusicBrainzCorrectionService:
 
     def get_correction(self, *, album_key: str) -> dict[str, object] | None:
         """One album's stored rows with their kind, mode and state (album detail)."""
-        rows = self._repository.album_rows(album_key=album_key)
+        rows = [row for row in self._repository.album_rows(album_key=album_key) if row.get("kind") != SOUND_KIND]
         if not rows:
             return None
         album = {"album_key": album_key, "corrections": label_rows(rows)}

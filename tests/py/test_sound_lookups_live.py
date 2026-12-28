@@ -140,6 +140,35 @@ def test_live_albums_are_read_batch_by_batch_and_again_only_after_a_pause(watche
     store.finish(lookup, {"result": "suggested", "release_group_mbid": "33333333-3333-4333-8333-333333333333",
                           "release_group_title": "Harbour Glass", "songs": 4, "asked": 3, "agreeing": 2},
                  due_at=LATER, now=LATER)
+    # The album waits in the Edits Queue for a decision, needs no tag corrected, and is saved once approved.
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+    marked = [row["album_key"] for row in _run(fixture, "select albums.album_key from library.local_albums albums join"
+              " library.musicbrainz_correction_refresh_marks marks on marks.album_id = albums.id")]
+    assert lookup["album_key"] in marked
+    _run(fixture, "insert into library.local_tracks (library_id, album_id, track_key, title, duration_seconds) select"
+                  " library_id, id, 'sound-song', 'Song', 200 from library.local_albums where album_key = %s",
+         (lookup["album_key"],))
+    corrections = MusicBrainzCorrectionsPostgresRepository(fixture.config, connect=isolatedPostgres._connect)
+    corrections.refresh(album_ids=[row["id"] for row in _run(
+        fixture, "select id from library.local_albums where album_key = %s", (lookup["album_key"],))])
+    [row] = _run(fixture, "select kind, field, mode, proposed_value, shown_only from"
+                          " library.local_album_musicbrainz_correction_rows where album_key = %s", (lookup["album_key"],))
+    assert tuple(row.values()) == ("sound_release", "release", "review", "33333333-3333-4333-8333-333333333333", True)
+    [counts] = _run(fixture, "select correction_count, review_count from library.local_album_musicbrainz_corrections"
+                             " where album_key = %s", (lookup["album_key"],))
+    assert tuple(counts.values()) == (0, 0)
+    assert [(row["section"], row["grouping"]) for row in _run(
+        fixture, "select section, grouping from library.local_album_musicbrainz_correction_groups where album_key = %s",
+        (lookup["album_key"],))] == [("review", "sound_release")]
+    assert store.claim_approved(now=LATER, lease=LEASE) is None
+    _run(fixture, "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+                  " disc_number, track_number, current_value, proposed_value, decision, decided_at) select library_id,"
+                  " album_key, field, disc_number, track_number, current_value, proposed_value, 'approved', %s from"
+                  " library.local_album_musicbrainz_correction_rows where album_key = %s", (LATER, lookup["album_key"]))
+    approved = store.claim_approved(now=LATER, lease=LEASE)
+    assert (approved["id"], approved["release_group_mbid"]) == (lookup["id"], "33333333-3333-4333-8333-333333333333")
+    assert store.claim_approved(now=LATER, lease=LEASE) is None
     [stored] = _run(fixture, "select result, songs, asked, agreeing from library.sound_lookups where id = %s",
                     (lookup["id"],))
     assert tuple(stored.values()) == ("suggested", 4, 3, 2)

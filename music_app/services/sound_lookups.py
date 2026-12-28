@@ -4,14 +4,17 @@ lengths found nothing certain for.
 A step takes the look-up due longest (a loose track, or an album), makes the fingerprint of its next song or takes the
 stored one while the file is the same, asks AcoustID, and stores the answer. An album stops at the song that settles
 it (sound_suggestions.suggest_release_group); its other songs are asked a day later, while the suggestion stays open.
+A release group approved in the Edits Queue is saved first, as MusicBrainz Info saves one chosen there (0955).
 An answer is asked again after 30 days, or once the file changed. The worker waits for a moment without requests before
-each step, and FFmpeg runs below normal priority. It runs only with both AcoustID keys and an FFmpeg that makes fingerprints.
+each step, and FFmpeg runs below normal priority. It looks songs up only with both AcoustID keys and an
+FFmpeg that makes fingerprints.
 """
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path, PureWindowsPath
 
 from music_app.services.one_file_levels_jobs import _readable
@@ -23,6 +26,7 @@ from music_app.services.sound_suggestions import suggest_release_group, suggest_
 _LEASE = timedelta(minutes=10)
 _OFFLINE_RETRY = timedelta(minutes=30)
 _SERVICE_RETRY = timedelta(minutes=5)
+_APPROVED_READ_EVERY = timedelta(seconds=10)
 _REST_ASKED_AFTER = timedelta(days=1)
 _JUST_ASKED = timedelta(hours=1)
 _KEPT_RECORDINGS, _KEPT_GROUPS = 10, 100
@@ -41,16 +45,22 @@ class _Later(Exception):
 class SoundLookupProcessor:
     """One song a step (MusicBrainzEnrichmentWorker drives the lane)."""
 
-    def __init__(self, *, store, client, ffmpeg_executable: str, asks_discogs: bool,
+    def __init__(self, *, store, client, ffmpeg_executable: str | None, asks_discogs: bool,
+                 save_release: Callable[..., str],
                  make: Callable[..., str | None] = fingerprint,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self._store, self._client, self._ffmpeg, self._asks_discogs = store, client, ffmpeg_executable, asks_discogs
-        self._make, self._now = make, now
-        self._not_before = datetime.min.replace(tzinfo=timezone.utc)
+        self._make, self._now, self._save_release = make, now, save_release
+        self._not_before = self._approved_read_at = datetime.min.replace(tzinfo=timezone.utc)
         self._refused = False
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
-        if self._refused or self._now() < self._not_before:
+        if self._now() >= self._approved_read_at:
+            approved = self._store.claim_approved(now=self._now(), lease=_LEASE)
+            if approved:
+                return _done(self._save_approved(approved))
+            self._approved_read_at = self._now() + _APPROVED_READ_EVERY
+        if self._client is None or self._refused or self._now() < self._not_before:
             return {"processed": False}
         lookup = self._store.claim(now=self._now(), lease=_LEASE)
         if not lookup:
@@ -62,7 +72,9 @@ class SoundLookupProcessor:
         if found.get("discogs_waits") and self._asks_discogs and self._now() < lookup["created_at"] + DISCOGS_WAIT:
             self._store.again_at(lookup, self._now() + timedelta(days=1))
             return _done("discogs_waits")
-        song = next((song for song in found["songs"] if not self._answered(song)), None)
+        for each in found["songs"]:
+            each["answered"] = self._answered(each)
+        song = next((song for song in found["songs"] if not song["answered"]), None)
         try:
             if song is not None:
                 self._ask(lookup, song)
@@ -70,6 +82,17 @@ class SoundLookupProcessor:
             self._store.again_at(lookup, self._now() + later.wait)
             return _done("later")
         return _done(self._settle(lookup, found))
+
+    def _save_approved(self, lookup: Mapping[str, object]) -> str:
+        saved = self._save_release(album_key=lookup["album_key"], actor_account_id=lookup["decided_by_account_id"],
+                                   release_group_mbid=lookup["release_group_mbid"], now=self._now())
+        if saved == "saved":
+            self._store.drop(lookup)  # The album has a release a person chose.
+        elif saved == "refused":
+            self._store.finish(lookup, {"result": "not_found"}, due_at=self._now() + ASKED_AGAIN_AFTER, now=self._now())
+        else:
+            self._store.hold(lookup, self._now() + _SERVICE_RETRY)
+        return f"release_{saved}"
 
     def _answered(self, song: Mapping[str, object]) -> bool:
         """Whether the stored answer is of this file and place, and not a month old."""
@@ -86,7 +109,7 @@ class SoundLookupProcessor:
                 for recording in list(recordings)[:_KEPT_RECORDINGS]]
             self._store.store_sound(lookup, song, file, fingerprint=print_, answer=answer, recordings=kept,
                                     now=self._now())
-            song.update(answer=answer, recordings=kept)
+            song.update(answer=answer, recordings=kept, answered=answer != "waiting")
 
         file = _identity(song)
         if file is None:
@@ -133,7 +156,7 @@ class SoundLookupProcessor:
                                changes=changes)
             return result
         songs = [{"title": song["title"], "seconds": song["seconds"],
-                  "recordings": (song["recordings"] or []) if song["answer"] not in (None, "waiting") else None}
+                  "recordings": (song["recordings"] or []) if song["answered"] else None}
                  for song in found["songs"]]
         folder = PureWindowsPath(str(found["songs"][0]["path"])).parent.name
         told = suggest_release_group({**found, "folder": folder}, songs)
@@ -166,8 +189,48 @@ def _identity(song: Mapping[str, object]) -> dict[str, int] | None:
         return None
 
 
+def save_release(config: Mapping[str, object], *, album_key: str, actor_account_id: int, release_group_mbid: str,
+                 now: datetime, client=None, repository=None) -> str:
+    """Save the approved release group as MusicBrainz Info does (musicbrainz_album_info_asgi): looked up again, stored as
+    the approver's own choice, no file written. "saved"; "refused" where it can never be; "later" otherwise."""
+    from uuid import uuid4
+
+    from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+    from music_app.services.musicbrainz_album_info import verify_reference
+    from music_app.services.musicbrainz_album_info_postgres import MusicBrainzAlbumInfoPostgresRepository
+    from music_app.services.musicbrainz_client import MusicBrainzClient
+
+    client = client or MusicBrainzClient(base_url=str(config.get("MUSICBRAINZ_BASE_URL") or ""),
+                                         user_agent=str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven"))
+    repository = repository or MusicBrainzAlbumInfoPostgresRepository(config)
+    named = {"album_key": album_key, "actor_account_id": actor_account_id}
+    info = repository.read(**named)
+    context = info and repository.verify_context(**named, with_band=False)
+    if not context:
+        return "refused"
+    verified = verify_reference(f"https://musicbrainz.org/release-group/{release_group_mbid}", client=client,
+                                album=context["album"])
+    if verified.get("status") != "ok":
+        return "later" if verified.get("status") == "unavailable" else "refused"
+    first = next((credit["artist_mbid"] for credit in verified["credits"] if credit.get("artist_mbid")), None)
+    if first is None:
+        return "refused"
+    artist = None
+    if not repository.known_artist(first):
+        found = client.lookup_artist(first)
+        artist = found.get("artist") if found.get("classification") == "matched" else None
+        if not artist:
+            return "later"
+    outcome = repository.save(**named, revision=info["revision"], verified=verified, artist=artist, observed_at=now,
+                              request_ref=uuid4().hex)
+    if outcome == "saved":
+        queue_journaled_relation_drain(config)
+    return {"saved": "saved", "unchanged": "saved", "changed": "later"}.get(outcome, "refused")
+
+
 def build_sound_lookup_worker(*, config: Mapping[str, object]):
-    """The lane, or None where it cannot run: a key is missing, or this FFmpeg makes no fingerprints (said once)."""
+    """The lane. Without both keys, or with an FFmpeg that makes no fingerprints (said once), it looks nothing up and
+    only saves what was approved."""
     import uuid
 
     from music_app.services.acoustid_client import AcoustIdClient
@@ -178,17 +241,18 @@ def build_sound_lookup_worker(*, config: Mapping[str, object]):
 
     keys = {name: str(config.get(key) or "").strip() for name, key in (
         ("app_key", "ACOUSTID_APP_KEY"), ("user_key", "ACOUSTID_USER_KEY"))}
-    if not all(keys.values()):
-        return None
-    ffmpeg = resolve_ffmpeg_executable()
-    if not ffmpeg or not makes_fingerprints(ffmpeg):
-        _logger.info("Songs are not looked up by sound: this FFmpeg makes no fingerprints.")
-        return None
+    client = ffmpeg = None
+    if all(keys.values()):
+        ffmpeg = resolve_ffmpeg_executable()
+        if ffmpeg and makes_fingerprints(ffmpeg):
+            client = AcoustIdClient(**keys)
+        else:
+            _logger.info("Songs are not looked up by sound: this FFmpeg makes no fingerprints.")
     asks_discogs = bool(config.get("DISCOGS_CONSUMER_KEY") and config.get("DISCOGS_CONSUMER_SECRET"))
     return MusicBrainzEnrichmentWorker(
-        processor=SoundLookupProcessor(store=SoundLookups(config), client=AcoustIdClient(**keys),
-                                       ffmpeg_executable=ffmpeg, asks_discogs=asks_discogs),
-        worker_id=f"sound-lookups-{uuid.uuid4().hex[:12]}", batch_size=1, poll_seconds=60, concurrency=1)
+        processor=SoundLookupProcessor(store=SoundLookups(config), client=client, ffmpeg_executable=ffmpeg,
+                                       asks_discogs=asks_discogs, save_release=partial(save_release, config)),
+        worker_id=f"sound-lookups-{uuid.uuid4().hex[:12]}", batch_size=1, poll_seconds=10, concurrency=1)
 
 
 def start_sound_lookup_worker(app):
@@ -199,9 +263,8 @@ def start_sound_lookup_worker(app):
             or not str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
         return
     worker = build_sound_lookup_worker(config=config)
-    if worker is not None:
-        app.state.sound_lookup_worker = worker
-        worker.start()
+    app.state.sound_lookup_worker = worker
+    worker.start()
 
 
 async def stop_sound_lookup_worker(app) -> None:

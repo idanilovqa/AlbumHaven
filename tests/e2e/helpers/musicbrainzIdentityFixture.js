@@ -293,6 +293,18 @@ export async function createMusicBrainzIdentityFixture() {
         where albums.library_id = ${artist.library} and albums.artist_id = ${artist.artist}
         on conflict do nothing;`);
     },
+    /** What the look-up by the songs' sound came to for an album (0955): stored as waiting, then finished, as the app
+     * does, so the album is marked for its comparison. */
+    async soundLookup(artist, albumKey, { result, group = null, title = null, songs, agreeing }) {
+      await sql(`begin;
+        insert into library.sound_lookups (library_id, album_key, due_at)
+          values (${artist.library}, ${literal(albumKey)}, now() + interval '30 days');
+        update library.sound_lookups set result = '${result}', release_group_mbid = ${group ? `'${group}'` : 'null'},
+            release_group_title = ${literal(title)}, songs = ${Number(songs)}, asked = ${Number(songs)},
+            agreeing = ${Number(agreeing)}, finished_at = now()
+          where library_id = ${artist.library} and album_key = ${literal(albumKey)};
+        commit;`);
+    },
     /** Brings the next job for the artist's albums still waiting for their search forward; it is queued to run
      * minutes after the one before. One claimed before its albums' copies are told apart again is put back for two
      * minutes (album_copies_wait.py) and is brought forward too. Changes nothing while neither waits. */
@@ -606,6 +618,19 @@ const CASES = {
     await fixture.albumTracks(artist, artist.keys[scenes.pasted], MUSICBRAINZ_INFO.pasted.tracks);
     await fixture.albumsDecided(artist, band.mbid);
   },
+  // Look-ups by sound (soundLookups.spec.js): of three undecided albums of one band, one's songs are on a release, one's
+  // on several, and one's on none.
+  'FTC-MBID-058': async (fixture) => {
+    const { scenes, band, pasted } = MUSICBRAINZ_INFO;
+    const artist = await fixture.infoAlbums('Soundtrack Signal Guest', band.name,
+      [scenes.pasted, scenes.bare, scenes.suggested], band);
+    await fixture.albumTracks(artist, artist.keys[scenes.pasted], pasted.tracks);
+    await fixture.albumsDecided(artist, band.mbid);
+    await fixture.soundLookup(artist, artist.keys[scenes.pasted], { result: 'suggested', group: pasted.group,
+      title: pasted.title, songs: pasted.tracks.length, agreeing: SOUND_AGREEING });
+    await fixture.soundLookup(artist, artist.keys[scenes.bare], { result: 'not_found', songs: 18, agreeing: 0 });
+    await fixture.soundLookup(artist, artist.keys[scenes.suggested], { result: 'several_releases', songs: 18, agreeing: 0 });
+  },
   // Delivery 2, what an album shows (musicbrainzShownAlbums.spec.js): one band, its songs named, and a certain
   // release for each album the application compares by itself after it starts.
   'FTC-MBID-021': async (fixture) => {
@@ -737,6 +762,9 @@ export const MUSICBRAINZ_INFO = {
     ],
   },
 };
+
+// How many songs of FTC-MBID-058's album are on the release found by their sound.
+export const SOUND_AGREEING = 15;
 
 // Discogs stands in for MusicBrainz (Delivery 2): synthetic releases and identities only.
 const RARITY = 'E2E Rarity Artist';

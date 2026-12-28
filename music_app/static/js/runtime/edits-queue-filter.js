@@ -73,7 +73,10 @@ function editsQueueFilterCounts() {
         : sum + row.rows + (left.has(row.state) ? row.left_rows : 0)), 0)
       + unsaved.filter((row) => editsQueueFilterTakesUnsaved(row, { states: chosen, kinds: wanted })).length;
   };
-  const listed = [...new Set([...(editsQueue.filterCounts || []).filter((row) => row.rows).map((row) => row.kind),
+  // A kind whose changes all left the queue is offered while a chosen state still lists those.
+  const chosenLeft = new Set(choices.filter(({ key }) => states.includes(key)).flatMap((choice) => choice.left));
+  const listed = [...new Set([...(editsQueue.filterCounts || [])
+    .filter((row) => row.rows || (row.left_rows && chosenLeft.has(row.state))).map((row) => row.kind),
     ...unsaved.map((row) => row.kind), ...kinds])];
   return { states: choices.filter(({ key }) => EDITS_QUEUE_CHOICES[key]).map(({ key }) => [key, EDITS_QUEUE_CHOICES[key], count([key], kinds)]),
     kinds: listed.map((kind) => [kind, MUSICBRAINZ_CORRECTION_KINDS[kind] || kind, count(states, [kind])]) };

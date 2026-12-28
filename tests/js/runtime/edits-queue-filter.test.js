@@ -77,6 +77,17 @@ test('a change undone while it waited counts under Undone, and in a section only
   assert.equal(count('kinds', 'case'), 2);
 });
 
+test('a kind whose changes all left the queue is offered only while a chosen state still lists those', () => {
+  const { run, value } = page();
+  run("editsQueue.filterCounts.push({ state: 'state_approved', kind: 'other_tags', rows: 0, left_rows: 5 })");
+  const kinds = () => value('editsQueueFilterCounts()').kinds.map(([kind, , count]) => [kind, count]);
+  assert.deepEqual(kinds(), [['track_title', 7], ['case', 9]]);
+  run("editsQueue.filter = { states: ['to_write'], kinds: [] }");
+  assert.deepEqual(kinds(), [['track_title', 3], ['case', 12], ['other_tags', 5]]);
+  run("editsQueue.filter = { states: ['pending'], kinds: [] }");
+  assert.deepEqual(kinds().map(([kind]) => kind), ['track_title', 'case']);
+});
+
 test('a decided change leaves a filter that is not for its new state, and stays without one', () => {
   const { run, value } = page();
   const kept = () => value("['pending', 'approved', 'undone', 'applied'].filter(editsQueueFilterKeeps)");

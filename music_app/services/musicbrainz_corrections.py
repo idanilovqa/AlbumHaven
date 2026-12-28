@@ -193,11 +193,13 @@ class MusicBrainzCorrectionService:
         mark_request_step("edits_queue_searched")
         counted, write_count, loose = {}, 0, self._loose_counts()
         mark_request_step("edits_queue_loose_tracks_counted")
-        for section in ("review", "applied"):
+        filtered = wanted is not None and found is None
+        # A filtered queue counts its kinds by state: of the sections' counts it needs one read, for Write to files.
+        for section in ("review",) if filtered else ("review", "applied"):
             # Write to files writes the whole queue, searched or not: its count is the stored one.
             counted[section], write_count = self._kinds(section, loose)
             mark_request_step(f"edits_queue_{section}_counted")
-        if wanted is not None and found is None:
+        if filtered:
             counted = self._filtered_kinds(wanted)
         first = _first_screen_kinds(counted["review"] + counted["applied"], collapsed)
         sections = {}

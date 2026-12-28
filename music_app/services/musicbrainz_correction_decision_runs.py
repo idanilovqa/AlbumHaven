@@ -256,7 +256,8 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                   "states": run["states"], "states_left": run["states_left"], "kinds": run["kinds"],
                   "stored": _stored(run["sections"], run["states"], run["states_left"]),
                   "rests": _rests_json(run["rests"]), "seen_at": _seen_at(run), **dict.fromkeys(_APPROVED_PLAN_KEYS)}
-        whole = run["rests"] is None and run["states"] is None and run["kinds"] is None
+        # A filter always names its states, so a run without states has no kinds either.
+        whole = run["rests"] is None and run["states"] is None
         chosen = _CHOSEN_ALBUMS_SQL if whole else _CHOSEN_LISTED_SQL
         result = _row_mapping(connection.execute(
             chosen + (_CLEAR_DECISION_SQL if decision is None else _RECORD_DECISION_SQL), params).fetchone())

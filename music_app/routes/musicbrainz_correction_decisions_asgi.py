@@ -1,7 +1,8 @@
 """The worker of the Edits Queue's Approve all and Undo all: it decides the recorded run a batch at a time.
 
-The run is a row in Postgres (0930), so the worker keeps nothing of its own: it is woken when one is recorded, and at
-start it goes on with one a stop left open. Requests go first between batches.
+The run is a row in Postgres (0930), so the worker keeps nothing of its own but the albums of the batch it is on,
+for the page to show: it is woken when one is recorded, and at start it goes on with one a stop left open. Requests
+go first between batches.
 """
 from __future__ import annotations
 
@@ -30,6 +31,8 @@ class EditsQueueDecisionRunner:
         self._retry_seconds = retry_seconds
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
+        # The albums of the batch being decided now; none between batches.
+        self.saving_albums: tuple[str, ...] = ()
 
     def start(self) -> None:
         self._wake.set()
@@ -75,7 +78,13 @@ class EditsQueueDecisionRunner:
 
     def _decide_batch(self) -> tuple[bool, int, int | None]:
         foreground_requests.step_aside()
-        return self._runs.decide_next(observed_at=self._now())
+        try:
+            return self._runs.decide_next(observed_at=self._now(), on_batch=self._saving)
+        finally:
+            self.saving_albums = ()
+
+    def _saving(self, album_keys: list[str]) -> None:
+        self.saving_albums = tuple(album_keys)
 
     async def _end(self) -> None:
         try:

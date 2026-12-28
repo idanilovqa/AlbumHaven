@@ -15,9 +15,13 @@ class Runs:
 
     def __init__(self, *batches, undone_by=None):
         self.batches, self.failed, self.threads, self.undone_by = list(batches), [], set(), undone_by
+        # What the runner says it is saving, asked while each batch is decided.
+        self.seen, self.saving = [], tuple
 
-    def decide_next(self, *, observed_at):
+    def decide_next(self, *, observed_at, on_batch):
         self.threads.add(threading.get_ident())
+        on_batch([f"album {len(self.batches)}"])
+        self.seen.append(self.saving())
         answer = self.batches.pop(0) if self.batches else False
         if isinstance(answer, Exception):
             raise answer
@@ -86,3 +90,14 @@ def test_a_start_goes_on_with_a_run_a_stop_left_open_and_a_request_wakes_the_wor
         await runner.stop()
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
+def test_the_runner_names_the_albums_of_the_batch_it_is_on_and_none_between_batches():
+    runs = Runs(True, ValueError("no connection"), False)
+    runner = _runner(runs)
+    runs.saving = lambda: runner.saving_albums
+
+    asyncio.run(runner.decide_open_run())
+
+    assert runs.seen == [("album 3",), ("album 2",), ("album 1",)]
+    assert runner.saving_albums == (), "also after a batch that failed"

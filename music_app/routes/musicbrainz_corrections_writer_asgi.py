@@ -164,7 +164,7 @@ class MusicBrainzCorrectionsWriter:
         if run is None or run.get("dismissed"):
             return None
         return {key: run[key] for key in ("id", "rows", "written", "albums", "failed", "running", "started_at",
-                                          "finished_at", "origin")}
+                                          "finished_at", "origin", "saving_album")}
 
     def dismiss(self, run_id: str) -> bool:
         run = self._run
@@ -183,7 +183,9 @@ class MusicBrainzCorrectionsWriter:
         started = self._now()
         self._run = {"id": started.strftime("%Y%m%dT%H%M%S%f"), "rows": int(total_rows), "written": 0, "albums": 0,
                      "failed": 0, "running": True, "started_at": started.isoformat(), "finished_at": None,
-                     "origin": origin, "dismissed": False}
+                     "origin": origin, "dismissed": False,
+                     # The album being written now, for the page to show.
+                     "saving_album": None}
         self._requested = (self._run, actor_account_id, rows)
         self._wake.set()
         return self.progress()
@@ -383,12 +385,14 @@ class MusicBrainzCorrectionsWriter:
                 if not file_writes_enabled(self._config):
                     _LOGGER.warning("MusicBrainz corrections stopped writing: %s", WRITES_OFF)
                     break
+                run["saving_album"] = album_key
                 written = await self._write_album(album_key, album_picked, actor_account_id)
                 if written is None:
                     run["failed"] += 1
                 else:
                     run["written"] += written
                     run["albums"] += 1
+            run["saving_album"] = None
             if file_writes_enabled(self._config) and (loose is None or loose):
                 await self._write_loose_tracks(run, actor_account_id, loose)
         except asyncio.CancelledError:
@@ -397,6 +401,7 @@ class MusicBrainzCorrectionsWriter:
             await log_caught_off_event_loop(_LOGGER.exception, "MusicBrainz corrections could not be written.", error=error)
         finally:
             run["running"] = False
+            run["saving_album"] = None
             run["finished_at"] = self._now().isoformat()
 
     async def _write_loose_tracks(self, run, actor_account_id: int, picked: list[Mapping[str, object]] | None, *,

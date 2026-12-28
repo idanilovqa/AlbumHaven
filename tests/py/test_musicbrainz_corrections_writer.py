@@ -405,6 +405,23 @@ def test_a_run_writes_each_album_as_one_save_by_its_actor_and_compares_it_again(
         "written": 6, "albums": 2, "failed": 0, "running": False}
 
 
+def test_a_run_names_the_album_it_is_writing_and_none_once_it_has_ended(monkeypatch, saves):
+    writer = _writer(monkeypatch, Repository({"lumor": ALBUM, "nadir": {**ALBUM, "album_id": 6}}))
+    written, write_album = [], writer._write_album
+
+    async def write(album_key, picked, actor_account_id):
+        written.append((album_key, writer.progress()["saving_album"]))
+        return await write_album(album_key, picked, actor_account_id)
+
+    monkeypatch.setattr(writer, "_write_album", write)
+    assert writer.start_run(actor_account_id=7, total_rows=6)["saving_album"] is None
+
+    asyncio.run(_finish(writer))
+
+    assert written == [("lumor", "lumor"), ("nadir", "nadir")]
+    assert writer.progress()["saving_album"] is None and writer.progress()["running"] is False
+
+
 def test_a_failed_album_keeps_its_rows_and_is_tried_again_once_at_the_next_write(monkeypatch, saves):
     from music_app.routes import api_wave_a_asgi_routes
 

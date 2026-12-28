@@ -1106,6 +1106,7 @@ function buildEditsQueueDecidingHtml() {
 // The run as the server last said it; while it goes the page asks again.
 function setEditsQueueDeciding(run) {
   editsQueue.deciding = run?.running ? run : null;
+  showEditsQueueSaving();
   if (editsQueue.deciding && !editsQueueRunTimer) editsQueueRunTimer = setTimeout(pollEditsQueueRun, EDITS_QUEUE_RUN_POLL_MS);
 }
 
@@ -1765,6 +1766,15 @@ function setEditsQueueRowsSaving(saving) {
   else kinds.forEach((kind) => renderEditsQueueKind(kind));
 }
 
+// The rows this page's own requests and the two background runs are saving now: the changes on their way, the albums
+// of the batch an Approve all or Undo all is on, and the album Write to files is on. A release found by sound keeps
+// the flag its own signal gave it.
+function showEditsQueueSaving() {
+  const albums = new Set([...(editsQueue.deciding?.saving_albums || []), editsQueueWrite.run?.saving_album].filter(Boolean));
+  setEditsQueueRowsSaving((row) => (row.kind === 'sound_release' ? row.saving === true
+    : editsQueue.waiting.has(row.id) || albums.has(row.album_key)));
+}
+
 function applyEditsQueueCounts(payload) {
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};
@@ -1902,6 +1912,7 @@ function setEditsQueueWriteRun(run) {
   if (JSON.stringify(run || null) === JSON.stringify(editsQueueWrite.run)) return;
   const wasRunning = editsQueueWrite.run?.running === true;
   editsQueueWrite.run = run || null;
+  showEditsQueueSaving();
   if (wasRunning && editsQueueWrite.run && !editsQueueWrite.run.running) {
     const { written, rows, failed } = editsQueueWrite.run;
     showToast(failed ? `Wrote ${written} of ${rows} changes to files. ${failed} album${failed === 1 ? '' : 's'} could not be written.`
@@ -2324,7 +2335,11 @@ function holdEditsQueueRows(rows) {
   const ids = rows.map((row) => row.id).filter((id) => !editsQueue.waiting.has(id));
   ids.forEach((id) => editsQueue.waiting.add(id));
   refreshEditsQueueButtons();
-  return () => ids.splice(0).forEach((id) => editsQueue.waiting.delete(id));
+  showEditsQueueSaving();
+  return () => {
+    ids.splice(0).forEach((id) => editsQueue.waiting.delete(id));
+    showEditsQueueSaving();
+  };
 }
 
 // The queue read again after a change; a read already on its way may have started before it.

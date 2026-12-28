@@ -3482,3 +3482,42 @@ test('a loose track\'s title is listed under Loose Tracks by its track, counted 
   assert.match(text(shown), /Harbuor Glass → Harbour Glass/);
   assert.match(text(shown), /Applied Undo/);
 });
+
+test('the album a background run is on says "Saving" on its rows, a row on its way says so too, and a release found by sound keeps its own', async () => {
+  const sound = { field: 'release', disc_number: 0, track_number: 0, current_value: '', kind: 'sound_release',
+    proposed_value: '33333333-3333-4333-8333-333333333333', mode: 'review', state: 'approved' };
+  const { context, requests, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'sound_release', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, sound_release: { albums: [{ album_key: 'k9', album_title: 'k9', artist_name: 'Copper Tide',
+      track_count: 5, rows: [sound] }], next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const busy = () => detail.innerHTML.split('data-cdt-row-key=').filter((part) => /^[^>]*aria-busy="true"/.test(part)).length;
+  const loaded = JSON.parse(vm.runInContext("JSON.stringify(Object.values(editsQueue.pages).flatMap((page) => page.rows)"
+    + ".filter((row) => row.album_key === 'lumor').length)", context));
+  const read = requests.length;
+  assert.equal(busy(), 0);
+
+  // Write to files names the album it is on: that album's rows say so, and no longer once it names none.
+  const write = (album) => ({ id: 'w1', rows: 9, written: 0, albums: 0, failed: 0, running: true, saving_album: album });
+  context.setEditsQueueWriteRun(write('lumor'));
+  assert.equal(busy(), loaded);
+  context.followEditsQueueSoundReleases(new Map([['k9', 'saving']]));
+  assert.equal(busy(), loaded + 1);
+  context.setEditsQueueWriteRun(write('another album'));
+  assert.equal(busy(), 1, 'the release found by sound keeps what its own signal said');
+  assert.match(shownRow(detail.innerHTML, 'k9'), /data-cdt-busy-label="Saving"/);
+
+  // Approve all names the albums of the batch it is on, and none once it has ended.
+  const run = (albums) => ({ action: 'approve', checked: 0, total: 40, running: true, failed: false, saving_albums: albums });
+  context.setEditsQueueDeciding(run(['lumor', 'not loaded']));
+  assert.equal(busy(), loaded + 1);
+  context.setEditsQueueDeciding({ ...run([]), running: false });
+  assert.equal(busy(), 1);
+
+  // A change this page sent says so until its answer is in.
+  const release = vm.runInContext("holdEditsQueueRows([editsQueue.pages['review:edition_suffix'].rows[0]])", context);
+  assert.equal(busy(), 2);
+  release();
+  assert.equal(busy(), 1);
+  assert.equal(requests.length, read, 'nothing is read for it');
+});

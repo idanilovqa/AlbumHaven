@@ -401,7 +401,11 @@ async def _start_decision_run(request: Request, action: str, section: str | None
 async def get_decision_run(request: Request):
     """How far the newest Approve all or Undo all is."""
     await _require_current_library_owner(request)
-    return {"run": await _call(request, "decision_run")}
+    run, runner = await _call(request, "decision_run"), decision_runner(request.app)
+    # The albums being decided now say "Saving" on the page.
+    if run is not None and run["running"] and runner is not None:
+        run = {**run, "saving_albums": list(runner.saving_albums)}
+    return {"run": run}
 
 
 @router.get("/split-plan")

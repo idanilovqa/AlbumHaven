@@ -166,7 +166,8 @@ def app(actor=None, corrections=None, lookups=None):
     built = app_for(actor or owner(), lookups or LookupService())
     built.state.musicbrainz_correction_service = corrections or Corrections()
     built.state.woken = []
-    built.state.edits_queue_decision_runner = SimpleNamespace(wake=lambda: built.state.woken.append(1))
+    built.state.edits_queue_decision_runner = SimpleNamespace(wake=lambda: built.state.woken.append(1),
+                                                              saving_albums=("lumor", "nadir"))
     return built
 
 
@@ -376,6 +377,10 @@ def test_one_run_goes_at_a_time_and_nothing_to_decide_starts_none():
 
     assert request(built, "POST", "/api/musicbrainz/corrections/rows/undo", json_body={"all": True}) == (
         409, {"detail": "The changes are already being approved or undone."})
+    # A run that goes names the albums of the batch it is on; an ended one names none.
+    assert request(built, "GET", "/api/musicbrainz/corrections/rows/run") == (
+        200, {"run": {**corrections.run, "saving_albums": ["lumor", "nadir"]}})
+    corrections.run = {**corrections.run, "running": False}
     assert request(built, "GET", "/api/musicbrainz/corrections/rows/run") == (200, {"run": corrections.run})
     corrections.run, corrections.going = None, False
     assert request(built, "POST", "/api/musicbrainz/corrections/rows/undo", json_body={"all": True}) == (

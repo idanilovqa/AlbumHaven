@@ -10,7 +10,7 @@ asked for are decided: one compared later was not on the page.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
@@ -164,9 +164,11 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                     "seen_row_id": seen_row_id, "rests": _rests_json(stored)}).fetchone()
         return _row_mapping(row) if row is not None else None
 
-    def decide_next(self, *, observed_at: datetime) -> tuple[bool, int, int | None]:
+    def decide_next(self, *, observed_at: datetime,
+                    on_batch: Callable[[list[str]], None] = lambda _album_keys: None) -> tuple[bool, int, int | None]:
         """Decide the open run's next batch and keep its place, in one transaction; whether a batch is left, how many
-        changes this one decided, and the account that undid loose tracks with it, if it did."""
+        changes this one decided, and the account that undid loose tracks with it, if it did. ``on_batch`` is told
+        the batch's albums before they are decided."""
         now = _aware_utc(observed_at)
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
@@ -184,6 +186,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                     "passed_by": passed_by, "now": now, "limit": RUN_ALBUMS,
                     "rests": _rests_json(run["rests"])}).fetchall()]
                 batch, changes = _bounded(albums)
+                on_batch(batch)
                 decided, changed = self._decide_albums(connection, batch, now, run=run, decision=decision, passed_by=passed_by,
                                                        from_states=[state for section in run["sections"]
                                                                     for state in states[section]]) if batch else (0, ())

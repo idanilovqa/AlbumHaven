@@ -243,6 +243,10 @@ def test_live_keep_missing_album_reads_only_that_album(watcher_repair_inventory,
                 "select metadata ? 'missing_kept_reason' as kept from library.local_albums where album_key = %s",
                 (album_key,),
             ).fetchone()["kept"]
+        # The registered limit is what a library of 20 albums reads, its small tables whole. At library size the
+        # album is read by key, so a whole-table read there fails here even while it stays under that limit.
+        if album_count >= 1000:
+            assert counts.scanned_rows <= 10, f"Keep read {counts.scanned_rows} rows at {album_count} albums"
         return counts
 
     measure_live_scans("py:routes/api_wave_a_asgi_routes.py#keep_missing_album", run)

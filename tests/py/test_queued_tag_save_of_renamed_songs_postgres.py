@@ -70,20 +70,25 @@ def _exchange(first, second):
     parked.rename(second)
 
 
+def _nine_seconds(tmp_path):
+    """The album's own files are too short for a length to be read from them."""
+    import imageio_ffmpeg
+
+    longer = tmp_path / "longer.mp3"
+    subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+         "-i", "sine=frequency=440:duration=9:sample_rate=44100", "-codec:a", "libmp3lame", "-q:a", "9",
+         str(longer)], check=True, capture_output=True)
+    return longer
+
+
 @pytest.fixture(params=("other-length", "same-length"))
 def songs(request, edit_route, tmp_path, monkeypatch):  # noqa: F811
     """Two songs of one album, known to the library by their file numbers, and what an open page shows of them."""
-    import imageio_ffmpeg
-
     monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "a made-up key of a test, long enough to sign with")
     first, second, _third = edit_route.entries
     if request.param == "other-length":
-        longer = tmp_path / "longer.mp3"
-        subprocess.run(
-            [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
-             "-i", "sine=frequency=440:duration=9:sample_rate=44100", "-codec:a", "libmp3lame", "-q:a", "9",
-             str(longer)], check=True, capture_output=True)
-        _write_mp3(longer, Path(second), title=edit_route.entries[second]["title"], number=2)
+        _write_mp3(_nine_seconds(tmp_path), Path(second), title=edit_route.entries[second]["title"], number=2)
     _publish(edit_route, first, second)
     stored = _rows(
         edit_route.setup_url, "select file_object_id from library.local_track_files where private_path = any(%s)",
@@ -193,12 +198,14 @@ def test_live_one_exchanged_song_keeps_the_whole_save_from_being_written(songs):
     assert _entry(third)["genre"] != "Jazz", "the save is refused as a whole"
 
 
-def test_live_a_refusal_for_a_wrong_stored_length_is_not_repeated_after_the_file_was_read_again(songs, monkeypatch):
+def test_live_a_refusal_for_a_wrong_stored_length_is_not_repeated_after_the_file_was_read_again(songs, monkeypatch, tmp_path):
     """A song without a stored file number whose stored length is wrong is refused once. The refusal asks for exactly
     that file to be read again; with its real length stored, the save from the reopened editor is written."""
     from music_app.services import save_tasks
 
     route, first, _second, _page = songs
+    _write_mp3(_nine_seconds(tmp_path), Path(first), title=route.entries[first]["title"], number=1)
+    _publish(route, first)
     _rows(route.setup_url, "update library.local_track_files set file_volume_id = null, file_object_id = null "
                            "where private_path = %s", (first,))
     _rows(route.setup_url, "update library.local_tracks set duration_seconds = 90 where id = "

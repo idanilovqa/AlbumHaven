@@ -138,7 +138,7 @@ def check_edited_songs(
 
     paths = list(entries)
     if not paths:
-        return {}, []
+        return {}, {}
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(paths)))) as pool:
         checked = {path: answer for path, answer in zip(paths, pool.map(check, paths)) if answer is not None}
     return (

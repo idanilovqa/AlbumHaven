@@ -198,6 +198,18 @@ def test_live_a_song_another_program_saved_as_a_new_file_is_still_written(songs)
     assert _file_title(first) == NEW_TITLE
 
 
+def test_live_songs_saved_as_new_files_and_exchanged_are_never_written(songs):
+    """Neither the number nor the path names the edited song any more."""
+    route, first, second, page = songs
+    for path in (first, second):
+        copy = Path(path).with_suffix(".new")
+        copy.write_bytes(Path(path).read_bytes())
+        copy.replace(path)
+    _exchange(first, second)
+    status, payload, _elapsed = _post_edit(route, {first: {"title": NEW_TITLE}}, tracks=page)
+    _assert_refused_and_nothing_written(route, first, second, status, payload)
+
+
 def test_live_a_save_waiting_behind_another_save_of_the_same_song_is_still_written(songs):
     """The other side: an earlier save changes the song's tags, size and time, and it is still the same song."""
     route, first, _second, page = songs

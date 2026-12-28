@@ -775,6 +775,10 @@ test('the artist panel opens at the left edge of the gallery\'s own bar, whateve
   const surface = { matches: () => false, dataset: {}, style: {} };
   requireContract(context, 'placeGalleryAnchoredSurface')(surface, { getBoundingClientRect: () => ({ left: 640, right: 664, bottom: 171 }) }, 'left');
   assert.deepEqual({ ...surface.style }, { top: '170px', maxWidth: surface.style.maxWidth, left: '318px', right: 'auto' });
+  // A menu opened to the right, such as Album types, hangs from its own button's right edge and reads no bar.
+  const menu = { matches: () => false, dataset: {}, style: {} };
+  context.placeGalleryAnchoredSurface(menu, { getBoundingClientRect: () => ({ left: 1300, right: 1340, bottom: 171 }) }, 'right');
+  assert.deepEqual({ ...menu.style }, { top: '170px', right: '60px', left: 'auto' });
 });
 
 // An open artist panel and what the window does to it. `fits` says whether the panel ends above the window's bottom.

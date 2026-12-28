@@ -22,7 +22,7 @@ const ANCHORED_PANELS = [
   { name: 'Album types', trigger: '#types', panel: '#gallery-album-types-menu', side: 'right', joined: true,
     open: () => openGalleryMainSurface('album-types', document.getElementById('types'), document.getElementById('gallery-album-types-menu')),
     owner: `${GALLERY}#positionGalleryAnchoredSurface`, places: `${GALLERY}#placeGalleryAnchoredSurface` },
-  { name: 'Artist Info', trigger: '#info', panel: '.artist-info-overlay', side: 'left', beside: '[data-gallery-bar]', joined: true,
+  { name: 'Artist Info', trigger: '#info', panel: '.artist-info-overlay', side: 'left', beside: '[data-gallery-bar-instance="gallery"]', joined: true,
     open: () => openGalleryMainSurface('artist:Quillmere', document.getElementById('info'), document.querySelector('.artist-info-overlay'), 'left'),
     owner: `${GALLERY}#positionGalleryAnchoredSurface`, places: `${GALLERY}#placeGalleryAnchoredSurface` },
   { name: 'Artist Family', trigger: '#family', panel: '.artist-family-panel', side: null, fixedByFold: true, joined: true,
@@ -133,6 +133,8 @@ function pageBody() {
     </div>
     <aside class="shell-navigation-rail" id="rail"></aside>
     <main class="shell-main-surface">
+      <!-- As on the real page, the phone's page header comes first and is hidden on a wide window. -->
+      <header class="gallery-bar mobile-page-header" id="mobile-page-header" data-gallery-bar data-gallery-bar-instance="page" hidden></header>
       <div class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery">
         <button id="info" class="action-button" data-artist-info-trigger data-artist="Quillmere">i</button>
         ${button('gallery-sources-button', 'S')}${button('types', 'T')}${button('family', 'F')}</div>

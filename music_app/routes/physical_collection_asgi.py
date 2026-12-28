@@ -13,7 +13,7 @@ from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_body, r
 from music_app.routes.discogs_account_asgi import send_waiting_later
 from music_app.services.physical_collection_discogs import DiscogsUnavailable, album_match_key, shared_discogs_editions
 from music_app.services.physical_collection_postgres import (
-    MEDIA_CONDITIONS, MOST_ALBUM_KEYS, SLEEVE_CONDITIONS, AlreadyOwned, PostgresPhysicalCollection,
+    MEDIA_CONDITIONS, MOST_ALBUM_KEYS, SLEEVE_CONDITIONS, AlreadyOwned, FolderExists, PostgresPhysicalCollection,
 )
 from music_app.services.record_photo import MOST_PHOTO_BYTES, PhotoReadingUnavailable, PhotoUnreadable, RecordPhotoReader
 
@@ -89,19 +89,56 @@ async def physical_collection_page(request: Request) -> JSONResponse:
     return _answer({**page, "own": owner == actor.account_id, **({} if folders is None else {"folders": folders})})
 
 
-@router.post("/api/physical-collection/folders")
-async def add_physical_folder(request: Request) -> JSONResponse:
+async def _folder_name(request: Request) -> str | JSONResponse:
     payload = await _body(request)
     if isinstance(payload, JSONResponse):
         return payload
     name = " ".join(payload.get("name").split()) if isinstance(payload.get("name"), str) else ""
     if set(payload) != {"name"} or not name or len(name) > 100 or name.casefold() in {"all", "uncategorized"}:
         return _error("invalid_request", 400)
+    return name
+
+
+@router.post("/api/physical-collection/folders")
+async def add_physical_folder(request: Request) -> JSONResponse:
+    name = await _folder_name(request)
+    if isinstance(name, JSONResponse):
+        return name
     try:
         folder_id = await run_in_threadpool(_repository(request).create_folder, account_id=request.state.current_actor.account_id, name=name)
     except Exception:
         return _error("physical_collection_unavailable", 503)
     return _answer({"id": folder_id, "name": name}, 201)
+
+
+@router.patch("/api/physical-collection/folders/{folder_id}")
+async def rename_physical_folder(request: Request, folder_id: str) -> JSONResponse:
+    number, name = _number(folder_id), await _folder_name(request)
+    if isinstance(name, JSONResponse):
+        return name
+    if number is None:
+        return _error("invalid_request", 400)
+    try:
+        found = await run_in_threadpool(
+            _repository(request).rename_folder, account_id=request.state.current_actor.account_id, folder_id=number, name=name)
+    except FolderExists:
+        return _error("folder_exists", 409)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"id": number, "name": name}, background=send_waiting_later(request)) if found else _error("folder_not_found", 404)
+
+
+@router.delete("/api/physical-collection/folders/{folder_id}")
+async def delete_physical_folder(request: Request, folder_id: str) -> JSONResponse:
+    """The folder goes; its records stay in the collection, in no folder."""
+    number = _number(folder_id)
+    if number is None:
+        return _error("invalid_request", 400)
+    try:
+        found = await run_in_threadpool(_repository(request).delete_folder, account_id=request.state.current_actor.account_id, folder_id=number)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"id": number}, background=send_waiting_later(request)) if found else _error("folder_not_found", 404)
 
 
 @router.get("/api/physical-collection/members")
@@ -197,14 +234,15 @@ async def update_physical_copy(request: Request, copy_id: str) -> JSONResponse:
         return payload
     number, media, sleeve, notes = _number(copy_id), payload.get("media"), payload.get("sleeve"), payload.get("notes")
     folder = _folder(payload["folder"]) if "folder" in payload else None
-    if (number is None or set(payload) - {"folder"} != {"media", "sleeve", "notes"} or media not in MEDIA_CONDITIONS
-            or ("folder" in payload and folder is None)
+    rating = payload.get("rating")
+    if (number is None or set(payload) - {"folder", "rating"} != {"media", "sleeve", "notes"} or media not in MEDIA_CONDITIONS
+            or ("folder" in payload and folder is None) or ("rating" in payload and (type(rating) is not int or not 0 <= rating <= 5))
             or sleeve not in SLEEVE_CONDITIONS or not isinstance(notes, str) or len(notes) > 2000):
         return _error("invalid_request", 400)
     try:
         found = await run_in_threadpool(
             _repository(request).update_copy, account_id=request.state.current_actor.account_id, copy_id=number,
-            media=media, sleeve=sleeve, notes=notes.strip(), folder=folder)
+            media=media, sleeve=sleeve, notes=notes.strip(), folder=folder, rating=rating)
     except Exception:
         return _error("physical_collection_unavailable", 503)
     return _answer({"copy_id": number}, background=send_waiting_later(request)) if found else _error("copy_not_found", 404)
@@ -224,7 +262,7 @@ async def remove_physical_copy(request: Request, copy_id: str) -> JSONResponse:
 
 @router.put("/api/physical-collection/copies/{copy_id}/edition")
 async def replace_physical_edition(request: Request, copy_id: str) -> JSONResponse:
-    """Another edition takes the place of a copy, which keeps its grades, notes and folder."""
+    """Another edition takes the place of a copy, which keeps its grades, rating, notes and folder."""
     payload = await _body(request)
     if isinstance(payload, JSONResponse):
         return payload

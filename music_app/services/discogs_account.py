@@ -173,9 +173,25 @@ class DiscogsUserApi:
             raise DiscogsUnavailable("unreachable")
         return folder
 
+    def rename_folder(self, token: DiscogsToken, username: str, folder_id: int, name: str) -> None:
+        self._call("POST", f"{self._user(username)}/collection/folders/{int(folder_id)}", token=token, body={"name": name})
+
+    def delete_folder(self, token: DiscogsToken, username: str, folder_id: int) -> None:
+        """Discogs deletes an empty folder only."""
+        self._call("DELETE", f"{self._user(username)}/collection/folders/{int(folder_id)}", token=token)
+
+    def folder_copies(self, token: DiscogsToken, username: str, folder_id: int) -> list[dict]:
+        return list(self._pages(lambda page: self._json(
+            "GET", f"{self._user(username)}/collection/folders/{int(folder_id)}/releases", token, {"page": page, "per_page": _PAGE_SIZE}), "releases"))
+
     def move_copy(self, token: DiscogsToken, username: str, *, folder_id: int, release_id: int, instance_id: int, to_folder_id: int) -> None:
         self._call("POST", f"{self._user(username)}/collection/folders/{int(folder_id)}/releases/{int(release_id)}"
                    f"/instances/{int(instance_id)}", token=token, body={"folder_id": int(to_folder_id)})
+
+    def rate_copy(self, token: DiscogsToken, username: str, *, folder_id: int, release_id: int, instance_id: int, rating: int) -> None:
+        """1 to 5 stars; 0 takes the rating away. The same address moves a copy, so its folder is named to keep it there."""
+        self._call("POST", f"{self._user(username)}/collection/folders/{int(folder_id)}/releases/{int(release_id)}"
+                   f"/instances/{int(instance_id)}", token=token, body={"folder_id": int(folder_id), "rating": int(rating)})
 
     def add_copy(self, token: DiscogsToken, username: str, release_id: int, folder_id: int = 1) -> int:
         """Adds to a folder (1 is Uncategorized) and returns the new copy's instance id. Sending it twice makes two copies."""

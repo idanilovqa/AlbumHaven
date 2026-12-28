@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from music_app.services.physical_collection_discogs import album_match_key
@@ -30,6 +31,10 @@ _INSERT_EDITION = """insert into app.physical_editions(discogs_release_id, disco
 
 class AlreadyOwned(Exception):
     """The account already holds a copy of this edition and did not ask for a second one."""
+
+
+class FolderExists(Exception):
+    """Another folder of the account has this name."""
 
 
 def _id(value: object) -> int:
@@ -87,8 +92,8 @@ class PostgresPhysicalCollection:
         if cursor:
             where.append(f"(c.added_at, {key}) < (%(after_time)s::timestamptz, %(after_id)s)")
             params.update(after_time=cursor[0], after_id=cursor[1])
-        copy_columns = "null::bigint as copy_id, '' as media, '' as sleeve, '' as notes, null::bigint as folder_id" if wants else \
-            "c.id as copy_id, c.media_condition as media, c.sleeve_condition as sleeve, c.notes, c.folder_id"
+        copy_columns = "null::bigint as copy_id, '' as media, '' as sleeve, 0 as rating, '' as notes, null::bigint as folder_id" if wants else \
+            "c.id as copy_id, c.media_condition as media, c.sleeve_condition as sleeve, c.rating, c.notes, c.folder_id"
         with self._connection() as connection:
             total = connection.execute(f"select count(*) as total from {table} c where c.account_id = %s", (owner,)).fetchone()["total"]
             rows = connection.execute(
@@ -102,7 +107,7 @@ class PostgresPhysicalCollection:
         items = []
         for row in rows[:PAGE_SIZE]:
             item = {name: row[name] for name in ("copy_id", "release_id", "artist", "title", "year", "country", "format", "label",
-                                                 "catalog_number", "thumbnail_url", "cover_url", "media", "sleeve", "folder_id")}
+                                                 "catalog_number", "thumbnail_url", "cover_url", "media", "sleeve", "rating", "folder_id")}
             item["notes"] = row["notes"] if own else ""
             item["added_at"] = row["added_at"].isoformat()
             item["album"] = albums.get(row["album_match_key"])
@@ -126,6 +131,35 @@ class PostgresPhysicalCollection:
                 (_id(account_id), name))
             return connection.execute(
                 "select id from app.physical_folders where account_id = %s and lower(name) = lower(%s)", (_id(account_id), name)).fetchone()["id"]
+
+    def rename_folder(self, *, account_id: int, folder_id: int, name: str) -> bool:
+        """False when the account has no such folder. FolderExists when another of its folders has the name."""
+        owner = _id(account_id)
+        try:
+            with self._connection() as connection, connection.transaction():
+                row = connection.execute(
+                    "update app.physical_folders set name = %s where id = %s and account_id = %s and name <> %s returning discogs_folder_id",
+                    (name, _id(folder_id), owner, name)).fetchone()
+                if row is None:
+                    return connection.execute(
+                        "select 1 as found from app.physical_folders where id = %s and account_id = %s", (_id(folder_id), owner)).fetchone() is not None
+                # A folder Discogs does not have yet is made there under its new name.
+                if row["discogs_folder_id"] is not None:
+                    self._queue(connection, owner, "rename_folder", None, None, {"folder_id": row["discogs_folder_id"], "name": name})
+        except UniqueViolation:
+            raise FolderExists() from None
+        return True
+
+    def delete_folder(self, *, account_id: int, folder_id: int) -> bool:
+        """Its records stay in the collection, in no folder."""
+        owner = _id(account_id)
+        with self._connection() as connection, connection.transaction():
+            connection.execute("update app.physical_copies set folder_id = null where account_id = %s and folder_id = %s", (owner, _id(folder_id)))
+            row = connection.execute(
+                "delete from app.physical_folders where id = %s and account_id = %s returning discogs_folder_id", (_id(folder_id), owner)).fetchone()
+            if row and row["discogs_folder_id"] is not None:
+                self._queue(connection, owner, "delete_folder", None, None, {"folder_id": row["discogs_folder_id"]})
+        return row is not None
 
     @staticmethod
     def _local_albums(connection, library_id: int | None, rows) -> dict[str, dict[str, object]]:
@@ -209,11 +243,11 @@ class PostgresPhysicalCollection:
         )
 
     @staticmethod
-    def _queue(connection, owner: int, action: str, release_id: int, copy_id: int | None = None, payload: Mapping[str, object] | None = None) -> None:
+    def _queue(connection, owner: int, action: str, release_id: int | None, copy_id: int | None = None, payload: Mapping[str, object] | None = None) -> None:
         """Queues the change for Discogs in the caller's transaction, when the account is connected."""
         connection.execute(
             """insert into integration.discogs_outbox(account_id, action, release_id, copy_id, payload)
-               select %(owner)s, %(action)s, %(release)s, %(copy)s, %(payload)s
+               select %(owner)s, %(action)s, %(release)s::bigint, %(copy)s::bigint, %(payload)s
                where exists (select 1 from integration.discogs_accounts where account_id = %(owner)s and state = 'connected')""",
             {"owner": owner, "action": action, "release": release_id, "copy": copy_id, "payload": Jsonb(dict(payload or {}))})
 
@@ -241,12 +275,14 @@ class PostgresPhysicalCollection:
                 self._queue(connection, owner, "remove_want", release)
         return {"copy_id": row["id"], "release_id": release}
 
-    def update_copy(self, *, account_id: int, copy_id: int, media: str, sleeve: str, notes: str, folder: int | None = None) -> bool:
-        """`folder`: None leaves the folder as it is, 0 takes the copy out of its folder, an id moves it there."""
+    def update_copy(self, *, account_id: int, copy_id: int, media: str, sleeve: str, notes: str, folder: int | None = None,
+                    rating: int | None = None) -> bool:
+        """`folder`: None leaves the folder as it is, 0 takes the copy out of its folder, an id moves it there.
+        `rating`: None leaves it as it is, 0 is not rated, 1 to 5 are stars."""
         owner = _id(account_id)
         with self._connection() as connection, connection.transaction():
             before = connection.execute(
-                "select folder_id from app.physical_copies where id = %s and account_id = %s for update", (_id(copy_id), owner)).fetchone()
+                "select folder_id, rating from app.physical_copies where id = %s and account_id = %s for update", (_id(copy_id), owner)).fetchone()
             if before is None:
                 return False
             target = before["folder_id"]
@@ -255,11 +291,13 @@ class PostgresPhysicalCollection:
                     "select id from app.physical_folders where id = %s and account_id = %s", (folder, owner)).fetchone() if folder else None
                 target = target["id"] if target else None
             row = connection.execute(
-                """update app.physical_copies set media_condition = %s, sleeve_condition = %s, notes = %s, folder_id = %s, updated_at = now()
+                """update app.physical_copies set media_condition = %s, sleeve_condition = %s, notes = %s, folder_id = %s, rating = %s, updated_at = now()
                    where id = %s and account_id = %s returning discogs_release_id as release_id""",
-                (media, sleeve, notes, target, _id(copy_id), owner),
+                (media, sleeve, notes, target, before["rating"] if rating is None else rating, _id(copy_id), owner),
             ).fetchone()
             self._queue(connection, owner, "update_copy", row["release_id"], copy_id)
+            if rating is not None and rating != before["rating"]:
+                self._queue(connection, owner, "rate_copy", row["release_id"], copy_id)
             if target != before["folder_id"]:
                 self._queue(connection, owner, "move_copy", row["release_id"], copy_id)
             return True
@@ -280,14 +318,14 @@ class PostgresPhysicalCollection:
         return row is not None
 
     def replace_edition(self, *, account_id: int, copy_id: int, release_id: int, edition: Mapping[str, object] | None) -> int | None:
-        """Another edition in the place of one copy, with its grades, notes and folder. To Discogs it is one record
+        """Another edition in the place of one copy, with its grades, rating, notes and folder. To Discogs it is one record
         added and one removed, so it is a new copy here too. The new copy's id, or None when the copy is not the account's."""
         owner, release = _id(account_id), _id(release_id)
         with self._connection() as connection, connection.transaction():
             self._save_edition(connection, edition)
             row = connection.execute(
-                """insert into app.physical_copies(account_id, discogs_release_id, media_condition, sleeve_condition, notes, folder_id)
-                   select account_id, %s, media_condition, sleeve_condition, notes, folder_id from app.physical_copies where id = %s and account_id = %s
+                """insert into app.physical_copies(account_id, discogs_release_id, media_condition, sleeve_condition, rating, notes, folder_id)
+                   select account_id, %s, media_condition, sleeve_condition, rating, notes, folder_id from app.physical_copies where id = %s and account_id = %s
                    returning id""", (release, _id(copy_id), owner)).fetchone()
             if row is None:
                 return None

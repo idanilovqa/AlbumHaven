@@ -140,7 +140,7 @@ class PostgresDiscogsAccounts:
             return connection.execute(
                 """select o.id, o.action, o.release_id, o.copy_id, o.payload, o.attempts, o.next_try_at <= now() as due,
                      c.id is not null as copy_found, c.discogs_instance_id as instance_id, c.discogs_folder_id as folder_id,
-                     c.media_condition as media, c.sleeve_condition as sleeve, c.notes,
+                     c.media_condition as media, c.sleeve_condition as sleeve, c.rating, c.notes,
                      f.id as app_folder_id, f.name as folder_name, f.discogs_folder_id as folder_discogs_id
                    from integration.discogs_outbox o
                    left join app.physical_copies c on c.id = o.copy_id and c.account_id = o.account_id
@@ -165,11 +165,25 @@ class PostgresDiscogsAccounts:
                 "update app.physical_copies set discogs_instance_id = %s, discogs_folder_id = %s where id = %s and account_id = %s returning id",
                 (instance_id, folder_id, copy_id, _id(account_id))).fetchone() is not None
 
-    def link_folder(self, *, account_id: int, folder_id: int, discogs_folder_id: int) -> None:
-        with self._connection() as connection:
+    def link_folder(self, *, account_id: int, folder_id: int, discogs_folder_id: int, name: str) -> bool:
+        """`name`: what Discogs calls it. A rename in the app meanwhile is queued; False when it was deleted meanwhile."""
+        owner = _id(account_id)
+        with self._connection() as connection, connection.transaction():
+            row = connection.execute(
+                "update app.physical_folders set discogs_folder_id = %s where id = %s and account_id = %s returning name",
+                (discogs_folder_id, folder_id, owner)).fetchone()
+            if row and row["name"] != name:
+                PostgresPhysicalCollection._queue(connection, owner, "rename_folder", None, None, {"folder_id": discogs_folder_id, "name": row["name"]})
+        return row is not None
+
+    def uncategorized(self, *, account_id: int, instance_id: int) -> None:
+        """Discogs has this copy in folder 1 now. A removal still waiting names the folder too, so it follows."""
+        params = {"owner": _id(account_id), "instance": instance_id}
+        with self._connection() as connection, connection.transaction():
+            connection.execute("update app.physical_copies set discogs_folder_id = 1 where account_id = %(owner)s and discogs_instance_id = %(instance)s", params)
             connection.execute(
-                "update app.physical_folders set discogs_folder_id = %s where id = %s and account_id = %s",
-                (discogs_folder_id, folder_id, _id(account_id)))
+                """update integration.discogs_outbox set payload = jsonb_set(payload, '{folder_id}', '1')
+                   where account_id = %(owner)s and action = 'remove_copy' and (payload->>'instance_id')::bigint = %(instance)s""", params)
 
     def linked_instances(self, *, account_id: int, release_id: int) -> set[int]:
         with self._connection() as connection:
@@ -183,11 +197,11 @@ class PostgresDiscogsAccounts:
         with self._connection() as connection:
             copies = connection.execute(
                 """select c.id, c.discogs_release_id as release_id, c.discogs_instance_id as instance_id, c.media_condition as media,
-                     c.sleeve_condition as sleeve, c.notes, c.folder_id, f.discogs_folder_id as folder_discogs_id
+                     c.sleeve_condition as sleeve, c.rating, c.notes, c.folder_id, f.discogs_folder_id as folder_discogs_id
                    from app.physical_copies c left join app.physical_folders f on f.id = c.folder_id
                    where c.account_id = %s order by c.added_at, c.id""", (owner,)).fetchall()
             wants = connection.execute("select discogs_release_id as release_id from app.physical_wants where account_id = %s", (owner,)).fetchall()
-            waiting = connection.execute("select action, release_id, copy_id from integration.discogs_outbox where account_id = %s", (owner,)).fetchall()
+            waiting = connection.execute("select action, release_id, copy_id, payload from integration.discogs_outbox where account_id = %s", (owner,)).fetchall()
             folders = connection.execute(
                 """select f.discogs_folder_id as id, f.name,
                      (select count(*) from app.physical_copies c where c.account_id = f.account_id and c.folder_id = f.id) as records
@@ -225,15 +239,15 @@ class PostgresDiscogsAccounts:
             for copy in plan["link"]:
                 connection.execute(
                     """update app.physical_copies set discogs_instance_id = %(instance_id)s, discogs_folder_id = %(folder_id)s,
-                         media_condition = %(media)s, sleeve_condition = %(sleeve)s, notes = %(notes)s,
+                         media_condition = %(media)s, sleeve_condition = %(sleeve)s, rating = %(rating)s, notes = %(notes)s,
                          folder_id = case when %(keep_folder)s then folder_id else
                            (select id from app.physical_folders where account_id = %(owner)s and discogs_folder_id = %(folder_id)s) end
                        where id = %(id)s and account_id = %(owner)s""", {**copy, "owner": owner})
             for copy in plan["insert"]:
                 connection.execute(
                     """insert into app.physical_copies(account_id, discogs_release_id, discogs_instance_id, discogs_folder_id,
-                         media_condition, sleeve_condition, notes, added_at, folder_id)
-                       values (%(owner)s, %(release_id)s, %(instance_id)s, %(folder_id)s, %(media)s, %(sleeve)s, %(notes)s, coalesce(%(added_at)s::timestamptz, now()),
+                         media_condition, sleeve_condition, rating, notes, added_at, folder_id)
+                       values (%(owner)s, %(release_id)s, %(instance_id)s, %(folder_id)s, %(media)s, %(sleeve)s, %(rating)s, %(notes)s, coalesce(%(added_at)s::timestamptz, now()),
                          (select id from app.physical_folders where account_id = %(owner)s and discogs_folder_id = %(folder_id)s))
                        on conflict (account_id, discogs_instance_id) where discogs_instance_id is not null do nothing""", {**copy, "owner": owner})
             if plan["delete_copies"]:

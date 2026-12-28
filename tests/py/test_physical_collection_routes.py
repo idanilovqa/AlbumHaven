@@ -1,7 +1,7 @@
 import pytest
 
 from music_app.services.physical_collection_discogs import DiscogsUnavailable
-from music_app.services.physical_collection_postgres import AlreadyOwned
+from music_app.services.physical_collection_postgres import AlreadyOwned, FolderExists
 from music_app.services.record_photo import PhotoReadingUnavailable, PhotoUnreadable
 from tests.py.asgi_testing import create_test_asgi_app, decode_json, run_asgi_request
 
@@ -26,6 +26,16 @@ class Repository:
     def create_folder(self, **kwargs):
         self.calls.append(("create_folder", kwargs))
         return 4
+
+    def rename_folder(self, **kwargs):
+        self.calls.append(("rename_folder", kwargs))
+        if kwargs["name"] == "Taken":
+            raise FolderExists()
+        return kwargs["folder_id"] == 4
+
+    def delete_folder(self, **kwargs):
+        self.calls.append(("delete_folder", kwargs))
+        return kwargs["folder_id"] == 4
 
     def owned_editions(self, **kwargs):
         self.calls.append(("owned_editions", kwargs))
@@ -210,13 +220,28 @@ def test_folders_come_with_a_first_page_and_filter_add_and_move_by_id(client):
     for body in ({}, {"name": " "}, {"name": "x" * 101}, {"name": "All"}, {"name": "uncategorized"}, {"name": 5}, {"name": "A", "account_id": 2}):
         assert call("POST", "/api/physical-collection/folders", json_body=body) == (400, {"error": "invalid_request"})
 
+    one = "/api/physical-collection/folders/4"
+    assert call("PATCH", one, json_body={"name": " Jazz  LPs "}) == (200, {"id": 4, "name": "Jazz LPs"})
+    assert repository.calls[-1] == ("rename_folder", {"account_id": account_id, "folder_id": 4, "name": "Jazz LPs"})
+    assert call("PATCH", one, json_body={"name": "Taken"}) == (409, {"error": "folder_exists"})
+    assert call("PATCH", one, json_body={"name": "Uncategorized"}) == (400, {"error": "invalid_request"})
+    assert call("DELETE", one) == (200, {"id": 4})
+    assert repository.calls[-1] == ("delete_folder", {"account_id": account_id, "folder_id": 4})
+    for method, body in (("PATCH", {"name": "A"}), ("DELETE", None)):
+        assert call(method, "/api/physical-collection/folders/5", json_body=body) == (404, {"error": "folder_not_found"})
+        assert call(method, "/api/physical-collection/folders/x", json_body=body) == (400, {"error": "invalid_request"})
+
     assert call("POST", "/api/physical-collection/copies", json_body={"release_id": 21, "folder": 4})[0] == 201
     assert repository.calls[-1][1]["folder_id"] == 4
     call("POST", "/api/physical-collection/copies", json_body={"release_id": 21, "second_copy": True})
     assert repository.calls[-1][1]["folder_id"] is None
     good = {"media": "", "sleeve": "", "notes": ""}
     call("PATCH", "/api/physical-collection/copies/9", json_body=good)
-    assert repository.calls[-1][1]["folder"] is None
+    assert repository.calls[-1][1]["folder"] is None and repository.calls[-1][1]["rating"] is None
+    call("PATCH", "/api/physical-collection/copies/9", json_body={**good, "rating": 0})
+    assert repository.calls[-1][1]["rating"] == 0
+    for bad in (6, -1, "3", True, None, 2.5):
+        assert call("PATCH", "/api/physical-collection/copies/9", json_body={**good, "rating": bad}) == (400, {"error": "invalid_request"})
     call("PATCH", "/api/physical-collection/copies/9", json_body={**good, "folder": 0})
     assert repository.calls[-1][1]["folder"] == 0
     call("PATCH", "/api/physical-collection/copies/9", json_body={**good, "folder": 4})

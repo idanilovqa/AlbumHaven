@@ -95,10 +95,10 @@ class Accounts:
         copy = next((item for item in self.copies if item["id"] == row.get("copy_id")), None)
         folder = next((item for item in self.folders if copy and item["id"] == copy["folder_id"]), None)
         return {"app_folder_id": folder and folder["id"], "folder_name": folder and folder["name"], "folder_discogs_id": folder and folder["discogs_id"],
-                "id": row["id"], "action": row["action"], "release_id": row["release_id"], "copy_id": row.get("copy_id"), "payload": row.get("payload", {}),
+                "id": row["id"], "action": row["action"], "release_id": row.get("release_id"), "copy_id": row.get("copy_id"), "payload": row.get("payload", {}),
                 "attempts": row.get("attempts", 0), "due": True, "copy_found": copy is not None, "instance_id": copy and copy["instance_id"],
                 "folder_id": copy.get("on_discogs_folder", 1) if copy and copy["instance_id"] else None, "media": copy["media"] if copy else "", "sleeve": copy["sleeve"] if copy else "",
-                "notes": copy["notes"] if copy else ""}
+                "notes": copy["notes"] if copy else "", "rating": copy["rating"] if copy else 0}
 
     def finish_change(self, *, change_id):
         self.waiting = [row for row in self.waiting if row["id"] != change_id]
@@ -112,8 +112,16 @@ class Accounts:
             copy["instance_id"], copy["on_discogs_folder"] = instance_id, folder_id
         return copy is not None
 
-    def link_folder(self, *, account_id, folder_id, discogs_folder_id):
-        next(folder for folder in self.folders if folder["id"] == folder_id)["discogs_id"] = discogs_folder_id
+    def link_folder(self, *, account_id, folder_id, discogs_folder_id, name):
+        folder = next((folder for folder in self.folders if folder["id"] == folder_id), None)
+        if folder:
+            folder["discogs_id"] = discogs_folder_id
+        return folder is not None
+
+    def uncategorized(self, *, account_id, instance_id):
+        for copy in self.copies:
+            if copy["instance_id"] == instance_id:
+                copy["on_discogs_folder"] = 1
 
     def linked_instances(self, *, account_id, release_id):
         return {copy["instance_id"] for copy in self.copies if copy["release_id"] == release_id and copy["instance_id"] is not None}
@@ -136,7 +144,7 @@ class Discogs:
         return {"media": 1, "sleeve": 2, "notes": 3}
 
     def _item(self, copy):
-        return {"instance_id": copy["instance_id"], "id": copy["release_id"], "folder_id": copy.get("folder_id", 1), "date_added": "2026-01-02T03:04:05-08:00",
+        return {"instance_id": copy["instance_id"], "id": copy["release_id"], "folder_id": copy.get("folder_id", 1), "rating": copy.get("rating", 0), "date_added": "2026-01-02T03:04:05-08:00",
                 "notes": [{"field_id": number, "value": value} for number, value in copy.get("fields", {}).items()],
                 "basic_information": {"id": copy["release_id"], "title": "Record", "artists": [{"name": "Band"}]}}
 
@@ -168,6 +176,24 @@ class Discogs:
         self.folder_names[number] = name
         return number
 
+    def rename_folder(self, token, username, folder_id, name):
+        self._maybe_fail("rename_folder")
+        self.folder_names[folder_id] = name
+
+    def delete_folder(self, token, username, folder_id):
+        self._maybe_fail("delete_folder")
+        assert not any(copy.get("folder_id", 1) == folder_id for copy in self.copies)
+        del self.folder_names[folder_id]
+
+    def folder_copies(self, token, username, folder_id):
+        return [self._item(copy) for copy in self.copies if copy.get("folder_id", 1) == folder_id]
+
+    def rate_copy(self, token, username, *, folder_id, release_id, instance_id, rating):
+        self._maybe_fail("rate_copy")
+        copy = next(item for item in self.copies if item["instance_id"] == instance_id)
+        assert copy.get("folder_id", 1) == folder_id
+        copy["rating"] = rating
+
     def move_copy(self, token, username, *, folder_id, release_id, instance_id, to_folder_id):
         self._maybe_fail("move_copy")
         copy = next(item for item in self.copies if item["instance_id"] == instance_id)
@@ -196,8 +222,8 @@ class Discogs:
         self._maybe_fail("remove_want")
 
 
-def local(copy_id, release_id, instance_id=None, media="", sleeve="", notes="", folder_id=None):
-    return {"id": copy_id, "release_id": release_id, "instance_id": instance_id, "media": media, "sleeve": sleeve, "notes": notes, "folder_id": folder_id}
+def local(copy_id, release_id, instance_id=None, media="", sleeve="", notes="", folder_id=None, rating=0):
+    return {"rating": rating, "id": copy_id, "release_id": release_id, "instance_id": instance_id, "media": media, "sleeve": sleeve, "notes": notes, "folder_id": folder_id}
 
 
 def test_connecting_copies_both_ways_pairs_same_editions_and_removes_nothing():
@@ -206,7 +232,7 @@ def test_connecting_copies_both_ways_pairs_same_editions_and_removes_nothing():
     assert sync.refresh(accounts, discogs, account_id=5) == {"changed": True}
     plan = accounts.plans[0]
     # Same edition on both sides is one record: Discogs' grade wins, and the note Discogs lacked is sent to it.
-    assert plan["link"] == [{"id": 1, "instance_id": 11, "folder_id": 1, "keep_folder": False, "media": "NM", "sleeve": "", "notes": "mine"}]
+    assert plan["link"] == [{"id": 1, "instance_id": 11, "folder_id": 1, "keep_folder": False, "rating": 0, "media": "NM", "sleeve": "", "notes": "mine"}]
     assert ("update_copy", 100, 1) in plan["queue"] and ("add_copy", 200, 2) in plan["queue"] and ("add_want", 300, None) in plan["queue"]
     assert [copy["instance_id"] for copy in plan["insert"]] == [12] and plan["insert_wants"] == [500]
     assert plan["delete_copies"] == [] and plan["delete_wants"] == []
@@ -329,3 +355,61 @@ def test_a_move_of_the_user_still_on_its_way_is_not_undone_by_the_read():
     discogs = Discogs(copies=[{"instance_id": 11, "release_id": 100}], folders={30: "Vinyl"}, fail=("move_copy", DiscogsUnavailable("busy")))
     sync.refresh(accounts, discogs, account_id=5)
     assert accounts.plans[0]["link"] == [] and accounts.delayed[0] == (1, "busy")
+
+
+def test_a_folder_renamed_in_the_app_is_renamed_on_discogs_and_the_read_does_not_undo_it():
+    rename = {"id": 1, "action": "rename_folder", "payload": {"folder_id": 30, "name": "LPs"}}
+    accounts, discogs = Accounts(waiting=[rename]), Discogs(folders={30: "Vinyl"})
+    assert sync.send_waiting(accounts, discogs, account_id=5) is True and discogs.folder_names == {30: "LPs"}
+    late = Accounts(waiting=[{**rename, "release_id": None, "copy_id": None}], folders=[{"id": 7, "name": "LPs", "discogs_id": 30}])
+    sync.refresh(late, Discogs(folders={30: "Vinyl"}, fail=("rename_folder", DiscogsUnavailable("busy"))), account_id=5)
+    assert late.plans[0]["folders"] == [{"id": 30, "name": "LPs"}]
+
+
+def test_a_deleted_folder_is_emptied_first_and_none_of_its_records_is_lost():
+    accounts = Accounts(copies=[{**local(1, 100, instance_id=11), "on_discogs_folder": 30}],
+                        waiting=[{"id": 1, "action": "delete_folder", "payload": {"folder_id": 30}}])
+    # The app does not know the second record yet.
+    discogs = Discogs(copies=[{"instance_id": 11, "release_id": 100, "folder_id": 30}, {"instance_id": 12, "release_id": 200, "folder_id": 30},
+                              {"instance_id": 13, "release_id": 300, "folder_id": 31}], folders={30: "Vinyl", 31: "Jazz"})
+    sync.send_waiting(accounts, discogs, account_id=5)
+    assert discogs.folder_names == {31: "Jazz"} and [copy["folder_id"] for copy in discogs.copies] == [1, 1, 31]
+    assert accounts.copies[0]["on_discogs_folder"] == 1 and accounts.waiting == []
+
+
+def test_a_folder_whose_deletion_is_still_waiting_does_not_come_back_with_the_read():
+    accounts = Accounts(copies=[local(1, 100, instance_id=11)], first_read=False,
+                        waiting=[{"id": 1, "action": "delete_folder", "release_id": None, "copy_id": None, "payload": {"folder_id": 30}}])
+    discogs = Discogs(copies=[{"instance_id": 11, "release_id": 100, "folder_id": 30}], folders={30: "Vinyl"}, fail=("move_copy", DiscogsUnavailable("busy")))
+    sync.refresh(accounts, discogs, account_id=5)
+    assert accounts.plans[0]["folders"] == [] and accounts.plans[0]["delete_copies"] == [] and accounts.delayed[0] == (1, "busy")
+
+
+def test_a_folder_deleted_here_while_discogs_was_making_it_does_not_stay_there():
+    accounts = Accounts(copies=[local(1, 100, instance_id=11, folder_id=7)], folders=[{"id": 7, "name": "Jazz", "discogs_id": None}],
+                        waiting=[{"id": 1, "action": "move_copy", "release_id": 100, "copy_id": 1}])
+    accounts.link_folder = lambda **kwargs: False
+    discogs = Discogs(copies=[{"instance_id": 11, "release_id": 100}])
+    sync.send_waiting(accounts, discogs, account_id=5)
+    assert discogs.folder_names == {} and discogs.copies[0].get("folder_id", 1) == 1
+
+
+def test_a_rating_reaches_discogs_alone_or_with_a_new_record():
+    accounts = Accounts(copies=[{**local(1, 100, instance_id=11, rating=0), "on_discogs_folder": 30}, local(2, 200, rating=5)],
+                        waiting=[{"id": 1, "action": "rate_copy", "release_id": 100, "copy_id": 1}, {"id": 2, "action": "add_copy", "release_id": 200, "copy_id": 2}])
+    discogs = Discogs(copies=[{"instance_id": 11, "release_id": 100, "folder_id": 30, "rating": 3}], folders={30: "Vinyl"})
+    sync.send_waiting(accounts, discogs, account_id=5)
+    # Taking the first one's rating away touches nothing else of it.
+    assert [copy["rating"] for copy in discogs.copies] == [0, 5] and not [call for call in discogs.calls if isinstance(call, tuple)]
+
+
+def test_ratings_are_read_from_discogs_except_one_given_here_that_it_never_had():
+    accounts = Accounts(copies=[local(1, 100, instance_id=11, rating=2), local(2, 200, instance_id=12, rating=4), local(3, 300, rating=3), local(4, 400, instance_id=14, rating=1)],
+                        waiting=[{"id": 9, "action": "rate_copy", "release_id": 400, "copy_id": 4}], first_read=False)
+    discogs = Discogs(copies=[{"instance_id": 11, "release_id": 100, "rating": 5}, {"instance_id": 12, "release_id": 200}, {"instance_id": 13, "release_id": 300},
+                              {"instance_id": 14, "release_id": 400, "rating": 5}, {"instance_id": 15, "release_id": 500, "rating": 4}],
+                      fail=("rate_copy", DiscogsUnavailable("busy")))
+    sync.refresh(accounts, discogs, account_id=5)
+    plan = accounts.plans[0]
+    assert {copy["id"]: copy["rating"] for copy in plan["link"]} == {1: 5, 2: 0, 3: 3}
+    assert plan["queue"] == [("rate_copy", 300, 3)] and plan["insert"][0]["rating"] == 4

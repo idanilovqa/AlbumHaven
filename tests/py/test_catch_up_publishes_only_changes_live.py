@@ -15,16 +15,20 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from music_app.services import foreground_requests, library_reachability, library_roots
+from music_app.services import foreground_requests, library_reachability, library_roots, postgres_connections
+from music_app.services.cache import persist_cover_selection_in_shared_transaction
+from music_app.services.cover_workflow import cover_revision_for_path
 from music_app.services.library import build_albums_from_file_cache
+from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services.library_watch_health import (
     LibraryWatchHealthProblem, LibraryWatchHealthService, PostgresLibraryWatchHealthStore,
 )
 from music_app.services.library_watch_host import LibraryWatchHost
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
-from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter, shared_scan_cache_connection
 from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 from tests.e2e.support import isolatedPostgres
+from tests.py import test_edits_always_save_postgres as tests_of_saves
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 - the isolated library
 
 _ROOT_ID = "repair-main"
@@ -341,6 +345,44 @@ def test_a_file_that_comes_back_before_the_publication_stays(library, monkeypatc
 
     assert Path(back).exists(), "the publication's lock was never taken"
     assert {row["private_path"] for row in library.rows()["files"] if row["scan_cache_stale"]} == {gone}
+
+
+def test_a_cover_the_app_found_while_a_catch_up_read_stays(library, monkeypatch):
+    """The catch-up had read the older cover, and handed the album over although nothing in it had changed."""
+    tests_of_saves._hold_background_owners(monkeypatch)
+    track = library.add("Owner/Untouched/01.flac", album="Untouched")
+    changed = library.add("Owner/Changed/01.flac", album="Changed")
+    library.picture("Owner/Untouched/cover.png")
+    library.scan()
+    library.retag(changed, title="Changed Outside")
+    publish, saved = library.adapter.persist_targeted_inventory_mutation, []
+
+    def save_a_cover_then_publish(**mutation):
+        found = library.picture("Owner/Untouched/found.png", "blue")
+        with shared_scan_cache_connection(library.fixture.config):
+            persist_cover_selection_in_shared_transaction(
+                library.fixture.config, {track}, Path(found), cover_revision=cover_revision_for_path(Path(found)),
+                cover_selection_origin="automatic", automatic_file_write=True, reject_if_user_controlled=True,
+                local_cover_width=600, local_cover_height=600)
+        saved.append(_covers(library, "Untouched", track))
+        return publish(**mutation)
+
+    monkeypatch.setattr(library.adapter, "persist_targeted_inventory_mutation", save_a_cover_then_publish)
+    try:
+        library.catch_up()
+    finally:
+        postgres_connections.close_pools()
+
+    assert [Path(cover).name for cover, _revision in saved[0]] == ["found.png", "found.png"]
+    assert _covers(library, "Untouched", track) == saved[0]
+    assert "Changed Outside" in {row["title"] for row in library.rows()["files"]}
+
+
+def _covers(library, album, track):
+    """The cover and its revision on the album's row and on its track, as the app reads it."""
+    entries = PostgresLibraryBrowseRepository(library.fixture.config).build_track_file_entries_by_paths({track})
+    return [(row["cover_path"], row["cover_revision"]) for row in (
+        *(row for row in library.rows()["albums"] if row["title"] == album), entries[track])]
 
 
 def test_a_catch_up_with_nothing_changed_publishes_nothing(library):

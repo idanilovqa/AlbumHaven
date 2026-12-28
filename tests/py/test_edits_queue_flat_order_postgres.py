@@ -138,8 +138,16 @@ def test_an_album_renamed_between_two_pages_is_neither_lost_nor_met_twice(monkey
 
     def rename():
         with isolatedPostgres._connect(setup_url) as connection:
-            # Read already, and moved to the end; not read yet, and moved to the start; not read, moved further on.
-            for key, artist in ((seen, "Яхта"), (unread_up, "!First"), (unread_within, "Harbor")):
+            # Not read yet, and moved into the first page (an album without an artist stands first), its change stored
+            # under another kind than the renamed album's will be: its new group is one no name was changed in.
+            connection.execute(
+                f"with old as (delete from {GROUPS} where album_key = %s and section in ('applied', 'review') returning *)"
+                f" insert into {GROUPS} select (jsonb_populate_record(null::{GROUPS},"
+                " to_jsonb(old) || '{\"grouping\": \"spacing\"}'::jsonb)).* from old", (unread_up,))
+            connection.execute("update library.local_albums set artist_id = null, title = '!First' where album_key = %s",
+                               (unread_up,))
+            # Read already, and moved to the end; not read, and moved to another place still ahead.
+            for key, artist in ((seen, "Яхта"), (unread_within, "Harbor")):
                 connection.execute(
                     "with named as (insert into library.local_artists (library_id, artist_key, name, metadata)"
                     " select library_id, %(name)s, %(name)s, '{}'::jsonb from library.local_albums"
@@ -153,7 +161,8 @@ def test_an_album_renamed_between_two_pages_is_neither_lost_nor_met_twice(monkey
     met = [key for page in pages for key in _keys(page)]
     assert set(met) == set(before), "every album is met"
     assert _keys(pages[1])[0] == unread_up, "the one moved into the part already read comes with the next page"
-    # Only the album read before it moved down is met again; the reader keeps the row it has.
+    # Only the album read before it moved down is met again, and the reader keeps the row it has. The one moved within
+    # the part still ahead is met at its new place alone.
     assert sorted(met) == sorted([*before, seen]) and _keys(pages[-1])[-1] == seen
     # A list read from the top holds each once, at its new place.
     again = _keys(album for page in _pages() for album in page)
@@ -166,10 +175,8 @@ def test_more_albums_renamed_above_than_a_page_holds_all_come(monkeypatch):
 
     def rename():
         with isolatedPostgres._connect(setup_url) as connection:
-            connection.execute("insert into library.local_artists (library_id, artist_key, name, metadata)"
-                               " select library_id, '!First', '!First', '{}'::jsonb from library.local_albums limit 1")
-            connection.execute("update library.local_albums set artist_id = (select id from library.local_artists"
-                               " where artist_key = '!First') where album_key = any(%s)", (before[2:],))
+            connection.execute("update library.local_albums set artist_id = null, title = '!' || album_key"
+                               " where album_key = any(%s)", (before[2:],))
         repository.refresh(observed_at=NOW)
 
     met = [key for page in _pages(between=rename) for key in _keys(page)]
@@ -231,6 +238,7 @@ def test_the_fill_gives_loose_tracks_their_place_first_and_flat_is_ready_only_on
     with isolatedPostgres._connect(_as_app()) as connection:
         while flat.fill_flat_order(connection, unopened=flat.unopened_fills(connection)):
             steps.append(_run(connection)[0])
+            connection.commit()
             assert repository.settings()["flat_ready"] is steps[-1][2]
         named = {f"loose-track:{row['track_id']}": (row["flat_artist"], row["flat_title"]) for row in connection.execute(
             "select track_id, flat_artist, flat_title from library.local_track_musicbrainz_corrections").fetchall()}

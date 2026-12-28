@@ -278,7 +278,8 @@ def test_the_owner_opens_covers_and_candidates_by_reference_with_private_caching
     as_actor(asgi_app, fixture.actor)
 
     revision = "a" * 64  # a cover revision is a SHA-256
-    status, headers, body = run_asgi_request(asgi_app, "GET", f"/cover/{cover_reference}", query={"v": revision})
+    status, headers, body = run_asgi_request(asgi_app, "GET", f"/cover/{cover_reference}", query={"v": revision},
+                                             stays_connected=True)
     assert status == 200 and body == cover.read_bytes()
     assert headers["cache-control"] == "private, max-age=31536000, immutable"
     status, headers, _body = run_asgi_request(asgi_app, "GET", f"/cover/{cover_reference}")
@@ -327,7 +328,7 @@ def test_the_legacy_route_still_serves_a_named_cover_until_it_is_retired(cover_a
     asgi_app, fixture, _reference, _candidate, cover = cover_app
     as_actor(asgi_app, fixture.actor)
 
-    status, headers, body = run_asgi_request(asgi_app, "GET", "/cover", query={"path": str(cover)})
+    status, headers, body = run_asgi_request(asgi_app, "GET", "/cover", query={"path": str(cover)}, stays_connected=True)
 
     assert status == 200 and body == cover.read_bytes()
     # An address that names a path is never stored; pages only get /cover/<reference>.

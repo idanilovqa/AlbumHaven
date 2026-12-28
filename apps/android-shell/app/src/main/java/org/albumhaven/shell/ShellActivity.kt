@@ -946,7 +946,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
-        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG || ShellChannel.tracesPlayback)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true

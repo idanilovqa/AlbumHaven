@@ -271,6 +271,28 @@ def _with_resolved_paths(payload: dict[str, object]) -> dict[str, object]:
     return resolved
 
 
+def refuse_new_roots_outside(bases: list[str], current: dict[str, object], submitted: dict[str, object]) -> None:
+    """A folder added as a library root must be inside a folder the operator opened for the library. Roots already
+    saved stay valid. A path is compared as written before anything looks it up: on Windows a lookup of a network
+    path already signs in to the server it names."""
+    allowed = {_path_key(path) for base in bases for path in (Path(os.path.abspath(base)), _resolved_path(base))}
+    known = {_path_key(path) for path in _root_paths_from_settings(current)}
+
+    def inside(path: Path) -> bool:
+        return _path_key(path) in known or any(_path_key(folder) in allowed for folder in (path, *path.parents))
+
+    policy = submitted.get("move_policy")
+    # A move policy names a root by its id or by its path.
+    named = [value for value in (policy.values() if isinstance(policy, dict) else ()) if re.search(r"[\\/:~]", str(value))]
+    for category in _ROOT_KEYS:
+        entries = submitted.get(category)
+        named += [entry.get("path") if isinstance(entry, dict) else entry for entry in entries] if isinstance(entries, list) else []
+    for value in named:
+        text = str(value or "").strip()
+        if text and not (inside(Path(os.path.abspath(os.path.expanduser(text)))) and inside(_resolved_path(text))):
+            raise ValueError(f"This folder is outside the folders opened for the library on the server: {text}")
+
+
 def _root_entry_id(entry: dict[str, object], *, category: str, index: int) -> str:
     return str(entry.get("id") or f"{category}-{index}").strip()
 

@@ -72,7 +72,7 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
       calls.ratedAlbumKeys.push([...ratedAlbumKeys].sort());
     },
     refreshAlbumsAfterCoverSave: async (albumKeys) => { calls.coverSaves.push([...albumKeys].sort()); },
-    dropEditsQueueSoundReleases: async (albumKeys) => { calls.soundReleases.push([...albumKeys].sort()); },
+    followEditsQueueSoundReleases: async (states) => { calls.soundReleases.push([...states].map(([key, became]) => [key, became]).sort()); },
     refreshEditsQueueAfterChange: async () => { calls.soundReleases.push('read again'); },
     loadCustomCollectionArtwork: async (name) => { calls.artwork.push(name); },
     loadUtilityLoops: async (force, options) => { calls.loops += 1; calls.loopLoads.push({ force, ...options }); },
@@ -168,22 +168,25 @@ test('each change kind goes to the owner of the surface that shows it', () => {
   assert.equal(calls.settings, 1);
 });
 
-test('a release found by sound that left the Edits Queue goes to the queue alone, by its album', () => {
+test('what becomes of an approved release found by sound goes to the Edits Queue alone, by its album, the newest word last', () => {
   const { context, calls, runTimers } = load();
   context.startLibraryLiveEvents(1);
   const source = FakeEventSource.instances[0];
+  const tell = (refs, revision) => source.emit('change', { kinds: ['sound_releases'], refs }, String(revision));
 
-  source.emit('change', { kinds: ['sound_releases'], refs: { sound_release_album_keys: ['b'] } }, '2');
-  source.emit('change', { kinds: ['sound_releases'], refs: { sound_release_album_keys: ['a'] } }, '3');
+  tell({ sound_release_saving_album_keys: ['a'] }, 2);
+  tell({ sound_release_saving_album_keys: ['b'] }, 3);
+  tell({ sound_release_album_keys: ['a'] }, 4);
+  tell({ sound_release_held_album_keys: ['c'] }, 5);
   runTimers();
-  source.emit('change', { kinds: ['loops'], refs: {} }, '4');
+  source.emit('change', { kinds: ['loops'], refs: {} }, '6');
   runTimers();
-  assert.deepEqual(calls.soundReleases, [['a', 'b']], 'together, and once');
+  assert.deepEqual(calls.soundReleases, [[['a', 'left'], ['b', 'saving'], ['c', 'held']]], 'together, and once');
   assert.equal(calls.viewRefreshes, 0, 'no other view is read again');
 
-  source.emit('change', { kinds: ['sound_releases'], refs: { bulk: ['sound_releases'] } }, '5');
+  tell({ bulk: ['sound_releases'] }, 7);
   runTimers();
-  source.emit('resync', {}, '6');
+  source.emit('resync', {}, '8');
   runTimers();
   assert.deepEqual(calls.soundReleases.slice(1), ['read again', 'read again'], 'no album named: the queue is read again');
 });

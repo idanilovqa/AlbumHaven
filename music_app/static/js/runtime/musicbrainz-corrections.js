@@ -799,6 +799,8 @@ function editsQueueTableRow(row, { moves = false } = {}) {
     : row.fieldLabel || editsQueueFieldLabel(row.field);
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
+    // A row standing for several is being saved when any of them is.
+    busyLabel: row.saving || row.members?.some((member) => member.saving) ? 'Saving' : '',
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change, source,
@@ -1728,11 +1730,34 @@ function refreshEditsQueueAfterChange() {
   return null;
 }
 
-// The releases found by sound of these albums were saved, or are no longer suggested: their rows leave the open queue in
-// place, with every loaded page kept.
-function dropEditsQueueSoundReleases(albumKeys) {
-  if (editsQueue.loading || !editsQueue.kinds || state.utility.activeTab !== 'edits-queue') return refreshEditsQueueAfterChange();
-  return changeEditsQueueRows((row) => (row.kind === 'sound_release' && albumKeys.has(row.album_key) ? [] : [row]));
+// What became of approved releases found by sound, by album: 'saving' (it is being saved now: its row says so), 'held'
+// (not saved after all: the row is as before) or 'left' (saved, or no longer suggested: the row leaves the open queue).
+// All in place, with every loaded page kept. A row that left has the counts read; one that only says "Saving" reads
+// nothing and draws its own kind alone.
+function followEditsQueueSoundReleases(states) {
+  const left = [...states.values()].includes('left');
+  if (editsQueue.loading || !editsQueue.kinds || state.utility.activeTab !== 'edits-queue') {
+    return left ? refreshEditsQueueAfterChange() : null;
+  }
+  const now = (row) => (row.kind === 'sound_release' ? states.get(row.album_key) : undefined);
+  setEditsQueueRowsSaving((row) => (now(row) ? now(row) === 'saving' : row.saving === true));
+  return left ? changeEditsQueueRows((row) => (now(row) === 'left' ? [] : [row])) : null;
+}
+
+// Which loaded rows are being saved now, as `saving(row)` says: each says "Saving" over itself until it is no longer.
+// The flag stands on the row, so a row mounted later comes up with it. Reads nothing; draws only the kinds it changed.
+function setEditsQueueRowsSaving(saving) {
+  const kinds = new Set();
+  Object.values(editsQueue.pages).forEach((page) => {
+    page.rows.forEach((row, index) => {
+      if (saving(row) === (row.saving === true)) return;
+      const { saving: _was, ...rest } = row;
+      page.rows[index] = row.saving ? rest : { ...rest, saving: true };
+      kinds.add(row.kind);
+    });
+  });
+  if (editsQueue.view === 'flat' ? kinds.size : false) renderEditsQueueKind('flat');
+  else kinds.forEach((kind) => renderEditsQueueKind(kind));
 }
 
 function applyEditsQueueCounts(payload) {

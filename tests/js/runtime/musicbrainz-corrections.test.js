@@ -3398,11 +3398,11 @@ test('a release found by sound names itself, links to it and says how many songs
   assert.doesNotMatch(text(shown).replace(/^[^>]*>/, ''), new RegExp(group), 'the id is never shown');
 });
 
-test('a saved release leaves the open queue alone: the counts are read, every loaded page and the selection stay', async () => {
+test('a release being saved says so on its row alone, and saved it leaves the open queue alone: the counts are read, every loaded page and the selection stay', async () => {
   const row = { field: 'release', disc_number: 0, track_number: 0, current_value: '', kind: 'sound_release',
     proposed_value: '33333333-3333-4333-8333-333333333333', mode: 'review', state: 'approved' };
   const album = (key) => ({ album_key: key, album_title: key, artist_name: 'Copper Tide', track_count: 5, rows: [row] });
-  const { context, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+  const { context, requests, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
     ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'sound_release', albums: 2, rows: 2 }],
     pages: { ...FIRST_PAGES.review, sound_release: { albums: [album('k8'), album('k9')], next_after: null } } } } });
   await context.loadUtilityEditsQueue(true);
@@ -3413,7 +3413,18 @@ test('a saved release leaves the open queue alone: the counts are read, every lo
   vm.runInContext('editsQueue.selected = new Set([editsQueue.pages["review:sound_release"].rows[0].id])', context);
   const read = requests.length;
 
-  await context.dropEditsQueueSoundReleases(new Set(['k9']));
+  // Being saved: its row says so, nothing is read, and held again it is as before.
+  const shown = () => shownRow(detail.innerHTML, 'k9');
+  context.followEditsQueueSoundReleases(new Map([['k9', 'saving']]));
+  assert.match(shown(), /aria-busy="true" data-cdt-busy-label="Saving"/);
+  assert.doesNotMatch(shownRow(detail.innerHTML, 'k8'), /busy/);
+  assert.doesNotMatch(text(shown().replace(/^[^>]*>/, '')), /Saving/, 'the word is drawn over the row, not written into it');
+  context.followEditsQueueSoundReleases(new Map([['k9', 'held']]));
+  assert.doesNotMatch(shown(), /busy/);
+  assert.equal(requests.length, read);
+  context.followEditsQueueSoundReleases(new Map([['k9', 'saving']]));
+
+  await context.followEditsQueueSoundReleases(new Map([['k9', 'left']]));
 
   assert.deepEqual(sounds(), ['k8']);
   assert.deepEqual(others(), before);
@@ -3423,7 +3434,8 @@ test('a saved release leaves the open queue alone: the counts are read, every lo
 
   // Not shown: nothing is read until the queue is opened again.
   context.state.utility.activeTab = 'log-history';
-  await context.dropEditsQueueSoundReleases(new Set(['k8']));
+  assert.equal(context.followEditsQueueSoundReleases(new Map([['k8', 'saving']])), null);
+  await context.followEditsQueueSoundReleases(new Map([['k8', 'left']]));
   assert.equal(requests.length, read + 1);
   assert.equal(queue('editsQueue.kinds'), null);
 });

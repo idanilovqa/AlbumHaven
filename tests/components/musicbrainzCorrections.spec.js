@@ -1359,13 +1359,45 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
       };
       window.save = (key) => {
         window.sounds = window.sounds.filter((other) => other !== key);
-        return dropEditsQueueSoundReleases(new Set([key]));
+        return followEditsQueueSoundReleases(new Map([[key, 'left']]));
       };
       Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
     }, Boolean(viewport.phone));
     await page.evaluate(() => loadUtilityEditsQueue(true));
     const soundRows = page.locator('#edits-queue-sound_release [data-edits-queue-row]');
     await expect(soundRows).toHaveCount(3);
+
+    // The one being saved says "Saving" over its row: no cell or button changes its size or place, no other row says
+    // it, and nothing is read for it.
+    const boxes = () => page.evaluate(() => [...document.querySelectorAll('#utility-problematic-detail [data-edits-queue-row] [role="cell"], #utility-problematic-detail [data-edits-queue-row] button')]
+      .map((node) => JSON.stringify(node.getBoundingClientRect())));
+    const plain = await boxes();
+    const requests = await page.evaluate(() => { window.requests = 0; const read = window.fetch; window.fetch = (...given) => { window.requests += 1; return read(...given); }; });
+    await page.evaluate(() => followEditsQueueSoundReleases(new Map([['sound two', 'saving']])));
+    const saving = page.locator('[data-edits-queue-row][data-cdt-busy-label]');
+    await expect(saving).toHaveCount(1);
+    await expect(saving).toContainText('sound two');
+    await expect(saving).toHaveAttribute('aria-busy', 'true');
+    expect(await saving.evaluate((row) => {
+      const over = getComputedStyle(row, '::after');
+      const box = row.getBoundingClientRect();
+      return [over.content, over.position, Math.round(parseFloat(over.width) - box.width), Math.round(parseFloat(over.height) - box.height)];
+    }), 'the word covers its row exactly').toEqual(['"Saving"', 'absolute', 0, 0]);
+    expect(await boxes()).toEqual(plain);
+    // A click on it neither decides nor selects it, and the wheel over it still scrolls the queue.
+    const box = await saving.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await saving.getByRole('button', { name: 'Undo', exact: true }).click({ force: true });
+    expect(await page.evaluate(() => [editsQueue.selected.size, window.requests])).toEqual([0, 0]);
+    await page.screenshot({ path: test.info().outputPath(`saving-${viewport.width}.png`) });
+    // It moves on to the next row, and a row not saved after all is as before.
+    await page.evaluate(() => followEditsQueueSoundReleases(new Map([['sound two', 'held'], ['sound three', 'saving']])));
+    await expect(saving).toHaveCount(1);
+    await expect(saving).toContainText('sound three');
+    await page.evaluate(() => followEditsQueueSoundReleases(new Map([['sound three', 'held']])));
+    await expect(saving).toHaveCount(0);
+    expect(await boxes()).toEqual(plain);
+    expect(await page.evaluate(() => window.requests), 'nothing is read for it').toBe(0);
 
     await page.getByRole('button', { name: 'Convert', exact: true }).click();
     const dialog = page.locator('#app-form-modal');
@@ -1443,7 +1475,7 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
     await frames();
     const place = () => heading.evaluate((node) => node.getBoundingClientRect().top);
     const before = await place();
-    await page.evaluate(() => dropEditsQueueSoundReleases(new Set(['sound one'])));
+    await page.evaluate(() => followEditsQueueSoundReleases(new Map([['sound one', 'left']])));
     await frames();
     await expect(page.locator('[data-edits-queue-kind-group="sound_release"]')).toHaveCount(0);
     expect(Math.abs(await place() - before)).toBeLessThanOrEqual(1);

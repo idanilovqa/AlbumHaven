@@ -33,6 +33,8 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
       lines: [`Release: ${title(stored)}`, `This album belongs to ${BAND}`, `Release: ${title(discogs.stored)}`],
       alerts: [], candidates: [], reference: stored.release, helper: expect.any(String), saveEnabled: false,
     });
+    // The field holds a release's ID, so its link opens the release's page, never a release group's.
+    expect(await musicBrainzInfoActions.openPageInNewTab()).toBe(`https://musicbrainz.org/release/${stored.release}`);
     await musicBrainzInfoActions.closeDialog();
   });
 
@@ -42,6 +44,10 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
       headings: ['Add MusicBrainz release'], lines: [`This album belongs to ${BAND}`], alerts: [NO_RELEASE],
       candidates: [], reference: '', helper: HINT, saveEnabled: false,
     });
+    expect(await musicBrainzInfoActions.openedPage()).toBe('');
+    // A pasted page address names its kind itself.
+    await musicBrainzInfoActions.type(`https://musicbrainz.org/release-group/${stored.group}`);
+    expect(await musicBrainzInfoActions.openedPage()).toBe(`https://musicbrainz.org/release-group/${stored.group}`);
     await musicBrainzInfoActions.closeDialog();
   });
 

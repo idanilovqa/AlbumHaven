@@ -353,6 +353,14 @@
     "library.change_journal_checkpoints": {
       "kind": "aggregate"
     },
+    "library.copy_link_before": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
     "library.copy_link_marks": {
       "owner": [
         [

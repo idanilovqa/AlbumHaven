@@ -38,7 +38,13 @@ def artist_of_many(watcher_repair_inventory):  # noqa: F811
 
 
 def test_live_the_artists_other_albums_are_counted_not_read(artist_of_many):
+    """Also when the changed album's songs all had another title and number before: each is looked up by index."""
     fixture, add = artist_of_many
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        renamed = connection.execute("""update library.local_tracks set title = title || ' (Live)', track_number = track_number + 10
+            where album_id = (select id from library.local_albums where title = 'Changed Album')""").rowcount
+        assert connection.execute(
+            "select count(*) as songs from library.copy_link_before where track_id > 0").fetchone()["songs"] == renamed > 0
 
     def rows():
         with isolatedPostgres._connect(fixture.runtime_url) as connection:

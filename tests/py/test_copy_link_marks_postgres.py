@@ -45,6 +45,16 @@ _WRITES = (
     ("an album is deleted", f"delete from library.local_albums where id = {_SOURCE}", {"deleted"}),
 )
 
+# What the marked album was found by before the write: the songs, folders and artists stored of it. None for the others.
+_BEFORE = {
+    **dict.fromkeys(("a song is renamed", "a song's number changes", "a song's disc changes", "a song's length changes",
+                     "a song moves to another album"), (1, 0, 0)),
+    "a song is deleted": (1, 1, 0), "a file moves": (0, 1, 0), "a file is deleted": (0, 1, 0),
+    "an album's artist changes": (0, 0, 1), "an album is deleted": (4, 1, 1),
+}
+_STORED = """select count(*) filter (where track_id > 0) as songs, count(*) filter (where library_root_id > 0) as folders,
+    count(*) filter (where artist_id > 0) as artists from library.copy_link_before"""
+
 
 @pytest.fixture
 def copies(watcher_repair_inventory):  # noqa: F811
@@ -83,6 +93,9 @@ def test_live_only_a_write_that_can_change_a_link_marks_its_albums(copies):
                     assert connection.execute(statement).rowcount > 0, "it changed no row"
                     if (marked := _marked(connection)) != expected:
                         wrong.append((write, marked, expected))
+                    stored = tuple(connection.execute(_STORED).fetchone().values())
+                    if stored != _BEFORE.get(write, (0, 0, 0)):
+                        wrong.append((write, "stored before", stored))
             except (AssertionError, psycopg.Error) as error:
                 wrong.append((write, "not made", type(error).__name__, str(error)))
         with connection.transaction(force_rollback=True):
@@ -92,6 +105,29 @@ def test_live_only_a_write_that_can_change_a_link_marks_its_albums(copies):
             connection.execute("update library.local_artists set name = 'Score Author' where name = 'Score Writer'")
             assert "Box Set" in _marked(connection)
     assert not wrong, "\n".join(map(str, wrong))
+
+
+def test_live_a_library_with_albums_songs_and_files_can_be_deleted(copies):
+    """Its rows are deleted after its own, so their triggers run without it."""
+    with isolatedPostgres._connect(copies.setup_url) as connection:
+        with connection.transaction(force_rollback=True):
+            connection.execute("""insert into library.libraries (owner_account_id, name, metadata)
+                select owner_account_id, 'A library to delete', '{}' from library.libraries limit 1""")
+            library = connection.execute("select id from library.libraries where name = 'A library to delete'").fetchone()["id"]
+            connection.execute("""with artist as (
+                insert into library.local_artists (library_id, artist_key, name) values (%(id)s, 'gone', 'Gone Artist') returning id),
+                root as (insert into library.library_roots (library_id, root_path, metadata)
+                  values (%(id)s, 'Z:/Gone', '{"root_id": "gone"}') returning id),
+                album as (insert into library.local_albums (library_id, artist_id, album_key, title)
+                  select %(id)s, id, 'gone', 'Gone Album' from artist returning id),
+                song as (insert into library.local_tracks (library_id, album_id, track_key, title, track_number, duration_seconds)
+                  select %(id)s, id, 'gone', 'Gone Song', 1, 100 from album returning id)
+                insert into library.local_track_files (track_id, library_root_id, private_path, relative_path)
+                select song.id, root.id, 'Z:/Gone/song.flac', 'song.flac' from song, root""", {"id": library})
+            connection.execute("delete from library.libraries where id = %s", (library,))
+            for table in ("copy_link_marks", "copy_link_before"):
+                assert connection.execute(f"select count(*) as left from library.{table} where library_id = %s",
+                                          (library,)).fetchone()["left"] == 0
 
 
 def test_live_a_cover_or_a_rating_publishes_without_working_out_a_link(copies, monkeypatch):
@@ -116,6 +152,10 @@ def test_live_a_publication_uses_up_the_marks_it_read_and_a_failed_one_leaves_th
     with isolatedPostgres._connect(copies.setup_url) as connection:
         connection.execute(f"update library.local_tracks set title = 'Another Song' where id = {_SONG}")
         source = connection.execute(f"select {_SOURCE} as id").fetchone()["id"]
+        # A second save before the replay: the song's first name is still known.
+        connection.commit()
+        connection.execute("update library.local_tracks set title = 'Third Name' where title = 'Another Song'")
+    names = "select title from library.copy_link_before order by title"
     finish = scoped._finish_publication
 
     def fail(*args, **kwargs):
@@ -127,13 +167,14 @@ def test_live_a_publication_uses_up_the_marks_it_read_and_a_failed_one_leaves_th
     assert sent and all(albums == [source] for albums in sent)
     with isolatedPostgres._connect(copies.setup_url) as connection:
         assert _marked(connection) == {"Treasures Collection"}
+        assert [row["title"] for row in connection.execute(names).fetchall()] == ["Another Song", "Harbor Lights"]
         linked = "select metadata ? 'incomplete_copy_of' as linked from library.local_albums where title = 'Suites Only'"
         assert connection.execute(linked).fetchone()["linked"] is True
 
     monkeypatch.setattr(scoped, "_finish_publication", finish)
     _finish_live_reconciliation(copies.config)
     with isolatedPostgres._connect(copies.setup_url) as connection:
-        assert _marked(connection) == set()
+        assert _marked(connection) == set() and not connection.execute(names).fetchall()
         assert connection.execute(linked).fetchone()["linked"] is False
 
 
@@ -227,9 +268,11 @@ def test_live_a_first_scan_marks_each_album_once_and_the_one_time_pass_uses_the_
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         library_id = connection.execute(_LIBRARY_SQL).fetchone()["id"]
         found = connection.execute("""select (select count(*) from library.copy_link_marks) as marks,
-            (select count(*) from library.local_albums) as albums""").fetchone()
+            (select count(*) from library.local_albums) as albums,
+            (select count(*) from library.copy_link_before) as before""").fetchone()
         print(f"a first scan of {found['albums']} albums of 4 songs leaves {found['marks']} marks")
         assert found["albums"] > 200 and found["marks"] <= found["albums"]
+        assert found["before"] == 0, "new songs were found by nothing before"
         connection.execute("""insert into library.copy_link_marks (library_id, album_id)
             select library_id, id from library.local_albums on conflict do nothing""")
         links.refresh_all_copy_folders_and_links(connection, library_id)

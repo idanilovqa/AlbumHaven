@@ -31,7 +31,8 @@ from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY_SQL
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
-    ARTIST_FIELDS, artists_joined_kind, fill_search_texts, row_search_text, unopened_fills)
+    ARTIST_FIELDS, QUERY_WORD_MIN, artists_joined_kind, contains_pattern, fill_search_texts, row_search_text,
+    unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
@@ -871,16 +872,49 @@ _SUMMARY_TOTAL_SQL = f"""
     where counts.section = '{NEEDED_SECTION}'
 """
 _SUMMARY_COUNT_SQL = _active_library_cte() + _SUMMARY_TOTAL_SQL + ";"
+# A search of the albums needing a correction, by title and artist. First the library's albums that hold the text, by
+# the trigram index of each side (0024), at most %(limit)s of each.
+_HOLDING_ALBUMS_SQL = _active_library_cte() + """
+    (select albums.album_key
+     from library.local_albums albums
+     where albums.library_id = (select library_id from active_library)
+       and lower(btrim(coalesce(albums.title, ''))) like lower(%(holds)s)
+     limit %(limit)s)
+    union all
+    (select albums.album_key
+     from library.local_artists artists
+     join library.local_albums albums on albums.artist_id = artists.id and albums.library_id = artists.library_id
+     where artists.library_id = (select library_id from active_library)
+       and lower(btrim(coalesce(artists.name, ''))) like lower(%(holds)s)
+     limit %(limit)s);
+"""
+HOLDING_ALBUMS_LIMIT = 1000
+# Then a page of those among them that need one. A text that more albums hold than that, and one of one or two letters,
+# which the index does not answer, are common: they are compared on the page index's own albums, in its order and only
+# until the page is full.
+_NEEDED_AMONG_SQL = "and groups.album_key = any(%(holding_keys)s::text[])"
+_NEEDED_HOLDS_SQL = """and exists (
+          select 1
+          from (select title, artist_id from library.local_albums
+                where library_id = groups.library_id and album_key = groups.album_key offset 0) albums
+          left join lateral (select name from library.local_artists where id = albums.artist_id offset 0) artists on true
+          where lower(btrim(coalesce(albums.title, ''))) like lower(%(holds)s)
+             or lower(btrim(coalesce(artists.name, ''))) like lower(%(holds)s))"""
+
+
 # A page is read from the page index after the previous page's last album: no summary read, no sort. A client
 # without that cursor names its place by the offset alone, which the index is walked to. The page's summaries
 # and the total come in the same statement; an empty page still brings the total, on one row without an album.
-_SUMMARY_PAGE_SQL = _active_library_cte() + f"""
+def _summary_page_sql(held: str = "") -> str:
+    """The page's statement; ``held``: the condition of a search."""
+    return _active_library_cte() + f"""
     , keys as materialized (
       select groups.library_id, groups.album_key, groups.sort_title
       from library.local_album_musicbrainz_correction_groups groups
       where groups.library_id = (select library_id from active_library)
         and groups.section = '{NEEDED_SECTION}' and groups.grouping = '{NEEDED_GROUP}'
         and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
+        {held}
       order by groups.sort_title, groups.album_key
       offset %(offset)s limit %(limit)s
     ), summaries as materialized ({_KEYED_SUMMARIES_SQL}
@@ -892,6 +926,7 @@ _SUMMARY_PAGE_SQL = _active_library_cte() + f"""
     left join summaries on summaries.album_key = keys.album_key
     order by keys.sort_title, keys.album_key;
 """
+
 
 # The matcher's notification: a refresh raises it when an album of its batch newly has a change waiting for
 # approval (it is not yet in the needed section, which its groups store next). A raise clears a dismissal.
@@ -2184,6 +2219,18 @@ def _page_album(album: dict[str, object], sort_title: str | None) -> dict[str, o
             **({"folder_name": named} if any(row["field"] == "folder" for row in rows) else {})}
 
 
+def _search_of(connection: Any, holding: str) -> tuple[str, dict[str, object]]:
+    """How a page of the albums needing a correction is limited to those holding a text: its condition and values."""
+    if not holding:
+        return "", {}
+    holds = contains_pattern(holding)
+    if len(holding) >= QUERY_WORD_MIN:
+        found = connection.execute(_HOLDING_ALBUMS_SQL, {"holds": holds, "limit": HOLDING_ALBUMS_LIMIT + 1}).fetchall()
+        if len(found) <= HOLDING_ALBUMS_LIMIT:
+            return _NEEDED_AMONG_SQL, {"holding_keys": sorted({str(_row_mapping(row)["album_key"]) for row in found})}
+    return _NEEDED_HOLDS_SQL, {"holds": holds}
+
+
 class MusicBrainzCorrectionsPostgresRepository:
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None,
                  on_change: Callable[[tuple[str, ...]], None] | None = None) -> None:
@@ -2241,19 +2288,26 @@ class MusicBrainzCorrectionsPostgresRepository:
         notify_searchable_values_changed(self._database_url, album_keys, on_change=self._on_change)
 
     def list_summaries(self, *, album_keys: Iterable[str] | None = None, offset: int = 0,
-                       limit: int | None = None, after: tuple[str, str] | None = None) -> dict[str, object]:
+                       limit: int | None = None, after: tuple[str, str] | None = None,
+                       holding: str = "") -> dict[str, object]:
         """The stored albums needing a correction (those of ``album_keys``, or a page in title
         order, after ``after``, the previous page's ``last``, else at ``offset``), with their counts, and how many
-        albums need one in all."""
+        albums need one in all. ``holding``: only the albums whose title or artist holds this text, and whether
+        ``more`` of them follow the page."""
         with self._connect(self._database_url) as connection:
             if album_keys is None:
                 after_title, after_key = after or ("", "")
-                rows = [_row_mapping(row) for row in connection.execute(_SUMMARY_PAGE_SQL, {
+                size = None if limit is None else max(1, int(limit))
+                held, search = _search_of(connection, holding)
+                rows = [_row_mapping(row) for row in connection.execute(_summary_page_sql(held), {
                     "offset": 0 if after else max(0, int(offset)), "after_title": after_title, "after_key": after_key,
-                    "limit": None if limit is None else max(1, int(limit))}).fetchall()]
+                    # A search counts nothing: one album past the page says whether more follow.
+                    "limit": size + 1 if size and holding else size, **search}).fetchall()]
+                follows = {"more": size is not None and len(rows) > size} if holding else {}
+                rows = rows[:size]
                 places = [(row.pop("total"), row.pop("page_title"), row.pop("page_key")) for row in rows]
                 total, last_title, last_key = places[-1]
-                return {"items": [row for row in rows if row["album_key"] is not None], "total": int(total),
+                return {"items": [row for row in rows if row["album_key"] is not None], "total": int(total), **follows,
                         **({"last": (str(last_title), str(last_key))} if last_key is not None else {})}
             keys = sorted({str(key) for key in album_keys})
             found = {row["album_key"]: row for row in map(_row_mapping, connection.execute(

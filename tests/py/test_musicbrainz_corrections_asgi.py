@@ -644,7 +644,25 @@ def test_the_next_correction_page_is_read_after_the_previous_pages_last_album():
     assert [call[1]["after"] for call in corrections.calls] == [None, ("lumor", "lumor")]
 
 
-@pytest.mark.parametrize("query", ["offset=-1", "limit=0", "limit=201", "after=x"])
+def test_a_searched_correction_page_names_its_text_and_ends_where_the_search_does():
+    class Searched(Corrections):
+        def list_correction_summaries(self, *, holding="", **page):
+            found = super().list_correction_summaries(**page)
+            self.calls[-1][1]["holding"] = holding
+            # The total stays every album needing one: only ``more`` says whether the search goes on.
+            return {**found, "total": 3748, "more": holding == "the", "last": ("lumor", "lumor")}
+
+    corrections = Searched([ALBUM, SAMPLE])
+    path = "/api/musicbrainz/corrections/albums?limit=1&query={}"
+    _status, ended = request(app(corrections=corrections), "GET", path.format(quote(" Lumor ")))
+    _status, more = request(app(corrections=corrections), "GET", path.format("the"))
+
+    assert [call[1]["holding"] for call in corrections.calls] == ["Lumor", "the"]
+    assert ended["next_offset"] is None and "next_after" not in ended
+    assert more["next_offset"] == 1 and json.loads(more["next_after"]) == ["lumor", "lumor"]
+
+
+@pytest.mark.parametrize("query", ["offset=-1", "limit=0", "limit=201", "after=x", "query=" + "x" * 201, "query=a%00b"])
 def test_pages_are_bounded(query):
     assert request(app(), "GET", f"/api/musicbrainz/corrections/albums?{query}")[0] == 400
 

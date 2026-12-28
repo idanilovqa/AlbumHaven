@@ -6,6 +6,7 @@ fails here even when its SQL names only the changed albums.
 from __future__ import annotations
 
 import contextlib
+import time
 
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
@@ -26,12 +27,12 @@ _READS_SQL = """
 """
 
 
-def _add_albums(setup_url, first, last):
+def _add_albums(setup_url, first, last, *, waiting=3):
     """Albums ``first``..``last``, each with a track and its own release in a group of its own, as a library's albums
-    are (albums of one group are editions of each other): albums 1-3 differ by an edition suffix (waiting), every
-    other by case (applied automatically)."""
+    are (albums of one group are editions of each other): albums 1-3 (or 1-``waiting``) differ by an edition suffix
+    (waiting), every other by case (applied automatically)."""
     with isolatedPostgres._connect(setup_url) as connection:
-        params = {"first": first, "last": last, "now": NOW}
+        params = {"first": first, "last": last, "now": NOW, "waiting": waiting}
         connection.execute(
             "insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
             " select artists.library_id, artists.id, 'scale::' || n, 'album ' || n, 1990, '{}'::jsonb"
@@ -51,7 +52,7 @@ def _add_albums(setup_url, first, last):
         connection.execute(
             "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, refreshed_at)"
             " select md5('scale' || n)::uuid, md5('scale group' || n)::uuid,"
-            "        case when n <= 3 then 'album ' || n || ' (Deluxe)' else 'Album ' || n end,"
+            "        case when n <= %(waiting)s then 'album ' || n || ' (Deluxe)' else 'Album ' || n end,"
             "        '[{\"name\": \"Amberline\", \"join_phrase\": \"\"}]'::jsonb, %(now)s"
             " from generate_series(%(first)s::int, %(last)s::int) n", params)
         connection.execute(
@@ -59,9 +60,9 @@ def _add_albums(setup_url, first, last):
             " release_mbid, matcher_version, observed_at, match_quality, certainty_tier, uncertain_evidence)"
             " select albums.library_id, albums.album_key, 'release', md5('scale group' || n)::uuid, md5('scale' || n)::uuid,"
             " 4, %(now)s,"
-            # The matcher holds back on the first three albums' releases: their album title waits for approval.
-            "        'order_exact', case when n <= 3 then 'cautious' end,"
-            "        case when n <= 3 then array['bonus_extras'] end"
+            # The matcher holds back on the waiting albums' releases: their album title waits for approval.
+            "        'order_exact', case when n <= %(waiting)s then 'cautious' end,"
+            "        case when n <= %(waiting)s then array['bonus_extras'] end"
             " from generate_series(%(first)s::int, %(last)s::int) n"
             " join library.local_albums albums on albums.album_key = 'scale::' || n", params)
     MusicBrainzCorrectionsPostgresRepository(
@@ -127,6 +128,24 @@ def _problem_first_page(_connection, repository):
     assert repository.list_summaries(limit=5)["items"]
 
 
+def _problem_search_of_one_album(_connection, repository):
+    found = repository.list_summaries(limit=5, holding="ALBUM 2")
+    assert [row["album_key"] for row in found["items"]] == ["scale::2"] and found["more"] is False
+
+
+def _problem_search_of_a_common_word(_connection, repository):
+    # Every album holds it: the page index's own albums are compared, not the library's.
+    found = repository.list_summaries(limit=2, holding="album")
+    assert [row["album_key"] for row in found["items"]] == ["scale::1", "scale::2"] and found["more"] is True
+    rest = repository.list_summaries(limit=2, holding="album", after=found["last"])
+    assert [row["album_key"] for row in rest["items"]] == ["scale::3"] and rest["more"] is False
+
+
+def _problem_search_of_two_letters(_connection, repository):
+    assert [row["album_key"] for row in repository.list_summaries(limit=5, holding="m 3")["items"]] == ["scale::3"]
+    assert repository.list_summaries(limit=5, holding="zq")["items"] == []
+
+
 # Album 1's waiting edition suffix, as its Edits Queue row names it.
 _SCALE_ONE = {"album_key": "scale::1", "field": "edition", "disc_number": 0, "track_number": 0,
               "current_value": "", "proposed_value": "Deluxe"}
@@ -148,6 +167,7 @@ def _approve_all(_connection, repository):
 
 
 INTERACTIONS = (_refresh_after_one_edit, _totals, _first_page, _first_pages_of_every_kind, _deep_page, _problem_labels, _problem_first_page,
+                _problem_search_of_one_album, _problem_search_of_a_common_word, _problem_search_of_two_letters,
                 _approve_rows, _approve_all)
 
 
@@ -160,6 +180,48 @@ def test_corrections_read_only_changed_albums_and_one_page_at_production_album_c
     production = {step.__name__: _rows_read(setup_url, step) for step in INTERACTIONS}
 
     assert all(count <= READ_BUDGET for count in production.values()), (small, production)
+
+
+def test_the_albums_needing_a_correction_are_searched_by_title_and_artist(monkeypatch):
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    _add_albums(setup_url, 1, SMALL)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select library_id, 'searched', 'Quiet_Harbour 100%', '{}'::jsonb"
+            " from library.local_artists where artist_key = 'rel-amber'")
+        connection.execute("update library.local_albums set artist_id = (select id from library.local_artists"
+                           " where artist_key = 'searched') where album_key = 'scale::3'")
+
+    def found(text):
+        return [row["album_key"] for row in repository.list_summaries(limit=50, holding=text)["items"]
+                if row["album_key"].startswith("scale::")]
+
+    assert found("album 2") == ["scale::2"]
+    assert found("quiet_harb") == found("100%") == ["scale::3"], "by the artist, each character as it stands"
+    assert found("quietXharb") == [] and found("album 7") == [], "album 7 has no change waiting"
+
+
+def test_a_search_of_thousands_of_albums_needing_a_correction_reads_no_page_it_does_not_show(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    waiting = 3748
+    _add_albums(setup_url, 1, PRODUCTION, waiting=waiting)
+
+    def search(text, expected, *, more=False):
+        def interaction(_connection, repository):
+            started = time.perf_counter()
+            found = repository.list_summaries(limit=100, holding=text)
+            print(f"[needed-search] {text!r}: {(time.perf_counter() - started) * 1000:.1f} ms", flush=True)
+            assert (len(found["items"]), found["more"], found["total"]) == (expected, more, waiting)
+        return _rows_read(setup_url, interaction)
+
+    # One album far down the list, and one with nothing waiting: by the index of the titles.
+    assert search("album 3748", 1) <= 100
+    assert search("album 14999", 0) <= 100
+    # What most of the library holds: until the page is full.
+    assert search("album", 100, more=True) <= READ_BUDGET + 1000
+    # Two letters no album holds: every album needing a correction by its key, never the library's others.
+    assert search("zq", 0) < 4 * waiting
 
 
 def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch):

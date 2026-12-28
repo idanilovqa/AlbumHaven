@@ -104,10 +104,11 @@ class MusicBrainzCorrectionService:
         self._song_starts = song_starts
 
     def list_correction_summaries(self, *, album_keys=None, offset: int = 0, limit: int | None = None,
-                                  after: tuple[str, str] | None = None) -> dict[str, object]:
+                                  after: tuple[str, str] | None = None, holding: str = "") -> dict[str, object]:
         """Stored counts for Problematic Files (no comparison): the listed albums' labels, or
-        a page of the albums needing a correction, with the total."""
-        return self._repository.list_summaries(album_keys=album_keys, offset=offset, limit=limit, after=after)
+        a page of the albums needing a correction, with the total; ``holding`` searches them by title and artist."""
+        return self._repository.list_summaries(album_keys=album_keys, offset=offset, limit=limit, after=after,
+                                               **({"holding": holding} if holding else {}))
 
     def get_correction(self, *, album_key: str) -> dict[str, object] | None:
         """One album's stored rows with their kind, mode and state (album detail)."""

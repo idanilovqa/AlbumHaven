@@ -70,6 +70,11 @@ def row_search_text(album: dict, row: dict) -> str:
                         row.get("proposed_value")))
 
 
+def contains_pattern(text: str) -> str:
+    """The LIKE pattern of a text that holds ``text`` as it stands."""
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 def search_patterns(query: object) -> list[str]:
     """The LIKE patterns of a typed query, one per word, every one of which a change's text must hold; none for an
     empty query. Raises ValueError for a query longer than the box allows, or with no word of QUERY_WORD_MIN
@@ -86,7 +91,7 @@ def search_patterns(query: object) -> list[str]:
         raise ValueError("The search has too many words.")
     if words and max(map(len, words)) < QUERY_WORD_MIN:
         raise ValueError("The search needs a longer word.")
-    return ["%" + _indexed(key).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for key in words]
+    return [contains_pattern(_indexed(key)) for key in words]
 
 
 # The one-time fill of the changes stored before they kept a search text (0774). It reads only what is stored: a

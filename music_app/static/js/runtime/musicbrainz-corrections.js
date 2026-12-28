@@ -43,10 +43,21 @@ function isMusicBrainzCorrectionRowShown(item, selectedFilters = state.utility.s
 const MUSICBRAINZ_CORRECTION_PAGE_SIZE = 100;
 const MUSICBRAINZ_CORRECTION_PAGE_AHEAD = 20;
 const musicBrainzCorrectionPages = { items: [], nextOffset: 0, nextAfter: '', loading: null, token: 0, failed: null, shown: null,
-  readRows: 0, keepsRows: false, count: null };
+  readRows: 0, keepsRows: false, count: null, query: '' };
+
+// The search the rows are read for: the search box's text once Problematic Files' own search for it has answered (it
+// waits for a pause in the typing); null until then.
+const musicBrainzCorrectionSearch = () => (state.utility.problematicServerSearchPendingQuery ? null
+  : String(state.utility.searchQuery || '').trim());
 
 function syncMusicBrainzCorrectionRows() {
   const pages = musicBrainzCorrectionPages;
+  const query = musicBrainzCorrectionSearch();
+  if (query === null) return;
+  // Another search: the server lists the albums it finds from the first page on.
+  if (pages.query !== query) {
+    Object.assign(pages, { query, items: [], nextOffset: 0, nextAfter: '', readRows: 0, keepsRows: false, failed: null });
+  }
   const token = Number(state.utility.problematicSummaryRequestToken || 0);
   if (pages.token !== token && !pages.loading) {
     // A background refresh (another album changed) reads the pages again only when the number of albums needing a
@@ -121,19 +132,24 @@ function rereadShownMusicBrainzCorrection(rows) {
 function loadNextMusicBrainzCorrectionPage() {
   const pages = musicBrainzCorrectionPages;
   // A page that failed waits for the next reload; the render its failure causes never asks again.
+  // While the search box's text is not yet searched for, the emptied list asks for nothing of the search before.
   if (pages.loading || pages.nextOffset === null || pages.failed === pages.token
+      || musicBrainzCorrectionSearch() !== pages.query
       || !musicBrainzCorrectionRowsWanted() || !(Number(state.utility.musicBrainzCorrectionAlbumCount) > 0)) {
     return pages.loading || Promise.resolve(false);
   }
   const offset = pages.nextOffset;
-  const token = pages.token;
+  const { token, query } = pages;
   // The next page is read by key, after this one's last album.
   const after = offset && pages.nextAfter ? `&after=${encodeURIComponent(pages.nextAfter)}` : '';
-  pages.loading = fetch(`/api/musicbrainz/corrections/albums?offset=${offset}&limit=${MUSICBRAINZ_CORRECTION_PAGE_SIZE}${after}`,
+  pages.loading = fetch(`/api/musicbrainz/corrections/albums?offset=${offset}&limit=${MUSICBRAINZ_CORRECTION_PAGE_SIZE}${after}${
+    query ? `&query=${encodeURIComponent(query)}` : ''}`,
     { headers: { Accept: 'application/json' } })
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !Array.isArray(payload.items)) throw new Error('unavailable');
+      // The search changed meanwhile: its own first page follows.
+      if (pages.query !== query) return false;
       pages.failed = null;
       mergeMusicBrainzCorrectionPage(payload.items, { first: offset === 0, more: payload.next_offset != null });
       pages.nextOffset = payload.next_offset ?? null;
@@ -141,7 +157,7 @@ function loadNextMusicBrainzCorrectionPage() {
       return true;
     })
     .catch(() => {
-      pages.failed = token;
+      if (pages.query === query) pages.failed = token;
       return false;
     })
     .finally(() => {

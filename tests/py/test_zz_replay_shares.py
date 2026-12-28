@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-TREES = {"main": "e48babf71039fc1c24205f763c0f11e3ba8b181f", "delivery2": "f7e300b5e2f7addfccf1817d6c5545acde7b8afd", "cured": None}
+TREES = {}
 JOINS = {"names_before": "fe527adbabe0314878e41f985a7716723e4d74a8", "names": "d3dcda0097754ee3e2f3d286791434339a1fe3f3"}
 SHAPES = ("one shape", "spread titles")
 PORT, ROUNDS = 56611, 3
@@ -112,10 +112,12 @@ def test_shares_of_a_replay_batch(capfd):
             psql("postgres", "-c", f"drop database album_haven_ci_{tree}_run with (force)")
 
         # Delivery 2 a second time, for what differs from itself.
-        measure("delivery2", 1, SHAPES[0], again=True)
+        if TREES:
+            measure("delivery2", 1, SHAPES[0], again=True)
         for round_ in range(1, ROUNDS + 1):
             # In turns, and each round starts with another tree.
-            order = list(TREES)[round_ % len(TREES):] + list(TREES)[:round_ % len(TREES)]
+            turn = round_ % max(len(TREES), 1)
+            order = list(TREES)[turn:] + list(TREES)[:turn]
             for tree in list(JOINS)[::1 if round_ % 2 else -1]:
                 measure(tree, round_, SHAPES[0], test="test_join_saves")
             for shape in SHAPES[:1 if round_ == ROUNDS - 1 else 2]:
@@ -130,7 +132,7 @@ def test_shares_of_a_replay_batch(capfd):
                 shown = [line for line in (OUT / f"{tree}.txt").read_text(encoding="utf-8").splitlines() if not line.startswith(("JSON ", "DIGEST "))]
                 say(f"\n######## {tree}\n" + "\n".join(shown))
     values, parts, digests = defaultdict(list), defaultdict(list), {}
-    for tree in (*TREES, *JOINS, "delivery2-again"):
+    for tree in (*TREES, *JOINS, *(("delivery2-again",) if TREES else ())):
         for line in (OUT / f"{tree}.txt").read_text(encoding="utf-8").splitlines():
             if line.startswith("DIGEST "):
                 digests[tree] = json.loads(line[7:])

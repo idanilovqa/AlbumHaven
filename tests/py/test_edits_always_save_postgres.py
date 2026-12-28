@@ -559,34 +559,38 @@ def _vacuum_what_an_album_change_writes(library):
 
 
 def _album_change_after_a_vacuum(library, monkeypatch, *, besides=None, after_each=None):
-    """The 4th and the 21st change of one album, each the first after a vacuum, and the rows every change read."""
+    """The 4th and the 36th change of one album, each the first after a vacuum. Only these two are measured: a
+    measured save waits over a second for the server's statistics."""
+    from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
     _hold_background_owners(monkeypatch)
     adapter, counted = _counting_adapter(library, besides=besides)
     _publish_custom_scopes(library)
     _set_statistics(library, analysed=False)
-    saves = []
-    for number in range(1, 22):
-        if number in (4, 21):
+    measured = []
+    for number in range(1, 37):
+        if number in (4, 36):
             _vacuum_what_an_album_change_writes(library)
-        saves.append(_measure_save(library, f"Title {number:02}", adapter, counted))
+            measured.append(_measure_save(library, f"Title {number:02}", adapter, counted))
+        else:
+            _rename(library, f"Title {number:02}")
+            ensure_pending_relation_projection_ready(library.config, connect=isolatedPostgres._connect)
         if after_each:
             after_each(library, number)
-    print("rows read by twenty-one changes of one album, the 4th and the 21st after a vacuum:",
-          [save[1] for save in saves])
-    return saves[3], saves[20]
+    return measured
 
 
 def _assert_nothing_outlives_the_vacuum(early, late):
     assert early[0] == late[0], f"A later save of the album runs other statements: {early[0]} vs {late[0]}."
     assert late[1] - early[1] <= SIZE_GROWTH_ROWS, (
-        f"The save's rows read grew over twenty saves, and a vacuum did not undo it: {early} vs {late}.")
+        f"The save's rows read grew over 35 saves, and a vacuum did not undo it: {early} vs {late}.")
 
 
-def test_live_twenty_changes_of_one_album_leave_nothing_a_vacuum_does_not_remove(
+def test_live_35_changes_of_one_album_leave_nothing_a_vacuum_does_not_remove(
         no_autovacuum, library, monkeypatch):
     """A save reads the index entries of the row versions earlier saves of its album left, about 7 rows more each
     time: without a vacuum 829 rows at the first save, 870 at the third, 987 at the twentieth. That is known and
-    harmless: the twenty saves took 180 to 191 ms each, the last no longer than the first, and a vacuum removes those
+    harmless: those twenty saves took 180 to 191 ms each, the last no longer than the first, and a vacuum removes those
     entries. Growth that outlives the vacuum is what this holds: two saves are compared, each the first after one.
 
     Open: a joint artist or blank album save with a new guest each time also reads more after a vacuum, and these
@@ -594,11 +598,11 @@ def test_live_twenty_changes_of_one_album_leave_nothing_a_vacuum_does_not_remove
     _assert_nothing_outlives_the_vacuum(*_album_change_after_a_vacuum(library, monkeypatch))
 
 
-def test_live_two_rows_left_behind_by_each_save_fail_the_vacuum_check(no_autovacuum, library, monkeypatch):
-    """The check's own proof: rows no vacuum removes, read by every later save. Between the two compared saves one
-    row a save would be 17 more, within the limit; two are 34."""
-    def leave_two_rows(library, _number):
-        _rows(library, "insert into library.left_behind select generate_series(1, 2)")
+def test_live_a_row_left_behind_by_each_save_fails_the_vacuum_check(no_autovacuum, library, monkeypatch):
+    """The check's own proof: one row a save that no vacuum removes, read by every later save. The 36th save reads 32
+    of them more than the 4th; twenty saves would leave 17, within the limit."""
+    def leave_a_row(library, number):
+        _rows(library, "insert into library.left_behind values (%s)", (number,))
 
     def read_them(_library):
         return "select n from library.left_behind", ()
@@ -607,7 +611,7 @@ def test_live_two_rows_left_behind_by_each_save_fail_the_vacuum_check(no_autovac
     _rows(library, "create table library.left_behind (n integer)")
     try:
         _rows(library, "grant select on library.left_behind to public")
-        early, late = _album_change_after_a_vacuum(library, monkeypatch, besides=read_them, after_each=leave_two_rows)
+        early, late = _album_change_after_a_vacuum(library, monkeypatch, besides=read_them, after_each=leave_a_row)
     finally:
         _rows(library, "drop table library.left_behind")
     with pytest.raises(AssertionError, match="a vacuum did not undo it"):

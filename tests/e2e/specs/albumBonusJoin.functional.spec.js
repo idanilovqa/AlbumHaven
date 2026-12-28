@@ -12,6 +12,8 @@
 // - 054: an extra disc with a name of its own, which says nothing of a bonus, is headed by that name ("CD 2 • Night
 //   Ferry Tapes") and has no card of its own; a song played from it is listened to on the main album. The main
 //   album's song without an artist tag stands on the album, not on a card under Unknown Artist.
+// - 064: an edition whose discs have names on MusicBrainz heads both: "CD 1 • Morning Shift" for the album's own songs
+//   and "CD 2 • Night Shift" for the joined disc's, which is no "Bonus Disc" then.
 // No file is moved by a join: the fixture's files stay in their two folders throughout.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -33,6 +35,7 @@ const FIXTURE_ALBUMS = [
   ['FTC-MBID-045', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_DISC }],
   ['FTC-MBID-046', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_EP }],
   ['FTC-MBID-048', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_CONTINUED }],
+  ['FTC-MBID-064', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_DISC }],
   ['FTC-MBID-054', { main: BONUS_JOIN_UNTAGGED, bonus: BONUS_JOIN_NAMED }],
 ];
 
@@ -310,6 +313,33 @@ test('FTC-MBID-048 four joined songs numbered on from 12 stand under a heading a
         expect(songsOf(list.slice(heading)), width).toEqual(numbered(fixture.bonus.songs, 12));
         expect(list.filter(item => /^disc: .*Bonus/iu.test(item)), width).toEqual([]);
         expect(list.filter(item => /^length: Total Length\b.*\d/u.test(item)), width).toHaveLength(1);
+      });
+    }
+  });
+
+test('FTC-MBID-064 the album\'s first disc and its joined disc are headed by their MusicBrainz names in Album Details, at PC width and at 390 px', tag,
+  async ({ page, galleryActions, appBarActions, stepLogger }) => {
+    test.setTimeout(600000);
+    const { main, bonus } = fixture;
+    const headings = ['disc: CD 1 • Morning Shift', 'disc: CD 2 • Night Shift'];
+    await stepLogger.step('The join is decided on an edition that names both its discs, and applied', async () => {
+      await recordBonusJoin(fixture, { editionDisc: 2, discTitles: ['Morning Shift', 'Night Shift'] });
+      await rescan(galleryActions, appBarActions);
+      await artistAlbums({ page, galleryActions }).expectAlbums(
+        [{ title: main.title, songs: [...main.songs, ...bonus.songs] }], { timeout: 180000 });
+    });
+    const lists = await stepLogger.step('Album Details is read at both widths', () => (
+      trackListsAtBothWidths({ page, galleryActions }, main.title, headings[1])));
+    for (const [width, list] of Object.entries(lists)) {
+      await stepLogger.step(`At ${width}: each disc's songs under its own name, and never "Bonus Disc"`, async () => {
+        const shown = `${width}: ${JSON.stringify(list)}`;
+        expect(list.filter(item => item.startsWith('disc: ')), shown).toEqual(headings);
+        const at = list.indexOf(headings[1]);
+        expect(list[0], shown).toBe(headings[0]);
+        expect(songsOf(list.slice(0, at)), shown).toEqual(numbered(main.songs));
+        expect(songsOf(list.slice(at)), shown).toEqual(numbered(bonus.songs));
+        expect(list.filter(item => /bonus/iu.test(item)), shown).toEqual([]);
+        expect(list.filter(item => item.startsWith('length: CD 2')), shown).toEqual([expect.stringMatching(/^length: CD 2 • Night Shift Length\b.*\d/u)]);
       });
     }
   });

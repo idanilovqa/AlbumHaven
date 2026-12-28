@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
 
 from music_app.services.musicbrainz_corrections_postgres import (
     _KIND_PAGE_SQL, MusicBrainzCorrectionsPostgresRepository, _active_library_cte, _kind_albums, _page_album,

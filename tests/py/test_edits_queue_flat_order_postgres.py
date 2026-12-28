@@ -48,7 +48,7 @@ def _loose(setup_url, *names):
     return keys
 
 
-def _pages(setup_url, *, limit=2, between=None, **options):
+def _pages(*, limit=2, between=None, **options):
     """Every page from the top, each a list of albums; ``between`` runs after the first one."""
     reader = EditsQueueFlatPages({"ALBUM_HAVEN_APP_DATABASE_URL": _as_app()}, connect=isolatedPostgres._connect)
     pages, after = [], None
@@ -112,7 +112,7 @@ def test_the_pages_list_every_album_and_loose_track_once_in_the_order_of_their_n
     loose = _loose(setup_url, ("Harbor", "Tide"), ("Гавань", ""), ("", "Tide"))
     repository.refresh(observed_at=NOW)  # its fill gives the loose tracks their place
 
-    pages = _pages(setup_url)
+    pages = _pages()
 
     with isolatedPostgres._connect(setup_url) as connection:
         queued = {row["album_key"] for row in connection.execute(
@@ -133,7 +133,7 @@ def test_the_pages_list_every_album_and_loose_track_once_in_the_order_of_their_n
 
 def test_an_album_renamed_between_two_pages_is_neither_lost_nor_met_twice(monkeypatch):
     setup_url, repository, _before = _renamed(monkeypatch)
-    before = _keys(album for page in _pages(setup_url) for album in page)
+    before = _keys(album for page in _pages() for album in page)
     seen, unread_up, unread_within = before[0], before[-1], before[-2]
 
     def rename():
@@ -148,7 +148,7 @@ def test_an_album_renamed_between_two_pages_is_neither_lost_nor_met_twice(monkey
                     {"name": artist, "key": key})
         repository.refresh(observed_at=NOW)
 
-    pages = _pages(setup_url, between=rename)
+    pages = _pages(between=rename)
 
     met = [key for page in pages for key in _keys(page)]
     assert set(met) == set(before), "every album is met"
@@ -156,13 +156,13 @@ def test_an_album_renamed_between_two_pages_is_neither_lost_nor_met_twice(monkey
     # Only the album read before it moved down is met again; the reader keeps the row it has.
     assert sorted(met) == sorted([*before, seen]) and _keys(pages[-1])[-1] == seen
     # A list read from the top holds each once, at its new place.
-    again = _keys(album for page in _pages(setup_url) for album in page)
+    again = _keys(album for page in _pages() for album in page)
     assert again[0] == unread_up and again[-1] == seen and sorted(again) == sorted(before)
 
 
 def test_more_albums_renamed_above_than_a_page_holds_all_come(monkeypatch):
     setup_url, repository, _before = _renamed(monkeypatch)
-    before = _keys(album for page in _pages(setup_url) for album in page)
+    before = _keys(album for page in _pages() for album in page)
 
     def rename():
         with isolatedPostgres._connect(setup_url) as connection:
@@ -172,17 +172,17 @@ def test_more_albums_renamed_above_than_a_page_holds_all_come(monkeypatch):
                                " where artist_key = '!First') where album_key = any(%s)", (before[2:],))
         repository.refresh(observed_at=NOW)
 
-    met = [key for page in _pages(setup_url, between=rename) for key in _keys(page)]
+    met = [key for page in _pages(between=rename) for key in _keys(page)]
     assert sorted(met) == sorted(before)
 
 
 def test_a_page_read_through_an_album_says_when_it_is_reached(monkeypatch):
     setup_url, _repository, _before = _renamed(monkeypatch)
-    order = _keys(album for page in _pages(setup_url) for album in page)
+    order = _keys(album for page in _pages() for album in page)
 
-    pages = _pages(setup_url, through=order[4])
+    pages = _pages(through=order[4])
     assert len(pages) == 3 and order[4] in _keys(pages[-1])
-    assert len(_pages(setup_url, through="no-longer-queued")) == 1
+    assert len(_pages(through="no-longer-queued")) == 1
 
 
 def test_groups_stored_before_the_order_take_their_names_in_batches_with_progress(monkeypatch):

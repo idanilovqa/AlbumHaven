@@ -20,6 +20,8 @@ QUERY_WORD_MIN = 3
 # The changes a search reads at most, of the queue and of the finished file changes each; with more, the page says
 # the search found more than it shows. A search lists everything it read at once.
 SEARCH_ROW_LIMIT = 200
+# Under a filter, the matches a search looks at to find those: with more, it says the same, having read only a part.
+SEARCH_EXAMINED_LIMIT = 2000
 
 
 def _key(value: object) -> str:

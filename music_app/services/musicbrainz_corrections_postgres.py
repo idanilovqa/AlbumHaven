@@ -32,7 +32,7 @@ from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY
 from music_app.services.edits_queue_states import QueueFilter
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
-    FILL_REASON as SEARCH_FILL_REASON, TITLE_FIELDS, contains_indexed, contains_patterns, fill_search_texts, joined_kinds,
+    FILL_REASON as SEARCH_FILL_REASON, SEARCH_EXAMINED_LIMIT, TITLE_FIELDS, contains_indexed, contains_patterns, fill_search_texts, joined_kinds,
     row_search_text, shared_values, unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_FOLDER_FILES, ALBUM_OWN_FIELDS, DISC_MISSING_GROUP, SOUND_KIND, WHOLE_ALBUM_GROUP, compare_album,
@@ -1938,6 +1938,37 @@ def _search_albums_sql(words: int) -> str:
      limit %(limit)s);
 """
 
+
+def _filtered_search_albums_sql(words: int) -> str:
+    """The same under a filter: of the first %(examined)s matches of each table, those of an album that holds a stored
+    group of the filter's (QueueFilter.params), each found by the groups' key; and, with no album, whether more matched
+    than were looked at (``cut``). The page's statement then lists exactly the filter's changes of those albums."""
+    def holds(table: str) -> str:
+        return " and ".join(f"{table}.search_text like %(word{number})s" for number in range(words))
+
+    def found(origin: str, table: str) -> str:
+        return f"""
+    , {origin}_matched as materialized (
+      select matched.album_key from {table} matched
+      where matched.library_id = (select library_id from active_library) and {holds("matched")}
+      limit %(examined)s + 1
+    ), {origin}_found as (
+      (select '{origin}' as origin, matched.album_key, false as cut
+       from (select album_key from {origin}_matched limit %(examined)s) matched
+       where exists (
+         select 1 from library.local_album_musicbrainz_correction_groups groups
+         where groups.library_id = (select library_id from active_library) and groups.album_key = matched.album_key
+           and groups.section = any(%(stored)s::text[]) and {edits_queue_states.in_queue_sql("groups")}
+           and (%(state_kinds)s::text[] is null or groups.grouping = any(%(state_kinds)s::text[])))
+       limit %(limit)s)
+      union all
+      select '{origin}', null, true where (select count(*) from {origin}_matched) > %(examined)s
+    )"""
+
+    return (_active_library_cte() + found("rows", "library.local_album_musicbrainz_correction_rows")
+            + found("files", "library.replaced_file_changes")
+            + "\n    select * from rows_found union all select * from files_found;\n")
+
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its
 # written sheet plays) with its length and root, its decided release, and the sheet the app wrote. Read by keys.
 _ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
@@ -2973,20 +3004,27 @@ class MusicBrainzCorrectionsPostgresRepository:
         """The changes of the active library that hold every pattern (search_patterns), as albums by
         ``section`` and ``kind`` with only those rows (each with the ``sort_title`` its page sorts by); and whether
         more than ``limit`` changes match, so that this is only a part. Two statements, each by index. With
-        ``queue_filter``, of those only its own."""
+        ``queue_filter``, only its own: found among the first SEARCH_EXAMINED_LIMIT matches, and a part where more
+        matched than that."""
         with self._connect_for_page(self._database_url) as connection:
             words = {f"word{number}": pattern for number, pattern in enumerate(patterns)}
-            found = [_row_mapping(row) for row in connection.execute(
-                _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}).fetchall()]
-            keys = sorted({str(row["album_key"]) for row in found})
             statement, wanted = _page_statement(queue_filter)
+            found = [_row_mapping(row) for row in connection.execute(*((
+                _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}) if queue_filter is None else (
+                _filtered_search_albums_sql(len(patterns)), {
+                    **words, **wanted, "limit": int(limit) + 1, "examined": SEARCH_EXAMINED_LIMIT,
+                    "now": _utc_now()}))).fetchall()]
+            cut = any(row.get("cut") for row in found)
+            found = [row for row in found if row["album_key"] is not None]
+            keys = sorted({str(row["album_key"]) for row in found})
             albums = [_page_album(album, None) for row in (connection.execute(
                 statement, {
                     "sections": list(sections), "kinds": wanted.get("state_kinds"), "now": _utc_now(),
                     "patterns": list(patterns), "album_keys": keys, **wanted}).fetchall() if keys else ())
                       for album in _kind_albums(_row_mapping(row))]
             self._add_move_homes(connection, albums)
-        partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
+        partial = cut or any(
+            sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
         return albums, partial
 
     def _add_move_homes(self, connection: Any, albums: Iterable[Mapping[str, object]]) -> None:

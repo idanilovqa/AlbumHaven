@@ -1112,7 +1112,7 @@ _DISC_MISSING_SQL = "field = 'disc_number' and current_value in ('', '0')"
 # so one join gives _STATE_SQL's state, with "approved" told apart from "applied".
 def _listed_sql(*, named: bool = False, states: bool = False) -> str:
     """The statement's start; ``named``: each row carries its album's names (_NAMED_KEYS_CTE); ``states``: each its
-    stored state (0961), ``stored_state``."""
+    stored state (0961), ``stored_state``, and with them the undone changes that had waited, which only a filter lists."""
     names = ", keys.sort_title, keys.flat_artist, keys.flat_title" if named else ""
     summary = "select keys.review_whole where keys.correction_count is not null" if named else """
         select review_whole from library.local_album_musicbrainz_corrections
@@ -1158,7 +1158,7 @@ def _listed_sql(*, named: bool = False, states: bool = False) -> str:
              {_leaves_at_sql("correction.state", "correction.decided_at")} as leaves_at,
              correction.*
       from paired correction
-      where state in ('pending', 'approved', 'applied', 'written') or (state = 'undone' and mode = 'auto')
+      where state in ('pending', 'approved', 'applied', 'written') or (state = 'undone'{"" if states else " and mode = 'auto'"})
       union all
       -- The finished splits and conversions: their rows left with the files they replaced, and nothing writes or
       -- undoes them again ('finished'). In the row's own columns, so this list follows them.
@@ -1194,6 +1194,7 @@ _STORE_GROUPS_SQL = _listed_sql(named=True, states=True) + f"""
                as album_count
       from listed
       where not listed.cleared and listed.leaves_at > %(now)s
+        and listed.stored_state <> '{edits_queue_states.UNDONE_WAITED}'
       group by listed.library_id, listed.album_key, listed.section, listed.grouping, listed.leaves_at, listed.sort_title, listed.flat_artist, listed.flat_title
       union all
       select listed.library_id, listed.album_key, '{WRITE_SECTION}', '{WRITE_GROUP}',
@@ -2237,7 +2238,8 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
         and not (%(approving)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}', '{CONVERT_KIND}')
                  and jsonb_array_length(%(rows)s::jsonb) > 1)
 """
-# Every row of one Edits Queue section in one of the given states: the albums come from the page index.
+# Every row of one Edits Queue section in one of the given states: the albums come from the page index, with those whose
+# undone changes had waited (only the filter lists them).
 _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
     , queued as (
       -- Held in a scan's order before a row that follows their key is written (_HOLD_ALBUMS_SQL): Postgres reads a
@@ -2247,7 +2249,7 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
       select albums.library_id, albums.album_key from library.local_albums albums
       where albums.library_id = (select library_id from active_library) and albums.album_key = any(array(
         select groups.album_key from library.local_album_musicbrainz_correction_groups groups
-        where groups.library_id = (select library_id from active_library) and groups.section = %(section)s))
+        where groups.library_id = (select library_id from active_library) and groups.section in (%(section)s, '{edits_queue_states.UNDONE_WAITED}')))
       order by albums.id
       for key share of albums
     ), chosen as ({_CHOSEN_COLUMNS_SQL}

@@ -67,6 +67,16 @@ test('each number is what its choice shows with what is chosen in the other part
   assert.equal(numbers().states.find(([key]) => key === 'to_write')[2], 12);
 });
 
+test('a change undone while it waited counts under Undone, and in a section only with Undone chosen', () => {
+  const { run, value } = page();
+  run("editsQueue.choices.find(({ key }) => key === 'undone').states.push('state_undone_waited')");
+  run("editsQueue.filterCounts.push({ state: 'state_undone_waited', kind: 'case', rows: 2, left_rows: 0 })");
+  const count = (part, name) => value('editsQueueFilterCounts()')[part].find(([key]) => key === name)[2];
+  assert.deepEqual([count('states', 'undone'), count('kinds', 'case')], [2, 9]);
+  run("editsQueue.filter = { states: ['undone'], kinds: [] }");
+  assert.equal(count('kinds', 'case'), 2);
+});
+
 test('a decided change leaves a filter that is not for its new state, and stays without one', () => {
   const { run, value } = page();
   const kept = () => value("['pending', 'approved', 'undone', 'applied'].filter(editsQueueFilterKeeps)");

@@ -11,10 +11,13 @@ from typing import NamedTuple
 PENDING, APPROVED, APPROVED_SHOWN = "state_pending", "state_approved", "state_approved_shown"
 APPLIED, CHOSEN, APPLIED_SHOWN = "state_applied", "state_chosen", "state_applied_shown"
 WRITTEN, UNDONE, HELD = "state_written", "state_undone", "state_held"
+# Undone while it waited for approval: it left the queue, which lists it only under the filter's "Undone".
+UNDONE_WAITED = "state_undone_waited"
 FAILED_APPROVED, FAILED_APPLIED, FAILED_CHOSEN = "state_failed_approved", "state_failed_applied", "state_failed_chosen"
 # The queue's section that lists each stored state.
 SECTION_OF = {PENDING: "review", APPROVED: "review", APPROVED_SHOWN: "review", HELD: "review", FAILED_APPROVED: "review",
               APPLIED: "applied", CHOSEN: "applied", APPLIED_SHOWN: "applied", WRITTEN: "applied", UNDONE: "applied",
+              UNDONE_WAITED: "applied",
               FAILED_APPLIED: "applied", FAILED_CHOSEN: "applied"}
 STORED_STATES = tuple(SECTION_OF)
 # What Write to files writes: these, and those applied by themselves where the library writes automatic changes.
@@ -25,12 +28,13 @@ TO_WRITE = "to_write"
 # The filter's choices in the order it lists them. "To be written" holds exactly what the button counts, so a change
 # that could not be written, or one applied and still to be written, is found under both of its choices.
 CHOICES = {"pending": (PENDING, HELD), TO_WRITE: _ASKED_FOR, "applied": (APPLIED, CHOSEN, APPLIED_SHOWN, APPROVED_SHOWN),
-           "written": (WRITTEN,), "undone": (UNDONE,), "failed": (FAILED_APPROVED, FAILED_APPLIED, FAILED_CHOSEN)}
+           "written": (WRITTEN,), "undone": (UNDONE, UNDONE_WAITED), "failed": (FAILED_APPROVED, FAILED_APPLIED, FAILED_CHOSEN)}
 
 # The stored state of a listed row: ``state`` as the queue shows it, ``shown_only`` and ``chosen`` (approved), and
 # ``failed``, whether its last write left the file as it was.
 STATE_SQL = f"""case state
-        when 'pending' then '{PENDING}' when 'undone' then '{UNDONE}' when 'written' then '{WRITTEN}'
+        when 'pending' then '{PENDING}' when 'undone' then case when mode = 'review' then '{UNDONE_WAITED}' else '{UNDONE}' end
+        when 'written' then '{WRITTEN}'
         when 'finished' then '{WRITTEN}'
         when 'approved' then case when shown_only then '{APPROVED_SHOWN}' when failed then '{FAILED_APPROVED}'
                                   else '{APPROVED}' end
@@ -68,11 +72,11 @@ def choices(*, automatic: bool) -> list[dict[str, object]]:
 
 
 def queue_filter(states: Collection[str], left: Collection[str], kinds: Collection[str]) -> QueueFilter:
-    """The filter of the chosen stored ``states`` (none: every one) and ``kinds`` (none: every one). ValueError for a
+    """The filter of the chosen stored ``states`` (none: every one the queue lists) and ``kinds`` (none: every one). ValueError for a
     state that is not one."""
     if not {*states, *left} <= set(STORED_STATES) or not set(left) <= set(states):
         raise ValueError("an unknown state")
-    return QueueFilter(tuple(state for state in STORED_STATES if not states or state in states),
+    return QueueFilter(tuple(state for state in STORED_STATES if (state in states if states else state != UNDONE_WAITED)),
                        tuple(dict.fromkeys(kinds)) or None, tuple(dict.fromkeys(left)))
 
 

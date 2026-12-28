@@ -2298,8 +2298,8 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 #utility-modal.is-mobile-page .edits-queue-search { flex: 1 1 calc(100% - 110px); max-width: none; }
 #utility-modal.is-mobile-page .edits-queue-top-actions { display: contents; }
 #utility-modal.is-mobile-page :is([data-edits-queue-top-action], [data-edits-queue-clear-applied], [data-edits-queue-clear-selection]) { order: 2; }
-/* Clear applied clears the whole queue, not a selection: with rows selected the line keeps to the selection's pair. */
-#utility-modal.is-mobile-page .edits-queue-controls:has([data-edits-queue-clear-selection]) [data-edits-queue-clear-applied] { display: none; }
+/* Clear applied clears the whole queue, not a selection or what a filter shows: with either the line keeps to the pair. */
+#utility-modal.is-mobile-page .edits-queue-controls:has([data-edits-queue-clear-selection], [data-edits-queue-filter-toggle][data-indicator="dot"]) [data-edits-queue-clear-applied] { display: none; }
 #utility-modal.is-mobile-page .edits-queue-controls > [role="group"] { order: 1; margin-left: auto; }
 #utility-modal.is-mobile-page .edits-queue-output { order: 4; flex: 1 0 100%; justify-content: space-between; }
 #utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-write-slot] { order: -1; }

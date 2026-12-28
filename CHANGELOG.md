@@ -15,6 +15,7 @@
 - Server: the old address `/refresh`, which started a scan when opened, is gone. The app's own scan buttons are unchanged.
 - Android: the page inside the Sandbox app can no longer be inspected over USB. Debug builds still allow it.
 - Server: the Python packages are pinned to the versions the tests run on.
+- Start of the app: a memory clean-up a few seconds after a start no longer holds up a page opened at that moment.
 
 ## 0.12.231 - 2026-12-27
 

@@ -11,7 +11,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 TREES = {"main": "e48babf71039fc1c24205f763c0f11e3ba8b181f", "delivery2": "f7e300b5e2f7addfccf1817d6c5545acde7b8afd", "cured": None}
-JOINS = {"names_before": "fe527adbabe0314878e41f985a7716723e4d74a8", "names": "a8572321f1998f08ec8620d58d2e1b6c23eaab64"}
+JOINS = {"names_before": "fe527adbabe0314878e41f985a7716723e4d74a8", "names": "d3dcda0097754ee3e2f3d286791434339a1fe3f3"}
 SHAPES = ("one shape", "spread titles")
 PORT, ROUNDS = 56611, 3
 OUT = REPO / "test-results/regression-gates/replay-shares"

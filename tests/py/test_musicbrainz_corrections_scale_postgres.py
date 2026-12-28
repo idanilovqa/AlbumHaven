@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextlib
 import time
 
+from music_app.routes.musicbrainz_corrections_asgi import _problematic_correction_item
+from music_app.services.library_browse_postgres import _problematic_summary_search_text
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decision_runs
@@ -200,6 +202,34 @@ def test_the_albums_needing_a_correction_are_searched_by_title_and_artist(monkey
     assert found("album 2") == ["scale::2"]
     assert found("quiet_harb") == found("100%") == ["scale::3"], "by the artist, each character as it stands"
     assert found("quietXharb") == [] and found("album 7") == [], "album 7 has no change waiting"
+
+
+def test_an_album_needing_a_correction_is_found_as_problematic_files_finds_its_own(monkeypatch):
+    """By the names its row and the app show, and its year, in any case of any script; accents as typed."""
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    _add_albums(setup_url, 1, SMALL)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for number, title, corrected, artist, year in ((1, "Émeraude Vive", None, None, 1974),
+                                                       (2, "tide mrk", "Tide Märk", "Fjord Übung", 1981),
+                                                       (3, "Тихий Берег", None, None, 1990)):
+            connection.execute(
+                "update library.local_albums set title = %s, corrected_title = %s, corrected_album_artist = %s,"
+                " release_year = %s where album_key = %s", (title, corrected, artist, year, f"scale::{number}"))
+
+    def found(text):
+        items = repository.list_summaries(limit=50, holding=text)["items"]
+        # Problematic Files' own filter of its rows, which the page applies to these too.
+        for item in items:
+            names = _problematic_correction_item(item)
+            assert text.lower() in _problematic_summary_search_text(names), (text, names)
+        return [row["album_key"] for row in items if row["album_key"].startswith("scale::")]
+
+    assert found("émeraude") == found("ÉMERAUDE") == found("Émeraude v") == ["scale::1"]
+    assert found("emeraude") == [], "Problematic Files' own search tells an accent from none"
+    assert found("tide mrk") == found("tide märk") == found("MÄRK") == ["scale::2"], "the tag's and the shown title"
+    assert found("fjord übung") == found("FJORD") == ["scale::2"], "the shown album artist"
+    assert found("тихий") == found("БЕРЕГ") == ["scale::3"]
+    assert found("1974") == ["scale::1"] and found("198") == ["scale::2"]
 
 
 def test_a_search_of_thousands_of_albums_needing_a_correction_reads_no_page_it_does_not_show(monkeypatch):

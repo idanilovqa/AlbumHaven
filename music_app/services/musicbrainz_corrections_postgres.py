@@ -31,7 +31,7 @@ from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY_SQL
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
-    ARTIST_FIELDS, QUERY_WORD_MIN, artists_joined_kind, contains_pattern, fill_search_texts, row_search_text,
+    ARTIST_FIELDS, artists_joined_kind, contains_indexed, contains_patterns, fill_search_texts, row_search_text,
     unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
@@ -847,6 +847,7 @@ _NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or e
 _KEYED_SUMMARIES_SQL = f"""
     select stored.album_key, albums.title as album_title, artists.name as artist_name,
            albums.release_year as year, albums.cover_path, stored.release_mbid::text as release_mbid,
+           albums.corrected_title, albums.corrected_album_artist,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole
     from keys
     cross join lateral (
@@ -872,34 +873,44 @@ _SUMMARY_TOTAL_SQL = f"""
     where counts.section = '{NEEDED_SECTION}'
 """
 _SUMMARY_COUNT_SQL = _active_library_cte() + _SUMMARY_TOTAL_SQL + ";"
-# A search of the albums needing a correction, by title and artist. First the library's albums that hold the text, by
-# the trigram index of each side (0024), at most %(limit)s of each.
-_HOLDING_ALBUMS_SQL = _active_library_cte() + """
+# A search of the albums needing a correction, by the title and artist of their tags and those the app shows instead.
+# First the library's albums that hold the text, by each name's trigram index (0024, 0254), at most %(limit)s of each.
+def _holds_sql(name: str, spellings: int) -> str:
+    """Whether a name holds the text in one of its ``spellings`` (%(holds0)s …), a condition each, as the index needs."""
+    return "(" + " or ".join(f"lower(btrim(coalesce({name}, ''))) like %(holds{number})s" for number in range(spellings)) + ")"
+
+
+def _holding_albums_sql(spellings: int) -> str:
+    names = [f"""
     (select albums.album_key
      from library.local_albums albums
-     where albums.library_id = (select library_id from active_library)
-       and lower(btrim(coalesce(albums.title, ''))) like lower(%(holds)s)
-     limit %(limit)s)
-    union all
+     where albums.library_id = (select library_id from active_library) and {shown}{_holds_sql(f"albums.{name}", spellings)}
+     limit %(limit)s)""" for name, shown in (
+        ("title", ""), ("corrected_title", "albums.corrected_title is not null and "),
+        ("corrected_album_artist", "albums.corrected_album_artist is not null and "))]
+    return _active_library_cte() + " union all ".join([*names, f"""
     (select albums.album_key
      from library.local_artists artists
      join library.local_albums albums on albums.artist_id = artists.id and albums.library_id = artists.library_id
-     where artists.library_id = (select library_id from active_library)
-       and lower(btrim(coalesce(artists.name, ''))) like lower(%(holds)s)
-     limit %(limit)s);
-"""
+     where artists.library_id = (select library_id from active_library) and {_holds_sql("artists.name", spellings)}
+     limit %(limit)s)"""]) + ";"
+
+
 HOLDING_ALBUMS_LIMIT = 1000
-# Then a page of those among them that need one. A text that more albums hold than that, and one of one or two letters,
-# which the index does not answer, are common: they are compared on the page index's own albums, in its order and only
-# until the page is full.
+# Then a page of those among them that need one.
 _NEEDED_AMONG_SQL = "and groups.album_key = any(%(holding_keys)s::text[])"
-_NEEDED_HOLDS_SQL = """and exists (
+
+
+# What the names' indexes do not answer (contains_indexed), a year, and a text that more albums hold than the limit are
+# compared on the page index's own albums instead, in its order and only until the page is full.
+def _needed_holds_sql(spellings: int) -> str:
+    names = ("albums.title", "albums.corrected_title", "albums.corrected_album_artist", "artists.name", "albums.release_year::text")
+    return f"""and exists (
           select 1
-          from (select title, artist_id from library.local_albums
+          from (select title, corrected_title, corrected_album_artist, release_year, artist_id from library.local_albums
                 where library_id = groups.library_id and album_key = groups.album_key offset 0) albums
           left join lateral (select name from library.local_artists where id = albums.artist_id offset 0) artists on true
-          where lower(btrim(coalesce(albums.title, ''))) like lower(%(holds)s)
-             or lower(btrim(coalesce(artists.name, ''))) like lower(%(holds)s))"""
+          where {" or ".join(_holds_sql(name, spellings) for name in names)})"""
 
 
 # A page is read from the page index after the previous page's last album: no summary read, no sort. A client
@@ -2223,12 +2234,13 @@ def _search_of(connection: Any, holding: str) -> tuple[str, dict[str, object]]:
     """How a page of the albums needing a correction is limited to those holding a text: its condition and values."""
     if not holding:
         return "", {}
-    holds = contains_pattern(holding)
-    if len(holding) >= QUERY_WORD_MIN:
-        found = connection.execute(_HOLDING_ALBUMS_SQL, {"holds": holds, "limit": HOLDING_ALBUMS_LIMIT + 1}).fetchall()
+    patterns = contains_patterns(holding)
+    holds = {f"holds{number}": pattern for number, pattern in enumerate(patterns)}
+    if contains_indexed(holding):
+        found = connection.execute(_holding_albums_sql(len(patterns)), {**holds, "limit": HOLDING_ALBUMS_LIMIT + 1}).fetchall()
         if len(found) <= HOLDING_ALBUMS_LIMIT:
             return _NEEDED_AMONG_SQL, {"holding_keys": sorted({str(_row_mapping(row)["album_key"]) for row in found})}
-    return _NEEDED_HOLDS_SQL, {"holds": holds}
+    return _needed_holds_sql(len(patterns)), holds
 
 
 class MusicBrainzCorrectionsPostgresRepository:

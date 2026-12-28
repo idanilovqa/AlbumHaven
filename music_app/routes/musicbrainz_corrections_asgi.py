@@ -79,7 +79,8 @@ async def get_album_correction(album_key: str, request: Request):
 async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100, after: str = "", query: str = ""):
     """A page of Problematic Files rows for albums needing a correction, in title order,
     for the "Data Correction Needed" filter: read by key after the previous page's ``next_after``; ``offset``
-    counts the rows before it. With a ``query``, only the albums whose title or artist holds it."""
+    counts the rows before it. With a ``query``, only the albums whose title,
+    artist (the tags' or those the app shows) or year holds it, in any case."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
     holding = query.strip()
@@ -652,7 +653,10 @@ def _correction_payload(album: Mapping[str, object]) -> dict[str, object]:
 
 
 def _problematic_correction_item(album: Mapping[str, object]) -> dict[str, object]:
+    # The names the app shows in place of the tags: the page's own filter finds the row by them, as its search does.
+    corrected = "\n".join(str(album[name]) for name in ("corrected_title", "corrected_album_artist") if album.get(name))
     return {
+        **({"search_text": corrected} if corrected else {}),
         "key": f"musicbrainz-correction:{album['album_key']}",
         "entity_kind": "musicbrainz_correction",
         "name": str(album.get("album_title") or "").strip() or "Unknown Album",

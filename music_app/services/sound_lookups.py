@@ -74,7 +74,7 @@ class SoundLookupProcessor:
             self._store.again_at(lookup, self._now() + timedelta(days=1))
             return _done("discogs_waits")
         for each in found["songs"]:
-            each["answered"] = self._answered(each)
+            each["answered"] = self._stored_answer_holds(each)
         song = next((song for song in found["songs"] if not song["answered"]), None)
         try:
             if song is not None:
@@ -105,7 +105,7 @@ class SoundLookupProcessor:
         if lookup["release_group_mbid"] != group:
             self._compare()
 
-    def _answered(self, song: Mapping[str, object]) -> bool:
+    def _stored_answer_holds(self, song: Mapping[str, object]) -> bool:
         """Whether the stored answer is of this file and place, and not a month old."""
         if song["answer"] in (None, "waiting") or song["asked_at"] <= self._now() - ASKED_AGAIN_AFTER:
             return False

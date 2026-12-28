@@ -2948,7 +2948,7 @@ class PostgresScanCacheAdapter:
                                  if int(row["album_id"]) in inherited_destination_ids}
             inherited_paths = {path for path in changed_paths if str(Path(path)) in inherited_members}
             if inherited_paths:
-                connection.execute(_synchronize_album_cover_file_entries_sql(moved_paths=True), {
+                connection.execute(_moved_cover_entries_sql(len(inherited_paths)), {
                     "active_paths": sorted(inherited_paths),
                     "cover_inherited_from_structural_edit": True,
                 })
@@ -3417,7 +3417,7 @@ class PostgresScanCacheAdapter:
             if destination_album_id and destination_album_id != source_album_id:
                 with persistence_stage("cover_entry_sync"):
                     connection.execute(
-                        _synchronize_album_cover_file_entries_sql(moved_paths=True),
+                        _moved_cover_entries_sql(len(normalized_paths)),
                         {
                             "active_paths": sorted(normalized_paths),
                             "cover_inherited_from_structural_edit": (
@@ -5833,6 +5833,14 @@ def _structural_destination_identity_sql(
     )"""
 
 
+def _any_of_list_sql(parameter: str) -> str:
+    """The values of a list parameter, for a statement that each tag save runs. The planner counts the elements of
+    a bare parameter when it plans for the values and guesses ten when it plans for any: the plan for the values
+    always looks cheaper, so the statement was planned anew for every save, which took longer than running it. The
+    values of a sub-select are estimated alike both times, and the connection keeps the plan."""
+    return f"any(array(select unnest(%({parameter})s::text[])))"
+
+
 def _ordered_cover_structural_identity_conflict_sql() -> str:
     return f"""
         with bootstrap_context as materialized (
@@ -5853,7 +5861,7 @@ def _ordered_cover_structural_identity_conflict_sql() -> str:
             where keyed.id = files.track_id offset 0
           ) tracks
           join bootstrap_context scope on tracks.library_id = scope.library_id
-          where files.private_path = any(%(changed_paths)s::text[])
+          where files.private_path = {_any_of_list_sql("changed_paths")}
             and files.scan_cache_stale is false
         ), source_albums as materialized (
           select album.*,
@@ -11043,9 +11051,20 @@ def _load_targeted_album_memberships_sql() -> str:
     """
 
 
+# Up to this many files a kept plan is as good as one made for their number; past it the made one reads less.
+_KEPT_COVER_PLAN_FILES = 100
+
+
+def _moved_cover_entries_sql(files: int) -> str:
+    """The cover statement for the ``files`` files a tag save moves."""
+    return _synchronize_album_cover_file_entries_sql(moved_paths=True, plan_for_values=files > _KEPT_COVER_PLAN_FILES)
+
+
 def _synchronize_album_cover_file_entries_sql(
     *, by_album_ids: bool = False, moved_paths: bool = False, ordered_only: bool = False,
+    plan_for_values: bool = False,
 ) -> str:
+    moved = "any(%(active_paths)s::text[])" if plan_for_values else _any_of_list_sql("active_paths")
     selection_fields = ", ".join(
         f"'{field}', album.metadata -> '{field}'"
         for field in ("cover_revision", *_ALBUM_COVER_AUTHORITY_FIELDS)
@@ -11057,12 +11076,12 @@ def _synchronize_album_cover_file_entries_sql(
         else ""
     )
     album_filter = (
-        """album.id in (
+        f"""album.id in (
           select selected_tracks.album_id
           from library.local_track_files as selected_files
           join library.local_tracks as selected_tracks
             on selected_tracks.id = selected_files.track_id
-          where selected_files.private_path = any(%(active_paths)s::text[])
+          where selected_files.private_path = {moved}
             and selected_files.scan_cache_stale is false
         )"""
         if moved_paths
@@ -11072,7 +11091,7 @@ def _synchronize_album_cover_file_entries_sql(
     )
     # A save writes only the files it moves, after reconciliation settles their album: untouched
     # tracks keep their folder cache, and a destination without a cover erases no folder image.
-    moved_only = "and files.private_path = any(%(active_paths)s::text[])" if moved_paths else ""
+    moved_only = f"and files.private_path = {moved}" if moved_paths else ""
     cover_fields = f"""jsonb_build_object(
             'album_id', album.id, 'cover_path', album.cover_path,
             {selection_fields}
@@ -11387,7 +11406,7 @@ def _load_file_entries_sql(
             select files.id from library.local_track_files files where files.track_id = tracks.id offset 0
           ) files
           where albums.library_id = """ + _BOOTSTRAP_LIBRARY_ID_SQL + """
-            and albums.album_key = any(%(album_keys)s::text[])
+            and albums.album_key = """ + _any_of_list_sql("album_keys") + """
             and tracks.library_id = albums.library_id
         )
         select targeted.* from targeted_files cross join lateral (

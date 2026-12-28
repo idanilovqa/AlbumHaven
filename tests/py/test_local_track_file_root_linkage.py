@@ -72,7 +72,7 @@ def test_a_read_of_named_albums_checks_the_library_once_and_not_again_for_each_f
     named_files, per_file = sql.split("select targeted.* from targeted_files")
 
     assert "bootstrap_context" not in sql
-    assert sql.count("%(album_keys)s") == 1 and "albums.album_key = any(%(album_keys)s::text[])" in named_files
+    assert sql.count("%(album_keys)s") == 1 and "albums.album_key = any(array(select unnest(%(album_keys)s::text[])))" in named_files
     assert "tracks.library_id = albums.library_id" in named_files
     assert "library.library_roots.library_id = targeted_files.library_id" in per_file
     assert "library.library_roots.is_active is true" in per_file

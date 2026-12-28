@@ -1091,6 +1091,11 @@
 .utility-section-toggle:hover .utility-detail-section-title {
   color: var(--text);
 }
+/* The chevron stands left of the section's name, as in the track table's section header. */
+.utility-detail-section > .utility-section-toggle {
+  justify-content: flex-start;
+  gap: 8px;
+}
 .utility-section-chevron {
   color: var(--muted);
   font-size: 1rem;

@@ -129127,6 +129127,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/sectionHeaderChevron.spec.js",
+    "case": "on desktop (1440 px) a detail section's chevron stands left of its name on one line, open and closed, and nothing moves between the two",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-desktop-1440-px-a-detail-section-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sectionHeaderChevron.spec.js",
+    "case": "on desktop (1440 px) the track table's section header and the detail section's header both begin with the chevron",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-desktop-1440-px-the-track-table-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sectionHeaderChevron.spec.js",
+    "case": "on a phone (390 px) a detail section's chevron stands left of its name on one line, open and closed, and nothing moves between the two",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-390-px-a-detail-section"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sectionHeaderChevron.spec.js",
+    "case": "on a phone (390 px) the track table's section header and the detail section's header both begin with the chevron",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-390-px-the-track-table"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
     "case": "a long title ends after a whole word, shows itself whole on hover, and its edition is a label",
     "profile": null,

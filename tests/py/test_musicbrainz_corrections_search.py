@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -72,7 +71,7 @@ def test_a_title_and_the_edition_changing_with_it_are_one_change_with_one_text_u
 def test_a_query_finds_what_the_shared_search_rule_finds(query, names, found):
     """The stored text compared by the query's patterns answers as ``search_terms_match_fields`` does."""
     stored = search_text(names)
-    patterns = [pattern.strip("%") for pattern in search_patterns(query).patterns]
+    patterns = [pattern.strip("%") for pattern in search_patterns(query)]
 
     assert all(pattern in stored for pattern in patterns) is found
     assert search_terms_match_fields(query.split(), names) is found
@@ -81,47 +80,31 @@ def test_a_query_finds_what_the_shared_search_rule_finds(query, names, found):
 def test_a_name_in_any_script_is_stored_and_asked_in_ascii_so_the_index_answers_in_every_database_locale():
     """A trigram index under the "C" locale knows ASCII letters alone: a Cyrillic word must not need the locale."""
     stored = search_text(["\u0421\u0438\u043d\u0438\u0435 \u0444\u043e\u043d\u0430\u0440\u0438", "Copper Hills"])
-    (pattern,), _operator = search_patterns("\u0424\u041e\u041d\u0410\u0420")
+    (pattern,) = search_patterns("\u0424\u041e\u041d\u0410\u0420")
 
     assert stored.isascii() and pattern.isascii()
     assert stored.splitlines()[1] == "copperhills", "an ASCII name is stored as it was"
     assert pattern.strip("%") in stored.splitlines()[0], "a part of the name is a part of its text"
     # Each letter is as long as any other, so a part never begins or ends inside a letter.
     assert len(stored.splitlines()[0]) == 7 * len("\u0441\u0438\u043d\u0438\u0435\u0444\u043e\u043d\u0430\u0440\u0438")
-    # The three-letter rule counts typed letters: two of another script are a whole name, not a part.
-    assert search_patterns("\u0444\u043e").operator == "~"
+    # One letter of another script is word enough for the index; the three-letter rule counts typed letters.
+    with pytest.raises(ValueError):
+        search_patterns("\u0444\u043e")
 
 
 def test_a_querys_patterns_are_one_per_word_and_an_overlong_query_is_refused():
-    assert search_patterns("") == search_patterns("  ") == search_patterns("- / !") == ([], "like")
-    assert search_patterns(" Harbor  harbor BELLS ") == (["%harbor%", "%bells%"], "like")
-    assert len(search_patterns(" ".join(f"word{number}" for number in range(QUERY_MAX_WORDS))).patterns) == QUERY_MAX_WORDS
+    assert search_patterns("") == search_patterns("  ") == search_patterns("- / !") == []
+    assert search_patterns(" Harbor  harbor BELLS ") == ["%harbor%", "%bells%"]
+    assert len(search_patterns(" ".join(f"word{number}" for number in range(QUERY_MAX_WORDS)))) == QUERY_MAX_WORDS
     with pytest.raises(ValueError):
         search_patterns(" ".join(f"word{number}" for number in range(QUERY_MAX_WORDS + 1)))
     with pytest.raises(ValueError):
         search_patterns("x" * (QUERY_MAX_LENGTH + 1))
     # One word must be long enough for the index; shorter words beside it narrow what it found.
-    assert QUERY_WORD_MIN == 3 and search_patterns("k9 harbor") == (["%k9%", "%harbor%"], "like")
-    for short in ("k", "é", "k !"):
+    assert QUERY_WORD_MIN == 3 and search_patterns("k9 harbor") == ["%k9%", "%harbor%"]
+    for short in ("k9", "a b", "é"):
         with pytest.raises(ValueError):
             search_patterns(short)
-
-
-@pytest.mark.parametrize("query,names,found", [
-    ("k9", ["K9", "Copper Hills"], True),
-    ("K 9", ["Mira Vale", "K-9"], True),
-    ("k9", ["K9 Unit"], False),  # a part of a name is no whole name
-    ("k9", ["Mark9", "9K"], False),
-    ("a b c", ["Mira Vale", "A.B.C."], True),
-    ("a b", ["A", "B"], False),  # one name, not two
-    ("\u0444\u043e", ["\u0424\u043e", "Copper Hills"], True),
-    ("\u0444\u043e", ["\u0424\u043e\u043d\u0430\u0440\u0438"], False),
-])
-def test_short_words_alone_find_only_a_whole_name(query, names, found):
-    (pattern,), operator = search_patterns(query)
-
-    assert operator == "~"
-    assert bool(re.search(pattern, search_text(names))) is found
 
 
 class Repository:
@@ -139,7 +122,7 @@ class Repository:
     def kind_pages(self, **kwargs):
         raise AssertionError("a search reads no page of the whole queue")
 
-    def search(self, *, sections, patterns, limit, operator="like"):
+    def search(self, *, sections, patterns, limit):
         self.calls.append((tuple(sections), list(patterns), limit))
         return [album for album in self.found if album["section"] in sections], self.partial
 

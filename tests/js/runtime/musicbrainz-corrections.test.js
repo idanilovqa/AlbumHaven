@@ -2685,44 +2685,17 @@ test('a search reads the queue once with the typed words, lists what it found, a
   assert.deepEqual(requests, []);
 });
 
-test('words of one or two letters alone find a whole name in one read; none, or one letter, leaves the queue as it is', async () => {
-  const none = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false,
-    sections: { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} } } };
-  const hit = { ...none, sections: { ...none.sections, applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }],
-    pages: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } } } };
-  const url = (query) => `/api/musicbrainz/corrections/edits?section=all&query=${query}`;
-  const { context, detail, requests } = queueContext({ [`GET ${url('k9')}`]: { status: 200, body: hit },
-    [`GET ${url('am')}`]: { status: 200, body: none }, [`GET ${url('sail')}`]: { status: 200, body: hit } });
-  await context.loadUtilityEditsQueue(true);
-  const whole = text(detail.innerHTML);
-  const reads = () => requests.splice(0).map(([, address]) => address).filter((address) => address.includes('/corrections/edits'));
-  const shown = () => vm.runInContext('editsQueue.query', context);
-  reads();
-
-  assert.equal(context.searchEditsQueue('k'), null);
-  await context.searchEditsQueue('am');
-  assert.deepEqual([reads(), shown(), text(detail.innerHTML)], [[url('am')], '', whole], 'one read for the name, and the queue stays');
-
-  await context.searchEditsQueue('k9');
-  assert.deepEqual([reads(), shown()], [[url('k9')], 'k9'], 'the answer to the name is the one drawn');
-  assert.notEqual(text(detail.innerHTML), whole);
-  assert.equal(vm.runInContext("[editsQueueSearchFinds(['K-9']), editsQueueSearchFinds(['K9 Unit'])].join()", context), 'true,false');
-
-  await context.searchEditsQueue('am');
-  assert.deepEqual([reads().length, shown(), text(detail.innerHTML)], [2, '', whole], 'no such name: the whole queue is read back');
-
-  const late = context.searchEditsQueue('k9');
-  await context.searchEditsQueue('sail');
-  await late;
-  assert.equal(shown(), 'sail', 'a late answer to a name typed before is dropped');
-});
-
-test('a word of one or two letters beside a longer word is sent with it', async () => {
+test('words of one or two letters alone search nothing and say nothing: the whole queue stays; beside a longer word they are sent', async () => {
   const found = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false, sections: { review: { kinds: [], pages: {} },
     applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }], pages: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } } } };
-  const { context, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all&query=k9%20sail': { status: 200, body: found } });
+  const { context, detail, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all&query=k9%20sail': { status: 200, body: found } });
   await context.loadUtilityEditsQueue(true);
+  const whole = text(detail.innerHTML);
   requests.length = 0;
+
+  assert.equal(context.searchEditsQueue('k9 a'), null);
+  assert.deepEqual(requests, [], 'no read: such a search would read every change');
+  assert.equal(text(detail.innerHTML), whole, 'the whole queue stays, with no message');
 
   await context.searchEditsQueue('k9 - sail');
   assert.deepEqual(requests.map(([, url]) => url).filter((url) => url.includes('/corrections/')),

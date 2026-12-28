@@ -1022,11 +1022,9 @@ function buildEditsQueuePartialHtml() {
 const EDITS_QUEUE_SEARCH_PAUSE_MS = 250;
 const EDITS_QUEUE_SEARCH_MAX_LENGTH = 200;
 const EDITS_QUEUE_SEARCH_MAX_WORDS = 8;
-// A search for parts of names needs one word this long (the server's QUERY_WORD_MIN): its index answers nothing
-// shorter. Beside a longer word shorter ones narrow what it found; alone, they are one whole name together, of
-// at least two letters or digits (QUERY_NAME_MIN).
+// A search needs one word this long (the server's QUERY_WORD_MIN): its index answers nothing shorter, so shorter
+// words alone would read every change. Beside a longer word they narrow what it found.
 const EDITS_QUEUE_SEARCH_WORD_MIN = 3;
-const EDITS_QUEUE_SEARCH_NAME_MIN = 2;
 
 function editsQueueSearchBox() {
   if (editsQueue.searchBox) return editsQueue.searchBox;
@@ -1071,51 +1069,27 @@ function mountEditsQueueSearch(detail, typing) {
 const editsQueueSearchKey = (value) => String(value ?? '').trim().toLowerCase().normalize('NFD')
   .replace(/([a-z])[\u0300-\u036f]+/g, '$1').normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '');
 
-const isEditsQueueWholeName = (words) => words.length > 0
-  && !words.some((word) => editsQueueSearchKey(word).length >= EDITS_QUEUE_SEARCH_WORD_MIN);
-
-// Whether the typed search finds something by these names: every word in one of them, or a whole name. What this
-// device alone holds (unsaved saves) is searched here; the stored changes are searched by the server.
+// Whether the typed search finds something by these names: every word in one of them. What this device alone holds
+// (unsaved saves) is searched here; the stored changes are searched by the server.
 function editsQueueSearchFinds(names) {
   const words = editsQueue.query.split(/\s+/).map(editsQueueSearchKey).filter(Boolean);
   if (!words.length) return true;
   const keys = names.map(editsQueueSearchKey).filter(Boolean);
-  if (isEditsQueueWholeName(words)) return keys.includes(editsQueueSearchKey(editsQueue.query));
   return words.every((word) => keys.some((key) => key.includes(word)));
 }
 
 function searchEditsQueue(value) {
   const words = String(value || '').slice(0, EDITS_QUEUE_SEARCH_MAX_LENGTH).split(/\s+/).filter((word) => editsQueueSearchKey(word))
     .slice(0, EDITS_QUEUE_SEARCH_MAX_WORDS);
-  const query = words.join(' ');
-  editsQueue.askedName = '';
-  if (isEditsQueueWholeName(words)) {
-    return editsQueueSearchKey(query).length < EDITS_QUEUE_SEARCH_NAME_MIN ? showEditsQueueSearch('') : searchEditsQueueName(query);
-  }
-  return showEditsQueueSearch(query);
-}
-
-// Letters this few are mostly a word still being typed: the list on screen stays until they are found to be a whole
-// name, and the whole queue is shown when they are none.
-async function searchEditsQueueName(name) {
-  if (name === editsQueue.query) return null;
-  editsQueue.askedName = name;
-  const answer = await readEditsQueueJson(editsQueueSectionUrl([], name)).catch(() => null);
-  if (editsQueue.askedName !== name) return null;
-  editsQueue.askedName = '';
-  const found = EDITS_QUEUE_SECTIONS.some((section) => answer?.sections?.[section]?.kinds?.length);
-  return found ? showEditsQueueSearch(name, answer) : showEditsQueueSearch('');
-}
-
-// Show what ``query`` finds, or the whole queue without one; ``answer``: its read, when it was already made.
-function showEditsQueueSearch(query, answer = null) {
+  const short = words.length > 0 && !words.some((word) => editsQueueSearchKey(word).length >= EDITS_QUEUE_SEARCH_WORD_MIN);
+  const query = short ? '' : words.join(' ');
   if (query === editsQueue.query) return null;
   editsQueue.query = query;
-  return readEditsQueueNarrowed(answer);
+  return readEditsQueueNarrowed();
 }
 
 // The queue read for another search or filter.
-function readEditsQueueNarrowed(answer = null) {
+function readEditsQueueNarrowed() {
   // Nothing acts on a row that is no longer shown.
   editsQueue.selected = new Set();
   editsQueue.onlySelected = false;
@@ -1128,7 +1102,7 @@ function readEditsQueueNarrowed(answer = null) {
     return editsQueue.loading;
   }
   // One read of the found changes, drawn once when it arrives.
-  return loadUtilityEditsQueue(true, { render: false, answer });
+  return loadUtilityEditsQueue(true, { render: false });
 }
 
 // A refresh of every compared album (a new set of comparison rules) is checked off album by album as the
@@ -1726,18 +1700,17 @@ function endEditsQueuePageRead(key, failed = false) {
 
 // The page's address: both sections at once; collapsed kinds' first pages wait until they are opened. A search
 // brings everything it found, whichever kinds are closed.
-function editsQueueSectionUrl(collapsedKinds, query = editsQueue.query) {
-  const collapsed = collapsedKinds.length && !query ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
-  return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam(query)}`;
+function editsQueueSectionUrl(collapsedKinds) {
+  const collapsed = collapsedKinds.length && !editsQueue.query ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
+  return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam()}`;
 }
 
 // A read while the search box holds something asks for the changes it finds; they come whole, with no further page. With
 // a filter, any read asks for only its changes.
-const editsQueueQueryParam = (query = editsQueue.query) => `${query ? `&query=${encodeURIComponent(query)}` : ''}${editsQueueFilterParam()}`;
+const editsQueueQueryParam = () => `${editsQueue.query ? `&query=${encodeURIComponent(editsQueue.query)}` : ''}${editsQueueFilterParam()}`;
 
 // The page in one read of the corrections, with each open kind's first page. `render: false`: the caller renders the
-// page itself, with the rows of the last read; every render builds and measures every open kind. `answer`: the
-// corrections as already read.
+// page itself, with the rows of the last read; every render builds and measures every open kind.
 async function loadUtilityEditsQueue(force = false, options = {}) {
   if (editsQueue.loading) return editsQueue.loading;
   watchEditsQueueUnsavedSaves();
@@ -1751,7 +1724,7 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
   editsQueue.countsAsked += 1;
   // The flat list reads pages of its own: only the counts of the kinds are asked for.
   const closed = editsQueueReadsFlat() ? Object.keys(MUSICBRAINZ_CORRECTION_KINDS) : [...editsQueueClosedKinds()];
-  const read = options.answer ? Promise.resolve(options.answer) : readEditsQueueJson(editsQueueSectionUrl(closed));
+  const read = readEditsQueueJson(editsQueueSectionUrl(closed));
   const corrections = read.then((payload) => {
     // An answer to an older search is dropped: the read after it (refreshEditsQueueAfterChange) asks the new one.
     // So is one from before a change made meanwhile: it is read again below.
@@ -2756,7 +2729,6 @@ function openEditsQueueRow(key) {
   const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
   kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
   // The row is opened in the whole queue: a search or a filter would hide it.
-  editsQueue.askedName = '';
   if (editsQueueNarrowed()) {
     editsQueue.filter = { states: [], kinds: [] };
     editsQueue.kinds = null;

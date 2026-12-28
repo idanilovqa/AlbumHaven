@@ -1901,11 +1901,11 @@ def _kind_albums(album: Mapping[str, object]) -> list[dict[str, object]]:
 
 # A search (0774): the albums of the changes whose stored text holds every typed word, by the text's trigram index, at
 # most %(limit)s changes of each table. Their rows are then listed by key (_KIND_PAGE_SQL), whatever the queue holds.
-def _search_albums_sql(words: int, operator: str = "like") -> str:
+def _search_albums_sql(words: int) -> str:
     """The statement for ``words`` typed words (%(word0)s …): one condition a word, which the index answers; it does
     not answer ``like all(array)``."""
     def holds(table: str) -> str:
-        return " and ".join(f"{table}.search_text {operator} %(word{number})s" for number in range(words))
+        return " and ".join(f"{table}.search_text like %(word{number})s" for number in range(words))
 
     return _active_library_cte() + f"""
     (select 'rows' as origin, correction.album_key
@@ -2937,20 +2937,19 @@ class MusicBrainzCorrectionsPostgresRepository:
                                   queue_filter=queue_filter)
 
     def search(self, *, sections: Iterable[str], patterns: list[str], limit: int,
-               operator: str = "like",
                queue_filter: QueueFilter | None = None) -> tuple[list[dict[str, object]], bool]:
-        """The changes of the active library that match every pattern by ``operator`` (search_patterns), as albums by
+        """The changes of the active library that hold every pattern (search_patterns), as albums by
         ``section`` and ``kind`` with only those rows (each with the ``sort_title`` its page sorts by); and whether
         more than ``limit`` changes match, so that this is only a part. Two statements, each by index. With
         ``queue_filter``, of those only its own."""
         with self._connect_for_page(self._database_url) as connection:
             words = {f"word{number}": pattern for number, pattern in enumerate(patterns)}
             found = [_row_mapping(row) for row in connection.execute(
-                _search_albums_sql(len(patterns), operator), {**words, "limit": int(limit) + 1}).fetchall()]
+                _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}).fetchall()]
             keys = sorted({str(row["album_key"]) for row in found})
             statement, wanted = _page_statement(queue_filter)
             albums = [_page_album(album, None) for row in (connection.execute(
-                statement.replace("search_text like all(", f"search_text {operator} all("), {
+                statement, {
                     "sections": list(sections), "kinds": wanted.get("state_kinds"), "now": _utc_now(),
                     "patterns": list(patterns), "album_keys": keys, **wanted}).fetchall() if keys else ())
                       for album in _kind_albums(_row_mapping(row))]

@@ -17,4 +17,26 @@ set main_title = main.title
 from library.local_albums main
 where joins.state = 'joined' and joins.applied_at is not null
   and main.library_id = joins.library_id and main.album_key = joins.main_album_key;
--- Rollback: drop both columns; a join then ends when its main album gets another title, as before.
+
+-- 0484's trigger on main albums removed, with one lookup for each: a join over the removed rows read every record, and
+-- several albums renamed at once now leave several emptied rows.
+create or replace function library.queue_album_bonus_joins_of_removed_mains()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  library_ids bigint[];
+  album_keys text[];
+begin
+  select array_agg(held.library_id), array_agg(held.bonus_album_key) into library_ids, album_keys
+  from old_rows removed
+  cross join lateral (
+    select joins.library_id, joins.bonus_album_key from library.album_bonus_joins joins
+    where joins.library_id = removed.library_id and joins.main_album_key = removed.album_key
+      and joins.applied_at is not null offset 0) held;
+  if album_keys is not null then
+    perform library.queue_album_separation_families(library_ids, album_keys, false);
+  end if;
+  return null;
+end
+$$;
+-- Rollback: re-run 0484's queue_album_bonus_joins_of_removed_mains and drop both columns; a join then ends when its main
+-- album gets another title, as before.

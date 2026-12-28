@@ -440,7 +440,10 @@ export async function createDamagedFilesFixture({ folder, files, ownedDirectoryN
       stagingParent: path.dirname(mediaRoot),
       destination: directory,
       async buildAlbum(staged) {
-        for (const [name, bytes] of Object.entries(files)) fs.writeFileSync(path.join(staged, name), bytes);
+        for (const [name, bytes] of Object.entries(files)) {
+          fs.mkdirSync(path.dirname(path.join(staged, name)), { recursive: true });
+          fs.writeFileSync(path.join(staged, name), bytes);
+        }
       },
     });
     return { directory, pathOf: (name) => path.join(directory, name), cleanup };

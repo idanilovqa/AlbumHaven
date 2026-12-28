@@ -78,7 +78,8 @@ def physical_catalog(request):
             owned = {}
 
             def album(label, directory, *, root_name="main", stale=False, size=1024,
-                      cached_size="same", compilation=False, identity=(None, None), read_problem=None):
+                      cached_size="same", compilation=False, identity=(None, None), read_problem=None,
+                      length=None):
                 library = other_library if root_name == "foreign" else library_id
                 artist = connection.execute("""
                     insert into library.local_artists(library_id, artist_key, name)
@@ -95,9 +96,9 @@ def physical_catalog(request):
                 """, (library, artist, key, label, base + "/cover.jpg", json.dumps(metadata))).fetchone()["id"]
                 track = connection.execute("""
                     insert into library.local_tracks
-                      (library_id, album_id, artist_id, track_key, title, disc_number, track_number)
-                    values (%s, %s, %s, %s, 'Track', 1, 1) returning id
-                """, (library, album_id, artist, key)).fetchone()["id"]
+                      (library_id, album_id, artist_id, track_key, title, disc_number, track_number, duration_seconds)
+                    values (%s, %s, %s, %s, 'Track', 1, 1, %s) returning id
+                """, (library, album_id, artist, key, length)).fetchone()["id"]
                 path = f"{base}/{directory}/{label}.flac"
                 entry = {"path": path, "album": label, "album_artist": "Contract Artist",
                          "artist": "Guest Artist" if compilation else "Contract Artist",
@@ -157,6 +158,7 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
     empty = album("Empty Audio", "empty", size=0)
     canonical_empty = album("Canonical Empty", "canonical-empty", size=0, cached_size=1024)
     damaged = album("Damaged Audio", "damaged", read_problem={"cause": "HeaderNotFoundError", "tags_read": False})
+    short = album("Short Audio", "short", length=0, read_problem={"cause": "UnderOneSecond", "tags_read": True})
     album("Stale Damaged", "stale-damaged", stale=True, read_problem={"cause": "HeaderNotFoundError"})
     album("Stale Cached Zero", "stale-zero", size=1024, cached_size=0)
     album("Synthetic Cached Zero", "synthetic-zero", size=None, cached_size=0)
@@ -182,7 +184,7 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
     candidate_ids = {row["album_id"] for row in _query(
         connection, candidate_summary=True, candidate_ids_only=True)}
     owned_ids = {value[0] for value in owned.values()}
-    assert candidate_ids & owned_ids == {first, second, empty, canonical_empty, damaged}
+    assert candidate_ids & owned_ids == {first, second, empty, canonical_empty, damaged, short}
 
     # Simulate page-sized selected-ID reads after candidate selection: every
     # affected record must retain context even when its companion is off-page.
@@ -191,7 +193,8 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
                              (second, "Mixed album metadata in one folder"),
                              (empty, "Empty audio file"),
                              (canonical_empty, "Empty audio file"),
-                             (damaged, "Damaged audio file")]:
+                             (damaged, "Damaged audio file"),
+                             (short, "Damaged audio file")]:
         rows = _query(connection, candidate_summary=True, selected_album_ids=True,
                       params={"album_ids": [album_id]})
         selected = [item for item in browse._problematic_album_projection_payloads(rows)
@@ -207,6 +210,10 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
                    for item in browse._problematic_album_projection_payloads(detail_rows)]
         assert len(details) == 1
         assert reason in details[0]["problem_reasons"]
+        if reason == "Damaged audio file":
+            [row] = details[0]["track_problem_rows"]
+            name = next(label for label, (identifier, _key) in owned.items() if identifier == album_id)
+            assert row["filename"].startswith(name) and row["reasons"] == [reason], "the album lists the song by name"
     assert sum("Mixed album metadata in one folder" in item["problem_reasons"]
                for item in summaries) == 2
     assert sum("Empty audio file" in item["problem_reasons"] for item in summaries) == 2

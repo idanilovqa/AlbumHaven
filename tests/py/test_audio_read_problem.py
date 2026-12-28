@@ -33,10 +33,18 @@ def test_zeros_before_the_audio_are_damage(tmp_path):
 
 
 @pytest.mark.parametrize("name,content", [
-    ("whole.mp3", FRAMES), ("cut.mp3", FRAMES[:5_000]), ("empty.mp3", b""), ("empty.flac", b""), ("image.mdf", bytes(4096)),
+    ("whole.mp3", FRAMES), ("cut.mp3", FRAMES[:20_000]), ("empty.mp3", b""), ("empty.flac", b""), ("image.mdf", bytes(4096)),
 ], ids=["whole", "cut short", "empty mp3", "empty flac", "disc image"])
 def test_a_readable_empty_or_image_file_is_not_damaged(tmp_path, name, content):
     assert metadata.read_metadata_for_file(_write(tmp_path, name, content))["audio_read_problem"] is None
+
+
+def test_a_file_with_under_a_second_of_sound_is_damaged_though_its_tags_can_be_read(tmp_path):
+    path = _write(tmp_path, "short.mp3", FRAMES[:5_000])
+    entry = metadata.read_metadata_for_file(path)
+    assert entry["duration_seconds"] == 0
+    assert entry["audio_read_problem"] == {"cause": "UnderOneSecond", "tags_read": True}
+    assert metadata.audio_read_problem_of(path) == entry["audio_read_problem"]
 
 
 def test_a_readable_ape_tag_beside_unreadable_audio_is_noted(tmp_path):

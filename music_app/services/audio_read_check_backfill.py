@@ -1,7 +1,7 @@
-"""The one-time read of the stored files without a length, for the "Damaged audio file" label (migration 0954).
+"""The one-time read of the stored files without a length or of length 0, for the "Damaged audio file" label (migration 0954).
 
 A read records why it found no audio (``metadata.read_tags``). Files indexed before it did are unchanged, so no scan
-reads them again; this pass reads those whose track has no length. No index names them, so it walks the tracks once by
+reads them again; this pass reads those whose track has no length, or one of 0. No index names them, so it walks the tracks once by
 their primary key, ``BATCH_TRACKS`` at a time: a batch reads track rows only, and opens the entry and the file of the
 few without a length. The record goes into the file's scan entry; that write marks the file's own Problematic Files
 item and no other. The cursor stands in ``library.audio_read_check_backfill`` and the counts on /status. A file it
@@ -45,7 +45,7 @@ _START_SQL = f"""
 # One row per file to read, or one without a file; each names the batch's last track and its size.
 _BATCH_SQL = """
     with batch as materialized (
-      select tracks.id, tracks.duration_seconds is null as no_length from library.local_tracks tracks
+      select tracks.id, (tracks.duration_seconds is null or tracks.duration_seconds <= 0) as no_length from library.local_tracks tracks
       where tracks.library_id = %(library_id)s and tracks.id > %(after)s
       order by tracks.id limit %(limit)s
     ), unread as (

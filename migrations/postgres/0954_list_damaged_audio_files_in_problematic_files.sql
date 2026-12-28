@@ -1,10 +1,10 @@
 -- depends on: 0188_create_problematic_files_index.sql, 0294_mark_loose_groups_for_problematic_index.sql,
 --   0321_mark_track_file_updates_per_statement.sql
--- Problematic Files lists "Damaged audio file": a file that opened, holds bytes, and in which no reader found audio.
+-- Problematic Files lists "Damaged audio file": a file that opened, holds bytes, and in which no reader found a second of audio.
 -- The label is judged from audio_read_problem of the file's own scan entry; nothing here stores it a second time.
 --
 -- 1. library.audio_read_check_backfill holds the cursor, counts, unreached files and completion marker of the one-time
---    pass that reads the stored files without a length (music_app/services/audio_read_check_backfill.py). It runs after start-up.
+--    pass that reads the stored files without a length or of length 0 (music_app/services/audio_read_check_backfill.py). It runs after start-up.
 -- 2. An empty file no longer lists what its missing tags would say, so the items of the albums and folders that hold
 --    one are marked once and written again. This infers nothing from the data.
 --

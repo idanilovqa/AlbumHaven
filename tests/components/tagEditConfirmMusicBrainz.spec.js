@@ -12,7 +12,8 @@ const MODAL = TEMPLATE.match(/<div class="confirm-modal" id="tag-edit-confirm-mo
 test.use({ viewport: { width: 1280, height: 800 } });
 
 const RELEASE = { release: 'Brackenfold Choir – Signal Atlas (2003)', album: 'Signal Atlas', album_artist: 'Brackenfold Choir',
-  tracks: { 'Signal Atlas/01.flac': 'First Light', 'Signal Atlas/02.flac': 'Harbor Song' } };
+  tracks: { 'Signal Atlas/01.flac': 'First Light', 'Signal Atlas/02.flac': 'Harbor Song' },
+  track_artists: { 'Signal Atlas/01.flac': 'Brackenfold Choir', 'Signal Atlas/02.flac': 'Oru Sund' } };
 const PATHS = Object.keys(RELEASE.tracks);
 
 async function openConfirm(page, edit, { paths = PATHS, review = true } = {}) {
@@ -56,7 +57,24 @@ test('an artist two letters away asks too', async ({ page }) => {
   await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText(['Album artist: MusicBrainz: Brackenfold Choir → Brackenfold Cho']);
 });
 
+test('one song given another artist asks, naming that song\'s own MusicBrainz artist', async ({ page }) => {
+  expect(await openConfirm(page, { artist: 'The Brackenfold Collective' }, { paths: [PATHS[1]] })).toBe(true);
+  await expect(modal(page).locator('#tag-edit-confirm-title')).toHaveText('This edit no longer matches MusicBrainz');
+  await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText(['Artist: MusicBrainz: Oru Sund → The Brackenfold Collective']);
+  await expect(visibleButtons(page)).toHaveText(['No', 'Continue', 'Continue & Unlink']);
+});
+
+test('every song given another artist lists each MusicBrainz artist once, after the album\'s own changes', async ({ page }) => {
+  expect(await openConfirm(page, { artist: 'Lumo Duo', album: 'Rehearsal Room Sessions' })).toBe(true);
+  await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText([
+    'Album: MusicBrainz: Signal Atlas → Rehearsal Room Sessions',
+    'Artist: MusicBrainz: Brackenfold Choir → Lumo Duo', 'Artist: MusicBrainz: Oru Sund → Lumo Duo']);
+});
+
 for (const [name, edit, options] of [
+  ['a song\'s artist one letter away', { artist: 'Oru Sunt' }, { paths: [PATHS[1]] }],
+  ['a song given its MusicBrainz artist', { artist: 'Oru Sund' }, { paths: [PATHS[1]] }],
+  ['a song moved to another album with its artist', { artist: 'Lumo Duo', album: 'Elsewhere' }, { paths: [PATHS[1]] }],
   ['a near spelling of the album', { album: 'Signal Atlsa' }, {}],
   ['an artist one letter away', { album_artist: 'Brackenfold Choi' }, {}],
   ['a single-track edit', { album: 'Rehearsal Room Sessions' }, { paths: [PATHS[0]] }],

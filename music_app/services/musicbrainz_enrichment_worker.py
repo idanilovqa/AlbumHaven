@@ -179,6 +179,14 @@ def _loose_tracks_processor(config: Mapping[str, object], client):
     return LooseTrackProcessor(jobs=LooseTrackJobs(config), client=client, now=lambda: datetime.now(timezone.utc))
 
 
+def _untagged_folders_processor(config: Mapping[str, object], client):
+    from music_app.services.musicbrainz_untagged_folders import UntaggedFolderProcessor
+    from music_app.services.musicbrainz_untagged_folders_postgres import UntaggedFolderJobs
+
+    return UntaggedFolderProcessor(jobs=UntaggedFolderJobs(config), client=client,
+                                   now=lambda: datetime.now(timezone.utc))
+
+
 def lane_ids(worker_id: str, concurrency: int) -> list[str]:
     """The lease owner of each lane of a worker; a lone lane is the worker itself."""
     return [worker_id] if concurrency == 1 else [f"{worker_id}-lane{lane}" for lane in range(concurrency)]
@@ -186,7 +194,8 @@ def lane_ids(worker_id: str, concurrency: int) -> list[str]:
 
 class MusicBrainzEnrichmentChain:
     """Artists first (Delivery 1), then their albums (Delivery 2), then the one-time original-year
-    repair while it runs, then the loose tracks, each matched by itself (0761), then the Discogs fallback
+    repair while it runs, then the folders of untagged songs, each matched as one release (0952), then the
+    loose tracks, each matched by itself (0761), then the Discogs fallback
     for artists MusicBrainz lacks, then the Discogs lookups of single albums (each queued once its
     artist's albums are decided), then the Wikipedia introductions of the library's series,
     in one enrichment queue. The library owner's manual lookups (S5)
@@ -200,7 +209,8 @@ class MusicBrainzEnrichmentChain:
     def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
                  now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
                  album_discogs_processor=None, discogs_identity_processor=None, discogs_lane: str | None = None,
-                 lone_lane: bool = False, loose_tracks_processor=None) -> None:
+                 lone_lane: bool = False, loose_tracks_processor=None, untagged_folders_processor=None) -> None:
+        self._untagged_folders = untagged_folders_processor
         self._loose_tracks = loose_tracks_processor
         self._discogs_lane, self._lone_lane, self._discogs_was_last = discogs_lane, lone_lane, False
         self._artists = artist_processor
@@ -219,6 +229,11 @@ class MusicBrainzEnrichmentChain:
             result = self._albums.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
             if result.get("processed"):
                 return self._after_albums(result)
+            if self._untagged_folders is not None:
+                # A folder whose release was just approved or undone.
+                result = self._untagged_folders.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
+                if result.get("processed"):
+                    return result
             if self._loose_tracks is not None:
                 # The songs of a looked up album of loose tracks, once its artist's albums are decided.
                 result = self._loose_tracks.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
@@ -242,7 +257,7 @@ class MusicBrainzEnrichmentChain:
         if result.get("processed"):
             return self._after_albums(result)
         for idle_step in (self._decision_passes, self._fallback, self._album_discogs, self._discogs_identity,
-                          self._loose_tracks, self._series):
+                          self._untagged_folders, self._loose_tracks, self._series):
             if idle_step is not None:
                 result = idle_step.process_next(worker_id=worker_id)
                 if result.get("processed"):
@@ -318,6 +333,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         album_discogs_processor=_album_discogs_processor(config, discogs),
         discogs_identity_processor=_discogs_identity_processor(config, discogs),
         loose_tracks_processor=_loose_tracks_processor(config, client),
+        untagged_folders_processor=_untagged_folders_processor(config, client),
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
                                                   musicbrainz=client),
         decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config), client=client),

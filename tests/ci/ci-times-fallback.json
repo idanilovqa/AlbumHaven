@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-MBID-049, FTC-MBID-053, FTC-MBID-054, FTC-IAR-W31, FTC-MB-SPLIT-001, FTC-MB-SPLIT-002, FTC-MBID-021, FTC-MBID-022, FTC-MBID-023, FTC-MBID-024, FTC-MBID-025, FTC-MBID-031, FTC-COVERS-075, FTC-MBID-036, FTC-GALLERY-PUBLICATION-003, FTC-MBID-060, FTC-MBID-064, FTC-MBID-058"
+    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-MBID-049, FTC-MBID-053, FTC-MBID-054, FTC-IAR-W31, FTC-MB-SPLIT-001, FTC-MB-SPLIT-002, FTC-MBID-021, FTC-MBID-022, FTC-MBID-023, FTC-MBID-024, FTC-MBID-025, FTC-MBID-031, FTC-COVERS-075, FTC-MBID-036, FTC-GALLERY-PUBLICATION-003, FTC-MBID-060, FTC-MBID-064, FTC-MBID-058, FTC-MBID-055"
   },
   "units": {
     "performance:album-title-search": [
@@ -1250,6 +1250,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/untaggedFolders.functional.spec.js|FTC-MBID-055 a whole folder of untagged songs is an album by the names of its folders and files, also each work of a cycle, which a release corrects and Undo brings back, a folder in doubt is an album once it is a certain or approved release, and one that is no release stays loose": [
+      16.6
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueOneFileSplit.spec.js|FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept": [
       16.6
     ],
@@ -2190,6 +2193,12 @@
       16.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: No writes nothing, Continue writes that song alone and keeps the match": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-007 Edit MusicBrainz ID is in the right-click menu of an album's card and of its page while no look up can run": [
       16.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzLookup.functional.spec.js|FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result": [

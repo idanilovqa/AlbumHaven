@@ -20,6 +20,7 @@ function loadContext({ responses = {} } = {}) {
     console, ButtonComponent, JSON, Promise, setTimeout, clearTimeout,
     state: { status: { allowed_actions: { 'catalogue.enrichment.request': true } } },
     document: { getElementById: () => null, querySelector: () => null },
+    AlbumHavenCapabilities: { allows: (action) => action === 'library.album_identity.edit' },
     showToast: (message, severity) => toasts.push([severity, message]),
     showAppFormDialog: (options) => { dialogs.push(options); return Promise.resolve(context.dialogAnswer ?? null); },
     fetch: async (url, options = {}) => {

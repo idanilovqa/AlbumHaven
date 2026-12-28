@@ -5,7 +5,7 @@ and applied in the transaction that completes the intent, so a save finished by 
 same answer. It acts on the album the edited files belong to after the save: an Edit Tags rename of a whole
 album renames its row in place, so the match is already there. A save that merges the album into one that
 already held tracks leaves that album's match alone: it is the destination's own.
-- continue: each album and album artist change the dialog asked about is kept as a confirmed exception;
+- continue: each album, album artist and song artist change the dialog asked about is kept as a confirmed exception;
 - unlink: the album's match is removed (musicbrainz_album_unlink).
 The server asks the same question again (asks_first) and records only what it would have asked about.
 """
@@ -33,6 +33,9 @@ _CHOICE_SQL = """
            coalesce((select jsonb_agg(distinct jsonb_build_object(
                        'library_id', albums.library_id, 'album_key', albums.album_key, 'state', decision.state,
                        'release_title', release.title, 'group_title', release_group.title,
+                       'release_mbid', decision.release_mbid, 'match_quality', decision.match_quality,
+                       'track_pairing', decision.track_pairing, 'track_order_differs', decision.track_order_differs,
+                       'disc_position', decision.disc_position,
                        'artist_credit', release.artist_credit, 'media', release.media))
                      from library.local_track_files files
                      join library.local_tracks tracks on tracks.id = files.track_id
@@ -45,16 +48,21 @@ _CHOICE_SQL = """
                      left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
                      where files.private_path = any(edited.paths) and files.scan_cache_stale is false
                        -- An album still holding a live file this save did not edit held tracks before it: the
-                       -- save merged into it, and its match is its own, not the one the answer is about.
-                       and not exists (
+                       -- save merged into it, and its match is its own, not the one the answer is about. A save
+                       -- that changed no file's album or album artist moved nothing: the album is the one edited,
+                       -- unless a song without an album artist followed its new artist there.
+                       and ((edited.stays and (select owner.name from library.local_artists owner
+                                               where owner.id = albums.artist_id) <> all(edited.artists)) or not exists (
                          select 1 from library.local_tracks held
                          join library.local_track_files held_files
                            on held_files.track_id = held.id and held_files.scan_cache_stale is false
-                         where held.album_id = albums.id and held_files.private_path <> all(edited.paths))),
+                         where held.album_id = albums.id and held_files.private_path <> all(edited.paths)))),
                     '[]'::jsonb) as albums
     from ops.tag_edit_match_choices choice
     join library.tag_edit_intents intent on intent.id = choice.intent_id
-    cross join lateral (select array_agg(change ->> 'path') as paths
+    cross join lateral (select array_agg(change ->> 'path') as paths,
+                               not bool_or(change -> 'requested_values' ?| array['album', 'album_artist']) as stays,
+                               array_agg(coalesce(change -> 'requested_values' ->> 'artist', '')) as artists
                         from jsonb_array_elements(intent.changes) change) edited
     where choice.intent_id = %(intent_id)s::uuid
 """
@@ -63,7 +71,7 @@ _CONFIRM_SQL = """
     insert into library.local_album_tag_exceptions (
       library_id, album_key, field, local_track_id, user_value, musicbrainz_value, release_mbid, origin,
       created_by_account_id, created_at)
-    select %(library_id)s, %(album_key)s, %(field)s, null, %(user_value)s, %(musicbrainz_value)s,
+    select %(library_id)s, %(album_key)s, %(field)s, %(track_id)s, %(user_value)s, %(musicbrainz_value)s,
            decision.release_mbid, 'confirmed_edit', %(account_id)s, %(now)s
     from library.local_album_musicbrainz_releases decision
     where decision.library_id = %(library_id)s and decision.album_key = %(album_key)s
@@ -71,6 +79,16 @@ _CONFIRM_SQL = """
     set user_value = excluded.user_value, musicbrainz_value = excluded.musicbrainz_value,
         release_mbid = excluded.release_mbid, origin = excluded.origin,
         created_by_account_id = excluded.created_by_account_id, created_at = excluded.created_at
+"""
+
+
+# The album's songs with their files, as Data Correction addresses them (disc, number, title), by the album's key.
+_SONGS_SQL = """
+    select tracks.id as track_id, tracks.disc_number, tracks.track_number, tracks.title, files.private_path as path
+    from library.local_albums albums
+    join library.local_tracks tracks on tracks.album_id = albums.id
+    join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+    where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
 """
 
 
@@ -92,15 +110,22 @@ def apply_tag_edit_match_choice(connection: Any, intent_id: str, now: datetime) 
         return None
     found = _row_mapping(row)
     choice, account_id = str(found["choice"]), found.get("chosen_by_account_id")
+    changes = list(found.get("changes") or [])
+    song_artists = {str(change.get("path") or ""): str(values["artist"] or "") for change in changes
+                    if "artist" in (values := change.get("requested_values") or {})}
     for album in found.get("albums") or []:
         if choice == "unlink":
             unlink(connection, int(album["library_id"]), str(album["album_key"]), account_id, now)
             continue
-        expected = editor_values(album, ()) or {}
-        for field, value in _whole_album_values(list(found.get("changes") or [])).items():
-            if asks_first(field, value, expected.get(field)):
+        key = {"library_id": int(album["library_id"]), "album_key": str(album["album_key"])}
+        songs = [_row_mapping(song) for song in connection.execute(_SONGS_SQL, key).fetchall()] if song_artists else []
+        expected = editor_values(album, songs) or {}
+        kept = [(field, None, value, expected.get(field)) for field, value in _whole_album_values(changes).items()]
+        kept += [("artist", song["track_id"], song_artists[song["path"]], expected["track_artists"].get(song["path"]))
+                 for song in songs if song["path"] in song_artists and expected]
+        for field, track_id, value, musicbrainz in kept:
+            if asks_first(field, value, musicbrainz):
                 connection.execute(_CONFIRM_SQL, {
-                    "library_id": int(album["library_id"]), "album_key": str(album["album_key"]), "field": field,
-                    "user_value": value, "musicbrainz_value": expected[field], "account_id": account_id,
-                    "now": _aware_utc(now)})
+                    **key, "field": field, "track_id": track_id, "user_value": value, "musicbrainz_value": musicbrainz,
+                    "account_id": account_id, "now": _aware_utc(now)})
     return choice

@@ -6066,13 +6066,14 @@ def _include_loose_candidate_artists(
 
 def is_listed_loose_entry(entry: Mapping[str, object], exception_type: str) -> bool:
     """Whether Loose Tracks lists a candidate file: it has an exception, a membership problem, or no meaningful
-    album. The Loose Tracks store keys and counts exactly the files this lists (loose_track_store._list_fields)."""
-    return bool(
-        exception_type
-        or entry.get("local_album_membership_problem")
-        or not has_meaningful_album_name(entry.get("album"))
-        or is_loose_track_album_value(entry.get("album"))
-    )
+    album, its own or its folder's. The Loose Tracks store keys and counts exactly the files this lists
+    (loose_track_store._list_fields)."""
+    from music_app.services.untagged_folder_albums import held_album
+
+    if exception_type or entry.get("local_album_membership_problem"):
+        return True
+    album = (held_album(entry) or {}).get("album") or entry.get("album")
+    return not has_meaningful_album_name(album) or is_loose_track_album_value(album)
 
 
 def _loose_tracks_page_size(value: object) -> int:

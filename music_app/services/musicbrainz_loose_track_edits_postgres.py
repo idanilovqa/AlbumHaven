@@ -154,6 +154,27 @@ DECIDE_NEXT_TRACKS_SQL = f"""
     select (select max(track_id) from page) as last_track_id, (select count(*) from page) as tracks,
            (select count(*) from listed) as changes, (select count(*) from decided) as decided
 """
+# The album and artist of every song of the folders the picked changes, as they are stored, are of (0952).
+_FOLDER_CHANGES_SQL = _active_library_cte() + f""",
+    folders as materialized (
+      select distinct matches.library_id, matches.untagged_folder_id
+      from active_library
+      join unnest(%(track_ids)s::bigint[], %(fields)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
+        as named(track_id, field, current_value, proposed_value) on true
+      join {_CHANGES} changes
+        on changes.library_id = active_library.library_id and changes.track_id = named.track_id
+       and changes.field = named.field and changes.current_value = named.current_value
+       and changes.proposed_value = named.proposed_value
+      join library.local_track_musicbrainz_matches matches
+        on matches.library_id = changes.library_id and matches.track_id = changes.track_id
+      where matches.untagged_folder_id is not null
+    )
+    select changes.track_id, changes.field, changes.current_value, changes.proposed_value
+    from folders
+    join library.local_track_musicbrainz_matches matches on matches.untagged_folder_id = folders.untagged_folder_id
+    join {_CHANGES} changes on changes.library_id = matches.library_id and changes.track_id = matches.track_id
+    where changes.field in ('album', 'artist')
+"""
 _CLEAR_SQL = _active_library_cte() + f"""
     update {_CHANGES} changes set leaves_at = %(now)s
     from active_library
@@ -205,11 +226,16 @@ _WRITTEN_SQL = f"""
            or {_REDONE_MEANWHILE})
       and changes.proposed_value = done.proposed_value
 """
-# With the file's stored scan entry, which every scan and save reads: while its album tag equals it, the file stays loose.
+# With the file's stored scan entry, which every scan and save reads: while its album tag equals it, the file stays
+# loose. A song of a folder that is one release as a whole (0952) is no loose track: it goes with its album.
 _KEPT_LOOSE = "'{scan_cache,file_entry,kept_loose_album}'"
 _KEEP_LOOSE_SQL = f"""
     update library.local_track_files set metadata = jsonb_set(metadata, {_KEPT_LOOSE}, to_jsonb(%(album)s::text))
     where id = %(file_id)s and jsonb_typeof(metadata #> '{{scan_cache,file_entry}}') = 'object'
+      and not exists (select 1 from library.local_track_musicbrainz_matches matches
+                      join library.untagged_folder_matches folders on folders.id = matches.untagged_folder_id
+                      where matches.library_id = %(library_id)s and matches.track_id = %(track_id)s
+                        and folders.applies)
 """
 _KEEP_LOOSE_NO_MORE_SQL = f"""
     update library.local_track_files set metadata = metadata #- {_KEPT_LOOSE}
@@ -246,13 +272,24 @@ class LooseTrackEdits:
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], picked: list[Mapping[str, object]],
                actor_account_id: int | None, now: datetime) -> int:
         """Record ``decision`` ("approved", "undone", "redo" to take an undone one back, or None to withdraw an
-        approval) for the picked changes in one of ``from_states``; how many were decided."""
+        approval) for the picked changes in one of ``from_states``; how many were decided. The album or artist of one
+        song of an untagged folder is decided for all its songs: they are one release or none."""
+        picked = self._with_their_folders(picked)
         return len(self._rows(_REDO_PICKED_SQL if decision == "redo" else _DECIDE_PICKED_SQL, {
             "decision": decision, "from_states": list(from_states), "account_id": actor_account_id, "now": now,
             "track_ids": [int(row["track_id"]) for row in picked],
             "fields": [str(row["field"]) for row in picked],
             "current_values": [str(row["current_value"]) for row in picked],
             "proposed_values": [str(row["proposed_value"]) for row in picked]}))
+
+    def _with_their_folders(self, picked: list[Mapping[str, object]]) -> list[Mapping[str, object]]:
+        named = [row for row in picked if row["field"] in ("album", "artist")]
+        rows = self._rows(_FOLDER_CHANGES_SQL, {
+            "track_ids": [int(row["track_id"]) for row in named],
+            "current_values": [str(row["current_value"]) for row in named],
+            "proposed_values": [str(row["proposed_value"]) for row in named],
+            "fields": [str(row["field"]) for row in named]}) if named else []
+        return list({(int(row["track_id"]), row["field"]): row for row in (*picked, *rows)}.values())
 
     def clear_applied(self, *, now: datetime) -> int:
         """Clear applied: every applied, written or undone change leaves the queue. A put-back still owed is made."""
@@ -273,7 +310,9 @@ class LooseTrackEdits:
         """Before an album is written into the track's file: the file stays a loose track while its tag says so."""
         if (album := album_written(due, put_back=False)) is not None:
             with self._connect(self._database_url) as connection:
-                connection.execute(_KEEP_LOOSE_SQL, {"file_id": int(due["file_id"]), "album": album})
+                connection.execute(_KEEP_LOOSE_SQL, {
+                    "file_id": int(due["file_id"]), "album": album, "library_id": int(due["library_id"]),
+                    "track_id": int(due["track_id"])})
 
     def written(self, due: Mapping[str, object], *, now: datetime) -> None:
         """The file has the tags it was owed: one keyed update of the changes as they were listed."""

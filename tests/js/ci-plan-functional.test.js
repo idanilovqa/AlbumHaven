@@ -109,7 +109,7 @@ test('a lane over the limit moves cases and names why; one that cannot fit is wa
   const huge = { ...store, units: { ...store.units, [slow]: [2000] } };
   const crowded = planFunctional({ cases: registry.cases, store: huge, registry });
   assert.equal(crowded.warnings.length, 2, crowded.warnings.join('\n'));
-  assert.match(crowded.warnings[0], /^functional cannot keep every job within 13 min: FTC-.+ \(33\.\d min\) runs alone in its lane$/);
+  assert.match(crowded.warnings[0], /^functional cannot keep every job within 13 min: [A-Z]+-.+ \(33\.\d min\) runs alone in its lane$/);
   assert.match(crowded.warnings[1], /^functional:functional-job-\d+ is predicted at 3\d\.\d min, over the 18 min limit$/);
   const again = planFunctional({ cases: registry.cases, store: huge, registry, previousPlan: crowded });
   assert.deepEqual(again.moves, [], 'a lane of one oversized case is kept, not replanned every run');

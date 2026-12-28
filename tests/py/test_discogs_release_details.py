@@ -63,6 +63,12 @@ def test_the_release_keeps_its_credits_labels_formats_country_and_date():
     assert release["released"] == "2010-03"
 
 
+def test_discogs_various_is_stored_as_various_artists():
+    release = _client({**_payload(), "artists": [{"id": 194, "name": "Various", "anv": "", "join": ""}]}).release(600)
+    assert [artist["name"] for artist in release["release"]["artists"]] == ["Various Artists"]
+    assert [artist["name"] for artist in _client().release(600)["release"]["artists"]] == ["Vela"]
+
+
 def test_a_release_date_keeps_only_what_discogs_knows():
     from music_app.services.discogs_metadata import release_date
     assert [release_date(value) for value in ("1999-03-07", "1999-03-00", "1999-00-00", "1999", "", "?", None)] == [

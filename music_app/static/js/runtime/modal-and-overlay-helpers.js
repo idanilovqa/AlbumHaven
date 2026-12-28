@@ -48,10 +48,10 @@ function placePointerMenu(menu, x, y) {
 // A scroll event arrives in the frame after its scroll: a card scrolled into view and right-clicked at once
 // reports that scroll only once its menu is open. The menu remembers where the page and every scroller under
 // the pointer stood when it opened, and a scroll closes it only when one of them has really moved since.
-function recordPointerMenuScrollOrigin(menu, x, y, under = document.elementFromPoint?.(x, y)) {
+function recordPointerMenuScrollOrigin(menu, x, y) {
   const origin = new Map();
   const record = (element) => { if (element) origin.set(element, [element.scrollTop, element.scrollLeft]); };
-  for (let element = under; element; element = element.parentElement) record(element);
+  for (let element = document.elementFromPoint?.(x, y); element; element = element.parentElement) record(element);
   record(document.scrollingElement);
   menu.scrollOrigin = origin;
 }
@@ -64,40 +64,8 @@ function pointerMenuScrolledSinceOpen(menu, event) {
 
 function hideAlbumCardContextMenuOnScroll(event) {
   const menu = document.getElementById('album-card-context-menu');
-  if (menu && !menu.hidden && (albumCardContextMenuAwaitsShift(menu) || !pointerMenuScrolledSinceOpen(menu, event))) return;
+  if (menu && !menu.hidden && !pointerMenuScrolledSinceOpen(menu, event)) return;
   hideAlbumCardContextMenu();
-}
-
-// While the side bar's edge moves, the gallery refits its cards and scrolls to keep its place: those scrolls are the
-// page's, not the reader's, and the menu is judged once the gallery has settled.
-function albumCardContextMenuAwaitsShift(menu) {
-  return Boolean(menu.shiftCheck) || (typeof isArtistTreeShiftUnsettled === 'function' && isArtistTreeShiftUnsettled());
-}
-
-// A menu opened at the pointer has no trigger to follow. After a page shift it stays exactly where it is while its
-// card is still under the point it was opened at, and closes otherwise: one look, on the frame after the gallery
-// has drawn its settled layout, and none with no menu open. It also closes when that layout was put off (the look
-// would judge a gallery that moves again later) and when the move left the menu outside the window or over the
-// side bar.
-function settleAlbumCardContextMenuAfterShift() {
-  const menu = document.getElementById('album-card-context-menu');
-  if (!menu || menu.hidden || !menu.pointerOrigin || menu.shiftCheck) return;
-  menu.shiftCheck = requestAnimationFrame(() => {
-    menu.shiftCheck = 0;
-    if (menu.hidden || !menu.pointerOrigin) return;
-    const [x, y] = menu.pointerOrigin;
-    const key = menu.dataset.originCardKey;
-    const postponed = typeof isGallerySettlementPostponed === 'function' && isGallerySettlementPostponed();
-    const card = !postponed && key && (document.elementsFromPoint?.(x, y) || [])
-      .map((element) => element.closest?.('.album-card'))
-      .find((owner) => owner?.getAttribute('data-gallery-card-key') === key);
-    const box = card && menu.getBoundingClientRect();
-    const sideBarRight = card ? document.getElementById('shell-navigation-rail')?.getBoundingClientRect().right || 0 : 0;
-    const clear = box && box.left >= sideBarRight && box.top >= 0
-      && box.right <= window.innerWidth && box.bottom <= window.innerHeight;
-    if (clear) recordPointerMenuScrollOrigin(menu, x, y, card);
-    else hideAlbumCardContextMenu();
-  });
 }
 
 function hideAlbumCardContextMenu() {
@@ -109,7 +77,6 @@ function hideAlbumCardContextMenu() {
   menu.albumContext = null;
   menu.dataset.originCardKey = '';
   menu.scrollOrigin = null;
-  menu.pointerOrigin = null;
   if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu');
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
@@ -171,7 +138,6 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
   menu.albumContext = album || null;
   menu.innerHTML = items.join('');
   recordPointerMenuScrollOrigin(menu, x, y);
-  menu.pointerOrigin = [x, y];
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {

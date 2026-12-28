@@ -8,9 +8,11 @@ import pytest
 
 from music_app.services.album_bonus_join_apply import apply_bonus_joins
 from music_app.services.album_bonus_joins import songs_signature
+from music_app.services.library_browse_postgres import _album_release_pages
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from music_app.services.musicbrainz_corrections_write import album_updates
 from tests.e2e.support import isolatedPostgres
+from tests.py.test_album_bonus_join_apply_live import _on, _stored as _joined_record
 from tests.py.test_album_bonus_join_scan_live import _join, _rescan
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 from tests.py.test_missing_artist_folder_album_postgres import _entries, _stored
@@ -97,13 +99,15 @@ def test_live_a_written_title_is_done_and_the_discs_differing_title_does_not_bri
     assert "rel-harbor" not in {row["album_key"] for row in repository.list_summaries()["items"]}
 
 
-def test_live_a_written_title_reaches_no_file_of_a_named_disc_through_the_real_save_and_a_rescan(
-        watcher_repair_inventory, monkeypatch):  # noqa: F811
-    """What the approval writes, saved as Edit Tags saves it: the disc's stored album tag stays, and the renamed album,
-    matched again, proposes no title."""
+@pytest.mark.parametrize("title,named", [("Night Ferry", True), ("Solenium (Bonus Disc)", False)])
+def test_live_an_approved_title_keeps_the_disc_on_its_album_and_is_proposed_no_more(
+        watcher_repair_inventory, monkeypatch, title, named):  # noqa: F811
+    """What the approval writes, saved as Edit Tags saves it: a named disc's stored album tag stays, the other disc's
+    takes the title; each stays a disc of the renamed album under the heading it had, and the album, matched again,
+    proposes no title."""
     fixture = watcher_repair_inventory
     monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres._utc_now", lambda: NOW)
-    main_entries, disc_entries, _library_id, main, _disc = _join(fixture, bonus_title="Night Ferry", bonus_disc=2)
+    main_entries, disc_entries, library_id, main, disc = _join(fixture, bonus_title=title, bonus_disc=2)
     songs = _medium(1, *((entry["title"], "Owner") for entry in main_entries))
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         _store_release(connection, RELEASE, "Solenium Harbour", _credit("Owner"), [songs])
@@ -113,9 +117,9 @@ def test_live_a_written_title_reaches_no_file_of_a_named_disc_through_the_real_s
     album = repository.album_write(album_key=main["album_key"], picked=True)
     [change] = [row for row in album["rows"] if row["field"] == "album"]
     updates, _count = album_updates(album, [change])
-    assert set(updates) == {entry["path"] for entry in main_entries}
+    before = {entry["path"]: entry for entry in (*main_entries, *(() if named else disc_entries))}
+    assert set(updates) == set(before)
 
-    before = {entry["path"]: entry for entry in main_entries}
     fixture.adapter.persist_structural_tag_edit(
         changed_paths=set(updates), previous_file_entries=before,
         updated_file_entries={path: {**before[path], **changes} for path, changes in updates.items()},
@@ -125,10 +129,15 @@ def test_live_a_written_title_reaches_no_file_of_a_named_disc_through_the_real_s
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         tags = {row["private_path"]: row["tag"] for row in connection.execute(
             "select private_path, metadata #>> '{scan_cache,file_entry,album}' as tag from library.local_track_files").fetchall()}
-        assert {tags[entry["path"]] for entry in disc_entries} == {"Night Ferry"}
+        assert {tags[entry["path"]] for entry in disc_entries} == {title if named else "Solenium Harbour"}
         assert {tags[entry["path"]] for entry in main_entries} == {"Solenium Harbour"}
         [key] = [row["album_key"] for row in connection.execute(
             "select album_key from library.local_albums where title = 'Solenium Harbour'").fetchall()]
+        assert _on(connection, disc["track_ids"]) == {key}
+        assert _joined_record(connection, library_id, disc)["state"] == "joined"
+        placed, _links, _discs = _album_release_pages(connection, connection.execute(
+            "select id from library.local_albums where album_key = %s", (key,)).fetchone()["id"])
+        assert {(item["edition_disc"]["title"], item["named_disc"]) for item in placed if item.get("joined_bonus")} == {(title if named else "Bonus Disc", named)}
         connection.execute("delete from library.local_album_musicbrainz_releases where album_key = %s", (key,))
         _decide(connection, key)
     repository.refresh(observed_at=NOW)

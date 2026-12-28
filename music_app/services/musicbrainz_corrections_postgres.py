@@ -1118,6 +1118,19 @@ _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
 # The album's compared tracks at the places its rows name them (an untagged disc as _ALBUM_ROWS_SQL places it),
 # each with its live file; a CUE track has none.
 _ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
+    -- The songs of the album's joined bonus discs (album_bonus_joins, applied), read once for the album.
+    , disc_songs as materialized (
+      select song.track_id, bonus.title as bonus_title, local.title as main_title, joins.main_title as joined_under,
+             coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')) as edition
+      from active_library
+      join library.local_albums local on local.library_id = active_library.library_id and local.album_key = %(album_key)s
+      join library.album_bonus_joins joins
+        on joins.library_id = local.library_id and joins.main_album_key = local.album_key
+       and joins.state = 'joined' and joins.applied_at is not null and joins.bonus_disc is not null
+      join library.local_albums bonus
+        on bonus.library_id = joins.library_id and bonus.album_key = joins.bonus_album_key
+      cross join lateral unnest(joins.bonus_track_ids) as song(track_id)
+    )
     select tracks.id as track_id, tracks.track_number,
            case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
                 when bool_or(coalesce(tracks.disc_number, 0) > 0) over () then 0
@@ -1131,20 +1144,14 @@ _ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
            coalesce(tracks.corrected_title, tracks.title) as title,
            -- The folder rule's lengths: one song under another title in two folders.
            tracks.duration_seconds,
-           -- A song of a joined bonus disc (album_bonus_joins, applied): what its heading's name is told from.
-           (select jsonb_build_object(
-                     'bonus_title', bonus.title, 'main_title', local.title,
-                     'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
-            from library.album_bonus_joins joins
-            join library.local_albums bonus
-              on bonus.library_id = joins.library_id and bonus.album_key = joins.bonus_album_key
-            where joins.library_id = local.library_id and joins.main_album_key = local.album_key
-              and joins.state = 'joined' and joins.applied_at is not null and joins.bonus_disc is not null
-              and tracks.id = any(joins.bonus_track_ids)
-            limit 1) as joined_disc
+           -- What a joined bonus disc's heading names it by.
+           case when disc_songs.track_id is not null then jsonb_build_object(
+             'bonus_title', disc_songs.bonus_title, 'main_title', disc_songs.main_title,
+             'joined_under', disc_songs.joined_under, 'edition', disc_songs.edition) end as joined_disc
     from library.local_albums local
     join active_library on active_library.library_id = local.library_id
     join library.local_tracks tracks on tracks.album_id = local.id
+    left join disc_songs on disc_songs.track_id = tracks.id
     where local.album_key = %(album_key)s and {COMPARED_TRACK_SQL};
 """
 # One album's compared tracks with their live files (a CUE track has none), for the bonus-disc item.
@@ -2217,7 +2224,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         """One album's rows to write (see ``kinds``; with ``picked`` every row the user may pick, and a CUE sheet row
         still waiting) and its compared tracks with their files, read together. A track of a joined disc with a name of
         its own, by which Album Details heads it, is marked ``named_disc``."""
-        from music_app.services.album_bonus_joins import own_disc_name
+        from music_app.services.album_bonus_joins import joined_disc_name
 
         with self._connect(self._database_url) as connection:
             rows = [_row_mapping(row) for row in connection.execute(
@@ -2227,7 +2234,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 _ALBUM_WRITE_FILES_SQL, {"album_key": str(album_key)}).fetchall()] if rows else []
         for track in files:
             disc = _json(track.pop("joined_disc", None))
-            track["named_disc"] = bool(disc and own_disc_name(disc["bonus_title"], disc["main_title"], disc["edition"]))
+            track["named_disc"] = bool(disc and joined_disc_name(disc))
         first = rows[0] if rows else {}
         return {"library_id": first.get("library_id"), "album_id": first.get("album_id"),
                 "album_title": first.get("album_title"), "artist_name": first.get("artist_name"), "rows": rows,

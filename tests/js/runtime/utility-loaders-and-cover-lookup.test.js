@@ -71,6 +71,17 @@ test('Edit Tags: a new Album typed over a joined album is not written to its bon
     { ...typed(own, {}), ...typed(bonus, { album: 'Quiet Engines' }) });
   assert.deepEqual(plain(updates), { [bonus[0].path]: { album: 'Quiet Engines' }, [bonus[1].path]: { album: 'Quiet Engines' } });
 
+  // An Edition typed over the album: a disc with a name of its own keeps its own, one without takes it.
+  const named = { ...album, track_rows: album.track_rows.map((row) => ({ ...row, named_disc: true })) };
+  const everySong = [...own, ...bonus];
+  updates = context.buildChangedTagEditorUpdates(named, everySong, typed(everySong, { edition: 'Deluxe Edition', year: '2019' }));
+  assert.deepEqual(plain(updates[bonus[0].path]), { year: '2019' });
+  assert.deepEqual(plain(updates[own[0].path]), { edition: 'Deluxe Edition', year: '2019' });
+  updates = context.buildChangedTagEditorUpdates(album, everySong, typed(everySong, { edition: 'Deluxe Edition' }));
+  assert.deepEqual(plain(updates[bonus[0].path]), { edition: 'Deluxe Edition' });
+  updates = context.buildChangedTagEditorUpdates(named, everySong, { ...typed(own, {}), ...typed(bonus, { edition: 'Live' }) });
+  assert.deepEqual(Object.keys(updates), bonus.map((item) => item.path));
+
   // An album without joined songs is saved as before.
   updates = context.buildChangedTagEditorUpdates({ name: 'Quiet Engines' }, own, typed(own, { album: 'Renamed' }));
   assert.deepEqual(Object.keys(updates), own.map((item) => item.path));

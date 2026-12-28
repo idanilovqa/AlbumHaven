@@ -1,7 +1,8 @@
 """What the separation pass does with a stored bonus-only join (album_bonus_join_apply.bonus_join_steps): it joins
 the bonus songs to their main album while both sides are the songs decided and no user choice of either album
-would be lost; an applied join stands while its main album holds a song of its own; one whose main album is gone
-or holds none ends, and its songs go back to their own album unless their album tag names the album they are on;
+would be lost; an applied join stands while its main album holds a song of its own, and follows the main album when
+all its songs are on one other album; one whose main album is split, gone or holds none ends, and its songs go back
+to their own album unless their album tag names the album they are on;
 the songs of a join the user took apart go back."""
 from __future__ import annotations
 
@@ -108,6 +109,71 @@ def test_an_applied_join_whose_main_album_is_gone_ends_and_its_songs_go_back():
     renamed = "vessel choir::solenium (remaster)"
     assert bonus_join_steps([_applied(on=renamed, row=7, main_exists=False)]) == [
         Step("end", BONUS, (11, 12), "album_changed")]
+
+
+NEW = "vessel choir::solenium harbour"
+
+
+def _renamed(on=MAIN, row=None, *, target=None, **changes):
+    """An applied join whose main album's songs all left for the album ``target``; the bonus songs are on ``on``."""
+    return {**_applied(on=on, row=row, main_own_live=False, main_songs=[], bonus_disc=2, main_track_ids=[1, 2, 3],
+                       main_own_ids=[], **changes),
+            "renamed_to": {"album_id": 9, "album_key": NEW, "other_songs": [], "joined_discs": [], **(target or {})}}
+
+
+def test_a_join_follows_its_main_album_to_the_one_album_all_its_songs_are_on():
+    from music_app.services.album_bonus_join_apply import _history_entry
+
+    follow = Step("follow", BONUS, (11, 12), target_key=NEW)
+    assert bonus_join_steps([_renamed()]) == [follow]
+    assert bonus_join_steps([_renamed(on=BONUS, row=8)]) == [follow], "a scan put them on their own album meanwhile"
+    # The row re-keyed in place, or the bonus files given the new title too: they are there already.
+    assert bonus_join_steps([_renamed(on=NEW, row=7, main_exists=False)]) == [Step("follow", BONUS, (), target_key=NEW)]
+    assert bonus_join_steps([_renamed(on=NEW, row=9, song={"tag_names_album": True})]) == [
+        Step("follow", BONUS, (), target_key=NEW)]
+    assert _history_entry(follow, _renamed()) is None, "the join's own entry stands"
+
+
+def test_a_join_ends_where_the_album_its_main_album_went_to_contradicts_it():
+    def other(title, disc, number):
+        return {"other_songs": [{"title": title, "disc_number": disc, "track_number": number}]}
+
+    ended = [Step("end", BONUS, (11, 12), "album_changed")]
+    assert bonus_join_steps([_renamed(target={"joined_discs": [2]})]) == ended, "a disc 2 joined there already"
+    assert bonus_join_steps([_renamed(target=other("Another", 2, 1))]) == ended, "a disc 2 of its own"
+    assert bonus_join_steps([_renamed(target=other("song 11", 1, 9))]) == ended, "one of the bonus songs"
+    (follow,) = bonus_join_steps([_renamed(target={**other("Another", 1, 1), "joined_discs": [3]})])
+    assert follow.kind == "follow"
+    # Loose bonus songs number on: another song at the place of one contradicts, one elsewhere does not.
+    loose = {**_renamed(target=other("Another", None, 2)), "bonus_disc": None}
+    assert bonus_join_steps([loose]) == ended
+    assert bonus_join_steps([{**_renamed(target=other("Another", 1, 9)), "bonus_disc": None}])[0].kind == "follow"
+    # Two main albums that became one, each with a disc 2: the first keeps its place.
+    second = {**_renamed(), "bonus_album_key": BONUS + " ii"}
+    assert [step.kind for step in bonus_join_steps([_renamed(), second])] == ["follow", "end"]
+
+
+def test_a_rename_never_joins_again_what_the_user_took_apart_and_no_target_is_no_guess():
+    assert [step.kind for step in bonus_join_steps([_renamed(state="apart", reason="user_apart")])] == ["back"]
+    split = _renamed()
+    del split["renamed_to"]
+    assert bonus_join_steps([split]) == [Step("end", BONUS, (11, 12), "album_changed")]
+
+
+def test_a_join_names_its_main_albums_own_songs_when_it_is_applied_and_when_songs_were_added():
+    from music_app.services.album_bonus_join_apply import _own_songs_to_name
+
+    def named(record):
+        return _own_songs_to_name({BONUS: record}, bonus_join_steps([record]))
+
+    all_songs = [{"bonus_album_key": BONUS, "track_ids": [1, 2, 3]}]
+    assert named({**_record(), "main_own_ids": [1, 2, 3]}) == all_songs
+    assert named({**_applied(), "main_own_ids": [1, 2, 3]}) == all_songs, "none named, and still the songs decided"
+    changed = _applied(main_signature="other")
+    assert named({**changed, "main_own_ids": [1, 2, 3]}) == [], "changed since: not known, so not named"
+    assert named({**_applied(), "main_own_ids": [1, 2, 3], "main_track_ids": [1, 2]}) == all_songs
+    assert named({**_applied(), "main_own_ids": [1, 2], "main_track_ids": [1, 2, 3]}) == [], "one left: still named"
+    assert named({**_applied(state="apart", reason="user_apart"), "main_own_ids": [1, 2, 3]}) == []
 
 
 def test_songs_whose_album_tag_names_the_album_they_are_on_stay_there():

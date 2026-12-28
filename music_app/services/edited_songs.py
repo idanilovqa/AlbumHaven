@@ -18,7 +18,6 @@ import stat
 
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.storage_devices import file_identity
-from music_app.services.tag_edit_left_alone import ANOTHER_FILE_IN_ITS_PLACE, MAYBE_ANOTHER_FILE
 
 FileIdentity = tuple[int, int]
 # What a page is told of a file that had no number when it was shown.
@@ -48,9 +47,6 @@ def shown_file_mark(row: Mapping[str, object], path: object) -> dict[str, str]:
     mark = file_mark(path, row["file_number"])
     return {"file_mark": mark} if mark else {}
 
-# The refusal of a song the app could not tell from another one by its stored length alone.
-LOOK_AGAIN_ERROR = "The app must look at this file again; reopen Edit Tags and save once more."
-
 
 def _number(value: object) -> int | None:
     try:
@@ -77,6 +73,25 @@ def _same_song(shown: Mapping[str, object], current: Mapping[str, object], *, nu
     return length is not False and (title or track)
 
 
+# The tags a page can show of a song that its file holds too.
+_SHOWN_TAGS = ("title", "artist", "album", "album_artist", "genre", "year", "track_number", "disc_number",
+               "total_discs", "disc_subtitle", "edition", "album_type")
+_SHOWN_NUMBERS = frozenset({"year", "track_number", "disc_number", "total_discs"})
+
+
+def _shows_the_files_tags(shown: Mapping[str, object], current: Mapping[str, object]) -> bool:
+    """No tag the page showed has another value in the file, so a save overwrites nothing its user did not see.
+    A tag that either side does not hold cannot tell."""
+    for field in _SHOWN_TAGS:
+        if field in _SHOWN_NUMBERS:
+            sides = _number(shown.get(field)), _number(current.get(field))
+        else:
+            sides = tuple(" ".join(str(side.get(field) or "").split()) for side in (shown, current))
+        if all(sides) and sides[0] != sides[1]:
+            return False
+    return True
+
+
 def _shown_song(track: Mapping[str, object], entry: Mapping[str, object]) -> Mapping[str, object]:
     """What the page showed of the song; the library's entry for a caller that names a path alone."""
     if "title" not in track or "track_number" not in track:
@@ -93,10 +108,12 @@ def check_edited_songs(
     noted_identity: Callable[[str], FileIdentity | None] | None,
     *,
     workers: int,
-) -> tuple[dict[str, FileIdentity | None], dict[str, str]]:
-    """The checked files with their numbers, and the paths that hold another song than the one edited, each with the
-    reason. A song without a number that differs in its length alone may be the same song with a wrongly stored
-    length: its reason says that the app could not tell.
+) -> tuple[dict[str, FileIdentity | None], list[str], list[str]]:
+    """The checked files with their numbers, the paths that hold another song than the one edited, and the checked
+    paths whose stored length is wrong: the library is to read those again.
+
+    A song without a number whose length differs from the stored one may be the same song with a wrongly stored
+    length. Its file's tags decide: it is written when no tag the page showed has another value in the file.
 
     `entries`: the library's entry of each path to write; `tracks`: what the page showed there; `noted_identity`: the
     number stored for a path when the save joined the queue (None: only songs shown with a mark are checked). One
@@ -105,7 +122,7 @@ def check_edited_songs(
     """
     from music_app.services.metadata import read_metadata_for_file
 
-    def check(path: str) -> tuple[FileIdentity | None, str | None] | None:
+    def check(path: str) -> tuple[FileIdentity | None, bool, bool] | None:
         track = tracks.get(path) or {}
         mark = str(track.get("file_mark") or "")
         if not mark and noted_identity is None:
@@ -125,23 +142,28 @@ def check_edited_songs(
             # A page without marks may be older than a rename the library knows: another length says so.
             same = noted is not None and noted == identity and same_length(shown, entries[path]) is not False
         if same:
-            return identity, None
+            return identity, True, False
         numbered = identity is not None and (noted is not None or mark not in ("", NO_NUMBER_MARK))
         try:
             current = read_metadata_for_file(Path(path))
         except OSError:
-            return (identity, ANOTHER_FILE_IN_ITS_PLACE) if numbered else None
+            return (identity, False, False) if numbered else None
         if _same_song(shown, current, numbered=numbered):
-            return identity, None
-        length_alone = not numbered and _same_song({**shown, "duration_seconds": None}, current, numbered=False)
-        return identity, MAYBE_ANOTHER_FILE if length_alone else ANOTHER_FILE_IN_ITS_PLACE
+            return identity, True, False
+        stale = (
+            not numbered  # so only its length differed, or its title and track number both
+            and _same_song({**shown, "duration_seconds": None}, current, numbered=False)
+            and _shows_the_files_tags(shown, current)
+        )
+        return identity, stale, stale
 
     paths = list(entries)
     if not paths:
-        return {}, {}
+        return {}, [], []
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(paths)))) as pool:
         checked = {path: answer for path, answer in zip(paths, pool.map(check, paths)) if answer is not None}
     return (
-        {path: identity for path, (identity, reason) in checked.items() if reason is None},
-        {path: reason for path, (_identity, reason) in sorted(checked.items()) if reason is not None},
+        {path: identity for path, (identity, same, _stale) in checked.items() if same},
+        sorted(path for path, (_identity, same, _stale) in checked.items() if not same),
+        sorted(path for path, (_identity, _same, stale) in checked.items() if stale),
     )

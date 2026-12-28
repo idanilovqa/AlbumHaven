@@ -396,11 +396,9 @@ def test_foreground_edit_refuses_an_unpublished_library_level_journal_row():
             if 'from library.local_relation_album_facts' in sql:
                 # The facts read (its copy-link steps read local_albums too) ends with the batch's row of copy
                 # links and separation tracks, its facts null.
-                return Cursor([{'copy_linked_ids': [], 'separation_tracks': []}])
+                return Cursor([{'copy_link_marks': [], 'separation_tracks': []}])
             if 'from library.local_albums' in sql:
-                return Cursor([{'id': 1, 'album_key': 'one'}])
-            if 'select album_id,album_keys from library.local_relation_dirty_albums' in sql:
-                return Cursor([])
+                return Cursor([{'id': 1, 'album_key': 'one', 'journaled_keys': None}])
             if 'select 1 from library.local_relation_dirty_albums' in sql:
                 assert 'album_id<=0' in sql
                 assert params == (1,)

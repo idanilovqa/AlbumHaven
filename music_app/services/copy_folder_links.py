@@ -12,8 +12,9 @@ number never matches), found through 0415's index. Two things follow from it:
   when exactly one album qualifies. An album folded as a stray copy gets no such link. The link
   never folds a card: the duplicate results read it as they read ``stray_duplicate_of``.
 
-Everything is keyed: the relation pass hands in the albums it publishes, and the folders, copies and fuller
-albums are read through their indexes. Only the one-time pass (``refresh_all_copy_folders_and_links``, with
+Everything is keyed: the relation pass hands in the albums a change of what a link is found by has marked
+(library.copy_link_marks, written by 0948's triggers: a new input of these statements needs its place there), and
+the folders, copies and fuller albums are read through their indexes. Only the one-time pass (``refresh_all_copy_folders_and_links``, with
 the duplicate results' backfill) walks the library, in batches.
 """
 from __future__ import annotations
@@ -492,8 +493,8 @@ _LINKS_SQL = (f"""with near_albums as materialized (
                                                            'array(select id from near_albums)')}
     ), """ + _links_ctes("%(album_ids)s::bigint[]", counted=False) + _LINKED)
 
-# The relation pass's step, as common table expressions the pass puts in a statement of its own (it adds no
-# statement): the folders of the albums ``%(copy_album_ids)s`` names and of their songs' copies are counted and
+# The relation pass's step, as common table expressions of a statement it sends only for marked albums: the
+# folders of the albums ``%(copy_album_ids)s`` names and of their songs' copies are counted and
 # stored, then those albums, the albums of folders whose class flipped, the albums holding copies of their songs
 # and the copies linked to them are relinked. The relink reads the classes counted here for those folders (the
 # statement's own write is not visible to it) and the stored ones elsewhere. ``copy_linked`` names the albums
@@ -581,7 +582,9 @@ def _ids(values: Iterable[object]) -> list[int]:
 def refresh_all_copy_folders_and_links(
     connection, library_id: int, report: Callable[[str, int, int], None] | None = None,
 ) -> None:
-    """The one-time pass: every folder with live files, then every album, in keyed batches with progress."""
+    """The one-time pass: every folder with live files, then every album, in keyed batches with progress. The marks
+    from before it (0948) are used up; a pass that does not end runs again."""
+    connection.execute("delete from library.copy_link_marks where library_id = %s", (library_id,))
     # Every folder with live files, and every stored one (a folder whose files all left loses its row).
     folders = [(int(row["library_root_id"]), str(row["folder_key"])) for row in connection.execute(
         f"""select files.library_root_id, {_FOLDER} as folder_key

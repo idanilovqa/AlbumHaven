@@ -91,6 +91,17 @@ def matching_parameters(config: Mapping[str, object] | None) -> dict[str, object
     return {"waiting_job_kinds": kinds, "musicbrainz_answers": musicbrainz}
 
 
+# The files of the albums ``%(album_ids)s`` names as separable_albums_ctes reads them, each track and file by its key;
+# a track without a file keeps one row.
+BATCH_FILES_CTE = f"""batch_files as materialized (
+      select tracks.album_id, files.library_root_id, files.folder_key, coalesce(files.live, false) as live
+      from library.local_tracks tracks
+      left join lateral (select files.library_root_id, {_FOLDER} as folder_key, files.scan_cache_stale is false as live
+                         from library.local_track_files files where files.track_id = tracks.id offset 0) files on true
+      where tracks.album_id = any(array(select unnest(%(album_ids)s::bigint[])))
+    )"""
+
+
 def separable_albums_ctes(album_ids: str, files: str) -> str:
     """Common table expressions ending in ``separable``: the ids of the SQL array `album_ids` whose separation may
     write anything. Those are albums with songs in two folders or more, part albums and albums with part albums,

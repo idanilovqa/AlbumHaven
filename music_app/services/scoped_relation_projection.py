@@ -760,6 +760,38 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
     return {int(row['id']) for row in rows}
 
 
+# The marks (0948) of the albums a publication names, and with ``spare_marks`` the first others: [{album_id,
+# marked_xid}]. Read by key; one row of the statement, never one per mark.
+_COPY_LINK_MARKS = """(select coalesce(jsonb_agg(jsonb_build_object('album_id', marks.album_id,
+              'marked_xid', marks.marked_xid::text)), '[]'::jsonb)
+          from (select album_id, marked_xid from library.copy_link_marks
+                where library_id=%(library_id)s and album_id=any(%(album_ids)s::bigint[])
+                union
+                (select album_id, marked_xid from library.copy_link_marks
+                 where library_id=%(library_id)s order by album_id, marked_xid limit %(spare_marks)s)) marks)"""
+
+
+def _refresh_marked_copy_links(connection, library_id: int, album_ids, marks) -> list[dict]:
+    """Works out the copy links of the albums and deletes the marks they were found by, in one statement: a mark another
+    writer adds meanwhile stays. One row for each album whose link changed or that is linked now, or was: its id
+    (``linked_id``) with its stored facts, null where it has none."""
+    from music_app.services.copy_folder_links import COPY_LINK_CTES
+
+    return connection.execute(f"""with {COPY_LINK_CTES}, used as (
+          delete from library.copy_link_marks marks where marks.ctid = any(array(
+            select found.ctid from unnest(%(mark_albums)s::bigint[], %(mark_xids)s::text[]) as read(album_id, marked_xid)
+            cross join lateral (select held.ctid from library.copy_link_marks held
+              where held.library_id=%(library_id)s and held.album_id=read.album_id
+                and held.marked_xid=read.marked_xid::xid8 offset 0) found))
+        )
+        select copy_linked.id as linked_id, facts.* from copy_linked
+        left join lateral (select stored.* from library.local_relation_album_facts stored
+          where stored.library_id=%(library_id)s and stored.album_id=copy_linked.id offset 0) facts on true""",
+        {'library_id': library_id, 'copy_album_ids': sorted(album_ids),
+         'mark_albums': [mark['album_id'] for mark in marks],
+         'mark_xids': [mark['marked_xid'] for mark in marks]}).fetchall()
+
+
 def separation_tracks_select(batch_ids: str, *, whole_journal: bool) -> str:
     """The facts read's column of the batch's separation tracks (album_separation_postgres), as one JSON array;
     null for a replay of the whole journal, which may name every album of the library and leaves separation to
@@ -773,19 +805,27 @@ def separation_tracks_select(batch_ids: str, *, whole_journal: bool) -> str:
 # The albums a write names by id, by key or by a file's path, each a keyed read. The paths' tracks are read by
 # key (a path names one file) and their library checked on those rows: a tracks.library_id predicate let the
 # planner, without statistics, AND in the library_id-prefixed index and walk the library even with no path given.
+# With ``with_journal`` also the albums the relation journal holds, by their ids and keys there, and one row for each
+# journal row: its album, which may be deleted, and its keys (``journaled_keys``, null on every other row).
 _NAMED_ALBUMS = """with path_tracks as materialized (
           select track.library_id, track.album_id from library.local_track_files files
           cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
             where keyed.id=files.track_id offset 0) track
-          where files.private_path=any(%(paths)s::text[]))
-        select id,album_key from library.local_albums
-        where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
-        union select id,album_key from library.local_albums
-        where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
-        union select albums.id,albums.album_key from path_tracks
+          where files.private_path=any(%(paths)s::text[])),
+        journaled as materialized (
+          select album_id, album_keys from library.local_relation_dirty_albums
+          where %(with_journal)s::boolean and library_id=%(library_id)s and album_id>0)
+        select id,album_key,null::text[] as journaled_keys from library.local_albums
+        where library_id=%(library_id)s
+          and id=any(array(select unnest(%(album_ids)s::bigint[]) union select album_id from journaled))
+        union select id,album_key,null from library.local_albums
+        where library_id=%(library_id)s
+          and album_key=any(array(select unnest(%(album_keys)s::text[]) union select unnest(album_keys) from journaled))
+        union select albums.id,albums.album_key,null from path_tracks
           cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
             where keyed.id=path_tracks.album_id offset 0) albums
-          where path_tracks.library_id=%(library_id)s"""
+          where path_tracks.library_id=%(library_id)s
+        union all select album_id,null,album_keys from journaled"""
 
 
 def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False, replay_batch_albums=None, context=None):
@@ -873,54 +913,68 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
                 metadata['built_from_fingerprint'] = metadata['source_fingerprint']
             else:
                 legacy_views = legacy['relation_views']
-    else:
-        # Gallery headers stay at the first unpublished generation until every
-        # journaled album is published, so earlier album changes join this one.
-        for row in connection.execute("""select album_id,album_keys from library.local_relation_dirty_albums
-                where library_id=%s and album_id>0""", (library_id,)).fetchall():
-            ids.add(row['album_id'])
-            keys.update(row['album_keys'])
     # One indexed lookup per kind of reference: an OR across them read every album of the library.
-    current_albums =connection.execute(_NAMED_ALBUMS + """
-        union all select 0 as id, null as album_key where exists (
+    # Gallery headers stay at the first unpublished generation until every journaled album is published, so earlier
+    # album changes join a save (a replay has read its journal rows above).
+    named_albums = connection.execute(_NAMED_ALBUMS + """
+        union all select 0,null,null where exists (
           select 1 from path_tracks where library_id=%(library_id)s and album_id is null)""",
-        {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
-    ids.update(row['id'] for row in current_albums)
+        {'library_id': library_id, 'with_journal': not replay_pending, 'album_ids': sorted(ids), 'album_keys': sorted(keys),
+         'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
+    ids.update(row['id'] for row in named_albums)
+    keys.update(key for row in named_albums for key in row['journaled_keys'] or ())
     ids.update(_refresh_stray_duplicate_ownership(connection, library_id, ids))
     from music_app.services.album_separation_postgres import (
-        matching_parameters, separable_albums_ctes, store_album_separation_parts)
-    from music_app.services.copy_folder_links import COPY_LINK_CTES
+        BATCH_FILES_CTE, matching_parameters, separable_albums_ctes, store_album_separation_parts)
 
-    # The copy links of these albums (copy_folder_links) are refreshed in this read, which they never change: the
-    # albums they relink are read with the rest, and named in the last row, whose facts are null. That row also
-    # carries the tracks of the batch's albums that can separate (0422), decided from the tracks alone; an album in
+    # The last row, whose facts are null, carries the marks of the albums whose copy links may have changed (0948)
+    # and the tracks of the batch's albums that can separate (0422), decided from the tracks alone; an album in
     # one folder with nothing stored cannot, and most are, so the families of the others are read only. A replay of the
     # whole journal (a library-wide marker, changed evidence) may name every album: it leaves separation to the
     # one-time regroup backfill, so no read aggregates the library's tracks.
-    batch_ids = "array(select unnest(%(album_ids)s::bigint[]) union select id from copy_linked)"
-    separable = "" if whole_journal else ", " + separable_albums_ctes(batch_ids, "mine_files")
+    batch_ids = "array(select unnest(%(album_ids)s::bigint[]))"
+    separable = "" if whole_journal else f"with {BATCH_FILES_CTE}, {separable_albums_ctes(batch_ids, 'batch_files')}"
     separation_tracks = separation_tracks_select("array(select id from separable)", whole_journal=whole_journal)
-    rows = connection.execute(f"""with {COPY_LINK_CTES}{separable}
-        select facts.*, null::bigint[] as copy_linked_ids, null::jsonb as separation_tracks
+    rows = connection.execute(f"""{separable}
+        select facts.*, null::jsonb as copy_link_marks, null::jsonb as separation_tracks
         from library.local_relation_album_facts facts
         where facts.library_id=%(library_id)s and (facts.album_key=any(%(album_keys)s::text[])
           or facts.album_id=any({batch_ids}))
         union all
-        select (null::library.local_relation_album_facts).*, array(select id from copy_linked), {separation_tracks}""",
+        select (null::library.local_relation_album_facts).*, {_COPY_LINK_MARKS}, {separation_tracks}""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys),
-         'copy_album_ids': sorted(album_id for album_id in ids if album_id and album_id > 0),
+         # The last batch of the journal also takes marks no journal row brings (a full publication empties the
+         # journal without working the links out), as many as the batch has room for.
+         'spare_marks': max(replay_batch_albums - len(dirty), 0) if replay_pending and batch else 0,
          **matching_parameters(config)}).fetchall()
-    old = [{key: value for key, value in row.items() if key not in ('copy_linked_ids', 'separation_tracks')}
-           for row in rows if row['copy_linked_ids'] is None]
-    last = next(row for row in rows if row['copy_linked_ids'] is not None)
-    ids.update(last['copy_linked_ids'])
+    old = [{key: value for key, value in row.items() if key not in ('copy_link_marks', 'separation_tracks')}
+           for row in rows if row['copy_link_marks'] is None]
+    last = next(row for row in rows if row['copy_link_marks'] is not None)
+    marks = last['copy_link_marks']
     if last['separation_tracks'] is not None and (
             changed := store_album_separation_parts(connection, library_id, last['separation_tracks'])):
         # The albums whose parts changed, a part album its tracks were moved to included, are published with
-        # this batch: the journal rows the move wrote are consumed here, not left for another drain.
+        # this batch: the journal rows the move wrote are consumed here, not left for another drain, and so are the
+        # marks its songs made.
         ids.update(row['id'] for row in connection.execute(
             'select id from library.local_albums where library_id=%s and album_key=any(%s::text[])',
             (library_id, list(changed))).fetchall())
+        marks = _first_row(connection.execute(f'select {_COPY_LINK_MARKS} as marks', {
+            'library_id': library_id, 'album_ids': sorted(ids), 'spare_marks': 0}))['marks']
+    # The copy links (copy_folder_links) of the marked albums only: no other change moves one. A library-wide marker
+    # does not say what changed, so its replay works them out for every album it names. Unmarked batches, most
+    # of them, never plan that statement.
+    relinked = {mark['album_id'] for mark in marks}
+    if whole_journal:
+        relinked.update(album_id for album_id in ids if album_id and album_id > 0)
+    if relinked:
+        with persistence_stage('relation_publication.copy_links'):
+            linked = _refresh_marked_copy_links(connection, library_id, relinked, marks)
+        # The albums whose links changed are published with this batch.
+        ids.update(row['linked_id'] for row in linked)
+        known = {row['album_key'] for row in old}
+        old.extend({key: value for key, value in row.items() if key != 'linked_id'}
+                   for row in linked if row['album_key'] is not None and row['album_key'] not in known)
     ids.update(row['album_id'] for row in old)
     keys.update(row['album_key'] for row in old)
     if not replay_pending:
@@ -1069,8 +1123,8 @@ def _publish_own_gallery_membership(connection, options):
             library_id = context['library_id']
             # By key: one condition over all three made the planner read every album of the library.
             rows = connection.execute(_NAMED_ALBUMS, {
-                'library_id': library_id, 'album_ids': sorted(album_ids), 'album_keys': sorted(album_keys),
-                'paths': track_paths}).fetchall()
+                'library_id': library_id, 'with_journal': False, 'album_ids': sorted(album_ids),
+                'album_keys': sorted(album_keys), 'paths': track_paths}).fetchall()
             album_ids.update(int(row['id']) for row in rows)
             album_keys.update(str(row['album_key']) for row in rows if row['album_key'])
             # The keys these albums had before the write (a vacated album is gone from local_albums): its

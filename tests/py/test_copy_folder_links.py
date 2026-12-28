@@ -1,16 +1,17 @@
-"""The relation pass's copy-link step adds no statement of its own (the root-change worker's budget)."""
+"""The relation pass's copy-link step: which albums it is sent for, and what it reads."""
 from __future__ import annotations
 
 import inspect
 import re
 
 
-def test_the_copy_link_step_rides_in_the_relation_pass_facts_read():
+def test_the_copy_link_step_is_sent_for_marked_albums_only_and_reads_its_own_keys():
     from music_app.services import copy_folder_links, scoped_relation_projection
 
     source = inspect.getsource(scoped_relation_projection.publish_affected_relation_projection)
-    assert "COPY_LINK_CTES" in source and not hasattr(copy_folder_links, "refresh_copy_folders_and_links")
-    # It reads only its own keys, so the facts read's other parameters never reach it.
+    # A batch without a marked album never plans the step.
+    assert source.index("if relinked:") < source.index("_refresh_marked_copy_links(")
+    assert "COPY_LINK_CTES" not in source and not hasattr(copy_folder_links, "refresh_copy_folders_and_links")
     assert set(re.findall(r"%\((\w+)\)s", copy_folder_links.COPY_LINK_CTES)) == {"library_id", "copy_album_ids"}
 
 

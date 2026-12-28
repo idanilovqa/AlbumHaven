@@ -63,6 +63,8 @@ class _InfoClient(Client):
 
 class _MusicBrainzLibrary(_Library):
     def __init__(self, fixture, tmp_path, monkeypatch):
+        # One time for both sizes: the queue's totals hold a row for each hour applied rows leave in.
+        self.applied_at = datetime.now(timezone.utc)
         from music_app.routes import api_wave_b_asgi_routes, musicbrainz_new_album_asgi, playback_control_asgi
         from music_app.services.lastfm import LastfmSession, LastfmSubmissionOutcome
         from music_app.services.musicbrainz_enrichment_api import build_musicbrainz_enrichment_api_service
@@ -135,7 +137,7 @@ class _MusicBrainzLibrary(_Library):
             self._add_lookups(connection)
             self._add_writes_and_listens(connection)
         # Applied now: a row applied longer ago than the queue keeps finished rows would have left it.
-        self.corrections().refresh(observed_at=datetime.now(timezone.utc))
+        self.corrections().refresh(observed_at=self.applied_at)
         _applied_again(self)
         self._build_series_tree()
         isolatedPostgres.settle_maintenance(self.fixture.setup_url)

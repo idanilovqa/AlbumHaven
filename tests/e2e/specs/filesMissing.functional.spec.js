@@ -82,7 +82,7 @@ test('FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep
       for (const album of [REMOVED, KEPT]) {
         await utilityProblematicFilesActions.selectAlbumByTitle(album);
         await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
-        await expect.poll(() => utilityProblematicFilesActions.readAlbumProblemReasons(), { timeout: 60000 }).toEqual([TAG]);
+        await expect(tab.detailAlbumLabels).toHaveText([TAG], { timeout: 60000 });
         await expect.poll(async () => (await utilityProblematicFilesActions.readMissingAlbumActions())
           .map((action) => action.label)).toEqual(['Keep', 'Remove from library']);
       }
@@ -124,7 +124,7 @@ test('FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep
       await settle();
       await expectListed([KEPT]);
       await utilityProblematicFilesActions.selectAlbumByTitle(KEPT);
-      await expect.poll(() => utilityProblematicFilesActions.readAlbumProblemReasons(), { timeout: 60000 }).toEqual([TAG]);
+      await expect(tab.detailAlbumLabels).toHaveText([TAG], { timeout: 60000 });
     });
   } catch (error) {
     originalFailure = error;

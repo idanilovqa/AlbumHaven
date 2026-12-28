@@ -116,10 +116,12 @@ export async function createMusicBrainzIdentityFixture() {
     return artist;
   }
 
-  async function queueJob(artist, { state = 'queued', reason, priority = 0, attemptCount = 0, nextAttempt = 'now()' }) {
+  async function queueJob(artist, {
+    state = 'queued', reason, priority = 0, attemptCount = 0, nextAttempt = 'now()', kind = 'musicbrainz_artist_enrichment',
+  }) {
     return sql(`insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, target_kind, job_kind, reason,
         state, priority, attempt_count, next_attempt_at, provider_classification, provider_observed_at, created_at, updated_at)
-      values (${artist.library}, ${artist.artist}, 'artist', 'musicbrainz_artist_enrichment', ${literal(reason)},
+      values (${artist.library}, ${artist.artist}, 'artist', ${literal(kind)}, ${literal(reason)},
         '${state}', ${Number(priority)}, ${attemptCount}, ${nextAttempt}, ${state === 'exhausted' ? "'provider_unavailable'" : 'null'},
         ${state === 'exhausted' ? 'now()' : 'null'}, now(), now()) returning id`);
   }
@@ -309,6 +311,14 @@ export async function createMusicBrainzIdentityFixture() {
     async albumUnknown(artist, albumKey) {
       await sql(`insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)
         values (${artist.library}, 'album', ${literal(albumKey)}, 'automatic', 'missing_from_musicbrainz')`);
+    },
+    /** The artist's albums are not looked up on Discogs again, so the app keeps the seeded answers: its last look-up
+     * used up its retries, and rests a week. */
+    async discogsLookupsRest(artist) {
+      await queueJob(artist, {
+        state: 'exhausted', kind: 'album_discogs_lookup', reason: 'album_releases_decided', attemptCount: 8,
+        nextAttempt: "now() + interval '7 days'",
+      });
     },
     /** MusicBrainz has the album, with no edition of it decided: its release group alone. */
     async releaseGroupDecision(artist, albumKey, { group, title, artistMbid }) {
@@ -619,6 +629,7 @@ const CASES = {
       { group: knownGroup.group, title: knownGroup.album, artistMbid: band.mbid });
     await fixture.discogsEditionMusicBrainzLacks(band.name, knownGroup.album, knownGroup.release);
     await fixture.albumsDecided(artist, band.mbid);
+    await fixture.discogsLookupsRest(artist);
     await undecidedHarbourline(fixture);
   },
   'FTC-MBID-005': async (fixture) => {

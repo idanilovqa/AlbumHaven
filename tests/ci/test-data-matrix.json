@@ -78924,7 +78924,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "EQ-READS: on a phone (390 px) a page that keeps failing says so in its kind with Try again, and only a kind the user opened shows an alert",
+    "case": "EQ-READS: on a phone (390 px) a page that keeps failing says so in its kind with Try again, and no alert is shown, also for a kind the user opened",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78954,7 +78954,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "EQ-READS: on desktop a page that keeps failing says so in its kind with Try again, and only a kind the user opened shows an alert",
+    "case": "EQ-READS: on desktop a page that keeps failing says so in its kind with Try again, and no alert is shown, also for a kind the user opened",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -89533,6 +89533,31 @@
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-shift-click",
       "filesystemCopy": "media/cases/edits-queue-shift-click"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueFailedKind.spec.js",
+    "case": "FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by itself without a message, and one that keeps failing says so in its place with Try again, which brings its changes once they can be read",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-failed-kind",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-failed-kind"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-kind-read-refused-once-fills-in-without-a-message",
+      "a-kind-that-keeps-failing-says-so-in-its-place-with-try-again",
+      "try-again-brings-its-changes-once-they-can-be-read"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-failed-kind",
+      "filesystemCopy": "media/cases/edits-queue-failed-kind"
     },
     "ownerApproval": "approved"
   },

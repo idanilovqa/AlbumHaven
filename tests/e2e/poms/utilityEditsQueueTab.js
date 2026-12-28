@@ -73,6 +73,11 @@ export class UtilityEditsQueueTab extends BasePage {
     return this.kindGroup(kind).locator('[data-edits-queue-row-action]');
   }
 
+  // Under a kind whose changes could not be read.
+  kindReadAgainButton(kind) {
+    return this.kindGroup(kind).getByRole('button', { name: 'Try again', exact: true });
+  }
+
   kindSummary(kind) {
     return this.kindGroup(kind).locator(':scope > summary');
   }

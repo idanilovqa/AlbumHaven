@@ -2797,6 +2797,16 @@ test('Write to files of a selection reads its unread changes first within its li
   await few.run('startEditsQueueWrite()');
   assert.equal(few.requests.find(([method, path]) => method === 'POST' && path.endsWith('/write'))[2].rows.length, 3);
 
+  // One of them cannot be read: nothing is written, and the pressed button says so.
+  const refused = partlyReadQueue({ applied: 3, routes: { [`GET ${url}`]: { status: 503, body: { detail: 'Refused' } } } });
+  refused.run("editsQueueWrite.enabled = true; editsQueue.collapsed.add('spacing')");
+  refused.run(`shiftClick(${refused.rows('applied:case')}[1], ${refused.rows('applied:accents')}[0])`);
+  const pressed = refused.run('startEditsQueueWrite()');
+  await runEditsQueuePauses(refused.context);
+  await pressed;
+  assert.equal(refused.requests.some(([method]) => method === 'POST'), false);
+  assert.match(refused.toasts.at(-1)[1], /could not be loaded, so nothing was written/);
+
   const many = partlyReadQueue();
   many.run('editsQueueWrite.enabled = true');
   many.run(`shiftClick(${many.rows('applied:case')}[1], ${many.rows('applied:accents')}[0])`);
@@ -2902,25 +2912,26 @@ test('a Flat list read again keeps its rows until the new pages are here, and on
   assert.deepEqual(flat.listed(), ['a', 'b']);
   await settleEditsQueue();
   assert.deepEqual(flat.listed(), ['b']);
-  // No answer is left: the read fails, twice more after a pause, and says so under the list, not in an alert.
+  // No answer is left: the read fails, once more after a pause, and says so under the list, not in an alert.
   await flat.context.loadUtilityEditsQueue(true);
   await runEditsQueuePauses(flat.context);
   assert.deepEqual(flat.listed(), ['b']);
-  assert.equal(flat.asked.length, 5, 'a read that failed to the last is not asked again until the queue is read again');
+  assert.equal(flat.asked.length, 4, 'a read that failed to the last is not asked again until the queue is read again');
   assert.equal(flat.toasts.length, 0);
   assert.match(flat.context.buildEditsQueueFlatHtml(), /could not be loaded\.[\s\S]*data-edits-queue-read-again="flat"/);
-  // Try again reads it, and what fails then was asked for by the user: an alert, after its second try.
+  // Try again reads it; what fails then says the same in its place, still in no alert.
   void flat.context.readEditsQueueUnreadable('flat');
   await runEditsQueuePauses(flat.context);
-  assert.equal(flat.asked.length, 7);
-  assert.equal(flat.toasts.length, 1);
+  assert.equal(flat.asked.length, 6);
+  assert.equal(flat.toasts.length, 0);
+  assert.match(flat.context.buildEditsQueueFlatHtml(), /could not be loaded/);
   flat.answers.pages.push([[['c', 'Beryl', 'Three']], null]);
   await flat.context.readEditsQueueUnreadable('flat');
   assert.deepEqual(flat.listed(), ['c']);
   assert.doesNotMatch(flat.context.buildEditsQueueFlatHtml(), /could not be loaded/);
 });
 
-test('a kind whose read fails is asked for twice more after a pause, without an alert, and the kinds after it are still read', async () => {
+test('a kind whose read fails is asked for once more after a pause, without an alert, and the kinds after it are still read', async () => {
   const kinds = ['case', 'spacing', 'accents'];
   const { context, detail, requests, toasts } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) },
     [`GET ${kindPageUrl('spacing')}`]: { status: 500, body: { detail: 'The changes could not be read.' } }, ...kindPageRoutes(['accents']) });
@@ -2931,11 +2942,11 @@ test('a kind whose read fails is asked for twice more after a pause, without an 
   await context.loadUtilityEditsQueue(true);
   await runEditsQueuePauses(context);
   assert.equal(JSON.stringify(requests.map(([, url]) => url).filter((url) => /\/edits\/\w+\?/.test(url))),
-    JSON.stringify(['spacing', 'spacing', 'spacing', 'accents'].map(kindPageUrl)));
+    JSON.stringify(['spacing', 'spacing', 'accents'].map(kindPageUrl)));
   assert.deepEqual(toasts, []);
   // Reading on by itself leaves it alone; its own Try again is what asks once more.
   await context.loadEditsQueueKindPage('applied', 'spacing');
-  assert.equal(requests.filter(([, url]) => url === kindPageUrl('spacing')).length, 3);
+  assert.equal(requests.filter(([, url]) => url === kindPageUrl('spacing')).length, 2);
   assert.match(context.buildEditsQueueKindTableHtml({ kind: 'spacing', sections: ['applied'] }),
     /kind-loading hidden>[\s\S]*could not be loaded\.[\s\S]*data-edits-queue-read-again="spacing"/);
 });

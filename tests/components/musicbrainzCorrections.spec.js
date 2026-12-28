@@ -1606,14 +1606,14 @@ for (const [name, viewport] of VIEWPORTS) {
     expect((await queueReads(page)).asked).toHaveLength(34);
   });
 
-  test(`EQ-READS: on ${name} a page that keeps failing says so in its kind with Try again, and only a kind the user opened shows an alert`, async ({ page }) => {
-    await mountSlowQueue(page, viewport, { refuse: { 'review:accents': 3, 'review:spacing': 2, 'applied:spacing': 2 }, closed: ['spacing'] });
+  test(`EQ-READS: on ${name} a page that keeps failing says so in its kind with Try again, and no alert is shown, also for a kind the user opened`, async ({ page }) => {
+    await mountSlowQueue(page, viewport, { refuse: { 'review:accents': 2, 'review:spacing': 2, 'applied:spacing': 2 }, closed: ['spacing'] });
     const failed = kindGroup(page, 'accents');
     const again = failed.getByRole('button', { name: 'Try again' });
     await expect(again).toBeVisible({ timeout: 15_000 });
     await expect(failed.getByRole('status')).toContainText('These changes could not be loaded.');
     await expect(failed.locator('[data-edits-queue-row]'), 'the section that could be read is listed').toHaveCount(3);
-    expect(await page.evaluate(() => window.toasts), 'nobody asked for it: no alert').toEqual([]);
+    expect(await page.evaluate(() => window.toasts)).toEqual([]);
     await again.scrollIntoViewIfNeeded();
     const box = await again.boundingBox();
     expect(box.x).toBeGreaterThanOrEqual(0);
@@ -1622,11 +1622,11 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(failed.locator('[data-edits-queue-row]')).toHaveCount(6);
     await expect(again).toHaveCount(0);
 
-    // The user opens a closed kind: an alert, once its second try failed too.
+    // The user opens a closed kind: the same line in its place once its second try failed too, and no alert.
     const opened = kindGroup(page, 'spacing');
     await opened.locator('summary').click();
-    await expect.poll(() => page.evaluate(() => window.toasts.length), { timeout: 10_000 }).toBeGreaterThan(0);
-    expect(await page.evaluate(() => [...new Set(window.toasts)])).toEqual(['MusicBrainz corrections are unavailable.']);
+    await expect(opened.getByRole('button', { name: 'Try again' })).toBeVisible({ timeout: 10_000 });
+    expect(await page.evaluate(() => window.toasts)).toEqual([]);
     await expect(opened.getByText('Loading…')).toBeHidden();
     await opened.getByRole('button', { name: 'Try again' }).click();
     await expect(opened.locator('[data-edits-queue-row]')).toHaveCount(6);

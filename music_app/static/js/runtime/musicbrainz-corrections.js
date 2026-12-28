@@ -12,7 +12,7 @@ const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writ
   selected: new Set(), selection: null, settings: null, loading: null, outdated: false, failed: false,
   busy: false, deciding: null, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
   target: null, finding: null, found: null, flatReady: false,
-  // The page reads the user asked for (the others say nothing when they fail), and the ones that failed to the last.
+  // The page reads the user asked for (read before the others), and the ones that failed twice.
   asked: new Set(), unreadable: new Set(),
   // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
   // search found more changes than it reads.
@@ -1305,29 +1305,25 @@ function editsQueueKindInView(kind) {
   return Boolean(box) && box.bottom > editsQueueVisibleTop() && box.top < (editsQueueVirtualList()?.visibleBottom(place) ?? 0);
 }
 
-// A page read that fails is asked again after a pause: once when the user asked for it, else twice. Null when it is no
-// longer wanted.
-const EDITS_QUEUE_RETRY_PAUSES_MS = [1000, 3000];
+// A page read that fails is asked once more after a pause. Null when it is no longer wanted.
+const EDITS_QUEUE_RETRY_PAUSE_MS = 1000;
 
-async function readEditsQueuePage(key, wanted, read) {
-  for (let attempt = 0; ; attempt += 1) {
+async function readEditsQueuePage(wanted, read) {
+  for (let again = false; ; again = true) {
     try {
       return await read();
     } catch (error) {
       if (!wanted()) return null;
-      if (attempt >= (editsQueue.asked.has(key) ? 1 : EDITS_QUEUE_RETRY_PAUSES_MS.length)) throw error;
-      await new Promise((resume) => { setTimeout(resume, EDITS_QUEUE_RETRY_PAUSES_MS[attempt]); });
+      if (again) throw error;
+      await new Promise((resume) => { setTimeout(resume, EDITS_QUEUE_RETRY_PAUSE_MS); });
       if (!wanted()) return null;
     }
   }
 }
 
-// The read under way for a page (or its failure to the last) ends: only one the user asked for says so in an alert.
-function endEditsQueuePageRead(key, error = null) {
-  if (error) {
-    if (editsQueue.asked.has(key)) showToast(error?.message || 'Unable to load these changes.', 'error', 3200);
-    setEditsQueueUnreadable(key, true);
-  }
+// The read under way for a page ends. One that failed says so in its kind, with Try again, and in no alert.
+function endEditsQueuePageRead(key, failed = false) {
+  if (failed) setEditsQueueUnreadable(key, true);
   editsQueue.asked.delete(key);
   editsQueue.pageReads.delete(key);
 }
@@ -1599,7 +1595,10 @@ async function startEditsQueueWrite() {
     showEditsQueuePickLimit();
     return;
   }
-  if (!await readEditsQueueSelectedRests()) return;
+  if (!await readEditsQueueSelectedRests()) {
+    showToast('Some of the selected changes could not be loaded, so nothing was written. Try again.', 'error', 5000);
+    return;
+  }
   const chosen = editsQueueSelectedRows();
   // The unsaved Edit Tags saves go again through their own path (picked ones, else all), before the stored rows.
   const unsaved = chosen.length ? chosen.filter((row) => row.save_id) : editsQueueUnsavedRows(editsQueueUnsavedSaves());
@@ -1771,7 +1770,7 @@ async function dismissMusicBrainzMatcherNotice() {
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
 
-// `asked`: by the user, who is told when it fails. Any other read of a page that failed to the last waits for Try again.
+// `asked`: by the user, so read first. No other read asks again for a page that failed: that waits for Try again.
 function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahead = false, asked = Boolean(through) } = {}) {
   const key = `${section}:${kind}`;
   const previous = editsQueue.pages[key] || null;
@@ -1788,7 +1787,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
   // Read through an album (findEditsQueueTarget), the page says whether it reached it.
   // A reload while it is on its way replaces the kind's rows: this page no longer follows them.
   const follows = () => (editsQueue.pages[key] || null) === previous;
-  const read = readEditsQueuePage(key, () => follows() && state.utility.activeTab === 'edits-queue',
+  const read = readEditsQueuePage(() => follows() && state.utility.activeTab === 'edits-queue',
     () => readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}${
       through ? `&through=${encodeURIComponent(through)}` : ''}${editsQueue.seen ? `&seen=${encodeURIComponent(editsQueue.seen)}` : ''}`,
     editsQueuePageRank(key, kind)))
@@ -1799,7 +1798,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
         reached: through && payload.reached === true ? through : null };
       selectEditsQueueArrivedRows(section, kind, arrived);
       renderEditsQueueKind(kind, { ahead });
-    }).then(() => endEditsQueuePageRead(key), (error) => endEditsQueuePageRead(key, error));
+    }).then(() => endEditsQueuePageRead(key), () => endEditsQueuePageRead(key, true));
   editsQueue.pageReads.set(key, read);
   return read;
 }
@@ -1832,13 +1831,13 @@ function loadEditsQueueFlatMore({ through = '', asked = Boolean(through) } = {})
   setEditsQueueUnreadable(key, false);
   // The list read again meanwhile: this page no longer follows its rows.
   const follows = () => editsQueue.pages[key] === page;
-  const read = readEditsQueuePage(key, () => follows() && state.utility.activeTab === 'edits-queue',
+  const read = readEditsQueuePage(() => follows() && state.utility.activeTab === 'edits-queue',
     () => readEditsQueueFlatPage(page.nextAfter, through)).then((next) => {
     if (!next || !follows()) return;
     editsQueue.pages[key] = { rows: joinEditsQueueFlatRows(page.rows, next.rows), nextAfter: next.nextAfter,
       reached: through && next.reached ? through : null };
     if (editsQueue.view === 'flat') renderEditsQueueKind('flat');
-  }).then(() => endEditsQueuePageRead(key), (error) => endEditsQueuePageRead(key, error));
+  }).then(() => endEditsQueuePageRead(key), () => endEditsQueuePageRead(key, true));
   editsQueue.pageReads.set(key, read);
   return read;
 }
@@ -1874,7 +1873,7 @@ async function fillEditsQueueFlat({ asked = false } = {}) {
     for (;;) {
       const place = editsQueueFlatPlace();
       const { nextAfter } = page;
-      const next = await readEditsQueuePage(key, wanted, () => readEditsQueueFlatPage(nextAfter, place?.albumKey));
+      const next = await readEditsQueuePage(wanted, () => readEditsQueueFlatPage(nextAfter, place?.albumKey));
       if (!next || !wanted()) {
         filled.delete(key);
         return;
@@ -1886,7 +1885,7 @@ async function fillEditsQueueFlat({ asked = false } = {}) {
     editsQueue.pages[key] = page;
     renderEditsQueueKind('flat');
     keepEditsQueueFlatPlace(place);
-  })().then(() => endEditsQueuePageRead(key), (error) => endEditsQueuePageRead(key, error));
+  })().then(() => endEditsQueuePageRead(key), () => endEditsQueuePageRead(key, true));
   editsQueue.pageReads.set(key, read);
   await read;
   // A read of the queue that came meanwhile found this one on its way.

@@ -1253,6 +1253,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueOneFileSplit.spec.js|FTC-MB-SPLIT-002 a split Write to files cannot make says why in Log History and leaves the original file untouched": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueFailedKind.spec.js|FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by itself without a message, and one that keeps failing says so in its place with Try again, which brings its changes once they can be read": [
+      120
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueSearch.spec.js|FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else": [
       16.6
     ],

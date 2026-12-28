@@ -31,6 +31,7 @@ from music_app.routes.api_rules_helpers import (
 from music_app.services.album_bonus_joins import joined_disc_titles_sql
 from music_app.services.album_local_extras import BONUS_FROM_ANOTHER_EDITION_SECTION, LOCAL_EXTRAS_SECTION
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
+from music_app.services.credited_guests import GUEST_CREDITS_CTE, GUEST_TARGET_ARTISTS_SQL, credited_guest_albums
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
@@ -2332,6 +2333,7 @@ class PostgresLibraryBrowseRepository:
                 else _with_alias_names(relation_alias_maps, self._load_selected_artist_preview_rows(
                     selected_artist_scope,
                     view_state,
+                    credited_guests=True,
                     connection=_connection,
                 ))
             )
@@ -2339,6 +2341,7 @@ class PostgresLibraryBrowseRepository:
             rows = _with_alias_names(relation_alias_maps, self._load_selected_artist_rows(
                 selected_artist_scope,
                 view_state,
+                credited_guests=True,
                 connection=_connection,
             ))
         rows = _canonicalize_artist_rows(
@@ -4681,19 +4684,26 @@ class PostgresLibraryBrowseRepository:
         selected_artists: list[str],
         view_state: Mapping[str, object],
         *,
+        credited_guests: bool = False,
         connection: Any | None = None,
     ) -> list[object]:
         artist_keys, requested_keys, added_keys = _selected_artist_query_keys(selected_artists)
         params = {"artist_keys": artist_keys, **_root_sidebar_params(view_state)}
-        rows = self._artist_facts_rows(connection, _selected_artist_sql, params, artist_keys)
+        rows = self._artist_facts_rows(connection, _selected_artist_sql, params, artist_keys,
+                                       guests_of=selected_artists if credited_guests else ())
         return _selected_split_group_rows(rows, requested_keys, added_keys)
 
-    def _artist_facts_rows(self, connection: Any | None, sql, params, artist_keys) -> list[object]:
-        """The statement's rows with their artists' facts, on the caller's connection or one leased for it."""
-        if connection is not None:
-            return _rows_with_artist_facts(connection, sql, params, artist_keys=artist_keys)
-        with self._connect_to_database() as owned_connection:
-            return _rows_with_artist_facts(owned_connection, sql, params, artist_keys=artist_keys)
+    def _artist_facts_rows(self, connection: Any | None, sql, params, artist_keys, *,
+                           guests_of: Iterable[str] = ()) -> list[object]:
+        """The statement's rows with their artists' facts, on the caller's connection or one leased for it. With
+        ``guests_of``, also the albums whose corrected track credits alone name one of those artists: one read finds
+        them, and the statement is the plain one when there are none."""
+        if connection is None:
+            with self._connect_to_database() as owned_connection:
+                return self._artist_facts_rows(owned_connection, sql, params, artist_keys, guests_of=guests_of)
+        if guests_of and (guests := credited_guest_albums(connection, guests_of)):
+            sql, params = partial(sql, guests=True), {**params, **guests}
+        return _rows_with_artist_facts(connection, sql, params, artist_keys=artist_keys)
 
     def _load_selected_artist_preview_rows(
         self,
@@ -4701,11 +4711,13 @@ class PostgresLibraryBrowseRepository:
         view_state: Mapping[str, object],
         *,
         keep_split_groups: bool = False,
+        credited_guests: bool = False,
         connection: Any | None = None,
     ) -> list[object]:
         artist_keys, requested_keys, added_keys = _selected_artist_query_keys(selected_artists)
         params = {"artist_keys": artist_keys, **_root_sidebar_params(view_state)}
-        rows = self._artist_facts_rows(connection, _selected_artist_preview_sql, params, artist_keys)
+        rows = self._artist_facts_rows(connection, _selected_artist_preview_sql, params, artist_keys,
+                                       guests_of=selected_artists if credited_guests else ())
         # Local names from the tree's start (not its labels) keep every group of a split name.
         return rows if keep_split_groups else _selected_split_group_rows(rows, requested_keys, added_keys)
 
@@ -11822,12 +11834,14 @@ _ALBUM_RELEASE_COLUMN = """(
         on release_group.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
       where decision.state <> 'unresolved' and not decision.out_of_scope)"""
-# The library artists with a gallery that the album's track credits name: the names the tags credit, by key, the
+# The library artists with a gallery (credited on an album, their own or another's) that the album's track credits
+# name, by artist key, and by MusicBrainz artist where a corrected track's release credit names one matched to a
+# library artist under another spelling. The names: those the tags credit, by key, the
 # matched release's one-artist track credits, and each name of a track's shown corrected artist (the album's own
 # tracks, by its key; whole between guest markers, "/" and ";", and split at "&" and "," as well), keyed as
 # local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
-      select jsonb_object_agg(artists.artist_key, artists.name)
+      select jsonb_object_agg(galleries.key, galleries.name order by galleries.name)
       from (select array(
               select unnest(%(credit_keys)s::text[])
               union
@@ -11844,14 +11858,38 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
                                              '\s+(?:feat\.?|featuring|with)\s+|\s*[/;,]\s*|\s+&\s+']) split(pattern)
               cross join lateral regexp_split_to_table(corrected.corrected_artist, split.pattern, 'i') name
               where corrected.album_id = album.id and corrected.corrected_artist is not null
-            ) as keys offset 0) credited
+            ) as keys, array(
+              select distinct (part ->> 'artist_mbid')::uuid
+              from album_decision decision
+              join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
+              cross join lateral jsonb_array_elements(
+                case when jsonb_typeof(release.media) = 'array' then release.media else '[]' end) medium
+              cross join lateral jsonb_array_elements(
+                case when jsonb_typeof(medium -> 'tracks') = 'array' then medium -> 'tracks' else '[]' end) track
+              cross join lateral (values (track -> 'recording_artist_credit'), (track -> 'artist_credit')) found(credit)
+              cross join lateral jsonb_array_elements(
+                case when jsonb_typeof(found.credit) = 'array' then found.credit else '[]' end) part
+              where part ->> 'artist_mbid' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                and exists (select 1 from library.local_tracks corrected
+                            where corrected.album_id = album.id and corrected.corrected_artist is not null)
+            ) as mbids offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
       cross join lateral (
-        select keyed.artist_key, keyed.name from library.local_artists keyed
-        where cardinality(credited.keys) > 0
-          and keyed.library_id = album.library_id and keyed.artist_key = any(credited.keys)
-          and exists (select 1 from library.local_albums owned where owned.artist_id = keyed.id offset 0)
-        offset 0) artists)"""
+        select named.key, named.name from (
+          select keyed.id, keyed.artist_key as key, keyed.name from library.local_artists keyed
+          where cardinality(credited.keys) > 0
+            and keyed.library_id = album.library_id and keyed.artist_key = any(credited.keys)
+          union all
+          select keyed.id, matches.artist_mbid::text, keyed.name
+          from library.local_artist_musicbrainz_matches matches
+          join library.local_artists keyed on keyed.id = matches.local_artist_id
+          where cardinality(credited.mbids) > 0 and matches.library_id = album.library_id
+            and matches.artist_mbid = any(credited.mbids) and matches.state = 'matched'
+          offset 0
+        ) named
+        where exists (
+          select 1 from library.local_album_featured_artists credits where credits.artist_id = named.id offset 0)
+        offset 0) galleries)"""
 _ALBUM_PAGES_COLUMN = f"""(
       select case when decision.state in ('release', 'release_group') or discogs.discogs_release_id is not null
                        or leftovers.rows <> '[]'::jsonb
@@ -11964,8 +12002,8 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
     {"artist", "release", "pages", "series", "shown", "credit_galleries"}, each None when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
-    release's one-artist track credits), by artist key. Kept on one plan by the setting ``_load_album_detail_rows``
-    makes for the page's transaction."""
+    release's one-artist track credits), by artist key, or by MusicBrainz artist for a corrected track's.
+    Kept on one plan by the setting ``_load_album_detail_rows`` makes for the page's transaction."""
     from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
 
     if not album_id:
@@ -12400,14 +12438,27 @@ def _release_credit_parts(credit: list[dict[str, object]], album: Mapping[str, o
     from music_app.services.musicbrainz_release_identity import collapsed_credit
 
     owner = local_inventory_identity_key(album.get("album_artist") or album.get("artist") or "")
-    names = [(str(part.get("name") or part.get("artist_name") or "").strip(), str(part.get("join_phrase") or ""))
-             for part in collapsed_credit(credit)]
-    names = [(name, join) for name, join in names if name]
+    names = [(str(part.get("name") or part.get("artist_name") or "").strip(), str(part.get("join_phrase") or ""),
+              str(part.get("artist_mbid") or "")) for part in collapsed_credit(credit)]
+    names = [part for part in names if part[0]]
     lead = ""
     while len(names) > 1 and owner and local_inventory_identity_key(names[0][0]) == owner:
         lead = "feat. " if _GUEST_JOIN.search(names.pop(0)[1]) else ""
     return [{**({"lead": lead} if index == 0 and lead else {}), "name": name,
-             "join": join if index + 1 < len(names) else ""} for index, (name, join) in enumerate(names)]
+             "join": join if index + 1 < len(names) else "", **({"artist_mbid": mbid} if mbid else {})}
+            for index, (name, join, mbid) in enumerate(names)]
+
+
+def corrected_credit_parts(corrected: str, credits: Iterable[list[dict[str, object]]], album: Mapping[str, object],
+                           track: Mapping[str, object] | None = None) -> list[dict[str, str]]:
+    """The names of a track's corrected artist, each a part of its own: those of the release's credit that reads so
+    (``credits``), else as a tag of the same text would be split."""
+    from music_app.services.musicbrainz_release_identity import credit_text
+    from music_app.services.track_rows import _track_row_display_values
+
+    credit = next((credit for credit in credits if credit_text(credit) == corrected), None)
+    return _release_credit_parts(credit, album) if credit else _track_row_display_values(
+        {**(track or {}), "artist": corrected, "secondary_credit": ""}, album=album)[1]
 
 
 def _apply_corrected_track_credits(album: dict[str, object] | None,
@@ -12419,7 +12470,7 @@ def _apply_corrected_track_credits(album: dict[str, object] | None,
     or "," are two names; a corrected artist neither credits is split as a tag of the same text would be. Track rows
     only; the tags stay."""
     from music_app.services.musicbrainz_release_identity import credit_text
-    from music_app.services.track_rows import _track_row_display_values, secondary_credit_text
+    from music_app.services.track_rows import secondary_credit_text
 
     corrected = {str(track.get("path") or ""): track for track in (album or {}).get("tracks") or []
                  if isinstance(track, Mapping) and track.get("display_artist")}
@@ -12433,11 +12484,12 @@ def _apply_corrected_track_credits(album: dict[str, object] | None,
         track = corrected.get(str(row.get("path") or ""))
         if track is None:
             continue
-        credit = credits.get(str(track["display_artist"]))
-        parts = _release_credit_parts(credit, album) if credit else _track_row_display_values(
-            {**track, "artist": track["display_artist"], "secondary_credit": ""}, album=album)[1]
+        text = str(track["display_artist"])
+        parts = corrected_credit_parts(text, [credits[text]] if text in credits else [], album, track)
         row["secondary_artist"] = secondary_credit_text(parts)
-        row["secondary_credit"] = parts or None
+        row["secondary_credit"] = [{key: value for key, value in part.items() if key != "artist_mbid"}
+                                   for part in parts] or None
+        row["corrected_credit_mbids"] = [part.get("artist_mbid", "") for part in parts]
     return album
 
 
@@ -12476,12 +12528,16 @@ def _album_track_credit_keys(album: Mapping[str, object]) -> list[str]:
 
 def _link_track_credits(album: dict[str, object] | None,
                         galleries: Mapping[str, object] | None) -> dict[str, object] | None:
-    """Each name on a track's credit line that has a gallery in the library opens it; the
-    galleries come with the album's MusicBrainz detail statement, so this reads nothing."""
+    """Each name on a track's credit line that has a gallery in the library opens it: the library artist matched to
+    the credited MusicBrainz artist, else the one of that name, else, for a name a correction shows, the gallery of
+    that name. The galleries come with the album's MusicBrainz detail statement, so this reads nothing."""
     galleries = galleries or {}
-    parts = [part for row in (album or {}).get("track_rows") or [] for part in row.get("secondary_credit") or []]
-    for part in parts:
-        part["artist"] = galleries.get(local_inventory_identity_key(part["name"]))
+    for row in (album or {}).get("track_rows") or []:
+        parts, mbids = row.get("secondary_credit") or [], row.pop("corrected_credit_mbids", None)
+        for part, mbid in zip(parts, mbids or [""] * len(parts)):
+            # A name a corrected line shows always has a gallery: this album is in it (credited_guests).
+            part["artist"] = (galleries.get(mbid) or galleries.get(local_inventory_identity_key(part["name"]))
+                              or (None if mbids is None else part["name"]))
     return album
 
 
@@ -14119,7 +14175,10 @@ def _root_gallery_page_rows_sql(*, named_artists: bool = False, facts: frozenset
     """
 
 
-def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
+def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS, *, guests: bool = False) -> str:
+    """The selected artists' visible albums with their tracks; with ``guests``, also those ``credited_guest_albums``
+    found (its parameters)."""
+    credits = "guest_credits" if guests else "library.local_album_featured_artists"
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -14136,12 +14195,12 @@ def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             library.local_artists.id,
             library.local_artists.library_id,
             library.local_artists.name,
-            library.local_artists.sort_name
+            library.local_artists.sort_name{", library.local_artists.artist_key" if guests else ""}
           from library.local_artists
           join bootstrap_context
             on bootstrap_context.library_id = library.local_artists.library_id
-          where library.local_artists.artist_key = any(%(artist_keys)s::text[])
-        ),
+          where library.local_artists.artist_key = any(%(artist_keys)s::text[]){GUEST_TARGET_ARTISTS_SQL if guests else ""}
+        ),{GUEST_CREDITS_CTE if guests else ""}
         {_split_groups_cte_for(facts, artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)}
         {_target_artist_facts_cte_for(facts)}
         selected_artist_albums as (
@@ -14149,7 +14208,7 @@ def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             target_artists.id as artist_id,
             target_artists.name as artist_name,
             target_artists.sort_name as artist_sort_name,
-            library.local_album_featured_artists.featured_kind,
+            {credits}.featured_kind,
             library.local_albums.library_id,
             library.local_albums.id as album_id,
             library.local_albums.album_key,
@@ -14160,11 +14219,11 @@ def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             library.local_albums.metadata as album_metadata,
             {_album_genre_sql("library.local_albums.id", album="library.local_albums")}
           from target_artists
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.library_id = target_artists.library_id
-           and library.local_album_featured_artists.artist_id = target_artists.id
+          join {credits}
+            on {credits}.library_id = target_artists.library_id
+           and {credits}.artist_id = target_artists.id
           join library.local_albums
-            on library.local_albums.id = library.local_album_featured_artists.album_id
+            on library.local_albums.id = {credits}.album_id
            and ({_visible_album_clause("library.local_albums")})
         )
         select
@@ -14734,8 +14793,10 @@ def _exact_artist_match_sql() -> str:
     """
 
 
-def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
-    """Every visible album of the selected artists with its eligible track count and duration."""
+def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS, *, guests: bool = False) -> str:
+    """Every visible album of the selected artists with its eligible track count and duration;
+    with ``guests``, also those ``credited_guest_albums`` found (its parameters)."""
+    credits = "guest_credits" if guests else "library.local_album_featured_artists"
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -14752,12 +14813,12 @@ def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             library.local_artists.id,
             library.local_artists.library_id,
             library.local_artists.name,
-            library.local_artists.sort_name
+            library.local_artists.sort_name{", library.local_artists.artist_key" if guests else ""}
           from library.local_artists
           join bootstrap_context
             on bootstrap_context.library_id = library.local_artists.library_id
-          where library.local_artists.artist_key = any(%(artist_keys)s::text[])
-        ),
+          where library.local_artists.artist_key = any(%(artist_keys)s::text[]){GUEST_TARGET_ARTISTS_SQL if guests else ""}
+        ),{GUEST_CREDITS_CTE if guests else ""}
         {_split_groups_cte_for(facts, artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)}
         {_target_artist_facts_cte_for(facts)}
         search_candidate_album_ids as materialized (
@@ -14769,7 +14830,7 @@ def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
           -- library and hash them to the few artists.
           cross join lateral (
             select featured.album_id
-            from library.local_album_featured_artists featured
+            from {credits} featured
             where featured.library_id = target_artists.library_id
               and featured.artist_id = target_artists.id
             offset 0
@@ -14784,7 +14845,7 @@ def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             target_artists.id as artist_id,
             target_artists.name as artist_name,
             target_artists.sort_name as artist_sort_name,
-            library.local_album_featured_artists.featured_kind,
+            {credits}.featured_kind,
             library.local_albums.library_id,
             library.local_albums.id as album_id,
             library.local_albums.album_key,
@@ -14799,12 +14860,12 @@ def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
           join library.local_albums
             on library.local_albums.id = search_candidate_album_ids.album_id
            and ({_visible_album_clause("library.local_albums")})
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.album_id = library.local_albums.id
-           and library.local_album_featured_artists.library_id = library.local_albums.library_id
+          join {credits}
+            on {credits}.album_id = library.local_albums.id
+           and {credits}.library_id = library.local_albums.library_id
           join target_artists
-            on target_artists.id = library.local_album_featured_artists.artist_id
-           and target_artists.library_id = library.local_album_featured_artists.library_id
+            on target_artists.id = {credits}.artist_id
+           and target_artists.library_id = {credits}.library_id
           -- An album with an eligible track, joined once per album rather than once per track.
           where exists (
             select 1 from eligible_album_tracks

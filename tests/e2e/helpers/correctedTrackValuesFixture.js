@@ -26,6 +26,7 @@ export async function removeCorrectedTrackValuesFixture() {
       select 1 from library.local_album_musicbrainz_correction_rows correction
       where correction.library_id = albums.library_id and correction.album_key = albums.album_key and ${SEEDED});
     delete from library.local_album_musicbrainz_correction_rows correction where ${SEEDED};
+    delete from library.local_album_musicbrainz_correction_decisions correction where ${SEEDED};
     delete from library.local_album_musicbrainz_releases decisions
     using integration.musicbrainz_release_groups groups
     where decisions.release_group_mbid = groups.mbid and groups.title like '${PREFIX} %';
@@ -136,5 +137,10 @@ export async function seedCorrectedTrackValuesFixture() {
   if (!album || !accented || accented === accentTag) {
     throw new Error(`${CORRECTED_VALUES_ARTIST} has no single-disc album of three numbered tracks with titles apart to seed.`);
   }
-  return { album, guest, secondGuest, accentTag, accented, guestTrack, threeNamesTrack };
+  return {
+    album, guest, secondGuest, accentTag, accented, guestTrack, threeNamesTrack,
+    // The corrected artists of those two tracks, as the Edits Queue lists them.
+    guestCredit: `${CORRECTED_VALUES_ARTIST} feat. ${guest} & ${OUTSIDE_GUEST}`,
+    threeNamesCredit: `${guest}, ${secondGuest} & ${OUTSIDE_GUEST}`,
+  };
 }

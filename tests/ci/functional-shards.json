@@ -3803,7 +3803,15 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
-      "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link or text",
+      "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+      "case": "FTC-MBID-059 a guest only a correction names opens a gallery of its albums, and Undo leaves nothing of it",
       "area": "album-details",
       "suite": "metadata-mutations"
     },

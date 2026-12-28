@@ -29,13 +29,33 @@ def test_a_guest_the_correction_adds_shows_as_a_feat_line_though_the_tag_names_t
     assert [track["artist"] for track in album["tracks"]] == ["Stonewake"] * 3, "the tags stay"
 
 
-def test_each_name_of_a_corrected_line_links_to_its_gallery_when_the_library_has_one():
+def test_each_name_of_a_corrected_line_links_to_its_gallery_and_one_the_library_has_no_artist_of_to_its_own():
     album = _apply_corrected_track_credits(
         _album(_track(1, display_artist="Mira Halden; Oren Vale")))
 
     parts = _link_track_credits(album, {"mira halden": "Mira Halden"})["track_rows"][0]["secondary_credit"]
 
+    assert [(part["name"], part["artist"]) for part in parts] == [("Mira Halden", "Mira Halden"), ("Oren Vale", "Oren Vale")]
+
+
+def test_a_name_only_a_tag_credits_links_only_where_the_library_has_its_gallery():
+    album = _apply_corrected_track_credits(_album(_track(1, artist="Mira Halden; Oren Vale")))
+
+    parts = _link_track_credits(album, {"mira halden": "Mira Halden"})["track_rows"][0]["secondary_credit"]
+
     assert [(part["name"], part["artist"]) for part in parts] == [("Mira Halden", "Mira Halden"), ("Oren Vale", None)]
+
+
+def test_a_guest_the_release_spells_another_way_opens_the_library_artist_of_the_same_musicbrainz_artist():
+    credit = _credit(("Stonewake", " feat. "), ("The Mira Halden", " & "), ("Oren Vale", ""))
+    album = _apply_corrected_track_credits(
+        _album(_track(1, display_artist="Stonewake feat. The Mira Halden & Oren Vale")), _media(credit))
+
+    row = _link_track_credits(album, {"mbid-1": "Mira Halden", "the mira halden": "Somebody Else"})["track_rows"][0]
+
+    assert [(part["name"], part["artist"]) for part in row["secondary_credit"]] == [
+        ("The Mira Halden", "Mira Halden"), ("Oren Vale", "Oren Vale")]
+    assert "corrected_credit_mbids" not in row and all("artist_mbid" not in part for part in row["secondary_credit"])
 
 
 def test_the_gallery_lookup_takes_the_names_of_the_albums_corrected_track_artists_by_its_key():

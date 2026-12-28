@@ -359,7 +359,7 @@ test('FTC-ALBUM-TRACK-CREDITS-002 shows each normalized album-header artist once
 });
 
 // Each name on a track's credit line that has a gallery in the
-// library opens it; a name not in the library is plain text with a tooltip. The names look like the line's text.
+// library opens it, a guest credited on other artists' albums alone too. The names look like the line's text.
 test('FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist\'s gallery from its name under the track title', { tag: '@area:album-details' }, async ({
   galleryActions,
   page,
@@ -370,6 +370,7 @@ test('FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist\'s gallery from its na
   const [first] = EXPECTED_TRACK_CREDITS;
   const credit = trackModalActions.trackModal.secondaryArtistAt(0);
   const linked = credit.getByRole('button', { name: first.rawArtist, exact: true });
+  const guest = credit.getByRole('button', { name: 'Featured Voice', exact: true });
 
   await stepLogger.step('Open the Various Artists album whose first track credits a library artist and a guest', async () => {
     await galleryActions.goto('/?surface=albums');
@@ -382,12 +383,11 @@ test('FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist\'s gallery from its na
     expect(await trackModalActions.readTrackCreditAt(0)).toEqual({ title: first.title, secondaryArtist: first.secondaryArtist });
   });
 
-  await stepLogger.step('Show the artist in the library as a plain-text link and the guest as text with a tooltip', async () => {
+  await stepLogger.step('Show the artist and the guest, who has no album of their own, as plain-text links', async () => {
     await expect(linked).toBeVisible();
     await expect(linked).toHaveClass(/ui-text-link/);
-    const guest = trackModalActions.trackModal.creditOutsideLibraryAt(0, 'Featured Voice');
     await expect(guest).toBeVisible();
-    await expect(credit.getByRole('button', { name: 'Featured Voice' })).toHaveCount(0);
+    await expect(guest).toHaveClass(/ui-text-link/);
     // parity-check: allow-read-only-measurement-evaluate -- read the link's and the line's rendered colour and underline
     const rest = await linked.evaluate((link) => ({
       color: getComputedStyle(link).color,
@@ -407,6 +407,18 @@ test('FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist\'s gallery from its na
     await galleryActions.waitForSelectedArtistGallery(first.rawArtist, { requireExclusiveView: true });
     expect(await galleryActions.readArtistHeadings()).toEqual([first.rawArtist]);
     expect(new URL(page.url()).searchParams.get('artist')).toBe(first.rawArtist);
+  });
+
+  await stepLogger.step('Back at the album, open the guest\'s gallery, which shows it', async () => {
+    await page.goBack();
+    await searchToolbarActions.waitForQuery(ALBUM);
+    await galleryActions.waitForAlbumVisible(ALBUM);
+    await galleryActions.clickAlbumDetailsByAlbumName(ALBUM);
+    await trackModalActions.waitForLoadedSummary();
+    await guest.click();
+    await trackModalActions.waitForClosed();
+    await galleryActions.waitForContextName('Featured Voice');
+    await galleryActions.waitForAlbumVisible(ALBUM);
   });
 });
 

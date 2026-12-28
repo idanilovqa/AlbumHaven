@@ -126628,7 +126628,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
-    "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link or text",
+    "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -126677,6 +126677,142 @@
         "evidence": "tests/e2e/helpers/correctedTrackValuesFixture.js removeCorrectedTrackValuesFixture"
       },
       "integrity": "Album Details shows the seeded corrected title and credit lines; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds a MusicBrainz release decision and applied corrections of three tracks, which Album Details and its search highlight read"
+      },
+      "evidence": [
+        "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+        "tests/e2e/helpers/correctedTrackValuesFixture.js",
+        "music_app/services/musicbrainz_correction_display.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the shown rows are traced to shown_rows_column_sql only; the in-process Album Details caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "library.local_album_musicbrainz_correction_rows",
+            "key": {
+              "current_value": "corrected-values-fixture:<n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "album_id": "<the seeded album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release group>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+    "case": "FTC-MBID-059 a guest only a correction names opens a gallery of its albums, and Undo leaves nothing of it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "correction-guest-gallery",
+    "databaseScenarios": [
+      "album-details:owned-release-and-track-corrections-one-album"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "corrected-artist-guest-gallery-until-undone"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:correction-guest-gallery"
+    },
+    "ownerApproval": "pending",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-26",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group correction-guest-gallery): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 1 release group, 1 release and 1 album decision, 3 correction rows of that album, and sets its tracks' corrected_title and corrected_artist (tests/e2e/helpers/correctedTrackValuesFixture.js seedCorrectedTrackValuesFixture), removed in the case's finally"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "the Corrected Values Fixture release group, release and decision, three correction rows of that album (current_value corrected-values-fixture:<n>) and that album's tracks' corrected_title and corrected_artist, and the undo decisions of two of those rows"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeCorrectedTrackValuesFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/correctedTrackValuesFixture.js removeCorrectedTrackValuesFixture"
+      },
+      "integrity": "Album Details shows the seeded corrected title and credit lines; the case undoes two of the corrections in Settings, Edits Queue; nothing else is written (spec)",
       "processGroup": "compatible-shared-app",
       "boundary": {
         "kind": "owned-harness-restore",

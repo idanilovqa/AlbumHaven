@@ -538,6 +538,42 @@ def test_live_a_structural_save_reads_and_runs_the_same_at_three_library_sizes_w
         watcher_repair_inventory, monkeypatch, partial(_album_changes, analysed=analysed), analysed=analysed))
 
 
+# What an album change writes, by name: the check below vacuums these itself, so no autovacuum decides its result.
+TABLES_AN_ALBUM_CHANGE_WRITES = tuple(f"library.{name}" for name in (
+    "local_artists", "local_albums", "local_tracks", "local_track_files", "local_album_featured_artists", "libraries",
+    "local_relation_album_facts", "local_relation_projection_entries", "local_relation_projection_state",
+    "local_relation_compatibility_entries", "local_relation_compatibility_state", "local_relation_dirty_albums",
+    "gallery_membership_headers", "gallery_membership_entries", "gallery_membership_artists",
+    "gallery_membership_change_log", "gallery_membership_change_log_state", "gallery_artist_tree_blocks",
+    "gallery_artist_tree_upper_blocks", "gallery_projection_state", "gallery_header_generations",
+    "problematic_index_dirty_albums"))
+
+
+def test_live_twenty_changes_of_one_album_leave_nothing_a_vacuum_does_not_remove(
+        no_autovacuum, library, monkeypatch):
+    """A save reads the index entries of the row versions earlier saves of its album left, about 7 rows more each time:
+    829 rows at the first save, 870 at the third, 987 at the twentieth. That is known and harmless: the twenty saves
+    took 180 to 191 ms each, the last no longer than the first, and a vacuum removes those entries. Growth that
+    outlives the vacuum is not harmless, and it is what this holds: the first save after it against the third."""
+    from music_app.services import postgres_connections
+
+    _hold_background_owners(monkeypatch)
+    adapter, counted = _counting_adapter(library)
+    _publish_custom_scopes(library)
+    _set_statistics(library, analysed=False)
+    saves = [_measure_save(library, f"Title {number:02}", adapter, counted) for number in range(1, 21)]
+    postgres_connections.close_pools()
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        connection.autocommit = True  # VACUUM runs outside a transaction.
+        connection.execute("vacuum " + ", ".join(TABLES_AN_ALBUM_CHANGE_WRITES))
+    after = _measure_save(library, "Title 21", adapter, counted)
+
+    print("rows read by twenty changes of one album:", [save[1] for save in saves], "after a vacuum:", after)
+    assert {save[0] for save in saves} == {after[0]}, "A later save of the album runs other statements."
+    assert after[1] - saves[2][1] <= SIZE_GROWTH_ROWS, (
+        f"The save's rows read grew over twenty saves, and a vacuum did not undo it: {saves[2]} vs {after}.")
+
+
 @pytest.mark.parametrize(("saves", "numbered"), [
     (_album_changes, False), (_joint_artist_changes, False), (_blank_album_joint_artist_changes, True),
 ], ids=["album", "joint-artist", "blank-album"])

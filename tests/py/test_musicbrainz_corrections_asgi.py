@@ -265,6 +265,20 @@ def test_a_page_read_after_the_queue_marks_what_came_since(monkeypatch):
                    "/api/musicbrainz/corrections/edits/case?section=review&seen=later")[0] == 400
 
 
+def test_a_page_says_which_rows_are_one_change_of_the_artist_and_album_artist():
+    """Without the mark the page shows the album artist and its tracks' artists as rows of their own."""
+    corrections = Corrections()
+    page = corrections._page(None, 1)
+    first = page["albums"][0]["rows"][0]
+    page["albums"][0]["rows"] = [{**first, "artists_joined": True}, {**first, "artists_joined": False}]
+    corrections.edits_queue_page = lambda **asked: page
+
+    _status, body = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/edits/case?section=applied")
+
+    joined, alone = body["albums"][0]["rows"]
+    assert joined["artists_joined"] is True and "artists_joined" not in alone
+
+
 def test_the_unread_rests_of_a_selection_are_decided_by_a_run_from_the_place_each_page_ended():
     corrections = Corrections()
     built = app(corrections=corrections)

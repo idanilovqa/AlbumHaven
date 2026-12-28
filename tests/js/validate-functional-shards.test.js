@@ -39,7 +39,7 @@ const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 170],
   ['cover-providers', 75],
   ['metadata-mutations', 98],
-  ['playback-utilities', 135],
+  ['playback-utilities', 136],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -1158,6 +1158,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PLAYER-036 a WavPack and TTA album appears in the gallery with its tags and lengths, and both formats play',
       "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
       'FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library',
+      'FTC-MBID-057 scanned files without readable sound are listed as damaged or empty with one sentence and no missing-tag labels, until a playable file replaces them',
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [

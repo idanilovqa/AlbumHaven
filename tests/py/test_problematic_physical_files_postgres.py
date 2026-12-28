@@ -78,7 +78,7 @@ def physical_catalog(request):
             owned = {}
 
             def album(label, directory, *, root_name="main", stale=False, size=1024,
-                      cached_size="same", compilation=False, identity=(None, None)):
+                      cached_size="same", compilation=False, identity=(None, None), read_problem=None):
                 library = other_library if root_name == "foreign" else library_id
                 artist = connection.execute("""
                     insert into library.local_artists(library_id, artist_key, name)
@@ -102,7 +102,8 @@ def physical_catalog(request):
                 entry = {"path": path, "album": label, "album_artist": "Contract Artist",
                          "artist": "Guest Artist" if compilation else "Contract Artist",
                          "title": "Track", "year": "2001", "track_number": 1,
-                         "disc_number": 1, "size": size if cached_size == "same" else cached_size}
+                         "disc_number": 1, "size": size if cached_size == "same" else cached_size,
+                         "audio_read_problem": read_problem}
                 connection.execute("""
                     insert into library.local_track_files
                       (track_id, library_root_id, private_path, file_size_bytes, metadata,
@@ -155,6 +156,8 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
     second = album("Mixed Two", "mixed")
     empty = album("Empty Audio", "empty", size=0)
     canonical_empty = album("Canonical Empty", "canonical-empty", size=0, cached_size=1024)
+    damaged = album("Damaged Audio", "damaged", read_problem={"cause": "HeaderNotFoundError", "tags_read": False})
+    album("Stale Damaged", "stale-damaged", stale=True, read_problem={"cause": "HeaderNotFoundError"})
     album("Stale Cached Zero", "stale-zero", size=1024, cached_size=0)
     album("Synthetic Cached Zero", "synthetic-zero", size=None, cached_size=0)
     album("Unknown Size", "unknown", size=None)
@@ -179,7 +182,7 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
     candidate_ids = {row["album_id"] for row in _query(
         connection, candidate_summary=True, candidate_ids_only=True)}
     owned_ids = {value[0] for value in owned.values()}
-    assert candidate_ids & owned_ids == {first, second, empty, canonical_empty}
+    assert candidate_ids & owned_ids == {first, second, empty, canonical_empty, damaged}
 
     # Simulate page-sized selected-ID reads after candidate selection: every
     # affected record must retain context even when its companion is off-page.
@@ -187,7 +190,8 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
     for album_id, reason in [(first, "Mixed album metadata in one folder"),
                              (second, "Mixed album metadata in one folder"),
                              (empty, "Empty audio file"),
-                             (canonical_empty, "Empty audio file")]:
+                             (canonical_empty, "Empty audio file"),
+                             (damaged, "Damaged audio file")]:
         rows = _query(connection, candidate_summary=True, selected_album_ids=True,
                       params={"album_ids": [album_id]})
         selected = [item for item in browse._problematic_album_projection_payloads(rows)

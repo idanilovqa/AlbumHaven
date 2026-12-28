@@ -240,3 +240,81 @@ def test_disc_container_is_computed_once_per_row_not_per_exception_pair(modes):
     assert "source_files.physical_album_container = exception_files.physical_album_container" in exceptions
     assert "source_files.library_root_id = exception_files.library_root_id" in exceptions
     assert "source_files.library_id = exception_files.library_id" in exceptions
+
+
+def _unreadable_row(*, compact, tags_read=False, size=1024):
+    """A file no audio was read from, its tags blank and its album without a year or a cover."""
+    row = _row(compact=compact)
+    row.update(file_size=size, album_title="", artist_name="", album_release_year=None, album_cover_path=None,
+               track_number=None, track_title="01 - Track", duration_seconds=None,
+               local_album_membership_problem="Missing artist and album")
+    row["album_metadata"] = {}
+    problem = {"cause": "HeaderNotFoundError", "tags_read": tags_read}
+    blank = {"album": "", "album_artist": None, "artist": None, "title": "01 - Track", "year": None, "track_number": None}
+    if compact:
+        row.update({f"file_{key}": value for key, value in blank.items()})
+        row["file_audio_read_problem"] = problem if size else None
+    else:
+        row["file_entry"].update(blank, duration_seconds=None, size=size, audio_read_problem=problem if size else None)
+    return row
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("size,reason,sentence", [
+    (1024, "Damaged audio file", "No sound could be read from this file."),
+    (0, "Empty audio file", "The file is empty."),
+])
+def test_a_file_nothing_can_be_played_from_shows_its_label_only(compact, size, reason, sentence):
+    row = _unreadable_row(compact=compact, size=size)
+    summary, detail = _payloads(row)
+    assert summary["problem_reasons"] == detail["problem_reasons"] == [reason]
+    assert detail["album_problem_rows"] == [] and detail["suggested_edits"] == []
+    [problem_row] = detail["track_problem_rows"]
+    assert problem_row["reasons"] == [reason]
+    assert problem_row["problem_sentence"] == sentence
+    assert row["file_private_path"] not in sentence
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_a_damaged_file_whose_tags_were_read_stays_judged_by_them(compact):
+    summary, detail = _payloads(_unreadable_row(compact=compact, tags_read=True))
+    for payload in (summary, detail):
+        assert {"Damaged audio file", "Missing year", "Missing cover art"} <= set(payload["problem_reasons"])
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_a_missing_length_alone_is_not_damage(compact):
+    row = _unreadable_row(compact=compact)
+    row.pop("file_audio_read_problem", None)
+    if not compact:
+        row["file_entry"].pop("audio_read_problem")
+    summary, _detail = _payloads(row)
+    assert "Damaged audio file" not in summary["problem_reasons"]
+    assert "Missing year" in summary["problem_reasons"]
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_a_damaged_file_beside_readable_ones_hides_none_of_the_albums_problems(compact):
+    damaged = _unreadable_row(compact=compact)
+    damaged.update(track_id=502, track_key="track-2", file_private_path=r"D:\Music\Artist\Album\02 - Track.flac")
+    good = _row(compact=compact)
+    good.update(album_cover_path=None, album_release_year=None)
+    good["album_metadata"] = {"album_artist": "Artist"}
+    shared = {key: good[key] for key in ("album_title", "album_release_year", "album_cover_path", "album_metadata",
+                                         "artist_name")}
+    damaged.update(shared)
+    if not compact:
+        damaged["file_entry"]["path"] = damaged["file_private_path"]
+    detail = browse._problematic_album_detail_payload(
+        browse._problematic_album_projection_payloads([good, damaged])[0])
+    assert "Missing cover art" in detail["problem_reasons"]
+    rows = {item["path"]: item for item in detail["track_problem_rows"]}
+    assert rows[damaged["file_private_path"]]["reasons"] == ["Damaged audio file"]
+    assert "problem_sentence" not in rows.get(good["file_private_path"], {})
+
+
+def test_an_excluded_damaged_file_does_not_list_its_blank_tags_instead():
+    row = _unreadable_row(compact=True)
+    detail = _payloads(row)[1]
+    row["ignored_repair_keys"] = [detail["track_problem_rows"][0]["ignorable_reasons"][0]["row_key"]]
+    assert _payloads(row) == (None, None)

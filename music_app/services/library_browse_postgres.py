@@ -8086,6 +8086,8 @@ def _problematic_file_entry_from_row(row_payload: Mapping[str, object]) -> dict[
         "exception_type": _effective_row_exception_type(row_payload),
         "_text_mojibake_candidate": row_payload.get("file_text_mojibake_candidate"),
         "text_corrections": _row_json_mapping(row_payload.get("file_text_corrections")) or file_entry.get("text_corrections"),
+        "audio_read_problem": (_row_json_mapping(row_payload.get("file_audio_read_problem"))
+                               or file_entry.get("audio_read_problem")),
         "local_album_membership_problem": current_membership_label(
             row_payload["local_album_membership_problem"]
             if "local_album_membership_problem" in row_payload
@@ -8146,9 +8148,40 @@ def _album_artist_differs_from_track_artist(album: Mapping[str, object]) -> bool
     return not any(same_artist_credit_spelling(left, right) for left in album_members for right in track_members)
 
 
+# The labels of a file nothing can be played from, and the sentence an open entry says about each.
+EMPTY_AUDIO_FILE_REASON = "Empty audio file"
+DAMAGED_AUDIO_FILE_REASON = "Damaged audio file"
+_UNREADABLE_FILE_SENTENCES = {
+    EMPTY_AUDIO_FILE_REASON: "The file is empty.",
+    DAMAGED_AUDIO_FILE_REASON: "No sound could be read from this file.",
+}
+
+
+def _unreadable_file_reason(entry: Mapping[str, object]) -> str | None:
+    # Cached scan entries can synthesize size=0 when the canonical size is unknown.
+    size = entry.get("_physical_file_size")
+    if type(size) is int and size == 0:
+        return EMPTY_AUDIO_FILE_REASON
+    return DAMAGED_AUDIO_FILE_REASON if entry.get("audio_read_problem") else None
+
+
+def _file_tags_unreadable(entry: Mapping[str, object]) -> bool:
+    """Whether the file's blank tags say nothing: it is empty, or neither its audio nor a tag could be read."""
+    reason = _unreadable_file_reason(entry)
+    return reason == EMPTY_AUDIO_FILE_REASON or (
+        reason is not None and _row_json_mapping(entry.get("audio_read_problem")).get("tags_read") is not True)
+
+
+def _album_tags_unreadable(album: Mapping[str, object]) -> bool:
+    """Whether no file of the album has a tag to judge, so what the album lacks is not a problem of its own."""
+    entries = [entry for entry in album.get("_file_entries") or () if isinstance(entry, Mapping)]
+    return bool(entries) and all(map(_file_tags_unreadable, entries))
+
+
 _PROBLEM_REASON_IDENTITY_CODES = {
     TRACK_ARTIST_UNREADABLE_REASON: "track-artist-unreadable",
-    "Empty audio file": "empty-audio-file",
+    EMPTY_AUDIO_FILE_REASON: "empty-audio-file",
+    DAMAGED_AUDIO_FILE_REASON: "damaged-audio-file",
     FILE_IDENTITY_ALIAS_REASON: "file-indexed-twice",
     "Mixed album metadata in one folder": "mixed-album-folder",
     "Missing artist": "missing-artist",
@@ -8380,15 +8413,18 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
         ):
             reasons.append(reason)
 
-    add(_cached_problematic_text_reason(album, "Artist", str(album.get("album_artist") or "")))
-    add(_cached_problematic_text_reason(album, "Album", str(album.get("name") or "")))
-    add(year_problem_reason(album.get("year")))
+    tags_unreadable = _album_tags_unreadable(album)
+    if not tags_unreadable:
+        add(_cached_problematic_text_reason(album, "Artist", str(album.get("album_artist") or "")))
+        add(_cached_problematic_text_reason(album, "Album", str(album.get("name") or "")))
+        add(year_problem_reason(album.get("year")))
 
     if album.get("spotify_cover_quota_exceeded"):
         add("Spotify cover search quota exceeded")
 
     if not album.get("cover_path"):
-        add("Missing cover art")
+        if not tags_unreadable:
+            add("Missing cover art")
     else:
         width = _coerce_int(album.get("local_cover_width"))
         height = _coerce_int(album.get("local_cover_height"))
@@ -8434,6 +8470,8 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
                 ignored_repair_keys, path, reason, scope="file",
             ):
                 add(reason)
+        if _file_tags_unreadable(entry):
+            continue
         for field_name, label in (
             ("album", "Album"),
             ("title", "Track title"),
@@ -8488,9 +8526,11 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
         ):
             reasons.append(reason)
 
-    add(_cached_problematic_text_reason(album, "Artist", str(album.get("album_artist") or "")))
-    add(_cached_problematic_text_reason(album, "Album", str(album.get("name") or "")))
-    add(year_problem_reason(album.get("year")))
+    tags_unreadable = _album_tags_unreadable(album)
+    if not tags_unreadable:
+        add(_cached_problematic_text_reason(album, "Artist", str(album.get("album_artist") or "")))
+        add(_cached_problematic_text_reason(album, "Album", str(album.get("name") or "")))
+        add(year_problem_reason(album.get("year")))
     if album.get("_cue_source_problem"):
         add("Invalid CUE")
 
@@ -8498,7 +8538,8 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
         add("Spotify cover search quota exceeded")
 
     if not album.get("cover_path"):
-        add("Missing cover art")
+        if not tags_unreadable:
+            add("Missing cover art")
     else:
         width = _coerce_int(album.get("local_cover_width"))
         height = _coerce_int(album.get("local_cover_height"))
@@ -8796,16 +8837,16 @@ def _problematic_encoding_repair_preview(
 
 
 def _physical_file_problem_reasons(entry: Mapping[str, object]) -> Iterable[str]:
-    # Cached scan entries can synthesize size=0 when the canonical size is unknown.
-    size = entry.get("_physical_file_size")
-    if type(size) is int and size == 0:
-        yield "Empty audio file"
+    if unreadable := _unreadable_file_reason(entry):
+        yield unreadable
     # A proven copy is a duplicate, whatever its folder holds (owner, 2026-11-24).
     proven_copy = entry.get("local_album_membership_problem") == _OUTSIDE_COPY_REASON
     if entry.get("_mixed_album_folder") is True and not proven_copy:
         yield "Mixed album metadata in one folder"
     if entry.get("_file_identity_alias") is True:
         yield FILE_IDENTITY_ALIAS_REASON
+    if _file_tags_unreadable(entry):
+        return  # the rest judges tags; this file's could not be read
     label = current_membership_label(entry.get("local_album_membership_problem"))
     if label and label != KEPT_LOOSE_LABEL:
         yield label
@@ -8960,6 +9001,10 @@ def _iter_problematic_track_reasons(
 
         for reason in _physical_file_problem_reasons(entry):
             add(reason, "problem-file")
+        if _file_tags_unreadable(entry):
+            if reasons:
+                yield path, basename(path) or Path(path).name, reasons, reason_fields
+            continue
         if path in mixed_paths and duplicate_problem_by_path.get(path) == "Duplicate track outside album folder":
             add("Duplicate track outside album folder", "problem-file")
         for reason, field in album_problem_tracks.get(path, ()):
@@ -9167,8 +9212,9 @@ def _mixed_folder_neighbor_rows(album: Mapping[str, object]) -> list[dict[str, o
             rows.append({**row, "album_key": album_key, "album_title": neighbor["name"],
                          "track_title": str(file.get("track_title") or ""), "track_number": file.get("track_number"),
                          # Shown beside the row; they are applied from that album's own entry.
-                         "suggested_edits": build_problem_suggestions(path, entries_by_path.get(path) or {},
-                                                                      alias_to_canonical=aliases)})
+                         "suggested_edits": [] if _file_tags_unreadable(entries_by_path.get(path) or {})
+                         else build_problem_suggestions(path, entries_by_path.get(path) or {},
+                                                        alias_to_canonical=aliases)})
     return rows
 
 
@@ -9192,6 +9238,9 @@ def _problematic_track_problem_rows(
             row.update({
                 "current_values": _problem_row_current_values(
                     entries_by_path.get(path) or {}, reasons, reason_fields, mixed_fields),
+                **({"problem_sentence": sentence} if (sentence := next(
+                    (_UNREADABLE_FILE_SENTENCES[reason] for reason in reasons if reason in _UNREADABLE_FILE_SENTENCES),
+                    None)) else {}),
                 "file_type": file_path.suffix.lstrip(".").upper(),
                 "ignorable_reasons": [
                     {
@@ -9691,7 +9740,7 @@ def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, 
         "suggested_edits": [
             proposal
             for entry in album.get("_file_entries", [])
-            if isinstance(entry, dict)
+            if isinstance(entry, dict) and not _file_tags_unreadable(entry)
             for proposal in build_problem_suggestions(str(entry.get("path") or ""), entry, alias_to_canonical=album.get("_suggestion_aliases"))
             if not _problem_reason_is_ignored(set(album.get("_ignored_repair_keys") or ()), proposal['path'], proposal['reason'], scope="file", legacy_field=proposal['field'])
             and not _problem_reason_is_ignored(set(album.get("_ignored_repair_keys") or ()), album_problem_identity, proposal['reason'], scope="album")
@@ -16720,6 +16769,8 @@ def _problematic_files_sql(
             "select album_id from active_candidate_ids",
             "select album_id from cue_problem_album_ids",
             "select album_id from active_problem_rows where file_size = 0",
+            """select problem.album_id from library.local_track_file_read_problems unread
+               join active_problem_rows problem on problem.file_id = unread.track_file_id""",
             "select album_id from physical_file_context where file_identity_alias",
             """select problem.album_id from active_problem_rows problem
                join strict_mixed_folders mixed
@@ -17137,6 +17188,8 @@ def _problematic_files_sql(
             library.local_track_files.scan_file_text_mojibake_candidate as file_text_mojibake_candidate,
             (select text_corrections.text_corrections from library.local_track_file_text_corrections text_corrections
               where text_corrections.track_file_id = library.local_track_files.id) as file_text_corrections,
+            (select unread.audio_read_problem from library.local_track_file_read_problems unread
+              where unread.track_file_id = library.local_track_files.id) as file_audio_read_problem,
             exception_override.override_payload ->> 'exception_type' as exception_type,
             exception_override.override_payload ->> 'custom_collection_name' as custom_collection_name,
             coalesce(
@@ -17190,6 +17243,7 @@ def _problematic_files_sql(
           active_track_files.file_track_number,
           active_track_files.file_text_mojibake_candidate,
           active_track_files.file_text_corrections,
+          active_track_files.file_audio_read_problem,
           active_track_files.exception_type,
           active_track_files.exception_override_present,
         """

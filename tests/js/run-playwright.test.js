@@ -3939,6 +3939,8 @@ test('functional fixture background idle waits for every one-time start-up backf
     { ...idle, file_identity_backfill_in_progress: true, folder_file_counts_backfill: null },
     { ...idle, file_identity_backfill_in_progress: false, empty_album_retirement_backfill: { checked: 0 } },
     { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false, audio_read_check_backfill: { checked: 0 } },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
     { ...idle, file_identity_backfill_in_progress: false, grouping_passes: 'Regrouped 250 of 900 albums' },
     { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
     { ...idle, file_identity_backfill_in_progress: false },

@@ -122635,6 +122635,35 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/damagedAudioFiles.functional.spec.js",
+    "case": "FTC-MBID-057 scanned files without readable sound are listed as damaged or empty with one sentence and no missing-tag labels, until a playable file replaces them",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "scan:files-without-readable-sound"
+    ],
+    "filesystemScenarios": [
+      "media-copy:damaged-audio-files"
+    ],
+    "expectedContracts": [
+      "damaged-and-empty-files-show-only-their-label",
+      "damaged-file-detail-sentence",
+      "damaged-file-label-is-a-filter",
+      "replaced-file-is-judged-again"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:damaged-audio-files",
+      "filesystemCopy": "media/cases/damaged-audio-files"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/problematicCueSheetWithoutAlbum.functional.spec.js",
     "case": "FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library",
     "profile": "functional-core",
@@ -126796,6 +126825,36 @@
       "pathinput-suffix-sits-on-the-typed-text-s"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "a damaged and an empty file say what is wrong beside their label on a desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unreadable-file-sentence-beside-its-label"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "a damaged and an empty file say what is wrong beside their label on a phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unreadable-file-sentence-beside-its-label"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",

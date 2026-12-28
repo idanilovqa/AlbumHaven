@@ -1246,6 +1246,7 @@
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/library-settings.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-corrections.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-loaders-and-cover-lookup.js"
       ],

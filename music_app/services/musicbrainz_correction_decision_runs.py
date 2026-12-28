@@ -39,13 +39,17 @@ RUN_LOOSE_TRACKS = RUN_CHANGES // 4
 # An album in one file is approved alone, from its own dialog: Approve all passes it by.
 _ALONE = [CUE_KIND, SPLIT_KIND, CONVERT_KIND]
 
+# The totals a run counts by: the sections', and for a filtered queue the states' (0961).
+_COUNTS_SQL = "(" + " union all ".join(
+    f"select library_id, section, grouping, leaves_at, row_count from library.{table}"
+    for table in ("musicbrainz_correction_group_counts", "musicbrainz_correction_state_counts")) + ")"
 LOOSE_CHANGES_SQL = listed_changes_sql("listed.queue_section = rest.section")
 _START_RUN_SQL = _active_library_cte() + f"""
     , newest as (
       select coalesce((select id from library.local_album_musicbrainz_correction_rows order by id desc limit 1), 0) as id
     ), counted as (
       select coalesce(sum(counts.row_count), 0) + ({LISTED_CHANGES_SQL}) as changes
-      from library.musicbrainz_correction_group_counts counts
+      from {_COUNTS_SQL} counts
       where counts.library_id = (select library_id from active_library) and counts.section = any(%(stored)s::text[])
         and not counts.grouping = any(%(passed_by)s::text[]) and {in_queue_sql("counts")}
         and (%(kinds)s::text[] is null or counts.grouping = any(%(kinds)s::text[]))
@@ -55,7 +59,7 @@ _START_RUN_SQL = _active_library_cte() + f"""
       from jsonb_to_recordset(%(rests)s::jsonb) as rest(section text, kind text, stored jsonb, before bigint, changes bigint)
       cross join lateral (
         select case when rest.kind = %(loose_kind)s then ({LOOSE_CHANGES_SQL}) else (
-          select coalesce(sum(counts.row_count), 0) from library.musicbrainz_correction_group_counts counts
+          select coalesce(sum(counts.row_count), 0) from {_COUNTS_SQL} counts
           where counts.library_id = (select library_id from active_library)
             and counts.section in (select jsonb_array_elements_text(rest.stored))
             and counts.grouping = rest.kind and {in_queue_sql("counts")}) end as changes

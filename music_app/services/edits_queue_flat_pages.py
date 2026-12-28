@@ -65,7 +65,7 @@ _FILTERED = f"""groups.library_id = (select library_id from active_library) and 
 _FILTERED_ALBUMS_SQL = _albums_sql(f"""
       select found.flat_artist, found.flat_title, found.album_key, sum(found.row_count)::integer as row_count
       from (
-        select distinct counts.section, counts.grouping from library.musicbrainz_correction_group_counts counts
+        select distinct counts.section, counts.grouping from library.musicbrainz_correction_state_counts counts
         where counts.library_id = (select library_id from active_library) and counts.section = any(%(states)s::text[])
           and (%(state_kinds)s::text[] is null or counts.grouping = any(%(state_kinds)s::text[]))
       ) wanted

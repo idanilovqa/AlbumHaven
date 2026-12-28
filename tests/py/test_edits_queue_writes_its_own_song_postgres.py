@@ -31,7 +31,7 @@ def _publish(route, *paths):
                          "size": stat.st_size, "library_root_id": "rows-root", "library_root_category": "main_library",
                          "exception_type": None}
     PostgresScanCacheAdapter(route.config, connect=isolatedPostgres._connect).persist_targeted_inventory_mutation(
-        root_id="rows-root", active_file_entries=entries, caller="watcher")
+        root_id="rows-root", active_file_entries=entries, caller="unnamed")
 
 
 def _change_places(first, second):

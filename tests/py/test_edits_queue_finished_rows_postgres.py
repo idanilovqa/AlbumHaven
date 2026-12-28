@@ -85,6 +85,10 @@ def test_an_automatic_change_leaves_seven_days_after_it_was_applied_and_a_new_co
                                   " where mode = 'auto'").fetchone()
         totals = connection.execute("select count(*) as rows from library.musicbrainz_correction_group_counts"
                                     " where section = 'applied'").fetchone()
+        unfolded = connection.execute("select section, grouping from library.musicbrainz_correction_state_counts"
+                                      " group by library_id, section, grouping, leaves_at"
+                                      " having count(*) > 1 or sum(row_count) = 0").fetchall()
+    assert unfolded == [], "each state's total is one row again"
     assert (left["groups"], totals["rows"]) == (0, 0) and kept["rows"] == 3
     assert (_listed(service, "applied"), _listed(service, "review")) == ({}, waiting)
 
@@ -95,7 +99,8 @@ def _counts(setup_url, album_key):
         totals, summed = ([tuple(row.values()) for row in connection.execute(
             f"select section, grouping, sum(album_count)::integer as albums, sum(row_count)::integer as rows from {table}"
             " group by section, grouping having sum(row_count) <> 0 order by section, grouping").fetchall()]
-            for table in ("library.musicbrainz_correction_group_counts",
+            for table in ("(select * from library.musicbrainz_correction_group_counts union all select id, library_id, section,"
+                          " grouping, album_count, row_count, leaves_at from library.musicbrainz_correction_state_counts) counts",
                           "library.local_album_musicbrainz_correction_groups"))
         groups = connection.execute(
             "select section, grouping, row_count from library.local_album_musicbrainz_correction_groups"

@@ -124,6 +124,10 @@ def test_a_two_character_name_is_answered_by_the_search_index_on_a_large_queue(m
             " from unnest(%s::text[]) with ordinality as given(text, place)"
             " cross join (select library_id, album_key from library.local_albums where album_key = 'rel-cedar') albums",
             (texts,))
+        # As the database's own upkeep leaves a table that took this many rows: counted, and its index's list of rows
+        # still to be sorted in, which every search reads whole, empty.
+        connection.execute(
+            "select gin_clean_pending_list('library.local_album_musicbrainz_correction_rows_search_idx'::regclass)")
         connection.execute("analyze library.local_album_musicbrainz_correction_rows")
         found = connection.execute(statement, params).fetchall()
         plan = dict(connection.execute("explain (analyze, format json) " + statement, params).fetchone())["QUERY PLAN"]
@@ -138,7 +142,8 @@ def test_a_two_character_name_is_answered_by_the_search_index_on_a_large_queue(m
     reads = [node for node in nodes(plan[0]["Plan"])
              if node.get("Relation Name") == "local_album_musicbrainz_correction_rows"
              or node.get("Index Name", "").startswith("local_album_musicbrainz_correction_rows")]
-    assert "local_album_musicbrainz_correction_rows_search_idx" in {node.get("Index Name") for node in reads}, reads
+    assert "local_album_musicbrainz_correction_rows_search_idx" in {node.get("Index Name") for node in reads}, (
+        json.dumps(reads))
     assert not [node for node in reads if node["Node Type"] in ("Seq Scan", "Parallel Seq Scan")], reads
     # What the index hands over and the pattern then turns away: at most the longer names that start alike.
     rechecked = sum(node.get("Rows Removed by Index Recheck", 0) for node in reads)

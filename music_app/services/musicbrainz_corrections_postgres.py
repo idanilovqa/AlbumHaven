@@ -103,7 +103,9 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # an album title (disc_album_title.py), and edition words only the release adds go to the edition tag (0771 marks them).
 # 18: each title and artist change names its song (0931). Nothing is marked for it: an album stored before is compared
 # again when next marked, for whatever reason, also where that changed nothing the signature covers.
-COMPARE_RULES_VERSION = 18
+# 19: a track titled as its album keeps a spelling the release's album title shares, and a lone disc of a larger release
+# takes no disc number, while a disc that takes one takes it whole.
+COMPARE_RULES_VERSION = 19
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a
@@ -296,6 +298,8 @@ _BONUS_DISCS_SQL = f"""(select json_agg(json_build_object(
 # Whether the compared album is a bonus disc whose item waits on its main album.
 _BONUS_DISC_WAITING_SQL = (f"({_bonus_decision_sql('decision')} and {_main_album_key_sql('decision', 'albums')}"
                            f" is not null and not {_kept_apart_sql('albums')})")
+# Whether it is a bonus disc whose main album the library holds, kept apart or not: a disc beside another.
+_BESIDE_MAIN_ALBUM_SQL = f"({_bonus_decision_sql('decision')} and {_main_album_key_sql('decision', 'albums')} is not null)"
 
 # Each compared track's file's folder and that folder's stored audio count (0362), read by key.
 _TRACK_FOLDER_JOINS = """
@@ -518,6 +522,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              -- Both null unless the album is a bonus disc or has one, so other signatures hold.
              {_BONUS_DISCS_SQL}::text,
              case when {_BONUS_DISC_WAITING_SQL} then 'bonus-disc-waiting' end,
+             case when {_BESIDE_MAIN_ALBUM_SQL} then 'beside-main-album' end,
              -- Null without a rename, so other signatures hold.
              'rename:' || artist_rename.local_name, artist_rename.credit_name,
              -- Null unless a person's choice files the album (its decision, saved with it, marks the album).
@@ -632,6 +637,7 @@ _COMPARE_SQL = f"""
                        'proposed_value', proposal.proposed_value, 'kind', proposal.kind, 'extra', proposal.extra))
               {_COMPARED_PROPOSALS}), '[]'::json) as proposals,
            {_BONUS_DISCS_SQL} as bonus_discs, coalesce({_BONUS_DISC_WAITING_SQL}, false) as bonus_disc_waiting,
+           coalesce({_BESIDE_MAIN_ALBUM_SQL}, false) as beside_main_album,
            artist_rename.local_name as rename_from, artist_rename.credit_name as rename_to
     from library.local_albums albums
     {_MUSICBRAINZ_DECISION}
@@ -2025,7 +2031,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
                  "discogs_titles": discogs_titles(_json(row.get("richer_discogs_tracks")) or [],
                                                   _json(row.get("richer_discogs_pairing")) or []),
                  "proposals": _json(row.get("proposals")) or [], "bonus_discs": _json(row.get("bonus_discs")) or [],
-                 "bonus_disc_waiting": bool(row.get("bonus_disc_waiting"))}
+                 "bonus_disc_waiting": bool(row.get("bonus_disc_waiting")),
+                 "beside_main_album": bool(row.get("beside_main_album"))}
     release = collapsed_release(remote["release_credit_parts"], remote["media"])
     tracks = _json(row.get("tracks")) or []
     mark_foreign_folders(tracks)

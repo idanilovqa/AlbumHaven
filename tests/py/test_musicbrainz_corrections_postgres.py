@@ -774,6 +774,24 @@ def test_an_undone_album_field_of_a_cue_sheet_write_sticks_through_the_next_comp
     assert "album" not in written_fields(), "the next Write to files leaves the old album title"
 
 
+def test_a_disc_takes_its_number_on_every_song_once_the_library_holds_another_disc_of_its_release(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Song 2 is the album's own: the box set's second disc does not list it.
+        _store_release(connection, BOX, "Harbour Field", _credit("Amberline"),
+                       [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline")), _medium(2, ("Song 1", "Amberline"))])
+    repository.refresh(observed_at=NOW)
+    assert not _disc_rows(repository, "rel-harbor")
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set release_mbid = %s, disc_position = 1"
+                           " where album_key = 'rel-cedar'", (BOX,))
+    repository.refresh(observed_at=NOW)
+
+    assert [(row["track_number"], row["proposed_value"], row["state"]) for row in repository.album_rows(
+        album_key="rel-harbor") if row["field"] == "disc_number"] == [(1, "2", "applied"), (2, "2", "applied")]
+
+
 def _rows(repository, album_key):
     return [(row["field"], row["current_value"], row["proposed_value"], row["kind"], row["mode"], row["state"])
             for row in repository.album_rows(album_key=album_key)]
@@ -787,10 +805,8 @@ def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
     assert _rows(repository, "rel-cedar") == [
         ("title", "don't wander", "Don’t Wander", "case", "auto", "applied"),
         ("artist", "Amberline", "Amberline & Guest Singer", "track_artist_joined", "review", "pending")]
-    # Disc 2 of the box set takes its disc number on each track.
-    assert _rows(repository, "rel-harbor") == [
-        ("album", "Harbor Field", "Harbour Field", "small_edit", "review", "pending"),
-        ("disc_number", "1", "2", "disc_split", "auto", "applied"), ("disc_number", "1", "2", "disc_split", "auto", "applied")]
+    # Disc 2 of the box set, whose other disc the library does not hold, takes no disc number.
+    assert _rows(repository, "rel-harbor") == [("album", "Harbor Field", "Harbour Field", "small_edit", "review", "pending")]
     summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
     assert (summaries["rel-cedar"]["auto_count"], summaries["rel-cedar"]["review_count"]) == (1, 1)
     assert repository.refresh(observed_at=NOW) == 0, "nothing changed: nothing is compared again"
@@ -2278,6 +2294,8 @@ def test_0421_marks_only_albums_with_an_approved_decision_once(monkeypatch):
     # The approved rows' write group is stored by the background refresh: 0421 marks the albums holding an
     # approval, never one with only an undone row or automatic rows, and a second run marks nothing more.
     setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'song 1' where track_key = 'rel-harbor-1'")
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
     artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,

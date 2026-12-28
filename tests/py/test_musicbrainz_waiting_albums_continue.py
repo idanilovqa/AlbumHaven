@@ -241,6 +241,22 @@ def test_forty_albums_past_the_searches_a_job_makes_are_all_asked_within_two_hou
     assert jobs == 14 and (jobs - 1) * matcher.ASK_WAITING_AGAIN_IN <= timedelta(hours=2)
 
 
+def test_an_artist_whose_albums_take_more_than_a_job_ends_also_where_discogs_answers_start_it_again(monkeypatch):
+    # Each job's end has Discogs asked about the albums no next job asks (``_DUE_ALBUMS``); what it finds has the
+    # artist's albums compared again (0446). An album is answered once, so the artist's jobs end.
+    library, jobs, answered = _Library(dict.fromkeys(range(1, 121)), reason="album_release_sweep"), 0, set()
+    while True:
+        jobs += _run(monkeypatch, library, cost=dict.fromkeys(library.stored, 50), requests=40)
+        due = [key for key, result in library.stored.items() if key not in answered and (
+            result["diagnostic"] != "budget_exhausted" or "asked_first" in result["signals"])][:20]
+        if not due:
+            break
+        answered.update(due)
+        library.reason = "discogs_release_found"
+
+    assert answered == set(library.stored) and jobs <= 40
+
+
 def test_seven_albums_musicbrainz_has_no_release_of_are_called_unknown_a_few_a_job(monkeypatch):
     # The whole resolver against an index that answers every search with nothing.
     class Empty:

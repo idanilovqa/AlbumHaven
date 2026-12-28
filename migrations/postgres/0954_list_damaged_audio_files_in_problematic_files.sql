@@ -3,8 +3,8 @@
 -- Problematic Files lists "Damaged audio file": a file that opened, holds bytes, and in which no reader found audio.
 -- The label is judged from audio_read_problem of the file's own scan entry; nothing here stores it a second time.
 --
--- 1. library.audio_read_check_backfill holds the cursor, counts and completion marker of the one-time pass that reads
---    the stored files without a length (music_app/services/audio_read_check_backfill.py). It runs after start-up.
+-- 1. library.audio_read_check_backfill holds the cursor, counts, unreached files and completion marker of the one-time
+--    pass that reads the stored files without a length (music_app/services/audio_read_check_backfill.py). It runs after start-up.
 -- 2. An empty file no longer lists what its missing tags would say, so the items of the albums and folders that hold
 --    one are marked once and written again. This infers nothing from the data.
 --
@@ -12,11 +12,14 @@
 
 create table if not exists library.audio_read_check_backfill (
   library_id bigint primary key references library.libraries(id) on delete cascade,
-  after_file_id bigint not null default 0,
+  after_track_id bigint not null default 0,
   total bigint not null default 0 check (total >= 0),
   checked bigint not null default 0 check (checked >= 0),
   damaged bigint not null default 0 check (damaged >= 0),
-  unreachable bigint not null default 0 check (unreachable >= 0),
+  walked boolean not null default false,
+  -- The files the walk could not reach, tried again at later starts: never more than the check allows.
+  unreached_file_ids bigint[] not null default '{}' check (cardinality(unreached_file_ids) <= 1000),
+  retries integer not null default 0 check (retries >= 0),
   started_at timestamptz not null default now(),
   completed_at timestamptz
 );

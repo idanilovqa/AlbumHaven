@@ -36829,7 +36829,8 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
               'data-problem-exclusion-reason': normalizeProblemFilterReason(reason), 'data-problem-exclusion-row-index': rowIndex },
           });
         }).join('')}</span>`,
-        suggested: suggestions.length ? `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
+
+        suggested: (row.problem_sentence ? `<span class="utility-detail-meta" data-problem-sentence>${escapeHtml(row.problem_sentence)}</span>` : '') + (suggestions.length ? `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
           severity: 'info', message: formatProblemSuggestionLabel(proposal, {
             original: !showConverted && Boolean(repairFor(proposal.path, proposal.field)),
           }), wrap: true, interactive: true,
@@ -36844,7 +36845,7 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
           || buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {
             const repair = repairFor(row.path, item?.field);
             return repair && showConverted ? { ...item, value: `${repair.original} → ${repair.repaired}` } : item;
-          })),
+          }))),
       },
     };
   }).filter(Boolean);

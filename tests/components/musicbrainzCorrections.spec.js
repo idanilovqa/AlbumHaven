@@ -1892,6 +1892,33 @@ test('while the scroll bar is held Flat keeps its length through the rows that a
   await expect.poll(height, 'let go, the rows are listed').toBeGreaterThan(held + 1000);
 });
 
+test('EQ-READS: a kind whose rows came while the scroll bar was held is listed when the held bar is pulled to it', async ({ page }) => {
+  await mountSlowQueue(page, { width: 1440, height: 900 });
+  const last = await page.evaluate(() => editsQueue.kinds.at(-1).kind);
+  // The bar is taken while the kinds below the screen are still being read.
+  await page.evaluate(() => {
+    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+    const box = queueScroller.getBoundingClientRect();
+    // The page is scrolled by script here, which ends at once; a hand that holds the bar ends no scroll.
+    window.addEventListener('scrollend', (event) => event.stopImmediatePropagation(), true);
+    queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
+  });
+  const barHeld = () => page.evaluate(() => ProblematicFilesVirtualList.barHeld(editsQueue.drawn.tables));
+  expect(await barHeld()).toBe(true);
+  expect(await page.evaluate((kind) => editsQueueKindPages(editsQueueGroup(kind)).length, last), 'the last kind is not read yet').toBe(0);
+  await expect.poll(() => page.evaluate((kind) => editsQueueKindPages(editsQueueGroup(kind)).length, last),
+    { message: 'its rows came', timeout: 15_000 }).toBe(2);
+  await settleFrames(page);
+  await expect(kindGroup(page, last).locator('[data-edits-queue-row]'), 'outside the screen it waits for the bar').toHaveCount(0);
+
+  // Pulled to the end, still held.
+  await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; });
+  await expect(kindGroup(page, last).locator('[data-edits-queue-row]'), 'reached, it lists its rows').toHaveCount(6);
+  await expect(kindGroup(page, last).getByText('Loading…')).toHaveCount(0);
+  expect(await barHeld(), 'still held').toBe(true);
+});
+
 test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {
   await mount(page, { width: 1440, height: 900 });
   await mountFlatQueue(page, { ready: false });

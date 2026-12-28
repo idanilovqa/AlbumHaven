@@ -78554,6 +78554,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: a kind whose rows came while the scroll bar was held is listed when the held bar is pulled to it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-held-scroll-bar"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "in Flat a Shift-click takes exactly the rows between its two, through a page that arrives and a renamed album",
     "profile": null,
     "setupScope": "suite",

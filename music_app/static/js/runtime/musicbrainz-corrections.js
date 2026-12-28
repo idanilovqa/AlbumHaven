@@ -1571,9 +1571,10 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     renderUtilityEditsQueue();
     return;
   }
-  // While the scroll bar is held, a kind's first rows outside the screen would only move it: they are listed after.
+  // While the scroll bar is held, a kind's first rows outside the screen would only move it: they are listed after,
+  // or as soon as the held bar brings the kind onto the screen.
   if (api.barHeld?.(slot) && !editsQueueKindInView(kind)) {
-    api.afterBarReleased(() => renderEditsQueueKind(kind));
+    listEditsQueueKindOnceReached(kind, slot, api);
     return;
   }
   // A kind opened, then scrolled past before its first page arrived.
@@ -1584,6 +1585,33 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
   moveEditsQueueLists(editsQueue.lists.get(kind));
   editsQueue.selection?.refreshRows();
   flashEditsQueueFoundRow();
+}
+
+// A kind whose first rows wait for the scroll bar to be let go (renderEditsQueueKind). The bar may be pulled on to
+// that kind while it is still held: its rows are listed then, and "Loading…" never stays on the screen.
+const editsQueueKindsWaiting = new Map();
+function listEditsQueueKindOnceReached(kind, slot, api) {
+  const before = editsQueueKindsWaiting.get(kind);
+  if (before) {
+    // The queue was drawn again meanwhile: the kind's place is another node now.
+    before.disconnect?.();
+    before.observe?.(slot);
+    return;
+  }
+  const list = () => {
+    const waiting = editsQueueKindsWaiting.get(kind);
+    if (!waiting) return;
+    editsQueueKindsWaiting.delete(kind);
+    waiting.disconnect?.();
+    renderEditsQueueKind(kind);
+  };
+  // Below the pinned controls, as editsQueueKindInView counts the screen.
+  const reached = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting) && editsQueueKindInView(kind)) list();
+  }, { rootMargin: `-${Math.max(0, Math.round(editsQueueVisibleTop()))}px 0px 0px 0px` }) : {};
+  editsQueueKindsWaiting.set(kind, reached);
+  reached.observe?.(slot);
+  api.afterBarReleased(list);
 }
 
 // Opening a collapsed kind mounts its rows, reading its first page in each section once; collapsing one leaves it out

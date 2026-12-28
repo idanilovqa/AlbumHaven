@@ -35,9 +35,14 @@ class _Library:
             self.root_id = connection.execute("""insert into library.library_roots
                 (library_id,root_path,root_kind,is_active) values(%s,%s,'main_library',true) returning id""",
                 (self.library_id, "/" + self.token)).fetchone()["id"]
-            self.artist_id = connection.execute("""insert into library.local_artists (library_id,artist_key,name)
-                values(%s,%s,%s) returning id""", (self.library_id, self.token, self.token)).fetchone()["id"]
             connection.execute("delete from library.audio_read_check_backfill where library_id=%s", (self.library_id,))
+        self.add_artist()
+
+    def add_artist(self):
+        [artist] = self.query("""insert into library.local_artists (library_id,artist_key,name) values(%s,%s,%s)
+            on conflict (library_id,artist_key) do update set name=excluded.name returning id""",
+            self.library_id, self.token, self.token)
+        self.artist_id = artist["id"]
 
     def add(self, name, content, *, length=None, size=None, on_disk=True, problem="Missing artist and album", **entry):
         """One loose file; returns its id."""
@@ -201,6 +206,7 @@ def test_audio_read_check_contract_opens_only_the_files_without_a_length_at_prod
 
     def run(songs):
         library.clear()
+        library.add_artist()  # the library retires an artist with its last song
         library.add_known(songs)
         damaged = {library.add(name, bytes(5_000)) for name in ("zeros-1.mp3", "zeros-2.mp3")}
         counts = OperationCounts()

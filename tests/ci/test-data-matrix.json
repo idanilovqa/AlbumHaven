@@ -39584,6 +39584,28 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
+    "case": "FTC-MBID-060 the open search suggestions stay at the search box while the side bar folds and unfolds",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "gallery-search:suggestions-side-bar-fold"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "search-suggestions-follow-the-search-box-in-every-frame",
+      "search-suggestions-stay-open-while-the-side-bar-folds"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:suggestions-side-bar-fold"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
     "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
     "profile": "functional-core",
     "setupScope": "suite",

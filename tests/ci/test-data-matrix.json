@@ -125441,6 +125441,34 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-064 the album's first disc and its joined disc are headed by their MusicBrainz names in Album Details, at PC width and at 390 px",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "first-disc-headed-by-its-musicbrainz-name",
+      "joined-disc-headed-by-its-musicbrainz-name",
+      "no-bonus-disc-label-for-a-named-disc"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-064",
+      "filesystemCopy": "media/cases/ftc-mbid-064"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
     "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then \"…\" opening the rest over the page",
     "profile": "functional-core",

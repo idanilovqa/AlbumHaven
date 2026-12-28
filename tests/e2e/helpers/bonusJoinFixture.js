@@ -87,6 +87,7 @@ export async function removeBonusJoinFixture(fixture) {
 // both albums for the separation pass, which the next scan starts. The songs' places on the join's edition are
 // stored as the matcher stores them: on a disc of their own (editionDisc), else after the main album's songs on
 // disc 1. Files numbered from 1 again are a bonus disc of the album, disc 2; files numbered on are loose songs.
+// With discTitles the join's edition is stored too, as a MusicBrainz release whose discs have these titles.
 const RECORD = `
 import json, os, sys, uuid
 from pathlib import Path
@@ -121,18 +122,28 @@ with psycopg.connect(os.environ["ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL"], row_
     places = [{"track_id": song["id"], "disc": edition_disc or 1,
                "position": place if edition_disc else len(main_songs) + place}
               for place, song in enumerate(in_order, start=1)]
+    release, disc_titles = str(uuid.uuid4()), json.loads(sys.argv[8])
+    if disc_titles:
+        group = str(uuid.uuid4())
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, %s, now())", (group, sys.argv[3]))
+        connection.execute("""
+            insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media, refreshed_at)
+            values (%s, %s, %s, '[]', %s::jsonb, now())
+        """, (release, group, sys.argv[3], json.dumps([{"position": place, "title": title, "tracks": []}
+                                                      for place, title in enumerate(disc_titles, start=1)])))
     connection.execute("""
         insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, main_album_key,
           release_mbid, bonus_track_ids, bonus_signature, main_signature, bonus_places, bonus_disc)
         values (%s, %s, 'joined', null, %s, %s, %s, %s, %s, %s::jsonb, %s)
-    """, (main["library_id"], bonus["album_key"], main["album_key"], str(uuid.uuid4()),
+    """, (main["library_id"], bonus["album_key"], main["album_key"], release,
           [song["id"] for song in bonus_songs], songs_signature(bonus_songs), songs_signature(main_songs),
           json.dumps(places), bonus_disc))
     connection.commit()
 print(json.dumps({"mainAlbumKey": main["album_key"], "bonusAlbumKey": bonus["album_key"]}))
 `;
 
-export async function recordBonusJoin(fixture, { editionDisc = null } = {}) {
+export async function recordBonusJoin(fixture, { editionDisc = null, discTitles = [] } = {}) {
   resolveIsolatedE2ESetupConnection(String(process.env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL || '').trim());
   const owned = path.resolve(fixture.owner);
   if (path.dirname(owned) !== path.resolve(fixture.mediaRoot) || !OWNER_NAME.test(path.basename(owned))) {
@@ -140,7 +151,7 @@ export async function recordBonusJoin(fixture, { editionDisc = null } = {}) {
   }
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), ['-c', RECORD, REPOSITORY_ROOT, owned,
     fixture.main.title, fixture.bonus.title, String(fixture.main.songs.length), String(fixture.bonus.songs.length),
-    editionDisc ? String(editionDisc) : ''],
+    editionDisc ? String(editionDisc) : '', JSON.stringify(discTitles)],
   { encoding: 'utf8', windowsHide: true });
   return JSON.parse(stdout);
 }

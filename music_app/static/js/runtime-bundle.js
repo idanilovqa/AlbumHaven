@@ -11050,6 +11050,45 @@ function revealGalleryArtistInfoSurface(surface, anchor) {
   return offset;
 }
 
+
+
+
+function keepGalleryArtistInfoThroughResize({ layoutChanged = false } = {}) {
+  const active = galleryMainSurfaceController?.current?.();
+  if (!active?.surface?.matches?.('.artist-info-overlay')) return;
+  const { surface } = active;
+  const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
+  const sheets = typeof syncMobileArtistInfoDialog === 'function';
+
+  if (sheets && !layoutChanged && surface.classList.contains('is-mobile-artist-dialog') !== mobile) return;
+  const body = surface.querySelector?.('.artist-info-overlay__body');
+  const read = Number(body?.scrollTop || 0);
+  if (sheets) syncMobileArtistInfoDialog(surface, true);
+  if (mobile) {
+
+    if (surface.classList.contains('trigger-anchor-surface') && typeof clearTriggerAnchor === 'function') {
+      clearTriggerAnchor(surface);
+      activateGalleryMainTriggerSurface(surface, active.anchor);
+    }
+    placeGalleryAnchoredSurface(surface, active.anchor, 'left');
+  } else {
+    const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
+    if (!anchor || anchor.isConnected === false) {
+      closeGalleryMainSurface(false);
+      return;
+    }
+    moveGalleryArtistInfoAnchor(active, anchor);
+    surface.style.removeProperty('--artist-info-panel-max-height');
+    surface.style.removeProperty('--artist-info-body-max-height');
+    positionGalleryAnchoredSurface(surface, active.anchor, 'left');
+    const viewportBottom = getGalleryArtistInfoViewportBottom();
+    if (Number(surface.getBoundingClientRect().bottom) > viewportBottom) {
+      constrainGalleryArtistInfoSurface(surface, active.anchor, viewportBottom);
+    }
+  }
+  if (body && body.scrollTop !== read) body.scrollTop = read;
+}
+
 function positionArtistFamilyPanelEnvelope(panel, anchor) {
   if (!panel || !anchor?.getBoundingClientRect) return;
   const place = () => placeArtistFamilyPanelEnvelope(panel, anchor);
@@ -11511,6 +11550,13 @@ function getGalleryFamilyContextKey(view = state.view) {
   ]);
 }
 
+
+function activateGalleryMainTriggerSurface(surface, anchor) {
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(surface, () => {
+    if (galleryMainSurfaceController.current()?.surface === surface) closeGalleryMainSurface(false);
+  }, { anchor });
+}
+
 function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   if (!anchor || !surface) return false;
   if (surface.matches?.('.gallery-anchored-menu') && surface.parentElement !== document.body) {
@@ -11525,9 +11571,7 @@ function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   if (key === 'sources') hydrateDeferredNonAlbumTracksForAlbumTypes();
   if (previous) closeGalleryMainSurface(false, { immediate: true });
   galleryMainSurfaceCloseCallbacks.get(surface)?.();
-  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(surface, () => {
-    if (galleryMainSurfaceController.current()?.surface === surface) closeGalleryMainSurface(false);
-  }, { anchor });
+  activateGalleryMainTriggerSurface(surface, anchor);
   galleryMainSurfaceController.activate({ key, anchor, surface,
     anchorSectionKey: anchor.closest?.('[data-virtual-section-key]')?.dataset.virtualSectionKey || null,
     familyContextKey: key === 'artist-family' ? getGalleryFamilyContextKey() : null,
@@ -12607,20 +12651,7 @@ function initGalleryMain() {
   window.addEventListener('album-haven:artist-tree-settled', updateGalleryMainChrome);
   window.addEventListener('resize', () => {
     updateGalleryMainChrome();
-    const active = galleryMainSurfaceController?.current?.();
-    if (active?.surface?.matches?.('.artist-info-overlay')
-        && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) {
-      const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
-      if (!anchor) {
-        closeGalleryMainSurface(false);
-        return;
-      }
-      moveGalleryArtistInfoAnchor(active, anchor);
-    }
-    if (active?.surface?.matches?.('.artist-info-overlay')) {
-      positionGalleryAnchoredSurface(active.surface, active.anchor, 'left');
-      revealGalleryArtistInfoSurface(active.surface, active.anchor);
-    }
+    keepGalleryArtistInfoThroughResize();
   });
   if (!galleryFamilyDragHandlersBound) {
     galleryFamilyDragHandlersBound = true;
@@ -83740,7 +83771,6 @@ function initMobileNavigation() {
     placeMobileSearchCaretAtEnd(searchInput);
   });
   const applyLayoutProfileChange = () => {
-    if (galleryMainSurfaceController?.current?.()?.surface?.matches?.('.artist-info-overlay')) closeGalleryMainSurface(false);
     const saved = window.AlbumHavenDevicePreferences?.read('galleryDisplayPreferences', null);
     if (saved) {
       state.gallery.displayPreferences = saved;
@@ -83754,6 +83784,7 @@ function initMobileNavigation() {
     restorePlayerAppearance();
     updatePlayerUi();
     if (typeof renderMobileHome === 'function') renderMobileHome();
+    if (typeof keepGalleryArtistInfoThroughResize === 'function') keepGalleryArtistInfoThroughResize({ layoutChanged: true });
   };
   window.matchMedia('(max-width: 900px)').addEventListener('change', applyLayoutProfileChange);
 

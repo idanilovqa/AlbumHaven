@@ -135,7 +135,10 @@ def _start_library_warmup(
         if freeze_startup_objects is None or stop_requested.is_set():
             return
         try:
-            runtime.logger.info("Start-up objects frozen for garbage collection: %s", freeze_startup_objects())
+            began = time.perf_counter()
+            frozen = freeze_startup_objects()
+            runtime.logger.info(
+                "Start-up objects frozen for garbage collection: %s elapsed_ms=%d", frozen, (time.perf_counter() - began) * 1000)
         except Exception:
             runtime.logger.exception("Freezing start-up objects failed.")
 

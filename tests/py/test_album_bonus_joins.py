@@ -151,7 +151,10 @@ def test_a_later_main_disc_in_a_folder_of_its_own_is_no_bonus_disc():
             [_album(1, "Glasswork CD1", MAIN), _album(2, bonus_title, BONUS)],
             [{**_result(1, edition), "disc_position": 1}, {**_result(2, edition), "disc_position": 2}],
             {edition["id"]: edition})
-    assert {(item["bonus_album_id"], item["state"], item["reason"]) for item in parts(None)} == {(2, "apart", "main_disc")}
+    # Two whole discs of one release under one album's name are that album (full discs, below).
+    assert [(item["state"], item["bonus_disc"]) for item in parts(None)] == [("joined", 2)]
+    assert {(item["bonus_album_id"], item["state"], item["reason"])
+            for item in parts(None, "Marrow CD2")} == {(2, "apart", "main_disc")}
     assert [item["bonus_disc"] for item in parts("Bonus Disc")] == [2]
     assert [item["bonus_disc"] for item in parts(None, "Glasswork Bonus")] == [2]
 
@@ -280,11 +283,57 @@ def test_a_disc_number_in_the_title_says_which_is_the_album_and_which_its_extra_
     assert [item for item in swapped if item["bonus_album_id"] == 1 and item["state"] == "joined"] == []
 
 
-def test_two_main_discs_without_a_name_or_each_with_one_stay_as_they_are():
+def test_whole_discs_of_one_release_under_one_albums_name_are_one_album():
+    """Each album is a whole disc of the release in its order: the later disc joins the earlier as that disc."""
     for first, second in (("Glasswork - Cd1", "Glasswork - Cd2"), ("Glasswork (CD 1)", "Glasswork (CD 2) [Remastered]"),
                           ("Glasswork Volume 1", "Glasswork Volume 2"), ("Glasswork CD1 - Day", "Glasswork CD2 - Night"),
-                          ("Glasswork CD1", "Marrow CD2 - Night")):
-        assert _discs(first, second) == {2: ("apart", None, "main_disc")}, (first, second)
+                          ('Glasswork "Part One:', 'Glasswork "Part Two:')):
+        assert _discs(first, second) == {2: ("joined", 1, 2)}, (first, second)
+    edition = {**_two_discs("00000000-0000-4000-8000-000000000026"), "title": "Glasswork"}
+    (decision,) = bonus_join_decisions(
+        [_album(1, 'Glasswork "Part One:', MAIN), _album(2, 'Glasswork "Part Two:', BONUS)],
+        [{**_result(1, edition), "disc_position": 1}, {**_result(2, edition), "disc_position": 2}],
+        {edition["id"]: edition})
+    assert decision["release_mbid"] == edition["id"]
+    assert decision["bonus_places"] == [(2, 1), (2, 2), (2, 3), (2, 4)]
+    # The earlier disc is the album whatever the albums' order and sizes.
+    (turned,) = bonus_join_decisions(
+        [_album(2, "Glasswork CD2", MAIN), _album(1, "Glasswork CD1", BONUS)],
+        [{**_result(2, edition), "disc_position": 1}, {**_result(1, edition), "disc_position": 2}],
+        {edition["id"]: edition})
+    assert (turned["bonus_album_id"], turned["main_album_id"], turned["bonus_disc"]) == (1, 2, 2)
+
+
+def test_discs_of_one_release_that_are_less_than_whole_discs_of_one_album_stay_as_they_are():
+    apart = {2: ("apart", None, "main_disc")}
+    # Titles of two albums: a box, or two albums on one release.
+    assert _discs("Glasswork CD1", "Marrow CD2 - Night") == apart
+    # A disc that lacks a song, has its songs in another order, or is numbered otherwise.
+    assert _discs("Glasswork CD1", "Glasswork CD2", bonus=BONUS[:3]) != {2: ("joined", 1, 2)}
+    assert _discs("Glasswork CD1", "Glasswork CD2", main=MAIN[:11]) == apart
+    swapped = [{**BONUS[1], "track_number": 1}, {**BONUS[0], "track_number": 2}, *BONUS[2:]]
+    assert _discs("Glasswork CD1", "Glasswork CD2", bonus=swapped) == apart
+    assert _discs("Glasswork CD1", "Glasswork CD2", bonus=_numbered(1, 2, 3, 3)) == {
+        2: ("apart", None, "bonus_numbers_unclear")}
+    # Two albums the matcher holds for the same disc.
+    edition = {**_two_discs("00000000-0000-4000-8000-000000000026"), "title": "Glasswork"}
+    copy = [{**song, "id": 100 + song["id"]} for song in BONUS]
+    decided = bonus_join_decisions(
+        [_album(1, "Glasswork CD1", MAIN), _album(2, "Glasswork CD2", BONUS), _album(3, "Glasswork CD2", copy)],
+        [{**_result(1, edition), "disc_position": 1}, {**_result(2, edition), "disc_position": 2},
+         {**_result(3, edition), "disc_position": 2}], {edition["id"]: edition})
+    assert [item for item in decided if item["state"] == "joined"] == []
+
+
+def test_three_whole_discs_of_one_release_join_the_album_of_the_first():
+    third = _songs(17, 3)
+    edition = {**_two_discs("00000000-0000-4000-8000-000000000036"), "title": "Glasswork"}
+    edition["media"].append({"position": 3, "title": None, "tracks": _release("x", third)["media"][0]["tracks"]})
+    decided = bonus_join_decisions(
+        [_album(1, "Glasswork CD1", MAIN), _album(2, "Glasswork CD2", BONUS), _album(3, "Glasswork CD3", third)],
+        [{**_result(number, edition), "disc_position": number} for number in (1, 2, 3)], {edition["id"]: edition})
+    assert sorted((item["bonus_album_id"], item["state"], item["main_album_id"], item["bonus_disc"])
+                  for item in decided) == [(2, "joined", 1, 2), (3, "joined", 1, 3)]
 
 
 def test_the_name_of_an_extra_disc():

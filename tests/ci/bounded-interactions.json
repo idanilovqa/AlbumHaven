@@ -14616,7 +14616,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 40
+        "scanned_rows": 67
       },
       "growth": {
         "metric": "scanned_rows",

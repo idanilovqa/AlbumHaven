@@ -61095,7 +61095,8 @@ function buildConvertChangeHtml(row) {
 
 
 function buildFolderChangeHtml(row, from) {
-  const change = window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
+  const change = row.kind === 'album_folder' ? `<span>${escapeHtml(from)}</span>`
+    : window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
   return withStayedReasonHtml(row, editsQueueLacksFolder(row)
     ? `<span class="edits-queue-change">${change}${buildStatusBadgeHtml({ label: 'Choose a folder first', size: 'small' })}</span>`
     : change);

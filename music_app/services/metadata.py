@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 import re
 try:
-    from mutagen import File as MutagenFile
+    from mutagen import File as MutagenFile, MutagenError
 except ImportError:
     MutagenFile = None
 try:
@@ -323,6 +323,37 @@ _CODEC_NAMES = {
 _AVERAGE_BITRATE_CODECS = frozenset({"WavPack", "TTA", "APE", "Opus"})
 
 
+# Why no audio was found in a file that opened and holds bytes (``audio_read_problem`` of its entry). Tag keys are
+# lower case, so no tag can carry this one.
+_READ_PROBLEM = "AUDIO_READ_PROBLEM"
+# Whose errors are about a tag, met before the audio was looked at. By module: an APE stream's own error is a
+# subclass of its tag's.
+_TAG_ERROR_MODULES = ("mutagen.apev2", "mutagen.id3")
+
+
+def _audio_read_problem(handle, path: Path, error: Exception | None) -> dict[str, object] | None:
+    """What a failed read says about the file; None when it says nothing: an empty file, a tag no reader
+    understands before audio nobody looked at, or a drive or share that went away during the read."""
+    if error is not None:
+        cause: BaseException | None = error
+        while cause is not None:
+            if isinstance(cause, OSError) or any(isinstance(item, OSError) for item in cause.args):
+                return None
+            cause = cause.__cause__ or cause.__context__
+        if not isinstance(error, MutagenError) or type(error).__module__.startswith(_TAG_ERROR_MODULES):
+            return None
+    try:
+        # The drive still answers: a read that failed with it proves nothing.
+        if path.stat().st_size == 0:
+            return None
+        handle.seek(0)
+        if not handle.read(1):
+            return None
+    except (OSError, ValueError):
+        return None
+    return {"cause": type(error).__name__ if error is not None else "UnknownFormat"}
+
+
 def read_tags(path: Path) -> dict[str, object]:
     if path.suffix.casefold() == ".mdf":
         return _cd_image_tags(path)
@@ -337,6 +368,7 @@ def read_tags(path: Path) -> dict[str, object]:
     except OSError:
         handle = None
     view = None
+    read_problem = None
     try:
         data: dict[str, object] = {}
         if handle is None:
@@ -347,6 +379,8 @@ def read_tags(path: Path) -> dict[str, object]:
                 handle.seek(0)
             source = view if view is not None else handle
         audio_full = MutagenFile(source)
+        if audio_full is None and handle is not None:
+            read_problem = _audio_read_problem(handle, path, None)
         if audio_full is not None and getattr(audio_full, "tags", None):
             for key, value in audio_full.tags.items():
                 data[str(key).lower()] = value
@@ -367,8 +401,10 @@ def read_tags(path: Path) -> dict[str, object]:
             data["bit_depth"] = getattr(info, "bits_per_sample", None)
         for key, value in _apev2_tags(handle, path).items():
             data.setdefault(key, value)
-    except Exception:
+    except Exception as error:
         data = _apev2_tags(handle, path)
+        if handle is not None:
+            read_problem = _audio_read_problem(handle, path, error)
     finally:
         if view is not None:
             view.close()  # non-owning: the handle stays open until the line below
@@ -376,7 +412,19 @@ def read_tags(path: Path) -> dict[str, object]:
             handle.close()
     if "duration_seconds" not in data and path.suffix.casefold() == ".wv":
         data.update(_wavpack_stream(path))
+    if read_problem is not None and "duration_seconds" not in data:
+        data[_READ_PROBLEM] = {**read_problem, "tags_read": bool(data)}
     return data
+
+
+def audio_read_problem_of(path: Path) -> dict[str, object] | None:
+    """Why no audio can be read from a file, as a scan records it; None when there is nothing to say. Raises
+    ``OSError`` when the file cannot be reached, before or after the read."""
+    with path.open("rb") as handle:
+        handle.read(1)
+    problem = read_tags(path).get(_READ_PROBLEM)
+    path.stat()
+    return problem
 
 
 def _wavpack_stream(path: Path) -> dict[str, object]:
@@ -1235,6 +1283,7 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
         "sample_rate": tags.get("sample_rate"),
         "bit_depth": tags.get("bit_depth"),
         "text_corrections": text_corrections,
+        "audio_read_problem": tags.get(_READ_PROBLEM),
         "embedded_cue": embedded_cue,
         # A CD image's (``_cd_image_tags``): absent for every other file.
         **{key: tags[key] for key in CD_IMAGE_FIELDS if key in tags},

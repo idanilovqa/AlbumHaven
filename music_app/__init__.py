@@ -714,6 +714,11 @@ def create_asgi_app():
 
         _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(runtime.config, logger=runtime.logger)
         _app.state.empty_album_retirement_backfill.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
+        # Migration 0954: the one-time read of the stored files without a length ("Damaged audio file").
+        from music_app.services.audio_read_check_backfill import AudioReadCheckBackfill
+
+        _app.state.audio_read_check_backfill = AudioReadCheckBackfill(runtime.config, logger=runtime.logger)
+        _app.state.audio_read_check_backfill.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
         # Migration 0464: the one-time grouping passes (regroup, carry, copy labels), once per library.
         from music_app.services.one_time_grouping_passes import GroupingPasses
 
@@ -834,6 +839,11 @@ def create_asgi_app():
                     "empty album retirement",
                     lambda: asyncio.to_thread(_app.state.empty_album_retirement_backfill.stop)
                     if getattr(_app.state, "empty_album_retirement_backfill", None) is not None else None,
+                ),
+                (
+                    "audio read check",
+                    lambda: asyncio.to_thread(_app.state.audio_read_check_backfill.stop)
+                    if getattr(_app.state, "audio_read_check_backfill", None) is not None else None,
                 ),
                 (
                     "grouping passes",

@@ -421,6 +421,9 @@
     "library.custom_collection_artwork": {
       "kind": "global"
     },
+    "library.audio_read_check_backfill": {
+      "kind": "aggregate"
+    },
     "library.empty_album_retirement_backfill": {
       "kind": "aggregate"
     },
@@ -959,6 +962,14 @@
       ]
     },
     "library.local_track_file_text_correction_writes": {
+      "owner": [
+        [
+          "track_file_id",
+          "track_file"
+        ]
+      ]
+    },
+    "library.local_track_file_read_problems": {
       "owner": [
         [
           "track_file_id",

@@ -1,0 +1,95 @@
+"""A file no audio can be read from is recorded with its cause; one that could not be reached is not."""
+
+import io
+
+import pytest
+
+from music_app.services import metadata
+from music_app.services.cache import deserialize_file_entry, serialize_file_entry
+from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
+
+FRAMES = (b"\xff\xfb\x90\x00" + bytes(413)) * 200  # silent MPEG-1 Layer III, 128 kbit/s, 44.1 kHz
+# A CD image is described by its .mds file and has its own problem field.
+READ_AS_AUDIO = [extension for extension in LIBRARY_AUDIO_EXTENSIONS if extension != ".mdf"]
+
+
+def _write(tmp_path, name, content):
+    path = tmp_path / name
+    path.write_bytes(content)
+    return path
+
+
+@pytest.mark.parametrize("extension", READ_AS_AUDIO)
+@pytest.mark.parametrize("content", [bytes(200_000), b"ab"], ids=["zeros", "cut short"])
+def test_a_file_without_audio_records_why(tmp_path, extension, content):
+    entry = metadata.read_metadata_for_file(_write(tmp_path, f"song{extension}", content))
+    assert entry["duration_seconds"] is None
+    assert entry["audio_read_problem"]["cause"] and entry["audio_read_problem"]["tags_read"] is False
+
+
+def test_zeros_before_the_audio_are_damage(tmp_path):
+    entry = metadata.read_metadata_for_file(_write(tmp_path, "song.mp3", bytes(2_000_000) + FRAMES))
+    assert entry["audio_read_problem"] == {"cause": "HeaderNotFoundError", "tags_read": False}
+
+
+@pytest.mark.parametrize("name,content", [
+    ("whole.mp3", FRAMES), ("cut.mp3", FRAMES[:5_000]), ("empty.mp3", b""), ("empty.flac", b""), ("image.mdf", bytes(4096)),
+], ids=["whole", "cut short", "empty mp3", "empty flac", "disc image"])
+def test_a_readable_empty_or_image_file_is_not_damaged(tmp_path, name, content):
+    assert metadata.read_metadata_for_file(_write(tmp_path, name, content))["audio_read_problem"] is None
+
+
+def test_a_readable_ape_tag_beside_unreadable_audio_is_noted(tmp_path):
+    item = (5).to_bytes(4, "little") + bytes(4) + b"Album\0Album"
+    footer = b"APETAGEX" + (2000).to_bytes(4, "little") + (len(item) + 32).to_bytes(4, "little") \
+        + (1).to_bytes(4, "little") + bytes(12)
+    entry = metadata.read_metadata_for_file(_write(tmp_path, "song.mp3", bytes(50_000) + item + footer))
+    assert entry["album"] == "Album" and entry["audio_read_problem"]["tags_read"] is True
+
+
+class _LostDrive(io.BytesIO):
+    """An open file whose drive goes away after its first ``reads`` reads."""
+
+    def __init__(self, content, reads):
+        super().__init__(content)
+        self.name = "song.mp3"
+        self.left = reads
+
+    def read(self, *args):
+        self.left -= 1
+        if self.left < 0:
+            raise OSError(6, "The device is not ready")
+        return super().read(*args)
+
+
+@pytest.mark.parametrize("reads", range(4))
+def test_a_drive_lost_during_the_read_is_not_damage(tmp_path, monkeypatch, reads):
+    path = _write(tmp_path, "song.mp3", bytes(200_000))
+    monkeypatch.setattr("builtins.open", lambda *_args, **_kwargs: _LostDrive(bytes(200_000), reads))
+    assert metadata._READ_PROBLEM not in metadata.read_tags(path)
+
+
+def test_a_file_that_cannot_be_reached_is_not_damage(tmp_path):
+    path = tmp_path / "gone.mp3"
+    assert metadata.read_tags(path) == {}
+    with pytest.raises(OSError):
+        metadata.audio_read_problem_of(path)
+
+
+def test_a_tag_that_cannot_be_read_says_nothing_about_the_audio(tmp_path, monkeypatch):
+    from mutagen.id3 import ID3UnsupportedVersionError
+
+    def refuse(_source):
+        raise ID3UnsupportedVersionError("ID3v2.9 not supported")
+
+    monkeypatch.setattr(metadata, "MutagenFile", refuse)
+    assert metadata._READ_PROBLEM not in metadata.read_tags(_write(tmp_path, "song.mp3", FRAMES))
+
+
+def test_the_record_is_stored_and_cleared_with_the_entry(tmp_path):
+    path = _write(tmp_path, "song.mp3", bytes(5_000))
+    damaged = serialize_file_entry(metadata.read_metadata_for_file(path))
+    assert deserialize_file_entry(damaged)["audio_read_problem"] == damaged["audio_read_problem"] != None  # noqa: E711
+    path.write_bytes(FRAMES)
+    repaired = serialize_file_entry(metadata.read_metadata_for_file(path))
+    assert repaired["audio_read_problem"] is None, "kept, so that a merge into the stored entry clears it"

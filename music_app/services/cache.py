@@ -89,6 +89,8 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
     if "text_corrections" in entry:
         # Kept even when null, so a merge into the stored entry clears it.
         serialized["text_corrections"] = entry.get("text_corrections") or None
+    if "audio_read_problem" in entry:
+        serialized["audio_read_problem"] = entry.get("audio_read_problem") or None
     return serialized
 
 def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
@@ -139,6 +141,8 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         deserialized["total_tracks"] = entry.get("total_tracks")
     if entry.get("text_corrections"):
         deserialized["text_corrections"] = entry["text_corrections"]
+    if entry.get("audio_read_problem"):
+        deserialized["audio_read_problem"] = entry["audio_read_problem"]
     return deserialized
 
 

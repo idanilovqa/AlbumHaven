@@ -1551,6 +1551,8 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
       && lastStatus.file_identity_backfill_in_progress !== true
       && (lastStatus.folder_file_counts_backfill === null || lastStatus.folder_file_counts_backfill === undefined)
       && (lastStatus.empty_album_retirement_backfill ?? null) === null
+      // The one-time read of stored files without a length (migration 0954).
+      && (lastStatus.audio_read_check_backfill ?? null) === null
       // The one-time grouping passes (migration 0464): regroup, carry and copy labels after start-up.
       && (lastStatus.grouping_passes ?? null) === null
     );

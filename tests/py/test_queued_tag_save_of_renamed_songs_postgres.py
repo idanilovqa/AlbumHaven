@@ -6,10 +6,12 @@ disk; the library learns of it before the save, or while the save waits its turn
 """
 from __future__ import annotations
 
+import logging
 import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -179,3 +181,28 @@ def test_live_repair_album_never_writes_into_another_song(songs):
         f"The repair of one song was written into another: {titles}")
     payload = decode_json(body)
     assert payload.get("ok") is False and "replaced on disk" in str(payload.get("error")), (status, payload)
+
+
+def test_live_recovery_after_a_stop_never_puts_old_tags_into_another_song(songs):
+    """The app stopped in a save that exchanges two track numbers, after its first file. The files change places
+    before the next start: each path then holds a number the save knows, in the other song."""
+    from music_app.services.library_roots import library_root_cache_identity
+    from music_app.services.metadata import apply_text_repairs_to_file
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+    from music_app.services.tag_edit_recovery import reconcile_unfinished_tag_edit_intents_on_startup
+
+    route, first, second, _page = songs
+    PostgresTagEditIntentRepository(route.config).prepare_intent(
+        library_root_identity=library_root_cache_identity(route.config),
+        changes=[{"path": path, "old_values": {"track_number": old}, "requested_values": {"track_number": new},
+                  "file_before": [Path(path).stat().st_size, Path(path).stat().st_mtime]}
+                 for path, old, new in ((first, "1", "2"), (second, "2", "1"))])
+    apply_text_repairs_to_file(Path(first), {"track_number": "2"})
+    _exchange(first, second)
+    before = {path: Path(path).read_bytes() for path in (first, second)}
+
+    summary = reconcile_unfinished_tag_edit_intents_on_startup(
+        SimpleNamespace(config=route.config, logger=logging.getLogger(__name__)))
+
+    written = [Path(path).name for path in before if Path(path).read_bytes() != before[path]]
+    assert written == [], f"Recovery wrote one song's old tags into another: {written} {summary}"

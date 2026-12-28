@@ -89,19 +89,26 @@ function buildAlbumMenuMusicBrainzItems() {
   ];
 }
 
+// The page's own right to edit an album's identity: the status names the look up rights only while look ups run.
+function canEditAlbumIdentity(album) {
+  return Boolean(album?.key) && window.AlbumHavenCapabilities?.allows?.('library.album_identity.edit') === true;
+}
+
 // MusicBrainz Info, worded by whether the album has an ID; it verifies with its own client, so it stays while no
 // lookup can run. Asked by the album's key, as its menu actions are (never by its track paths, which name no album here).
-async function appendAlbumMenuMusicBrainzInfoItem(menu, album) {
-  const albumKey = String(album?.key || '');
-  if (!mayRequestMusicBrainzLookups() || !albumKey) return;
+// ``open`` shows a menu that waited for this entry, its only one.
+async function appendAlbumMenuMusicBrainzInfoItem(menu, album, open = null) {
+  if (!canEditAlbumIdentity(album)) return;
+  const albumKey = String(album.key);
   try {
     const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
       { headers: { Accept: 'application/json' } });
     const target = response.ok ? (await response.json())?.target : null;
-    if (!target?.identity_editable || menu.hidden || menu.albumContext !== album) return;
+    if (!target?.identity_editable || (menu.hidden && !open) || menu.albumContext !== album) return;
     menu.insertAdjacentHTML('beforeend', `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
       target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>`);
-    if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
+    if (open) open();
+    else if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
   } catch {
     // Without the status the menu keeps its search items.
   }

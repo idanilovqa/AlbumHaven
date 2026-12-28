@@ -188,14 +188,23 @@ function showAlbumArtboxContextMenu(x, y, slot) {
   ) {
     items.push('<button type="button" class="album-card-context-menu-item" data-album-card-action="add-artbox">Add another artbox</button>');
   }
-  if (!items.length) return false;
+  // The album's own artbox also edits its MusicBrainz ID, as the album's card does (not on a phone).
+  const editsIdentity = slot !== ALBUM_ADDITIONAL_ARTBOX_SLOT && typeof canEditAlbumIdentity === 'function'
+    && canEditAlbumIdentity(album) && !isMobileClient() && !usesMobilePageLayout();
+  if (!items.length && !editsIdentity) return false;
   const menu = ensureAlbumCardContextMenu();
   menu.dataset.albumKey = String(album.key || '');
   menu.dataset.menuKind = 'artbox';
+  menu.albumContext = album;
   menu.innerHTML = items.join('');
-  menu.hidden = false;
-  placePointerMenu(menu, x, y);
-  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideAlbumCardContextMenu);
+  const open = () => {
+    menu.hidden = false;
+    placePointerMenu(menu, x, y);
+    if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideAlbumCardContextMenu);
+  };
+  menu.hidden = true;
+  if (items.length) open();
+  if (editsIdentity) void appendAlbumMenuMusicBrainzInfoItem(menu, album, items.length ? null : open);
   return true;
 }
 

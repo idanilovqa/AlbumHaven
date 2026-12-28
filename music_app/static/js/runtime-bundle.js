@@ -6208,14 +6208,23 @@ function showAlbumArtboxContextMenu(x, y, slot) {
   ) {
     items.push('<button type="button" class="album-card-context-menu-item" data-album-card-action="add-artbox">Add another artbox</button>');
   }
-  if (!items.length) return false;
+
+  const editsIdentity = slot !== ALBUM_ADDITIONAL_ARTBOX_SLOT && typeof canEditAlbumIdentity === 'function'
+    && canEditAlbumIdentity(album) && !isMobileClient() && !usesMobilePageLayout();
+  if (!items.length && !editsIdentity) return false;
   const menu = ensureAlbumCardContextMenu();
   menu.dataset.albumKey = String(album.key || '');
   menu.dataset.menuKind = 'artbox';
+  menu.albumContext = album;
   menu.innerHTML = items.join('');
-  menu.hidden = false;
-  placePointerMenu(menu, x, y);
-  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideAlbumCardContextMenu);
+  const open = () => {
+    menu.hidden = false;
+    placePointerMenu(menu, x, y);
+    if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideAlbumCardContextMenu);
+  };
+  menu.hidden = true;
+  if (items.length) open();
+  if (editsIdentity) void appendAlbumMenuMusicBrainzInfoItem(menu, album, items.length ? null : open);
   return true;
 }
 
@@ -59574,18 +59583,25 @@ function buildAlbumMenuMusicBrainzItems() {
 }
 
 
+function canEditAlbumIdentity(album) {
+  return Boolean(album?.key) && window.AlbumHavenCapabilities?.allows?.('library.album_identity.edit') === true;
+}
 
-async function appendAlbumMenuMusicBrainzInfoItem(menu, album) {
-  const albumKey = String(album?.key || '');
-  if (!mayRequestMusicBrainzLookups() || !albumKey) return;
+
+
+
+async function appendAlbumMenuMusicBrainzInfoItem(menu, album, open = null) {
+  if (!canEditAlbumIdentity(album)) return;
+  const albumKey = String(album.key);
   try {
     const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
       { headers: { Accept: 'application/json' } });
     const target = response.ok ? (await response.json())?.target : null;
-    if (!target?.identity_editable || menu.hidden || menu.albumContext !== album) return;
+    if (!target?.identity_editable || (menu.hidden && !open) || menu.albumContext !== album) return;
     menu.insertAdjacentHTML('beforeend', `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
       target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>`);
-    if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
+    if (open) open();
+    else if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
   } catch {
 
   }
@@ -62354,7 +62370,7 @@ function handleMusicBrainzCorrectionEvent(event) {
     if (!theirs.trim() || mine === theirs) return { level: 'same', confirm: false };
 
     if (!plainLetters(mine) && !plainLetters(theirs)) {
-      return { level: 'panel', confirm: field === 'album' || field === 'album_artist' };
+      return { level: 'panel', confirm: field !== 'title' };
     }
     if (field === 'album' || field === 'title') {
       const kind = titleKind(mine, theirs);
@@ -62363,7 +62379,7 @@ function handleMusicBrainzCorrectionEvent(event) {
     const letters = artistLetters(mine, theirs);
     return {
       level: letters === null ? 'panel' : 'hint',
-      confirm: field === 'album_artist' && (letters === null || letters > 1),
+      confirm: letters === null || letters > 1,
     };
   }
 
@@ -62526,14 +62542,33 @@ function tagEditMusicBrainzDifferences(updates) {
   const release = tagEditorMusicBrainzValues();
   const edited = Object.values(updates || {});
   const tracks = state.tagEditor?.tracks || [];
-  if (!release || !edited.length || (edited.length === 1 && tracks.length > 1)) return [];
+  if (!release || !edited.length) return [];
+  const songs = tagEditSongArtistDifferences(release, updates, tracks);
+  if (edited.length === 1 && tracks.length > 1) return songs;
   return TAG_EDITOR_MUSICBRAINZ_FIELDS.filter(([field]) => field !== 'title').flatMap(([field, label]) => {
     const values = new Set(edited.map((changes) => changes?.[field]));
     const [value] = values;
     if (values.size !== 1 || value === undefined || !release[field]) return [];
     return window.AlbumHavenTagWarnings.assess(field, value, release[field]).confirm
       ? [{ field, label, value: String(value), musicbrainz: String(release[field]) }] : [];
+  }).concat(songs);
+}
+
+
+
+function tagEditSongArtistDifferences(release, updates, tracks) {
+  const edited = Object.entries(updates || {});
+  const partial = edited.length < tracks.length;
+  const found = new Map();
+  edited.forEach(([path, changes]) => {
+    const musicbrainz = release.track_artists?.[path];
+    if (changes?.artist === undefined || !musicbrainz
+      || (partial && (changes.album !== undefined || changes.album_artist !== undefined))) return;
+    const value = String(changes.artist);
+    if (!window.AlbumHavenTagWarnings.assess('artist', value, musicbrainz).confirm) return;
+    found.set(JSON.stringify([musicbrainz, value]), { field: 'artist', label: 'Artist', value, musicbrainz });
   });
+  return [...found.values()];
 }
 
 function syncTagEditConfirmMusicBrainz(updates) {

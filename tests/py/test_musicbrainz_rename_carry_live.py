@@ -195,6 +195,41 @@ def test_live_a_save_without_an_answer_changes_no_exception(watcher_repair_inven
     assert _match_by_album(fixture) == {"Northern Rooms": ("automatic", RELEASE, 1)}
 
 
+def _credit_the_songs(fixture):
+    import json
+
+    media = [{"position": 1, "tracks": [
+        {"position": place, "title": title, "artist_credit": [{"name": artist, "artist_name": artist}]}
+        for place, (title, artist) in enumerate(
+            (("Lantern", "Brackenfold Choir"), ("Tidewater", "Oru Sund"), ("Copper Sky", "Brackenfold Choir")), start=1)]}]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set media = %s::jsonb where mbid = %s",
+                           (json.dumps(media), RELEASE))
+        connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'order_exact'")
+        connection.commit()
+
+
+@pytest.mark.parametrize("choice", ["continue", "unlink"])
+def test_live_one_song_s_new_artist_keeps_its_own_exception_or_unlinks_its_album(watcher_repair_inventory, choice):
+    """The album still holds the songs the save did not touch, and is the album that was edited all the same."""
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    _credit_the_songs(fixture)
+    [second] = [path for path in entries if "Tidewater" in path]
+
+    _complete(fixture, _prepared_intent(fixture, entries, [second], choice, artist="Lumo Duo"))
+
+    if choice == "unlink":
+        assert _match_by_album(fixture) == {"Signal Atlas": (None, None, 0)}
+        return
+    assert _match_by_album(fixture) == {"Signal Atlas": ("automatic", RELEASE, 2)}
+    assert ("Signal Atlas", "artist", "Lumo Duo", "Oru Sund", "confirmed_edit") in _exceptions(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert [row["title"] for row in connection.execute(
+            "select tracks.title from library.local_album_tag_exceptions kept"
+            " join library.local_tracks tracks on tracks.id = kept.local_track_id")] == ["Tidewater"]
+
+
 DESTINATION_GROUP = "e8f9a0b1-2c3d-4e4f-8a5b-0123456789cd"
 DESTINATION_RELEASE = "f9a0b1c2-3d4e-4f5a-8b6c-0123456789cd"
 

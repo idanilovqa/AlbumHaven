@@ -2177,6 +2177,12 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: No writes nothing, Continue writes that song alone and keeps the match": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-007 Edit MusicBrainz ID is in the right-click menu of an album's card and of its page while no look up can run": [
+      16.6
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzLookup.functional.spec.js|FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result": [
       16.6
     ],

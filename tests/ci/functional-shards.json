@@ -4034,6 +4034,25 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: No writes nothing, Continue writes that song alone and keeps the match",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+      "case": "FTC-MBTW-007 Edit MusicBrainz ID is in the right-click menu of an album's card and of its page while no look up can run",
+      "area": "album-details",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "MUSICBRAINZ_ENRICHMENT_ENABLED": "0"
+      }
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
       "case": "FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result",
       "area": "album-details",

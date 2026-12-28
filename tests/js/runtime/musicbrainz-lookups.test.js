@@ -10,7 +10,7 @@ const ButtonComponent = require(path.join(repoRoot, 'music_app/static/js/button-
 const navigationItemTemplate = read('music_app/templates/components/navigation-tree-item.html');
 const MBID = '6f3c2a1e-1111-4222-8333-444455556b51';
 
-function loadContext({ allowed = true, responses = {}, lookupsAvailable = true } = {}) {
+function loadContext({ allowed = true, responses = {}, lookupsAvailable = true, identity = true } = {}) {
   const requests = [];
   const toasts = [];
   const renders = [];
@@ -19,6 +19,7 @@ function loadContext({ allowed = true, responses = {}, lookupsAvailable = true }
     ButtonComponent,
     Date,
     JSON,
+    AlbumHavenCapabilities: { allows: (action) => identity && action === 'library.album_identity.edit' },
     state: {
       status: { allowed_actions: { 'catalogue.enrichment.request': allowed } },
       coverLookup: { drawerOpen: true },
@@ -112,9 +113,31 @@ test('MusicBrainz Info joins only the menu still showing that album', async () =
   await loadContext({ responses }).context.appendAlbumMenuMusicBrainzInfoItem(open, { key: 'k1' });
   assert.deepEqual(open.inserted, [], 'another album\'s menu is left alone');
 
-  const { context, requests } = loadContext({ allowed: false });
+  const { context, requests } = loadContext({ responses, identity: false });
   await context.appendAlbumMenuMusicBrainzInfoItem(menu(), { key: 'k1' });
   assert.deepEqual(requests, []);
+});
+
+// The status names the look up rights only while the look up service runs; editing an ID needs none.
+test('Edit MusicBrainz ID stays in the menu while the look up service does not run', async () => {
+  const responses = { 'GET /api/musicbrainz/lookups/target?album_key=k1': {
+    status: 200, body: { target: { album_has_mbid: true, identity_editable: true } } } };
+  const { context } = loadContext({ allowed: false, lookupsAvailable: false, responses });
+  const open = menu();
+  await context.appendAlbumMenuMusicBrainzInfoItem(open, open.albumContext);
+  assert.match(open.inserted.join(''), />Edit MusicBrainz ID</);
+  assert.deepEqual([...context.buildAlbumMenuMusicBrainzItems()], []);
+});
+
+test('a menu with nothing else to offer opens once its MusicBrainz ID entry is in, and never empty', async () => {
+  const at = (target) => ({ 'GET /api/musicbrainz/lookups/target?album_key=k1': { status: 200, body: { target } } });
+  for (const [target, opened] of [[{ album_has_mbid: false, identity_editable: true }, 1], [{ identity_editable: false }, 0]]) {
+    const { context } = loadContext({ responses: at(target) });
+    const waiting = { ...menu(), hidden: true };
+    let shown = 0;
+    await context.appendAlbumMenuMusicBrainzInfoItem(waiting, waiting.albumContext, () => { shown += 1; });
+    assert.deepEqual([shown, waiting.inserted.length], [opened, opened]);
+  }
 });
 
 test('each album menu action sends its own lookup for that album', async () => {

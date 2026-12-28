@@ -480,6 +480,13 @@ def _track_credit(track: Mapping[str, object], release_credit: object) -> list[M
     return credit
 
 
+def released_track_artist(track: Mapping[str, object], release_credit: object) -> str:
+    """A release track's artist as text, the release's own where the track names none; empty where that is
+    "Various Artists", who are no one."""
+    credit = _track_credit(track, release_credit) or list(release_credit or [])
+    return "" if _various_artists_only(credit) else credit_text(credit)
+
+
 def _names_every_track_artist(album: Mapping[str, object]) -> bool:
     """Whether a split album's artist ("Ada North / Ben South") names exactly the artists the release credits on
     its tracks, more than its own credit names: it stays, and each track takes its own artist (matcher 12). A

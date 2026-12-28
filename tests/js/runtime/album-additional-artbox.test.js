@@ -64,6 +64,26 @@ test('the first artbox offers Add another artbox only when it has art and no sec
   assert.match(menu.innerHTML, /data-album-card-action="remove-artbox">Remove artbox</);
 });
 
+test('the album page offers Edit MusicBrainz ID on the album cover, also where nothing else is offered, not on a phone', () => {
+  const entries = [];
+  const offered = (album, { slot = 0, allowed = true, phone = false } = {}) => {
+    const { context, menu } = load({ context: {
+      canEditAlbumIdentity: (shown) => allowed && Boolean(shown?.key), isMobileClient: () => phone, usesMobilePageLayout: () => phone,
+      appendAlbumMenuMusicBrainzInfoItem: (target, shown, open) => {
+        entries.push([target === menu && target.albumContext === shown, shown.key, typeof open]);
+        open?.();
+      } } });
+    context.state.modalReleases = [album];
+    return [context.showAlbumArtboxContextMenu(10, 20, slot), menu.hidden, entries.splice(0)];
+  };
+  const bare = { key: 'no-art', name: 'No art' };
+  assert.deepEqual(offered(testimony()), [true, false, [[true, 'neal-morse::testimony', 'object']]], 'beside Add another artbox');
+  assert.deepEqual(offered(bare), [true, false, [[true, 'no-art', 'function']]], 'alone, it opens the menu itself');
+  assert.deepEqual(offered(bare, { allowed: false }), [false, true, []]);
+  assert.deepEqual(offered(bare, { phone: true }), [false, true, []]);
+  assert.deepEqual(offered(testimony(), { slot: 1 }), [true, false, []]);
+});
+
 test('a new second artbox shows a plain + Add art box and disappears when Album Details closes', () => {
   const { context, calls } = load();
   context.state.modalReleases = [testimony()];

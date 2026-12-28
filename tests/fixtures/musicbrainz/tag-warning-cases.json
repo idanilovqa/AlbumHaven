@@ -1,8 +1,13 @@
 {
-  "note": "One table for the Python and JavaScript classifiers of edits that go against MusicBrainz. level: same, hint, panel. confirm: a whole-album save of this change asks first.",
+  "note": "One table for the Python and JavaScript classifiers of edits that go against MusicBrainz. level: same, hint, panel. confirm: a save of this change, for the whole album or of a song's artist, asks first.",
   "cases": [
     {"field": "album_artist", "musicbrainz": "Vela", "value": "Vela", "level": "same", "confirm": false},
     {"field": "album_artist", "musicbrainz": "Lumo Duo", "value": "Lumo Duo", "level": "same", "confirm": false},
+    {"field": "artist", "musicbrainz": "Vela", "value": "Vela", "level": "same", "confirm": false},
+    {"field": "artist", "musicbrainz": "Vela", "value": "Velca", "level": "hint", "confirm": false},
+    {"field": "artist", "musicbrainz": "Vela", "value": "Welca", "level": "hint", "confirm": true},
+    {"field": "artist", "musicbrainz": "Vela", "value": "Oru Sund", "level": "panel", "confirm": true},
+    {"field": "artist", "musicbrainz": "Q7", "value": "XK", "level": "panel", "confirm": true},
     {"field": "album_artist", "musicbrainz": "Vela", "value": "Velca", "level": "hint", "confirm": false},
     {"field": "album_artist", "musicbrainz": "Vela", "value": "vela", "level": "hint", "confirm": false},
     {"field": "album_artist", "musicbrainz": "Vela", "value": "Welca", "level": "hint", "confirm": true},

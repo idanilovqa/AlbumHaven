@@ -6,6 +6,7 @@ a query is compared by the stored text's trigram index alone and finds what ``se
 """
 from __future__ import annotations
 
+import re
 from typing import Callable, Iterable
 
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL
@@ -70,6 +71,27 @@ def row_search_text(album: dict, row: dict) -> str:
                         row.get("proposed_value")))
 
 
+def contains_pattern(text: str) -> str:
+    """The LIKE pattern of a text that holds ``text`` as it stands."""
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def contains_patterns(text: str) -> list[str]:
+    """The LIKE patterns by which a name lowered by the database holds ``text`` in any case. A database of the "C"
+    locale lowers ASCII letters alone: another letter is asked for in the cases a name is written in."""
+    def ascii_lower(value: str) -> str:
+        return "".join(char.lower() if char.isascii() else char for char in value)
+
+    spellings = [text.lower()] if text.isascii() else [text.lower(), text.upper(), text.title(), text.capitalize()]
+    return list(dict.fromkeys(contains_pattern(ascii_lower(spelling)) for spelling in spellings))
+
+
+def contains_indexed(text: str) -> bool:
+    """Whether a trigram index of names answers ``text`` in every locale: it has three ASCII letters or digits in a
+    row, and is no year (which stands in no name's index)."""
+    return bool(re.search(r"[A-Za-z0-9]{3}", text)) and not re.fullmatch(r"[0-9]{1,4}", text)
+
+
 def search_patterns(query: object) -> list[str]:
     """The LIKE patterns of a typed query, one per word, every one of which a change's text must hold; none for an
     empty query. Raises ValueError for a query longer than the box allows, or with no word of QUERY_WORD_MIN
@@ -86,7 +108,7 @@ def search_patterns(query: object) -> list[str]:
         raise ValueError("The search has too many words.")
     if words and max(map(len, words)) < QUERY_WORD_MIN:
         raise ValueError("The search needs a longer word.")
-    return ["%" + _indexed(key).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for key in words]
+    return [contains_pattern(_indexed(key)) for key in words]
 
 
 # The one-time fill of the changes stored before they kept a search text (0774). It reads only what is stored: a

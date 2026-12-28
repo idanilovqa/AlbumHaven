@@ -55,18 +55,15 @@ test('an empty filtered window advances the bounded owner before declaring no ma
   assert.match(rendererSource, /!items\.length && moreToLoad\)[\s\S]{0,80}loadNextProblematicServerSearchPage/);
 });
 
-test('virtual paging advances server, album, and Artist owners for settled searches', () => {
+test('virtual paging under a search advances its own pages and the Artist owner, never the whole list', () => {
   const nearEndStart = rendererSource.indexOf('onNearEnd: (');
-  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 700);
-  // Between the search's page and the list's pages stands only the failed-page rule: a render does not ask again.
-  assert.match(
-    nearEndSource,
-    /if \(problematicServerQuery\(\)\.key\) void loadNextProblematicServerSearchPage\(\);\s*(?:\/\/[^\n]*\s*)*if \(state\.utility\.problematicPageLoadFailed === true && !scrolled\) return;\s*void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/,
-  );
+  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 1300);
+  assert.match(nearEndSource, /if \(searching\) void loadNextProblematicServerSearchPage\(\);/);
+  assert.match(nearEndSource, /problematicPageLoadFailed === true && !scrolled\) return;\s*if \(!searching\) void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/);
   assert.doesNotMatch(
     rendererSource,
     /!items\.length && activeSearchQuery\.length < 2\s*&& \(state\.utility\.problematicHasMore \|\| state\.utility\.problematicArtistHasMore\)/,
-    'settled searches must keep filling matching rows from the album and Artist owners',
+    'settled searches must keep filling matching rows from the Artist owner',
   );
 });
 

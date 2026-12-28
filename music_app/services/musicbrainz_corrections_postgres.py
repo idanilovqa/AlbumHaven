@@ -23,16 +23,17 @@ from datetime import datetime, timezone
 from time import sleep
 from typing import Any
 
-from music_app.services import edits_queue_flat_order, foreground_requests
+from music_app.services import edits_queue_flat_order, foreground_requests, musicbrainz_rules_refresh
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY_SQL
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
-    ARTIST_FIELDS, artists_joined_kind, fill_search_texts, row_search_text, unopened_fills)
+    ARTIST_FIELDS, artists_joined_kind, contains_indexed, contains_patterns, fill_search_texts, row_search_text,
+    unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
-    ALBUM_FOLDER_KIND, ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist,
+    ALBUM_FOLDER_KIND, ALBUM_OWN_FIELDS, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist,
     mark_foreign_folders, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
@@ -107,7 +108,10 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # 19: a track titled as its album keeps a spelling the release's album title shares, and a lone disc of a larger release
 # takes no disc number, while a disc that takes one takes it whole; and an album matched to one disc of a Discogs
 # release is compared with that disc.
-COMPARE_RULES_VERSION = 19
+# 20: an edition named for its new mix ("20th Anniversary Edition Remix") goes to the edition tag whole.
+# 21: a small fix (SMALL_FIX_KINDS) applies on every match, and a mark of another script that only looks like the tag's
+# is no change (musicbrainz_rules_refresh marks the albums with a waiting name, once per library).
+COMPARE_RULES_VERSION = 21
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a
@@ -173,17 +177,19 @@ _STATE_SQL = f"""
     end
 """
 
-# The song values that wait with their album's match: shown before approval on a certain match alone.
-_SONG_VALUE_FIELDS_SQL = "'title', 'artist', 'track_number', 'disc_number'"
+# The values that wait with their album's match, the album's own and its songs': shown before approval on a certain
+# match alone.
+_MATCH_VALUE_FIELDS_SQL = f"{_ALBUM_OWN_FIELDS_SQL}, 'title', 'artist', 'track_number', 'disc_number'"
 # Whether a row's value is shown in place of the tag, the one rule of every reader: an applied row is; a waiting one
-# of the album's own fields never, nor the artist's new name on its songs; a song's value only on a certain match (a release the matcher does not hold back
-# on; an album with a release group, a Discogs release or no match has none) or where its own pair proves the song
-# on a partial one (``pair_proven``), any other at once; none where the user undid another value (``after_undo``). The decision is read by its key, for a waiting song value alone.
+# of the album's own fields (the artist's new name on its songs too) or of a song only on a certain match (a release the
+# matcher does not hold back on; an album with a release group, a Discogs release or no match has none) or where its own
+# pair proves the song on a partial one (``pair_proven``), any other at once; none where the user undid another value
+# (``after_undo``). Approval is for writing to files alone. The decision is read by its key, for such a value alone.
 _SHOWN_SQL = f"""
     case ({_STATE_SQL})
       when 'applied' then true
-      when 'pending' then not correction.after_undo and correction.field not in ({_ALBUM_OWN_FIELDS_SQL}) and correction.kind <> '{ARTIST_RENAME_KIND}'
-        and (correction.field not in ({_SONG_VALUE_FIELDS_SQL}) or correction.pair_proven
+      when 'pending' then not correction.after_undo
+        and (correction.field not in ({_MATCH_VALUE_FIELDS_SQL}) or correction.pair_proven
           -- As a value, by its key: as an EXISTS test the planner may read every decision once instead.
           or coalesce((select true from library.local_album_musicbrainz_releases certain
                        where certain.library_id = correction.library_id and certain.album_key = correction.album_key
@@ -845,6 +851,7 @@ _NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or e
 _KEYED_SUMMARIES_SQL = f"""
     select stored.album_key, albums.title as album_title, artists.name as artist_name,
            albums.release_year as year, albums.cover_path, stored.release_mbid::text as release_mbid,
+           albums.corrected_title, albums.corrected_album_artist,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole
     from keys
     cross join lateral (
@@ -870,16 +877,59 @@ _SUMMARY_TOTAL_SQL = f"""
     where counts.section = '{NEEDED_SECTION}'
 """
 _SUMMARY_COUNT_SQL = _active_library_cte() + _SUMMARY_TOTAL_SQL + ";"
+# A search of the albums needing a correction, by the title and artist of their tags and those the app shows instead.
+# First the library's albums that hold the text, by each name's trigram index (0024, 0254), at most %(limit)s of each.
+def _holds_sql(name: str, spellings: int) -> str:
+    """Whether a name holds the text in one of its ``spellings`` (%(holds0)s …), a condition each, as the index needs."""
+    return "(" + " or ".join(f"lower(btrim(coalesce({name}, ''))) like %(holds{number})s" for number in range(spellings)) + ")"
+
+
+def _holding_albums_sql(spellings: int) -> str:
+    names = [f"""
+    (select albums.album_key
+     from library.local_albums albums
+     where albums.library_id = (select library_id from active_library) and {shown}{_holds_sql(f"albums.{name}", spellings)}
+     limit %(limit)s)""" for name, shown in (
+        ("title", ""), ("corrected_title", "albums.corrected_title is not null and "),
+        ("corrected_album_artist", "albums.corrected_album_artist is not null and "))]
+    return _active_library_cte() + " union all ".join([*names, f"""
+    (select albums.album_key
+     from library.local_artists artists
+     join library.local_albums albums on albums.artist_id = artists.id and albums.library_id = artists.library_id
+     where artists.library_id = (select library_id from active_library) and {_holds_sql("artists.name", spellings)}
+     limit %(limit)s)"""]) + ";"
+
+
+HOLDING_ALBUMS_LIMIT = 1000
+# Then a page of those among them that need one.
+_NEEDED_AMONG_SQL = "and groups.album_key = any(%(holding_keys)s::text[])"
+
+
+# What the names' indexes do not answer (contains_indexed), a year, and a text that more albums hold than the limit are
+# compared on the page index's own albums instead, in its order and only until the page is full.
+def _needed_holds_sql(spellings: int) -> str:
+    names = ("albums.title", "albums.corrected_title", "albums.corrected_album_artist", "artists.name", "albums.release_year::text")
+    return f"""and exists (
+          select 1
+          from (select title, corrected_title, corrected_album_artist, release_year, artist_id from library.local_albums
+                where library_id = groups.library_id and album_key = groups.album_key offset 0) albums
+          left join lateral (select name from library.local_artists where id = albums.artist_id offset 0) artists on true
+          where {" or ".join(_holds_sql(name, spellings) for name in names)})"""
+
+
 # A page is read from the page index after the previous page's last album: no summary read, no sort. A client
 # without that cursor names its place by the offset alone, which the index is walked to. The page's summaries
 # and the total come in the same statement; an empty page still brings the total, on one row without an album.
-_SUMMARY_PAGE_SQL = _active_library_cte() + f"""
+def _summary_page_sql(held: str = "") -> str:
+    """The page's statement; ``held``: the condition of a search."""
+    return _active_library_cte() + f"""
     , keys as materialized (
       select groups.library_id, groups.album_key, groups.sort_title
       from library.local_album_musicbrainz_correction_groups groups
       where groups.library_id = (select library_id from active_library)
         and groups.section = '{NEEDED_SECTION}' and groups.grouping = '{NEEDED_GROUP}'
         and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
+        {held}
       order by groups.sort_title, groups.album_key
       offset %(offset)s limit %(limit)s
     ), summaries as materialized ({_KEYED_SUMMARIES_SQL}
@@ -891,6 +941,7 @@ _SUMMARY_PAGE_SQL = _active_library_cte() + f"""
     left join summaries on summaries.album_key = keys.album_key
     order by keys.sort_title, keys.album_key;
 """
+
 
 # The matcher's notification: a refresh raises it when an album of its batch newly has a change waiting for
 # approval (it is not yet in the needed section, which its groups store next). A raise clears a dismissal.
@@ -1909,7 +1960,8 @@ _EDITION_READS_SQL = "".join(f"""
 # Write the shown values (_SHOWN_SQL) beside the tag-derived ones
 # (local_albums.corrected_title and corrected_album_artist, local_tracks.corrected_title, corrected_artist and
 # corrected_track_number) for the given albums; null where nothing is shown. A row naming its track
-# (local_track_id) shows on that track alone, one naming none on every track at its place. An artist rename shows
+# (local_track_id) shows on that track alone, wherever it stands (it may have no number), over one naming none, which
+# shows on every track at its place. An artist rename shows
 # on each track whose artist is still the old name, in any case, as approving it writes them. An album that shows an
 # edition whose placement is not known is marked to be read (0765). Returns the albums whose values changed.
 _SYNC_SQL = _active_library_cte() + f"""
@@ -1987,24 +2039,37 @@ _SYNC_SQL = _active_library_cte() + f"""
       left join lateral (
         select name from library.local_artists where id = tracks.artist_id offset 0
       ) track_artist on true
+    ), song_values as materialized (
+      select tracks.id, applied.field, applied.proposed_value, true as named
+      from applied
+      join scope_tracks tracks on tracks.id = applied.local_track_id and tracks.album_key = applied.album_key
+      where applied.field in ('title', 'artist', 'track_number')
+      union all
+      select tracks.id, applied.field, applied.proposed_value, false
+      from applied
+      join scope_tracks tracks on tracks.album_key = applied.album_key and tracks.disc_number = applied.disc_number
+       and tracks.track_number = applied.track_number
+      where applied.local_track_id is null and applied.field in ('title', 'artist', 'track_number')
+    ), placed_values as (
+      select id,
+             coalesce(max(proposed_value) filter (where field = 'title' and named),
+                      max(proposed_value) filter (where field = 'title')) as title,
+             coalesce(max(proposed_value) filter (where field = 'artist' and named),
+                      max(proposed_value) filter (where field = 'artist')) as artist,
+             coalesce(max(number) filter (where named), max(number)) as track_number
+      from song_values
+      cross join lateral (select case when field = 'track_number' and proposed_value ~ '^0*[1-9][0-9]{{0,3}}$'
+                                      then proposed_value::integer end as number) numbered
+      group by id
     ), track_values as (
-      select tracks.id, tracks.album_key,
-             max(applied.proposed_value) filter (where applied.field = 'title') as title,
-             coalesce(max(applied.proposed_value) filter (where applied.field = 'artist'),
-                      max(renamed.proposed_value)) as artist,
-             max(applied.proposed_value::integer)
-               filter (where applied.field = 'track_number' and applied.proposed_value ~ '^0*[1-9][0-9]{{0,3}}$')
-               as track_number
+      select tracks.id, tracks.album_key, placed.title, coalesce(placed.artist, max(renamed.proposed_value)) as artist,
+             placed.track_number
       from scope_tracks tracks
-      left join applied
-        on applied.album_key = tracks.album_key and applied.field in ('title', 'artist', 'track_number')
-       and applied.disc_number = tracks.disc_number
-       and applied.track_number = tracks.track_number
-       and (applied.local_track_id is null or applied.local_track_id = tracks.id)
+      left join placed_values placed on placed.id = tracks.id
       left join applied renamed
         on renamed.album_key = tracks.album_key and renamed.kind = 'artist_rename' and renamed.field = 'album_artist'
        and lower(tracks.artist_name) = lower(renamed.current_value)
-      group by tracks.id, tracks.album_key
+      group by tracks.id, tracks.album_key, placed.title, placed.artist, placed.track_number
     ), tracks_changing as materialized (
       select track_values.*
       from track_values
@@ -2291,6 +2356,19 @@ def _connect_for_page(database_url: str) -> Any:
     return pooled_connection(database_url)
 
 
+def _search_of(connection: Any, holding: str) -> tuple[str, dict[str, object]]:
+    """How a page of the albums needing a correction is limited to those holding a text: its condition and values."""
+    if not holding:
+        return "", {}
+    patterns = contains_patterns(holding)
+    holds = {f"holds{number}": pattern for number, pattern in enumerate(patterns)}
+    if contains_indexed(holding):
+        found = connection.execute(_holding_albums_sql(len(patterns)), {**holds, "limit": HOLDING_ALBUMS_LIMIT + 1}).fetchall()
+        if len(found) <= HOLDING_ALBUMS_LIMIT:
+            return _NEEDED_AMONG_SQL, {"holding_keys": sorted({str(_row_mapping(row)["album_key"]) for row in found})}
+    return _needed_holds_sql(len(patterns)), holds
+
+
 class MusicBrainzCorrectionsPostgresRepository:
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None,
                  on_change: Callable[[tuple[str, ...]], None] | None = None) -> None:
@@ -2306,6 +2384,11 @@ class MusicBrainzCorrectionsPostgresRepository:
         """Store the given albums' groups, totals and corrected values. Returns the albums whose
         corrected values changed."""
         recount_albums(connection, album_keys)
+        return self._store_shown(connection, album_keys)
+
+    @staticmethod
+    def _store_shown(connection: Any, album_keys: list[str]) -> tuple[str, ...]:
+        """Store the given albums' shown values. Returns the albums whose values changed."""
         return tuple(sorted(str(_row_mapping(row)["album_key"]) for row in connection.execute(
             _SYNC_SQL, {"album_keys": album_keys}).fetchall()))
 
@@ -2344,24 +2427,40 @@ class MusicBrainzCorrectionsPostgresRepository:
                 if not edits_queue_flat_order.fill_flat_order(connection, unopened=unopened):
                     return
 
+    @staticmethod
+    def _mark_for_new_rules(connection: Any) -> bool:
+        """Mark, once per library, the albums the newest compare rules may change. Whether any album was marked."""
+        with _transaction(connection):
+            if not musicbrainz_rules_refresh.libraries_due(connection):
+                return False
+            connection.execute(_LOCK_SQL)
+            return musicbrainz_rules_refresh.mark_albums(connection) > 0
+
     def _changed(self, album_keys: tuple[str, ...]) -> None:
         """Search, gallery and Problematic Files caches follow the changed corrected values."""
         notify_searchable_values_changed(self._database_url, album_keys, on_change=self._on_change)
 
     def list_summaries(self, *, album_keys: Iterable[str] | None = None, offset: int = 0,
-                       limit: int | None = None, after: tuple[str, str] | None = None) -> dict[str, object]:
+                       limit: int | None = None, after: tuple[str, str] | None = None,
+                       holding: str = "") -> dict[str, object]:
         """The stored albums needing a correction (those of ``album_keys``, or a page in title
         order, after ``after``, the previous page's ``last``, else at ``offset``), with their counts, and how many
-        albums need one in all."""
+        albums need one in all. ``holding``: only the albums whose title or artist holds this text, and whether
+        ``more`` of them follow the page."""
         with self._connect_for_page(self._database_url) as connection:
             if album_keys is None:
                 after_title, after_key = after or ("", "")
-                rows = [_row_mapping(row) for row in connection.execute(_SUMMARY_PAGE_SQL, {
+                size = None if limit is None else max(1, int(limit))
+                held, search = _search_of(connection, holding)
+                rows = [_row_mapping(row) for row in connection.execute(_summary_page_sql(held), {
                     "offset": 0 if after else max(0, int(offset)), "after_title": after_title, "after_key": after_key,
-                    "limit": None if limit is None else max(1, int(limit))}).fetchall()]
+                    # A search counts nothing: one album past the page says whether more follow.
+                    "limit": size + 1 if size and holding else size, **search}).fetchall()]
+                follows = {"more": size is not None and len(rows) > size} if holding else {}
+                rows = rows[:size]
                 places = [(row.pop("total"), row.pop("page_title"), row.pop("page_key")) for row in rows]
                 total, last_title, last_key = places[-1]
-                return {"items": [row for row in rows if row["album_key"] is not None], "total": int(total),
+                return {"items": [row for row in rows if row["album_key"] is not None], "total": int(total), **follows,
                         **({"last": (str(last_title), str(last_key))} if last_key is not None else {})}
             keys = sorted({str(key) for key in album_keys})
             found = {row["album_key"]: row for row in map(_row_mapping, connection.execute(
@@ -2727,13 +2826,15 @@ class MusicBrainzCorrectionsPostgresRepository:
                         compared, changed = self._refresh_marked(connection, marks + later, now)
                         total += compared
                         synced.extend(changed)
+                        # Past this batch even where an album failed: it never holds back the albums after it.
+                        after = marks[-1]["id"]
                     if len(marks) < REFRESH_BATCH_MARKS:
+                        if self._mark_for_new_rules(connection):
+                            continue  # Its marks come after those read so far.
                         self._remove_left_groups(connection)
                         self._fill_search_texts(connection)
                         self._fill_flat_order(connection)
                         return total
-                    # Past this batch even where an album failed: it never holds back the albums after it.
-                    after = marks[-1]["id"]
         finally:
             # Batches committed before a failure changed values too.
             self._changed(tuple(synced))

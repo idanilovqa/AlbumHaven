@@ -1207,6 +1207,56 @@ test('correction-only rows page in while the paged Problematic Files list is sti
   assert.equal(pagedKeys(context).length, 99);
 });
 
+test('a search reads the albums it finds from the first page, once the typing has paused, and clearing it lists all again', async () => {
+  const found = { status: 200, body: { items: [pageOf(1500, 1, 1).body.items[0]], total: 250, next_offset: null } };
+  const { context, requests } = pagingContext({
+    'GET /api/musicbrainz/corrections/albums?offset=0&limit=100&query=album%201500': found });
+  const { utility } = context.state;
+  const read = async () => {
+    context.syncMusicBrainzCorrectionRows();
+    await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  };
+  utility.selectedProblemFilters = ['Data Correction Needed'];
+  await read();
+  requests.length = 0;
+
+  utility.searchQuery = 'album 15';
+  utility.problematicServerSearchPendingQuery = 'typing';
+  await read();
+  // The list shows nothing while the typing goes on, so its end is on screen.
+  context.loadMoreMusicBrainzCorrectionRows(0, 0);
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.deepEqual(requests, [], 'a keystroke reads nothing');
+
+  utility.searchQuery = 'album 1500';
+  utility.problematicServerSearchPendingQuery = '';
+  await read();
+  await context.loadNextMusicBrainzCorrectionPage();
+  assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100&query=album%201500'],
+    'one read, not every page');
+  assert.deepEqual(pagedKeys(context), ['musicbrainz-correction:a1500']);
+
+  utility.searchQuery = '';
+  await read();
+  assert.equal(requests.at(-1)[1], '/api/musicbrainz/corrections/albums?offset=0&limit=100');
+  assert.equal(pagedKeys(context).length, 99);
+});
+
+test('an answer for a search that changed meanwhile is dropped, and the new search is read', async () => {
+  const { context } = pagingContext({
+    'GET /api/musicbrainz/corrections/albums?offset=0&limit=100&query=nine': pageOf(9, 1, 1) });
+  const { utility } = context.state;
+  utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.syncMusicBrainzCorrectionRows();
+  const first = vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  utility.searchQuery = 'nine';
+  context.syncMusicBrainzCorrectionRows();
+  await first;
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.deepEqual(pagedKeys(context), ['musicbrainz-correction:a9']);
+});
+
 test('a page of the list, appended or restarted, keeps the correction rows and fetches nothing again', async () => {
   const { context, requests } = pagingContext();
   context.state.utility.selectedProblemFilters = ['Data Correction Needed'];

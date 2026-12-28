@@ -6,8 +6,11 @@ fails here even when its SQL names only the changed albums.
 from __future__ import annotations
 
 import contextlib
+import time
 
-from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from music_app.routes.musicbrainz_corrections_asgi import _problematic_correction_item
+from music_app.services.library_browse_postgres import _problematic_summary_search_text
+from music_app.services.musicbrainz_corrections_postgres import REFRESH_BATCH_MARKS, MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decision_runs
 from tests.py.test_musicbrainz_corrections_postgres import _kind_page, _touched_albums, library_writes_tags
@@ -26,12 +29,17 @@ _READS_SQL = """
 """
 
 
-def _add_albums(setup_url, first, last):
+def _corrections_of(setup_url):
+    return MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+
+def _add_albums(setup_url, first, last, *, waiting=3):
     """Albums ``first``..``last``, each with a track and its own release in a group of its own, as a library's albums
-    are (albums of one group are editions of each other): albums 1-3 differ by an edition suffix (waiting), every
-    other by case (applied automatically)."""
+    are (albums of one group are editions of each other): albums 1-3 (or 1-``waiting``) differ by an edition suffix
+    (waiting), every other by case (applied automatically)."""
     with isolatedPostgres._connect(setup_url) as connection:
-        params = {"first": first, "last": last, "now": NOW}
+        params = {"first": first, "last": last, "now": NOW, "waiting": waiting}
         connection.execute(
             "insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
             " select artists.library_id, artists.id, 'scale::' || n, 'album ' || n, 1990, '{}'::jsonb"
@@ -51,7 +59,7 @@ def _add_albums(setup_url, first, last):
         connection.execute(
             "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, refreshed_at)"
             " select md5('scale' || n)::uuid, md5('scale group' || n)::uuid,"
-            "        case when n <= 3 then 'album ' || n || ' (Deluxe)' else 'Album ' || n end,"
+            "        case when n <= %(waiting)s then 'album ' || n || ' (Deluxe)' else 'Album ' || n end,"
             "        '[{\"name\": \"Amberline\", \"join_phrase\": \"\"}]'::jsonb, %(now)s"
             " from generate_series(%(first)s::int, %(last)s::int) n", params)
         connection.execute(
@@ -59,14 +67,12 @@ def _add_albums(setup_url, first, last):
             " release_mbid, matcher_version, observed_at, match_quality, certainty_tier, uncertain_evidence)"
             " select albums.library_id, albums.album_key, 'release', md5('scale group' || n)::uuid, md5('scale' || n)::uuid,"
             " 4, %(now)s,"
-            # The matcher holds back on the first three albums' releases: their album title waits for approval.
-            "        'order_exact', case when n <= 3 then 'cautious' end,"
-            "        case when n <= 3 then array['bonus_extras'] end"
+            # The matcher holds back on the waiting albums' releases: their album title waits for approval.
+            "        'order_exact', case when n <= %(waiting)s then 'cautious' end,"
+            "        case when n <= %(waiting)s then array['bonus_extras'] end"
             " from generate_series(%(first)s::int, %(last)s::int) n"
             " join library.local_albums albums on albums.album_key = 'scale::' || n", params)
-    MusicBrainzCorrectionsPostgresRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url),
-    ).refresh(observed_at=NOW)
+    _corrections_of(setup_url).refresh(observed_at=NOW)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("analyze")
 
@@ -127,6 +133,29 @@ def _problem_first_page(_connection, repository):
     assert repository.list_summaries(limit=5)["items"]
 
 
+def _problem_search_of_one_album(_connection, repository):
+    found = repository.list_summaries(limit=5, holding="ALBUM 2")
+    assert [row["album_key"] for row in found["items"]] == ["scale::2"] and found["more"] is False
+
+
+def _problem_search_of_a_common_word(_connection, repository):
+    # Every album holds it: the page index's own albums are compared, not the library's.
+    found = repository.list_summaries(limit=2, holding="album")
+    assert [row["album_key"] for row in found["items"]] == ["scale::1", "scale::2"] and found["more"] is True
+    assert found["last"] == ("album 2", "scale::2")
+
+
+def _problem_search_of_a_common_words_next_page(_connection, repository):
+    # A page further is a request of its own.
+    rest = repository.list_summaries(limit=2, holding="album", after=("album 2", "scale::2"))
+    assert [row["album_key"] for row in rest["items"]] == ["scale::3"] and rest["more"] is False
+
+
+def _problem_search_of_two_letters(_connection, repository):
+    assert [row["album_key"] for row in repository.list_summaries(limit=5, holding="m 3")["items"]] == ["scale::3"]
+    assert repository.list_summaries(limit=5, holding="zq")["items"] == []
+
+
 # Album 1's waiting edition suffix, as its Edits Queue row names it.
 _SCALE_ONE = {"album_key": "scale::1", "field": "edition", "disc_number": 0, "track_number": 0,
               "current_value": "", "proposed_value": "Deluxe"}
@@ -148,7 +177,8 @@ def _approve_all(_connection, repository):
 
 
 INTERACTIONS = (_refresh_after_one_edit, _totals, _first_page, _first_pages_of_every_kind, _deep_page, _problem_labels, _problem_first_page,
-                _approve_rows, _approve_all)
+                _problem_search_of_one_album, _problem_search_of_a_common_word,
+                _problem_search_of_a_common_words_next_page, _problem_search_of_two_letters, _approve_rows, _approve_all)
 
 
 def test_corrections_read_only_changed_albums_and_one_page_at_production_album_count(monkeypatch):
@@ -159,7 +189,79 @@ def test_corrections_read_only_changed_albums_and_one_page_at_production_album_c
     _add_albums(setup_url, SMALL + 1, PRODUCTION)
     production = {step.__name__: _rows_read(setup_url, step) for step in INTERACTIONS}
 
-    assert all(count <= READ_BUDGET for count in production.values()), (small, production)
+    assert {step: (small[step], count) for step, count in production.items() if count > READ_BUDGET} == {}
+
+
+def test_the_albums_needing_a_correction_are_searched_by_title_and_artist(monkeypatch):
+    setup_url, _identity, _ids, _albums = _seed(monkeypatch)
+    _add_albums(setup_url, 1, SMALL)
+    repository = _corrections_of(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select library_id, 'searched', 'Quiet_Harbour 100%', '{}'::jsonb"
+            " from library.local_artists where artist_key = 'rel-amber'")
+        connection.execute("update library.local_albums set artist_id = (select id from library.local_artists"
+                           " where artist_key = 'searched') where album_key = 'scale::3'")
+
+    def found(text):
+        return [row["album_key"] for row in repository.list_summaries(limit=50, holding=text)["items"]
+                if row["album_key"].startswith("scale::")]
+
+    assert found("album 2") == ["scale::2"]
+    assert found("quiet_harb") == found("100%") == ["scale::3"], "by the artist, each character as it stands"
+    assert found("quietXharb") == [] and found("album 7") == [], "album 7 has no change waiting"
+
+
+def test_an_album_needing_a_correction_is_found_as_problematic_files_finds_its_own(monkeypatch):
+    """By the names its row and the app show, and its year, in any case of any script; accents as typed."""
+    setup_url, _identity, _ids, _albums = _seed(monkeypatch)
+    _add_albums(setup_url, 1, SMALL)
+    repository = _corrections_of(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for number, title, corrected, artist, year in ((1, "Émeraude Vive", None, None, 1974),
+                                                       (2, "tide mrk", "Tide Märk", "Fjord Übung", 1981),
+                                                       (3, "Тихий Берег", None, None, 1990)):
+            connection.execute(
+                "update library.local_albums set title = %s, corrected_title = %s, corrected_album_artist = %s,"
+                " release_year = %s where album_key = %s", (title, corrected, artist, year, f"scale::{number}"))
+
+    def found(text):
+        items = repository.list_summaries(limit=50, holding=text)["items"]
+        # Problematic Files' own filter of its rows, which the page applies to these too.
+        for item in items:
+            names = _problematic_correction_item(item)
+            assert text.lower() in _problematic_summary_search_text(names), (text, names)
+        return [row["album_key"] for row in items if row["album_key"].startswith("scale::")]
+
+    assert found("émeraude") == found("ÉMERAUDE") == found("Émeraude v") == ["scale::1"]
+    assert found("emeraude") == [], "Problematic Files' own search tells an accent from none"
+    assert found("tide mrk") == found("tide märk") == found("MÄRK") == ["scale::2"], "the tag's and the shown title"
+    assert found("fjord übung") == found("FJORD") == ["scale::2"], "the shown album artist"
+    assert found("тихий") == found("БЕРЕГ") == ["scale::3"]
+    assert found("1974") == ["scale::1"] and found("198") == ["scale::2"]
+
+
+def test_a_search_of_thousands_of_albums_needing_a_correction_reads_no_page_it_does_not_show(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    waiting = 3748
+    _add_albums(setup_url, 1, PRODUCTION, waiting=waiting)
+
+    def search(text, expected, *, more=False):
+        def interaction(_connection, repository):
+            started = time.perf_counter()
+            found = repository.list_summaries(limit=100, holding=text)
+            print(f"[needed-search] {text!r}: {(time.perf_counter() - started) * 1000:.1f} ms", flush=True)
+            assert (len(found["items"]), found["more"], found["total"]) == (expected, more, waiting)
+        return _rows_read(setup_url, interaction)
+
+    # One album far down the list, and one with nothing waiting: by the index of the titles.
+    assert search("album 3748", 1) <= 100
+    assert search("album 14999", 0) <= 100
+    # What most of the library holds: until the page is full.
+    assert search("album", 100, more=True) <= READ_BUDGET + 1000
+    # Two letters no album holds: every album needing a correction by its key, never the library's others.
+    assert search("zq", 0) < 4 * waiting
 
 
 def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch):
@@ -213,3 +315,46 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
     assert [album["album_key"] for album in single["case"]["albums"]] == ["scale::8"], "the first album always fits"
     last = repository.kind_pages(section="applied", kinds=["case"], after=("album 8", "scale::8"), limit=50, rows=50)
     assert ([album["album_key"] for album in last["case"]["albums"]], last["case"]["more"]) == (["scale::9"], False)
+
+
+def test_new_compare_rules_reach_a_large_librarys_waiting_albums_once_in_small_batches(monkeypatch):
+    """The one-time comparison under new rules, on 15,000 albums of which 1,000 wait: what it takes and its batches."""
+    from time import perf_counter
+
+    from music_app.services import musicbrainz_rules_refresh as rules
+
+    setup_url, _identity, _ids, _albums = _seed(monkeypatch)
+    _add_albums(setup_url, 1, 15000, waiting=1000)
+    repository = _corrections_of(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = %s", (rules.REASON,))
+        # As stored under older rules.
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
+    marking, batches = [], []
+    mark, refresh_marked = rules.mark_albums, repository._refresh_marked
+
+    def timed_mark(connection):
+        began = perf_counter()
+        marked = mark(connection)
+        marking.append((perf_counter() - began, marked))
+        return marked
+
+    def timed_batch(connection, marks, now):
+        began = perf_counter()
+        done = refresh_marked(connection, marks, now)
+        batches.append((perf_counter() - began, len(marks)))
+        return done
+
+    monkeypatch.setattr(rules, "mark_albums", timed_mark)
+    monkeypatch.setattr(repository, "_refresh_marked", timed_batch)
+    assert repository.refresh(observed_at=NOW) == 1000, "the waiting albums alone are compared again"
+    assert repository.refresh(observed_at=NOW) == 0
+    [(seconds, marked)] = marking
+    print(f"[rules-refresh] marking {seconds * 1000:.1f} ms; {len(batches)} batches of {REFRESH_BATCH_MARKS},"
+          f" longest {max(batches)[0] * 1000:.1f} ms, all {sum(batch[0] for batch in batches):.2f} s")
+    assert marked == 1000 and max(batch[1] for batch in batches) <= REFRESH_BATCH_MARKS
+    with isolatedPostgres._connect(setup_url) as connection:
+        run = connection.execute("select total_albums, checked_albums, completed_at"
+                                 " from library.musicbrainz_correction_refresh_runs where reason = %s", (rules.REASON,)).fetchone()
+    assert run["total_albums"] == run["checked_albums"] == 1000 and run["completed_at"] is not None

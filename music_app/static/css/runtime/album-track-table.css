@@ -133,6 +133,7 @@
 @media (prefers-reduced-motion: reduce) {
   .album-track-table__row--found { animation: none; background: color-mix(in srgb, currentColor 14%, transparent); }
 }
+[data-track-input="pointer"] .album-track-table__row:focus-visible:not(.album-track-table__row--playing, .album-track-table__row--current) { outline: none; }
 .album-track-table__row--playing {
   border-radius: 8px;
   outline: 1px solid color-mix(in srgb, var(--album-track-accent) 86%, transparent);

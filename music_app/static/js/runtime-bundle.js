@@ -5856,7 +5856,7 @@ let hoverLabelElement = null;
 let hoverLabelAnchor = null;
 
 function hoverLabelClipped(anchor) {
-  return anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
+  return anchor.hasAttribute('data-text-shortened') || anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
 }
 
 function hideHoverLabel() {
@@ -8658,6 +8658,66 @@ function albumTitleWithEditionHtml(title, edition) {
   return `<span class="album-details-header__name">${escapeHtml(title)}</span> <span class="album-details-header__edition">(${escapeHtml(edition)})</span>`;
 }
 
+
+
+
+const albumDetailsFullTitles = new WeakMap();
+
+
+function restoreAlbumDetailsTitle(title) {
+  if (!title?.querySelector?.('.album-details-header__rest')) return;
+  title.innerHTML = albumDetailsFullTitles.get(title);
+  title.removeAttribute('data-text-shortened');
+}
+
+function fitAlbumDetailsTitle(title) {
+  if (!title?.isConnected) return;
+  restoreAlbumDetailsTitle(title);
+  if (title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1) return;
+  const box = title.getBoundingClientRect();
+  const size = parseFloat(getComputedStyle(title).fontSize) || 16;
+  const right = box.right - size * 1.4;
+  const texts = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let end = null;
+  for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+    for (const word of node.data.matchAll(/[^\s•]+/g)) {
+      range.setStart(node, word.index);
+      range.setEnd(node, word.index + word[0].length);
+      const place = range.getBoundingClientRect();
+      if (place.bottom <= box.bottom + 1 && place.right <= right) end = { node, offset: word.index + word[0].length };
+    }
+  }
+  if (!end) return;
+  albumDetailsFullTitles.set(title, title.innerHTML);
+  range.setStart(end.node, end.offset);
+  range.setEnd(title, title.childNodes.length);
+  const rest = document.createElement('span');
+  rest.className = 'album-details-header__rest';
+  rest.style.setProperty('--album-details-title-size', `${size}px`);
+  rest.append(range.extractContents());
+  title.append(rest);
+  title.setAttribute('data-text-shortened', '');
+}
+
+
+let albumDetailsTitleObserver = null;
+function watchAlbumDetailsTitle(header) {
+  albumDetailsTitleObserver?.disconnect();
+  albumDetailsTitleObserver = null;
+  const title = header?.querySelector?.('.album-details-header__primary');
+  if (!title) return;
+  fitAlbumDetailsTitle(title);
+  if (typeof ResizeObserver !== 'function') return;
+  let width = header.clientWidth;
+  albumDetailsTitleObserver = new ResizeObserver(() => {
+    if (header.clientWidth === width) return;
+    width = header.clientWidth;
+    fitAlbumDetailsTitle(title);
+  });
+  albumDetailsTitleObserver.observe(header);
+}
+
 function buildAlbumDetailsHeaderHtml(config = {}) {
   const layout = normalizeAlbumDetailsLayout(config.layout);
   const variant = config.variant === 'copy' ? 'copy' : 'album';
@@ -8716,7 +8776,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     .map((part) => `<span${part.releaseType ? ' class="album-details-header__release-type"' : ''}>${part.value}</span>`);
   const secondaryHtml = secondaryParts.join('') + tagHtml;
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
-  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${buildAlbumDetailsRomanizedArtistHtml(artistRomanized)}${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}" data-hover-label>${primary}</h3></div>${buildAlbumDetailsRomanizedArtistHtml(artistRomanized)}${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
 }
 
 
@@ -26897,6 +26957,7 @@ function renderTrackModalLoadingState(album) {
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (els.header && typeof buildTrackModalHeaderHtml === 'function') {
     els.header.innerHTML = buildTrackModalHeaderHtml(album);
+    if (typeof watchAlbumDetailsTitle === 'function') watchAlbumDetailsTitle(els.header);
     els = getTrackModalElements();
   } else {
     els.title.textContent = [album.display_artist || album.album_artist || '', album.display_title || album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
@@ -41433,8 +41494,7 @@ function problematicCorrectionRowKey(album, row) {
 
 async function reloadProblematicCorrectionAlbum(album) {
   if (isMusicBrainzCorrectionProblem(album)) {
-    album.musicbrainz_correction = { ...album.musicbrainz_correction, corrections: undefined };
-    await loadMusicBrainzCorrectionDetail(album);
+    await loadMusicBrainzCorrectionDetail(album, { changed: true });
     const rows = album.musicbrainz_correction.corrections;
     if (rows && !rows.some((row) => row.mode === 'review' || row.state === 'undone')) removeMusicBrainzCorrectionListItem(album.key);
   } else {
@@ -44090,11 +44150,15 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
           problematicNavigationRowContent.set(row, getProblematicAlbumNavigationOptions(album, selected));
         },
         onNearEnd: ({ scrolled = false } = {}) => {
-          if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
+
+
+
+          const searching = Boolean(problematicServerQuery().key);
+          if (searching) void loadNextProblematicServerSearchPage();
 
 
           if (state.utility.problematicPageLoadFailed === true && !scrolled) return;
-          void loadNextProblematicFilesPage();
+          if (!searching) void loadNextProblematicFilesPage();
           void loadNextProblematicArtistPage();
         },
         onRangeRendered: (end, count) => {
@@ -45163,7 +45227,11 @@ function renderUtilityModalShell(options) {
         els.list.innerHTML = '<div class="utility-empty-state compact">Loading...</div>';
         els.list.scrollTop = 0;
       }
-      if (els.detail) els.detail.innerHTML = '<div class="utility-empty-state">Loading...</div>';
+      if (els.detail) {
+
+        els.detail.innerHTML = `<div class="utility-empty-state">${activeTab === 'edits-queue'
+          && typeof EDITS_QUEUE_LOADING_TEXT === 'string' ? EDITS_QUEUE_LOADING_TEXT : 'Loading...'}</div>`;
+      }
       if (els.count) els.count.textContent = '';
       if (els.sidebarLabel) els.sidebarLabel.textContent = selectedTab?.textContent?.trim() || '';
     }
@@ -46646,12 +46714,19 @@ async function loadProblematicFiles(force = false, options = {}) {
     state.utility.problematicFilesComplete = false;
     state.utility.problematicArtistItems = [];
   }
-  state.utility.problematicArtistHasMore = !refreshesShownList;
-  state.utility.problematicArtistNextCursor = '';
+
+  const keepsArtistRows = refreshesShownList && options.keepUnchangedDetail === true;
+  if (!keepsArtistRows) {
+    state.utility.problematicArtistHasMore = !refreshesShownList;
+    state.utility.problematicArtistNextCursor = '';
+  }
   state.utility.problematicPageLoadFailed = false;
   state.utility.problematicPageFailureToasted = {};
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0) + 1;
   state.utility.problematicSummaryRequestToken = requestToken;
+
+  state.utility.problematicBackgroundSince = options.keepUnchangedDetail === true && refreshesShownList
+    ? state.utility.problematicBackgroundSince || requestToken : 0;
   if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
   let settleInitialSummary;
   const initialSummaryPromise = new Promise((resolve) => { settleInitialSummary = resolve; });
@@ -46811,8 +46886,10 @@ async function loadProblematicFiles(force = false, options = {}) {
         options.preserveSelectedDetail === true || data.complete === false,
       );
 
-      if (refreshesShownList) state.utility.problematicArtistItems = [];
-      state.utility.problematicArtistHasMore = true;
+      if (!keepsArtistRows) {
+        if (refreshesShownList) state.utility.problematicArtistItems = [];
+        state.utility.problematicArtistHasMore = true;
+      }
       state.utility.problematicHasMore = data.has_more === true
         || (data.has_more === undefined && data.complete === false);
       state.utility.problematicNextCursor = String(data.next_cursor || '');
@@ -47087,6 +47164,28 @@ async function loadNextProblematicFilesPage() {
 }
 
 
+
+
+function keepSearchedProblematicDetails(items) {
+  const read = state.utility.problematicServerSearchSummaryJson || {};
+  const summaries = Object.fromEntries(items.map((item) => [String(item?.key || ''), JSON.stringify(item)]));
+  state.utility.problematicServerSearchSummaryJson = summaries;
+  const loaded = new Map((state.utility.problematicServerSearchItems || [])
+    .filter((item) => item?.detail_loaded === true || item?.musicbrainz_detail || item?.musicbrainz_correction?.corrections)
+    .map((item) => [String(item.key), item]));
+  const problems = (item) => JSON.stringify([...(item?.problem_reasons || [])].sort());
+  let changedKey = '';
+  const kept = items.map((item) => {
+    const key = String(item?.key || '');
+    const shown = loaded.get(key);
+    if (!shown || problems(shown) !== problems(item)) return item;
+    if (read[key] !== summaries[key] && key === String(state.utility.selectedProblematicKey || '')) changedKey = key;
+    return shown;
+  });
+  return { items: kept, changedKey };
+}
+
+
 function problematicServerQueryUrl({ q, reasons }, cursor = '') {
   const params = new URLSearchParams({ limit: '50' });
   if (q) params.set('q', q);
@@ -47174,12 +47273,14 @@ async function searchProblematicFilesOnServer(query) {
     || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return;
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
-  state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+  const searched = keepSearchedProblematicDetails(keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []));
+  state.utility.problematicServerSearchItems = searched.items;
   replaceOlderProblematicRows(state.utility.problematicServerSearchItems);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
   if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+  if (searched.changedKey) void loadProblematicAlbumDetail(searched.changedKey, true);
 }
 
 async function loadNextProblematicServerSearchPage() {
@@ -60049,6 +60150,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 
 
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
+const EDITS_QUEUE_LOADING_TEXT = 'Loading the Edits Queue…';
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, loading: null, outdated: false, failed: false,
   busy: false, deciding: null, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
@@ -60084,14 +60186,22 @@ function isMusicBrainzCorrectionRowShown(item, selectedFilters = state.utility.s
 
 const MUSICBRAINZ_CORRECTION_PAGE_SIZE = 100;
 const MUSICBRAINZ_CORRECTION_PAGE_AHEAD = 20;
-const musicBrainzCorrectionPages = { items: [], nextOffset: 0, nextAfter: '', loading: null, token: 0, failed: null, shown: null };
+const musicBrainzCorrectionPages = { items: [], nextOffset: 0, nextAfter: '', loading: null, token: 0, failed: null, shown: null,
+  readRows: 0, keepsRows: false, count: null };
 
 function syncMusicBrainzCorrectionRows() {
   const pages = musicBrainzCorrectionPages;
   const token = Number(state.utility.problematicSummaryRequestToken || 0);
   if (pages.token !== token && !pages.loading) {
+
+
+    const background = Number(state.utility.problematicBackgroundSince) || 0;
+    const count = Number(state.utility.musicBrainzCorrectionAlbumCount || 0);
+    pages.keepsRows = background > 0 && pages.token >= background - 1;
     pages.token = token;
-    pages.nextOffset = 0;
+    if (pages.keepsRows && pages.items.length && pages.count === count) rereadShownMusicBrainzCorrection(pages.items);
+    else pages.nextOffset = 0;
+    pages.count = count;
   }
   if (pages.nextOffset === 0) void loadNextMusicBrainzCorrectionPage();
 }
@@ -60121,8 +60231,35 @@ function removeMusicBrainzCorrectionListItem(key) {
   const pages = musicBrainzCorrectionPages;
   const items = pages.items.filter((item) => item.key !== key);
   if (items.length === pages.items.length) return;
+  if (pages.items.findIndex((item) => item.key === key) < pages.readRows) pages.readRows -= 1;
   pages.items = items;
   state.utility.musicBrainzCorrectionAlbumCount = Math.max(0, Number(state.utility.musicBrainzCorrectionAlbumCount || 0) - 1);
+}
+
+
+
+
+function mergeMusicBrainzCorrectionPage(page, { first, more }) {
+  const pages = musicBrainzCorrectionPages;
+  const read = first ? [] : pages.items.slice(0, pages.readRows);
+  const before = first ? pages.items : pages.items.slice(pages.readRows);
+  const shown = new Map(before.map((row, index) => [row.key, { row, index }]));
+  const lastRead = Math.max(-1, ...page.map((item) => shown.get(item.key)?.index ?? -1));
+  const listed = new Set(page.map((item) => item.key));
+  const rows = page.map((item) => {
+    const row = pages.keepsRows ? shown.get(item.key)?.row : null;
+    return row?.musicbrainz_correction?.corrections ? { ...row, ...item, musicbrainz_correction_loading: null,
+      musicbrainz_correction: { ...item.musicbrainz_correction, ...row.musicbrainz_correction } } : item;
+  });
+  const later = pages.keepsRows && more ? before.slice(lastRead + 1).filter((row) => !listed.has(row.key)) : [];
+  pages.items = [...read, ...rows, ...later];
+  pages.readRows = read.length + rows.length;
+  rereadShownMusicBrainzCorrection(rows);
+}
+
+function rereadShownMusicBrainzCorrection(rows) {
+  const open = rows.find((row) => row.key === state.utility.selectedProblematicKey);
+  if (open?.musicbrainz_correction?.corrections) void loadMusicBrainzCorrectionDetail(open);
 }
 
 function loadNextMusicBrainzCorrectionPage() {
@@ -60142,7 +60279,7 @@ function loadNextMusicBrainzCorrectionPage() {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !Array.isArray(payload.items)) throw new Error('unavailable');
       pages.failed = null;
-      pages.items = offset === 0 ? payload.items : [...pages.items, ...payload.items];
+      mergeMusicBrainzCorrectionPage(payload.items, { first: offset === 0, more: payload.next_offset != null });
       pages.nextOffset = payload.next_offset ?? null;
       pages.nextAfter = payload.next_after || '';
       return true;
@@ -60273,9 +60410,19 @@ function buildMusicBrainzCorrectionProblemDetail(item) {
     ${buildMusicBrainzCorrectionHtml(item, { heading: true })}`;
 }
 
-async function loadMusicBrainzCorrectionDetail(item) {
-  if (!isMusicBrainzCorrectionProblem(item) || item.musicbrainz_correction_loading) return;
-  item.musicbrainz_correction_loading = true;
+async function loadMusicBrainzCorrectionDetail(item, { changed = false } = {}) {
+  if (!isMusicBrainzCorrectionProblem(item)) return;
+  if (item.musicbrainz_correction_loading) {
+
+    if (!changed) return;
+    await item.musicbrainz_correction_loading;
+  }
+  item.musicbrainz_correction_loading = readMusicBrainzCorrectionDetail(item);
+  await item.musicbrainz_correction_loading;
+  if (state.utility.activeTab === 'problematic-files') renderProblematicFiles({ preserveProblematicTree: true });
+}
+
+async function readMusicBrainzCorrectionDetail(item) {
   try {
     const response = await fetch(`/api/musicbrainz/corrections?album_key=${encodeURIComponent(item.musicbrainz_correction.album_key)}`,
       { headers: { Accept: 'application/json' } });
@@ -60284,11 +60431,11 @@ async function loadMusicBrainzCorrectionDetail(item) {
     Object.assign(item, { musicbrainz_correction: { ...item.musicbrainz_correction, ...payload.correction },
       musicbrainz_correction_failed: false });
   } catch {
-    item.musicbrainz_correction_failed = true;
+
+    item.musicbrainz_correction_failed = !item.musicbrainz_correction?.corrections;
   } finally {
-    item.musicbrainz_correction_loading = false;
+    item.musicbrainz_correction_loading = null;
   }
-  if (state.utility.activeTab === 'problematic-files') renderProblematicFiles({ preserveProblematicTree: true });
 }
 
 function formatEditsQueueTime(value) {
@@ -61038,7 +61185,7 @@ function buildEditsQueueHtml() {
 
     if (editsQueue.kinds?.length) body += buildEditsQueueCorrectionsHtml();
   } else if (!editsQueue.kinds) {
-    body = '<div class="utility-empty-state">Loading the Edits Queue…</div>';
+    body = `<div class="utility-empty-state">${EDITS_QUEUE_LOADING_TEXT}</div>`;
   } else {
     body = buildEditsQueueCorrectionsHtml();
   }
@@ -65520,7 +65667,7 @@ const renderedTrackModalHeaderHtml = new WeakMap();
 
 
 
-function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false } = {}) {
+function buildTrackModalHeaderHtml(album, { missing = false } = {}) {
   return buildAlbumDetailsHeaderHtml({
     layout: String(document.documentElement?.getAttribute('data-album-details-layout') || 'classic_bar').trim().toLowerCase(),
     artist: albumDisplayArtist(album),
@@ -65533,7 +65680,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     releaseType: albumDetailsReleaseType(album),
     genres: album.musicbrainz_genres,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
-    tags: [versionTabs ? '' : albumShownEdition(album), missing ? 'Missing' : ''].filter(Boolean),
+    tags: [albumShownEdition(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
   });
@@ -65677,13 +65824,14 @@ function renderTrackModalRelease(album) {
     ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
   let writtenHeaderHtml = '';
   if (!coverOnly && els.header) {
-    const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
+    const headerHtml = buildTrackModalHeaderHtml(album, { missing: albumMissing });
 
 
 
 
 
     const rendered = renderedTrackModalHeaderHtml.get(els.header);
+    if (typeof restoreAlbumDetailsTitle === 'function') restoreAlbumDetailsTitle(els.header.querySelector?.('.album-details-header__primary'));
     if (rendered?.built !== headerHtml || !isHtmlAroundMetadataPillList(els.header, rendered.around)) {
       replaceHtmlKeepingOpenMetadataPillList(els.header, headerHtml);
       writtenHeaderHtml = headerHtml;
@@ -65704,6 +65852,7 @@ function renderTrackModalRelease(album) {
       built: writtenHeaderHtml, around: htmlAroundMetadataPillList(els.header),
     });
   }
+  if (!coverOnly && typeof watchAlbumDetailsTitle === 'function') watchAlbumDetailsTitle(els.header);
   if (!coverOnly && els.missingWarning) {
     const rescanResult = getMissingAlbumRescanResult(resolvedAlbumKey);
     let missingWarningHtml = '';

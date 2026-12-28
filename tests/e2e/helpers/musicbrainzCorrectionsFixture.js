@@ -20,6 +20,7 @@ import json, sys, uuid
 import psycopg
 from psycopg.rows import dict_row
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from music_app.services.musicbrainz_rules_refresh import REASON as NEW_RULES
 
 database_url, listed_count, synthetic_count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 namespace = uuid.UUID("5d1e4c0a-0000-4000-8000-00000000c0de")
@@ -108,6 +109,13 @@ for start in range(0, len(matched_ids), 500):
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
     connection.execute(
         "delete from library.musicbrainz_correction_refresh_marks where album_id = any(%s)", (matched_ids,))
+    # Compared under the current rules already: the one-time comparison under new rules has nothing to do here.
+    connection.execute(
+        "insert into library.musicbrainz_correction_refresh_runs (library_id, reason, completed_at)"
+        " select %(library)s, %(reason)s, now() where not exists ("
+        "   select 1 from library.musicbrainz_correction_refresh_runs"
+        "   where library_id = %(library)s and reason = %(reason)s)",
+        {"library": library_id, "reason": NEW_RULES})
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
     # About 91,000 stored rows, about 75,000 applied and 16,000 waiting. Song rows are written directly (anew on a
     # reused fixture; no further tracks and no files added): an applied album gets five automatic track-title case changes (one more for most),

@@ -34,7 +34,7 @@ from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
-from music_app.services.edition_title_normalization import reviewable_edition_title
+from music_app.services.edition_title_normalization import reviewable_edition_title, split_edition
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.search_alias_maps import include_alias_names
 from music_app.services.gallery_display import (
@@ -12080,8 +12080,9 @@ def _alternative_album_titles(local_title: object, titles: Iterable[object]) -> 
     own titles, the matched release's and release group's. The local title must name one of
     them (spelled differently, or with or without an edition suffix such as "… (Live)"); the
     others are its alternatives. A tag that names none of them, a typo or a wrong match, has
-    no alternative title: that difference is a Data Correction, not another name."""
-    local = _title_form(local_title)
+    no alternative title: that difference is a Data Correction, not another name. An edition is
+    left out first, so a subtitle MusicBrainz adds ("Harbour: A Sea Story") is never one."""
+    local = _title_form(split_edition(local_title)[0])
     others: dict[str, str] = {}
     named = False
     for title in titles:

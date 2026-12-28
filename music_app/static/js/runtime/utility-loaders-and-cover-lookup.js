@@ -54,12 +54,19 @@ async function loadProblematicFiles(force = false, options = {}) {
     state.utility.problematicFilesComplete = false;
     state.utility.problematicArtistItems = [];
   }
-  state.utility.problematicArtistHasMore = !refreshesShownList;
-  state.utility.problematicArtistNextCursor = '';
+  // A background refresh follows a change of an album; the Artist rows, which it does not touch, stay as read.
+  const keepsArtistRows = refreshesShownList && options.keepUnchangedDetail === true;
+  if (!keepsArtistRows) {
+    state.utility.problematicArtistHasMore = !refreshesShownList;
+    state.utility.problematicArtistNextCursor = '';
+  }
   state.utility.problematicPageLoadFailed = false;
   state.utility.problematicPageFailureToasted = {};
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0) + 1;
   state.utility.problematicSummaryRequestToken = requestToken;
+  // The first of the background refreshes since the last load something asked for (0: this one was asked for).
+  state.utility.problematicBackgroundSince = options.keepUnchangedDetail === true && refreshesShownList
+    ? state.utility.problematicBackgroundSince || requestToken : 0;
   if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
   let settleInitialSummary;
   const initialSummaryPromise = new Promise((resolve) => { settleInitialSummary = resolve; });
@@ -219,8 +226,10 @@ async function loadProblematicFiles(force = false, options = {}) {
         options.preserveSelectedDetail === true || data.complete === false,
       );
       // The page carries the first Artist rows; Artist paging restarts after them.
-      if (refreshesShownList) state.utility.problematicArtistItems = [];
-      state.utility.problematicArtistHasMore = true;
+      if (!keepsArtistRows) {
+        if (refreshesShownList) state.utility.problematicArtistItems = [];
+        state.utility.problematicArtistHasMore = true;
+      }
       state.utility.problematicHasMore = data.has_more === true
         || (data.has_more === undefined && data.complete === false);
       state.utility.problematicNextCursor = String(data.next_cursor || '');
@@ -494,6 +503,28 @@ async function loadNextProblematicFilesPage() {
   return request;
 }
 
+// A search or filter read again answers with summary rows. The rows it already lists keep the details they loaded:
+// without them the open entry went back to "Loading" at every refresh of the list. The open entry's own changed
+// row reads its detail again behind the one shown; a row whose problems changed starts anew, as in the list.
+function keepSearchedProblematicDetails(items) {
+  const read = state.utility.problematicServerSearchSummaryJson || {};
+  const summaries = Object.fromEntries(items.map((item) => [String(item?.key || ''), JSON.stringify(item)]));
+  state.utility.problematicServerSearchSummaryJson = summaries;
+  const loaded = new Map((state.utility.problematicServerSearchItems || [])
+    .filter((item) => item?.detail_loaded === true || item?.musicbrainz_detail || item?.musicbrainz_correction?.corrections)
+    .map((item) => [String(item.key), item]));
+  const problems = (item) => JSON.stringify([...(item?.problem_reasons || [])].sort());
+  let changedKey = '';
+  const kept = items.map((item) => {
+    const key = String(item?.key || '');
+    const shown = loaded.get(key);
+    if (!shown || problems(shown) !== problems(item)) return item;
+    if (read[key] !== summaries[key] && key === String(state.utility.selectedProblematicKey || '')) changedKey = key;
+    return shown;
+  });
+  return { items: kept, changedKey };
+}
+
 // One page of a search or filter (problematicServerQuery) from the server.
 function problematicServerQueryUrl({ q, reasons }, cursor = '') {
   const params = new URLSearchParams({ limit: '50' });
@@ -582,12 +613,14 @@ async function searchProblematicFilesOnServer(query) {
     || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return;
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
-  state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+  const searched = keepSearchedProblematicDetails(keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []));
+  state.utility.problematicServerSearchItems = searched.items;
   replaceOlderProblematicRows(state.utility.problematicServerSearchItems);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
   if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+  if (searched.changedKey) void loadProblematicAlbumDetail(searched.changedKey, true);
 }
 
 async function loadNextProblematicServerSearchPage() {

@@ -457,7 +457,7 @@ test('album editions render the same keyboard tab component as Home', () => {
   assert.match(tabs.innerHTML, /Anniversary Remix - 2018/);
 });
 
-test('version tabs are the sole edition indicator while standalone editions retain their header tag', () => {
+test('an edition keeps its header label, with version tabs too', () => {
   const original = {
     key: 'original',
     name: 'Shared Album',
@@ -486,7 +486,7 @@ test('version tabs are the sole edition indicator while standalone editions reta
   assert.match(tabbed.elements.header.innerHTML, /Shared Artist/);
   assert.match(tabbed.elements.header.innerHTML, /1998/);
   assert.match(tabbed.elements.header.innerHTML, /ALBUM/);
-  assert.doesNotMatch(
+  assert.match(
     tabbed.elements.header.innerHTML,
     /album-details-header__tag">Special Edition<\/span>/,
   );

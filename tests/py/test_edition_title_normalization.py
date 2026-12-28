@@ -130,6 +130,9 @@ def test_reviewable_edition_title_requires_no_conflicting_existing_edition():
     ("Quiet Harbour (Part 2, Deluxe)", "Quiet Harbour (Part 2)", "Deluxe"),
     ("Quiet Harbour [Deluxe Edition] (Disc 2)", "Quiet Harbour (Disc 2)", "Deluxe Edition"),
     ("Quiet Harbour (Demo) [Deluxe]", "Quiet Harbour (Demo)", "Deluxe"),
+    # An edition named for its new mix is an edition; a remix, and an edition of remixes, is another recording.
+    ("Quiet Harbour (20th Anniversary Edition Remix)", "Quiet Harbour", "20th Anniversary Edition Remix"),
+    ("Quiet Harbour [Deluxe Edition 2018 Mix]", "Quiet Harbour", "Deluxe Edition 2018 Mix"),
 ])
 def test_an_edition_leaves_the_title_and_what_names_a_recording_stays(title, plain, edition):
     assert split_edition(title) == (plain, edition)
@@ -137,6 +140,7 @@ def test_an_edition_leaves_the_title_and_what_names_a_recording_stays(title, pla
 
 @pytest.mark.parametrize("title", [
     "Quiet Harbour", "Quiet Harbour (Live)", "Quiet Harbour (Remix)", "Quiet Harbour (Demos)", "Quiet Harbour (Acoustic)",
+    "Quiet Harbour (2018 Remix)", "Quiet Harbour (Live Edition Remix)",
     "Quiet Harbour, Part 2", "Quiet Harbour (Vol. 3)", "Happy Anniversary", "Quiet Harbour - Anniversary",
     "Quiet Harbour (Deluxe Live Edition)", "Quiet Harbour (10th Anniversary Concert)", "Songs (For Our Anniversary)",
     "Quiet Harbour (Deluxe Soundtrack Edition)", "Unlimited", "(Deluxe Edition)", "Deluxe", "Quiet Harbour Deluxe", "", None,

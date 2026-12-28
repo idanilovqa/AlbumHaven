@@ -5170,8 +5170,7 @@ function problematicCorrectionRowKey(album, row) {
 // The album as stored now. Once it needs no correction it loses the label, and with no other problem leaves the list.
 async function reloadProblematicCorrectionAlbum(album) {
   if (isMusicBrainzCorrectionProblem(album)) {
-    album.musicbrainz_correction = { ...album.musicbrainz_correction, corrections: undefined };
-    await loadMusicBrainzCorrectionDetail(album);
+    await loadMusicBrainzCorrectionDetail(album, { changed: true });
     const rows = album.musicbrainz_correction.corrections;
     if (rows && !rows.some((row) => row.mode === 'review' || row.state === 'undone')) removeMusicBrainzCorrectionListItem(album.key);
   } else {

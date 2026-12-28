@@ -63,6 +63,7 @@ font-weight: 700;
 border-color: color-mix(in srgb, var(--appearance-error, #ef5350) 80%, white);
 background: color-mix(in srgb, var(--appearance-error, #ef5350) 88%, white);
 color: #fff;
+box-shadow: 0 0 12px color-mix(in srgb, var(--appearance-error, #ef5350) 45%, transparent);
 }
 .ui-button--destructive:focus-visible {
 outline-color: color-mix(in srgb, var(--appearance-error, #ef5350) 72%, white);
@@ -93,10 +94,14 @@ background: var(--appearance-item-action-hover-background, var(--appearance-hove
 border-color: color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 80%, white);
 background: color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 88%, white);
 color: var(--appearance-primary-button-ink, #fff);
+/* A solid action keeps its own colour under the pointer and glows a little: never the neutral hover fill. */
+box-shadow: 0 0 12px color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 45%, transparent);
 }
 .ui-button:active:not(:disabled):not([aria-disabled='true']) {
 background: var(--appearance-item-action-pressed, var(--appearance-item-action-hover-background, var(--appearance-hover, #293a50)));
 }
+.ui-button--primary:active:not(:disabled):not([aria-disabled='true']) { background: color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 86%, black); box-shadow: none; }
+.ui-button--destructive:active:not(:disabled):not([aria-disabled='true']) { background: color-mix(in srgb, var(--appearance-error, #ef5350) 86%, black); box-shadow: none; }
 .ui-button:focus-visible {
 outline-color: var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
 }

@@ -31,7 +31,7 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
-from music_app.services.musicbrainz_corrections_search import search_patterns
+from music_app.services.musicbrainz_corrections_search import QUERY_MAX_LENGTH, search_patterns
 from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
 from music_app.services.musicbrainz_loose_track_edits import KEY_PREFIX as LOOSE_KEY_PREFIX
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
@@ -79,21 +79,24 @@ async def get_album_correction(album_key: str, request: Request):
 
 
 @router.get("/albums")
-async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100, after: str = ""):
+async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100, after: str = "", query: str = ""):
     """A page of Problematic Files rows for albums needing a correction, in title order,
     for the "Data Correction Needed" filter: read by key after the previous page's ``next_after``; ``offset``
-    counts the rows before it."""
+    counts the rows before it. With a ``query``, only the albums whose title,
+    artist (the tags' or those the app shows) or year holds it, in any case."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
-    if offset < 0 or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None):
+    holding = query.strip()
+    if offset < 0 or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
+            or len(holding) > QUERY_MAX_LENGTH or "\x00" in holding:
         raise HTTPException(400, "Invalid page.")
     result = await _call(request, "list_correction_summaries", offset=offset, limit=limit,
-                         **({"after": cursor} if cursor else {}))
+                         **({"after": cursor} if cursor else {}), **({"holding": holding} if holding else {}))
     if not isinstance(result, Mapping):
         raise _unavailable()
     items = [_problematic_correction_item(row) for row in result.get("items") or () if isinstance(row, Mapping)]
     total = int(result.get("total") or 0)
-    more = bool(items) and offset + len(items) < total
+    more = bool(items) and (result.get("more") is True if holding else offset + len(items) < total)
     return {"items": items, "total": total, "next_offset": offset + len(items) if more else None,
             **({"next_after": _cursor_text(result["last"])} if more and result.get("last") else {})}
 
@@ -653,7 +656,10 @@ def _correction_payload(album: Mapping[str, object]) -> dict[str, object]:
 
 
 def _problematic_correction_item(album: Mapping[str, object]) -> dict[str, object]:
+    # The names the app shows in place of the tags: the page's own filter finds the row by them, as its search does.
+    corrected = "\n".join(str(album[name]) for name in ("corrected_title", "corrected_album_artist") if album.get(name))
     return {
+        **({"search_text": corrected} if corrected else {}),
         "key": f"musicbrainz-correction:{album['album_key']}",
         "entity_kind": "musicbrainz_correction",
         "name": str(album.get("album_title") or "").strip() or "Unknown Album",

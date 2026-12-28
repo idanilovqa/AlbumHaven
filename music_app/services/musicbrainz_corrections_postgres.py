@@ -815,11 +815,12 @@ _KEYS_CTE = """keys as (
       from (select distinct unnest(%(album_keys)s::text[]) as album_key) given
       cross join active_library
     )"""
-# The same, each with its album's names as a stored group keeps them, read once: "sort_title" for its kind's order
-# and the Flat order's (0950).
+# The same, each with what a stored group keeps of its album, read once: the names, "sort_title" for its kind's order and
+# the Flat order's (0950), and the counts of its stored corrections (null without any).
 _NAMED_KEYS_CTE = f"""keys as (
       select active_library.library_id, given.album_key, left(lower(coalesce(named.title, '')), 256) as sort_title,
-             {FLAT_NAMES_SQL.format(title="named.title", artist="named.artist")}
+             {FLAT_NAMES_SQL.format(title="named.title", artist="named.artist")},
+             summary.correction_count, summary.review_count, summary.review_whole
       from (select distinct unnest(%(album_keys)s::text[]) as album_key) given
       cross join active_library
       left join lateral (
@@ -827,6 +828,10 @@ _NAMED_KEYS_CTE = f"""keys as (
         from library.local_albums albums
         where albums.library_id = active_library.library_id and albums.album_key = given.album_key offset 0
       ) named on true
+      left join lateral (
+        select correction_count, review_count, review_whole from library.local_album_musicbrainz_corrections
+        where library_id = active_library.library_id and album_key = given.album_key offset 0
+      ) summary on true
     )"""
 # An album needs a correction in Problematic Files while a change waits for approval, or one the library owner
 # undid still differs (so its tags can be fixed there); automatic changes alone stay in the Edits Queue.
@@ -955,6 +960,9 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
 def _listed_sql(*, named: bool = False) -> str:
     """The statement's start; ``named``: each row carries its album's names (_NAMED_KEYS_CTE)."""
     names = ", keys.sort_title, keys.flat_artist, keys.flat_title" if named else ""
+    summary = "select keys.review_whole where keys.correction_count is not null" if named else """
+        select review_whole from library.local_album_musicbrainz_corrections
+        where library_id = keys.library_id and album_key = keys.album_key offset 0"""
     return _active_library_cte() + f"""
     , {_NAMED_KEYS_CTE if named else _KEYS_CTE}, rows as (
       select correction.*, stored.review_whole, coalesce(decision.decision = 'approved', false) as chosen,
@@ -968,9 +976,7 @@ def _listed_sql(*, named: bool = False) -> str:
                   else 'pending'
              end as state, null::text as made, null::jsonb as old_files{names}
       from keys
-      cross join lateral (
-        select review_whole from library.local_album_musicbrainz_corrections
-        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      cross join lateral ({summary}
       ) stored
       cross join lateral (
         select * from library.local_album_musicbrainz_correction_rows
@@ -1042,14 +1048,9 @@ _STORE_GROUPS_SQL = _listed_sql(named=True) + f"""
       group by listed.library_id, listed.album_key, listed.sort_title, listed.flat_artist, listed.flat_title
       union all
       select stored.library_id, stored.album_key, '{NEEDED_SECTION}', '{NEEDED_GROUP}',
-             keys.sort_title, keys.flat_artist, keys.flat_title, stored.correction_count, 'infinity', 1::smallint
-      from keys
-      -- Each album by its key: joined as a table, every album of the library is read for a few hundred.
-      cross join lateral (
-        select * from library.local_album_musicbrainz_corrections
-        where library_id = keys.library_id and album_key = keys.album_key offset 0
-      ) stored
-      where {_NEEDS_CORRECTION_SQL}
+             stored.sort_title, stored.flat_artist, stored.flat_title, stored.correction_count, 'infinity', 1::smallint
+      from keys stored
+      where stored.correction_count is not null and {_NEEDS_CORRECTION_SQL}
     ), held as materialized (
       -- Only this statement's writer, holding _LOCK_SQL's lock, changes this table: the rows read here are the
       -- rows the writes below meet, so a group leaves by its row address.
@@ -1076,22 +1077,27 @@ _STORE_GROUPS_SQL = _listed_sql(named=True) + f"""
                           and (held.sort_title, held.flat_artist, held.flat_title, held.row_count, held.album_count)
                               is not distinct from (desired.sort_title, desired.flat_artist, desired.flat_title,
                                                     desired.row_count, desired.album_count))
+    ), renamed as (
+      -- An album stored under other names has moved in Flat, also where its change now stands under another kind.
+      select held.album_key from held join keys on keys.album_key = held.album_key
+      where held.flat_artist is not null
+        and (held.flat_artist, held.flat_title) is distinct from (keys.flat_artist, keys.flat_title)
     ), removed as (
       delete from library.local_album_musicbrainz_correction_groups groups
       where groups.ctid = any(array(select row_address from leaving))
     ), stored as (
       insert into library.local_album_musicbrainz_correction_groups as groups
         (library_id, album_key, section, grouping, sort_title, flat_artist, flat_title, row_count, leaves_at,
-         album_count)
+         album_count, flat_moved_at)
       select library_id, album_key, section, grouping, sort_title, flat_artist, flat_title, row_count, leaves_at,
-             album_count from changing
+             album_count,
+             -- Under the lock, so a later move always has a later moment (Flat's cursor).
+             case when album_key in (select album_key from renamed) then (select clock_timestamp()) end
+      from changing
       on conflict (library_id, album_key, section, grouping, leaves_at) do update
       set sort_title = excluded.sort_title, flat_artist = excluded.flat_artist,
           flat_title = excluded.flat_title, row_count = excluded.row_count, album_count = excluded.album_count,
-          -- A renamed album's group: under the lock, so a later move always has a later moment (Flat's cursor).
-          flat_moved_at = case when groups.flat_artist is not null and (groups.flat_artist, groups.flat_title)
-                                 is distinct from (excluded.flat_artist, excluded.flat_title)
-                               then (select clock_timestamp()) else groups.flat_moved_at end
+          flat_moved_at = coalesce(excluded.flat_moved_at, groups.flat_moved_at)
     )
     -- The leaving hour as text: 'infinity' has no Python value.
     select library_id, section, grouping, leaves_at::text as leaves_at from changing

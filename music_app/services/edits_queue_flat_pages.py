@@ -24,8 +24,8 @@ _PLACE = 'groups.flat_artist, groups.flat_title, groups.album_key collate "C"'
 _LISTED = """groups.library_id = (select library_id from active_library)
           and groups.section in ('applied', 'review') and groups.leaves_at > %(now)s"""
 # The next albums by the order's index, each once with its changes in both sections; and with them, by the index of
-# moved groups, the albums moved since the cursor's to a place it has passed, the oldest move first. The first page
-# only remembers the newest move.
+# moved groups, the albums moved since the cursor's to a place it has passed, the oldest move first. A page that brings
+# all of them remembers the newest move: an album moved to a place still ahead comes there, once.
 _ALBUMS_SQL = _active_library_cte() + f"""
     , newest as (
       select groups.flat_moved_at, groups.album_key from library.local_album_musicbrainz_correction_groups groups
@@ -50,8 +50,7 @@ _ALBUMS_SQL = _active_library_cte() + f"""
     union all
     select 'moved', null, null, moved.album_key, 0, moved.flat_moved_at from moved
     union all
-    select 'newest', null, null, newest.album_key, 0, newest.flat_moved_at from newest
-    where %(moved_at)s::timestamptz is null;
+    select 'newest', null, null, newest.album_key, 0, newest.flat_moved_at from newest;
 """
 # The next loose tracks by their own index of the same order, each with its changes in both sections.
 _LOOSE_KEY = f"""('{KEY_PREFIX}' || changes.track_id::text) collate "C\""""
@@ -124,7 +123,7 @@ class EditsQueueFlatPages(MusicBrainzCorrectionsPostgresRepository):
                 stored[str(row["album_key"])] = [_page_album(album, "") for album in _kind_albums(row)]
             last = kept[-1] if kept else place
             more = len(kept) < len(ordered) or len(moved) > limit
-            mark = moved[:limit][-1:] or [row for row in read if row["origin"] == "newest"]
+            passed = moved[limit - 1:limit] if len(moved) > limit else [row for row in read if row["origin"] == "newest"]
             reached = not (through and more and connection.execute(_THROUGH_SQL, {
                 "through": through, "artist": last[0], "title": last[1], "key": last[2], "now": now}).fetchall())
         entries = [album for key in dict.fromkeys(brought) for album in stored.get(key, ())]
@@ -133,9 +132,10 @@ class EditsQueueFlatPages(MusicBrainzCorrectionsPostgresRepository):
                 entries += [{**queue_item(row), "section": row["section"]} for row in tracks[entry]]
             elif entry[2] not in brought:
                 entries += stored.get(entry[2], ())
-        # Before any album ever moved, every move is a new one.
-        cursor = {"place": last, "moved_at": mark[0]["moved_at"] if mark else after["moved_at"] if after else _NEVER,
-                  "moved_key": str(mark[0]["album_key"]) if mark else after["moved_key"] if after else ""}
+        # Before any album ever moved, every move is a new one. The newest may leave the queue: the cursor never goes back.
+        moved_at, moved_key = max([(after["moved_at"], str(after["moved_key"])) if after else (_NEVER, ""),
+                                   *((row["moved_at"], str(row["album_key"])) for row in passed)])
+        cursor = {"place": last, "moved_at": moved_at, "moved_key": moved_key}
         return {"albums": entries, "next": cursor if more else None, "reached": reached}
 
 

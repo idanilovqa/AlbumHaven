@@ -243,6 +243,8 @@ test('a tracks line with room for the name but not for its number takes the genr
 
 test('a card shorter than its row fills it with further lines of genres and never makes the row higher', async ({ page }) => {
   await mount(page, { width: 1440 });
+  // The app's base layout sizes every box by its border (runtime/base-layout.css): heights are compared here.
+  await page.addStyleTag({ content: '* { box-sizing: border-box; }' });
   // Without stars and with a one-line title a card has room for another line; a title one line shorter alone has not.
   await mountCards(page, [{ ...ROW.long, rating: 0 }, ROW.tall, ROW.long], { columns: 3, cardWidth: 240 });
   const row = await readRow(page);

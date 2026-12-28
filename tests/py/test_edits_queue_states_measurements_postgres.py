@@ -20,15 +20,28 @@ _START, _END = _AFTER.index("      union all\n      -- The same changes by state
 BEFORE = _AFTER[:_START] + _AFTER[_END:]
 BEFORE = corrections._listed_sql(named=True) + BEFORE[len(corrections._listed_sql(named=True, states=True)):]
 VERSIONS = {"before": BEFORE, "after": _AFTER}
+_GROUPS = "library.local_album_musicbrainz_correction_groups"
+# The totals' triggers of either version: once per row (0260), or once per statement (0961).
+_NO_TRIGGERS = "".join(f"drop trigger if exists {name} on {_GROUPS};" for name in (
+    "musicbrainz_correction_group_change", "musicbrainz_correction_groups_insert", "musicbrainz_correction_groups_delete"))
+TRIGGERS = {
+    "before": _NO_TRIGGERS + f"create trigger musicbrainz_correction_group_change after insert or delete on {_GROUPS}"
+                             " for each row execute function library.count_musicbrainz_correction_group();",
+    "after": _NO_TRIGGERS + "".join(
+        f"create trigger musicbrainz_correction_groups_{when} after {when} on {_GROUPS} referencing {rows}"
+        " for each statement execute function library.count_musicbrainz_correction_groups();"
+        for when, rows in (("insert", "new table as added"), ("delete", "old table as removed")))}
 
 
-def _turns(monkeypatch, work, runs):
+def _turns(monkeypatch, setup_url, work, runs):
     """``work`` by turns with either statement, in milliseconds: the median and the longest. The first of each turn is
     not counted: it takes the other version's groups away, or stores its own."""
     taken = {name: [] for name in VERSIONS}
     for turn in range(2 * runs):
         name = "before" if turn % 4 in (0, 3) else "after"
         monkeypatch.setattr(corrections, "_STORE_GROUPS_SQL", VERSIONS[name])
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(TRIGGERS[name])
         work()
         started = perf_counter()
         work()
@@ -71,7 +84,49 @@ def _measure(monkeypatch, report):
         with isolatedPostgres._connect(setup_url) as connection:
             corrections.recount_albums(connection, [f"scale::{number}" for number in range(5000, 5500)])
 
-    report["approve and unapprove one change"] = _turns(monkeypatch, approve_and_back, 31)
-    report["store 500 albums"] = _turns(monkeypatch, store, 11)
-    report[f"approve all and unapprove all, {WAITING} albums"] = _turns(monkeypatch, approve_all_and_back, 3)
-    report["open the queue"] = _turns(monkeypatch, lambda: service.edits_queue_sections(), 15)
+    def save(statement, *values):
+        """What a save writes of one album, committed, and back."""
+        def work():
+            for value in values:
+                with isolatedPostgres._connect(setup_url) as connection:
+                    assert connection.execute(statement, (value,)).rowcount == 1
+        return work
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        album = connection.execute("select id from library.local_albums where album_key = 'scale::7000'").fetchone()["id"]
+    retitle = f"update library.local_tracks set title = %s where album_id = {album}"
+    title = save(retitle, "Sung", "Song")
+    renamed = save(f"update library.local_albums set album_key = %s where id = {album}", "scale::7000b", "scale::7000")
+
+    def stored_and_renamed():
+        # This version's groups first: they are what follows the album's key.
+        with isolatedPostgres._connect(setup_url) as connection:
+            corrections.recount_albums(connection, ["scale::7000"])
+        started = perf_counter()
+        renamed()
+        renames[-1].append((perf_counter() - started) * 1000)
+
+    def follow_a_save():
+        for value in ("Sung", "Song"):
+            save(retitle, value)()
+            assert repository.refresh(album_ids=[album], observed_at=NOW) == 1
+
+    def turns(work, runs):
+        return _turns(monkeypatch, setup_url, work, runs)
+
+    report["save a track title, there and back"] = turns(title, 61)
+    report["the same, with the background's comparison after each"] = turns(follow_a_save, 31)
+    renames = []
+    for name in VERSIONS:
+        renames.append([])
+        monkeypatch.setattr(corrections, "_STORE_GROUPS_SQL", VERSIONS[name])
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(TRIGGERS[name])
+        for _ in range(61):
+            stored_and_renamed()
+        report[f"save an album under another key, there and back, {name}"] = [
+            round(median(renames[-1]), 2), round(max(renames[-1]), 2)]
+    report["approve and unapprove one change"] = turns(approve_and_back, 31)
+    report["store 500 albums"] = turns(store, 11)
+    report[f"approve all and unapprove all, {WAITING} albums"] = turns(approve_all_and_back, 3)
+    report["open the queue"] = turns(lambda: service.edits_queue_sections(), 15)

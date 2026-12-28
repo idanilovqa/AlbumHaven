@@ -11240,10 +11240,7 @@ def _load_file_entries_sql(
     *, targeted_albums: bool = False, targeted_paths: bool = False, cover_changed_after: bool = False,
     lost_text_candidates: bool = False,
 ) -> str:
-    album_filter = (
-        "and library.local_albums.album_key = any(%(album_keys)s::text[]) __TARGETED_FILES__"
-        if targeted_albums else ""
-    )
+    album_filter = "and library.local_track_files.id = targeted_files.id" if targeted_albums else ""
     if targeted_paths:
         album_filter += " and library.local_track_files.private_path = any(%(paths)s::text[])"
     if lost_text_candidates:
@@ -11363,28 +11360,37 @@ def _load_file_entries_sql(
     # then each track's files, and then reads each file's row by its id. Every step is a lateral subquery that
     # cannot be flattened (offset 0), so it runs once per outer row through its key, and no plan can trade it
     # for a scan, whatever the tables' statistics. Left to the planner, a library without statistics was
-    # read from its root: every file of that root.
+    # read from its root: every file of that root. The library and the album are checked on those files alone:
+    # named again per file, the library let the planner read all of its tracks for each file.
     select_start = sql.index("        select\n")
     order_start = sql.index("        order by library.local_track_files.private_path;")
-    sql = (
-        sql[:select_start]
-        + "        select targeted.* from targeted_files cross join lateral (\n"
-        + sql[select_start:order_start]
-        + "        offset 0) as targeted\n        order by targeted.private_path;\n"
-    )
-    return sql.replace("""        with bootstrap_context as (""", """        with targeted_files as materialized (
-          select files.id
+    per_file = sql[select_start:order_start]
+    for part, instead in (
+        ("        join bootstrap_context on bootstrap_context.library_id = library.local_tracks.library_id\n", ""),
+        ("library.library_roots.library_id = library.local_tracks.library_id",
+         "library.library_roots.library_id = targeted_files.library_id"),
+    ):
+        assert per_file.count(part) == 1, part
+        per_file = per_file.replace(part, instead)
+    return """
+        with targeted_files as materialized (
+          select files.id, albums.library_id
           from library.local_albums albums
           cross join lateral (
-            select tracks.id from library.local_tracks tracks where tracks.album_id = albums.id offset 0
+            select tracks.id, tracks.library_id from library.local_tracks tracks
+            where tracks.album_id = albums.id offset 0
           ) tracks
           cross join lateral (
             select files.id from library.local_track_files files where files.track_id = tracks.id offset 0
           ) files
           where albums.library_id = """ + _BOOTSTRAP_LIBRARY_ID_SQL + """
             and albums.album_key = any(%(album_keys)s::text[])
-        ), bootstrap_context as (""", 1).replace(
-        "__TARGETED_FILES__", "and library.local_track_files.id = targeted_files.id", 1)
+            and tracks.library_id = albums.library_id
+        )
+        select targeted.* from targeted_files cross join lateral (
+""" + per_file + """        offset 0) as targeted
+        order by targeted.private_path;
+"""
 
 
 def _load_targeted_album_file_rows(connection, album_keys) -> list[object]:

@@ -47,20 +47,20 @@ def _albums(connection, *titles):
                 " where albums.title = any(%s) group by albums.id", (list(titles),)).fetchall()}
 
 
-def _join(fixture, *others):
+def _join(fixture, *others, bonus_title="Solenium Extras", bonus_disc=None):
     """The two albums scanned (with any ``others``) and a decided join between them, applied by the pass."""
-    main_entries, bonus_entries = _entries(fixture, "Solenium", 3), _entries(fixture, "Solenium Extras", 2)
+    main_entries, bonus_entries = _entries(fixture, "Solenium", 3), _entries(fixture, bonus_title, 2)
     fixture.seed(*main_entries, *bonus_entries, *others)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        albums = _albums(connection, "Solenium", "Solenium Extras")
-        main, bonus = albums["Solenium"], albums["Solenium Extras"]
+        albums = _albums(connection, "Solenium", bonus_title)
+        main, bonus = albums["Solenium"], albums[bonus_title]
         library_id = main["library_id"]
         connection.execute("""insert into library.album_bonus_joins (library_id, bonus_album_key, state,
-              main_album_key, release_mbid, bonus_track_ids, bonus_signature, main_signature)
-            values (%s, %s, 'joined', %s, gen_random_uuid(), %s, %s, %s)""",
+              main_album_key, release_mbid, bonus_track_ids, bonus_signature, main_signature, bonus_disc)
+            values (%s, %s, 'joined', %s, gen_random_uuid(), %s, %s, %s, %s)""",
             (library_id, bonus["album_key"], main["album_key"], bonus["track_ids"],
              songs_signature(_songs(connection, bonus["track_ids"])),
-             songs_signature(_songs(connection, main["track_ids"]))))
+             songs_signature(_songs(connection, main["track_ids"])), bonus_disc))
         connection.commit()
     drain(fixture.config, connect=isolatedPostgres._connect)
     return main_entries, bonus_entries, library_id, main, bonus

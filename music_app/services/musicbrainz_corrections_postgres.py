@@ -1226,7 +1226,18 @@ _ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
            -- A moved found track is named by its title as the app shows it.
            coalesce(tracks.corrected_title, tracks.title) as title,
            -- The folder rule's lengths: one song under another title in two folders.
-           tracks.duration_seconds
+           tracks.duration_seconds,
+           -- A song of a joined bonus disc (album_bonus_joins, applied): what its heading's name is told from.
+           (select jsonb_build_object(
+                     'bonus_title', bonus.title, 'main_title', local.title,
+                     'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
+            from library.album_bonus_joins joins
+            join library.local_albums bonus
+              on bonus.library_id = joins.library_id and bonus.album_key = joins.bonus_album_key
+            where joins.library_id = local.library_id and joins.main_album_key = local.album_key
+              and joins.state = 'joined' and joins.applied_at is not null and joins.bonus_disc is not null
+              and tracks.id = any(joins.bonus_track_ids)
+            limit 1) as joined_disc
     from library.local_albums local
     join active_library on active_library.library_id = local.library_id
     join library.local_tracks tracks on tracks.album_id = local.id
@@ -2379,13 +2390,19 @@ class MusicBrainzCorrectionsPostgresRepository:
 
     def album_write(self, *, album_key: str, picked: bool = False) -> dict[str, object]:
         """One album's rows to write (see ``kinds``; with ``picked`` every row the user may pick, and a CUE sheet row
-        still waiting) and its compared tracks with their files, read together."""
+        still waiting) and its compared tracks with their files, read together. A track of a joined disc with a name of
+        its own, by which Album Details heads it, is marked ``named_disc``."""
+        from music_app.services.album_bonus_joins import own_disc_name
+
         with self._connect(self._database_url) as connection:
             rows = [_row_mapping(row) for row in connection.execute(
                 _ALBUM_WRITE_ROWS_SQL, {"album_keys": [str(album_key)], "picked": bool(picked),
                                         "may_write": self._may_write}).fetchall()]
             files = [_row_mapping(row) for row in connection.execute(
                 _ALBUM_WRITE_FILES_SQL, {"album_key": str(album_key)}).fetchall()] if rows else []
+        for track in files:
+            disc = _json(track.pop("joined_disc", None))
+            track["named_disc"] = bool(disc and own_disc_name(disc["bonus_title"], disc["main_title"], disc["edition"]))
         first = rows[0] if rows else {}
         return {"library_id": first.get("library_id"), "album_id": first.get("album_id"),
                 "album_title": first.get("album_title"), "artist_name": first.get("artist_name"), "rows": rows,

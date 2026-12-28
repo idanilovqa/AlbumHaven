@@ -82,10 +82,11 @@ def album_updates(album: Mapping[str, object], picked: Iterable[Mapping[str, obj
                   cue: dict[int, dict[str, object]] | None = None) -> tuple[dict[str, dict[str, object]], int]:
     """The tag updates of ``album`` (its rows and compared tracks, as ``album_write`` reads them) by file path,
     and how many rows they write. ``picked`` limits them to those rows. An album row (track 0) applies to every
-    track, or with a disc to that disc's tracks; a track row to the track at its place (every copy there, as
-    the comparison counts copies at one place as one track), or to the one track it names where two different
-    tracks share the place. A track a CUE sheet plays has no file of its own: given ``cue``, its fields go there by
-    its track id, for its sheet (cue_corrections); without it, the album is refused."""
+    track, or with a disc to that disc's tracks; the album's title and edition leave out a joined disc with a name of
+    its own (``named_disc``), whose files' album tag holds that name. A track row applies to the track at its place
+    (every copy there, as the comparison counts copies at one place as one track), or to the one track it names where
+    two different tracks share the place. A track a CUE sheet plays has no file of its own: given ``cue``, its fields
+    go there by its track id, for its sheet (cue_corrections); without it, the album is refused."""
     wanted = None if picked is None else {row_identity(row) for row in picked}
     # A broken file's row writes no tag: the file step removes its file. A bonus disc's item is its own write, and
     # a found track's folder row its own move.
@@ -104,7 +105,8 @@ def album_updates(album: Mapping[str, object], picked: Iterable[Mapping[str, obj
             if not targets:
                 raise AlbumNotWritable(f"The album has no disc {disc} track {number}.")
         else:
-            targets = [track for track in tracks if not disc or int(track["disc_number"] or 0) == disc]
+            targets = [track for track in tracks if (not disc or int(track["disc_number"] or 0) == disc)
+                       and not (row["field"] in _TITLE_FIELDS and track.get("named_disc"))]
             if not targets:
                 raise AlbumNotWritable("The album has no tracks to write.")
         for track in targets:

@@ -10,6 +10,7 @@ from datetime import timedelta
 
 import pytest
 
+from music_app.services import musicbrainz_corrections_postgres as corrections_store
 from music_app.services.musicbrainz_correction_display import apply_correction_display, project_correction_display
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from music_app.services.musicbrainz_corrections_postgres import (
@@ -494,6 +495,45 @@ def test_an_undo_follows_its_song_when_the_albums_songs_change_places(monkeypatc
 
     assert _titles(repository) == [(1, "Song 2", "auto", "applied"), (2, "Don’t Wander", "auto", "undone")]
     assert _shown_titles(setup_url) == {"rel-cedar-1": None, "rel-cedar-2": "Song 2"}
+
+
+@pytest.mark.parametrize("again", ["looked up again", "marked under new rules"])
+def test_changes_stored_without_their_song_get_it_when_the_same_album_is_compared_again(monkeypatch, again):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    rules = f"'rules-{corrections_store.COMPARE_RULES_VERSION}'"
+    older = corrections_store._SIGNATURES_SQL.replace(rules, "'rules-17'")
+    assert older != corrections_store._SIGNATURES_SQL
+
+    def stored(columns):
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [tuple(row.values()) for row in connection.execute(
+                f"select {columns} from library.local_album_musicbrainz_correction_rows"
+                " order by album_key, field, disc_number, track_number, proposed_value").fetchall()]
+
+    def run(sql):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(sql)
+
+    changes = ("album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, applied_at,"
+               " local_track_id, search_text")
+    with monkeypatch.context() as before:
+        before.setattr(corrections_store, "_SIGNATURES_SQL", older)
+        assert repository.refresh(observed_at=NOW) == 2
+        named, unchanged = stored("song_track_id"), stored(changes)
+        assert any(song for (song,) in named)
+        run("update library.local_album_musicbrainz_correction_rows set song_track_id = null")
+        run("insert into library.musicbrainz_correction_refresh_marks (album_id) select id from library.local_albums")
+        assert repository.refresh(observed_at=NOW) == 0, "an album whose signature holds keeps its rows"
+        assert not any(song for (song,) in stored("song_track_id"))
+        if again == "looked up again":  # Under the same rules: the same release, only its look-up is later.
+            run("update integration.musicbrainz_releases set refreshed_at = refreshed_at + interval '1 day'")
+            assert repository.refresh(observed_at=NOW + timedelta(days=1)) == 2
+    if again == "marked under new rules":
+        run("insert into library.musicbrainz_correction_refresh_marks (album_id) select id from library.local_albums")
+        assert repository.refresh(observed_at=NOW + timedelta(days=1)) == 2
+
+    assert stored("song_track_id") == named
+    assert stored(changes) == unchanged, "the changes themselves, and since when they apply, are the same"
 
 
 def test_two_undone_songs_that_change_places_keep_each_its_own_undo_and_its_own_clearing(monkeypatch):

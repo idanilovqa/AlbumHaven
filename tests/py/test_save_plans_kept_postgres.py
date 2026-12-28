@@ -4,16 +4,17 @@ import pytest
 
 from music_app.services import cache, foreground_requests, postgres_connections
 from music_app.services import scan_cache_persistence as persistence
-from tests.py.test_edits_always_save_postgres import _hold_background_owners, numbered_library  # noqa: F401
+from tests.py.test_edits_always_save_postgres import (  # noqa: F401
+    _hold_background_owners, _seed_albums, numbered_library,
+)
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
 # Each statement by a part only it has.
 STATEMENTS = {"named albums": "targeted_files as materialized", "covers": "with repaired_albums as materialized",
               "album identity": "as blocked_by_ordered_selection"}
-# PostgreSQL plans a statement for its values five times before it may keep one plan.
-PLANNED_FOR_VALUES = 5
-# The driver prepares a statement only after five uses, and a save's work is spread over two pooled connections: so
-# many saves let each connection reach a kept plan and use it.
+# The driver prepares a statement only after five uses, PostgreSQL then plans it for its values five times before it
+# may keep a plan, and a save's work is spread over two pooled connections. So of the 30 prepared uses in a round
+# about 20 run on a kept plan; new statistics may cost another planning. A list whose length is known never keeps one.
 SAVES_PER_ROUND = 40
 
 
@@ -30,6 +31,8 @@ def _save(fixture, album):
 def test_live_a_tag_save_keeps_its_plans_on_the_app_s_own_connection(numbered_library, monkeypatch):  # noqa: F811
     fixture = numbered_library
     _hold_background_owners(monkeypatch)
+    # In a library of a few albums every plan costs the same, and any form of the statements would keep its plan.
+    _seed_albums(fixture, 2000)
     seen, execute = {}, psycopg.Connection.execute
 
     def heard(connection, query, *args, **kwargs):
@@ -56,8 +59,8 @@ def test_live_a_tag_save_keeps_its_plans_on_the_app_s_own_connection(numbered_li
                     plans[name][1] += made
             connection.rollback()
         print(f"plans kept and made, round {opened}: {plans}")
-        for name, (kept, made) in plans.items():
-            assert kept >= PLANNED_FOR_VALUES and made <= PLANNED_FOR_VALUES * len(seen), (name, plans)
+        planned_each_time = [name for name, (kept, made) in plans.items() if kept <= made]
+        assert not planned_each_time, (planned_each_time, plans)
 
 
 @pytest.mark.parametrize(("files", "kept"), [(1, True), (100, True), (101, False)])

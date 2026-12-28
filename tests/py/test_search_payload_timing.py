@@ -35,6 +35,7 @@ def test_search_payload_phase_diagnostics_are_numeric_and_private_free(caplog):
             },
             exact_artist_match=True,
             omit_sidebar=False,
+            matched_album_count=412,
         )
 
     records = [
@@ -49,6 +50,7 @@ def test_search_payload_phase_diagnostics_are_numeric_and_private_free(caplog):
         "artist_count": 1,
         "elapsed_ms": 321.5,
         "exact_artist_match": True,
+        "matched_album_count": 412,
         "omit_sidebar": False,
         "phase_ms": {
             "aliases": 10.0,

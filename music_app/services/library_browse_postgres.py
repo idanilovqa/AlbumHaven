@@ -502,6 +502,7 @@ def _log_search_payload_timing(
     payload: Mapping[str, object],
     exact_artist_match: bool,
     omit_sidebar: bool,
+    matched_album_count: int | None = None,
 ) -> None:
     artist_groups = payload.get("artist_groups") or []
     if not isinstance(artist_groups, list):
@@ -523,6 +524,8 @@ def _log_search_payload_timing(
                 ),
                 "elapsed_ms": round(float(elapsed_ms), 2),
                 "exact_artist_match": bool(exact_artist_match),
+                # Every album the search matched, shown or not; none when this answer did not read them.
+                "matched_album_count": matched_album_count,
                 "omit_sidebar": bool(omit_sidebar),
                 "phase_ms": {
                     str(key): round(float(value), 2)
@@ -3242,6 +3245,7 @@ class PostgresLibraryBrowseRepository:
                 payload=payload,
                 exact_artist_match=True,
                 omit_sidebar=omit_sidebar,
+                matched_album_count=None if search_rows is None else len(search_rows),
             )
             return payload
         support_state_started_at = perf_counter()
@@ -3618,6 +3622,7 @@ class PostgresLibraryBrowseRepository:
             payload=payload,
             exact_artist_match=False,
             omit_sidebar=omit_sidebar,
+            matched_album_count=len(search_rows),
         )
         return payload
 

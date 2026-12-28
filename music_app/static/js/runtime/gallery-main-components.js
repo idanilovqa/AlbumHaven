@@ -87,11 +87,12 @@ function galleryArtistGenrePillsHtml(artistMusicBrainz) {
 const METADATA_PILL_LIST_MAX = 20;
 const metadataPillSize = (size) => (size === 'label' ? 'label' : 'compact');
 // rest: the number of the names after this one, "+5"; opens: the pill lists all "total" names; shortened: a name wider
-// than its line ends in "…" before its number.
-function metadataPillHtml(value, tone, size, { rest = 0, opens = false, total = rest + 1, shortened = false } = {}) {
+// than its line ends in "…" before its number; named: the name has a box of its own, so a card made narrower before its
+// next fit (a pinch) shortens it and never cuts it.
+function metadataPillHtml(value, tone, size, { rest = 0, opens = false, total = rest + 1, shortened = false, named = shortened } = {}) {
   const name = escapeHtml(value);
   const count = rest ? ` <span class="ui-metadata-pill__count">+${rest}</span>` : '';
-  const label = count || shortened ? `<span class="ui-metadata-pill__name">${name}</span>${count}` : name;
+  const label = count || named ? `<span class="ui-metadata-pill__name">${name}</span>${count}` : name;
   const classes = `ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre${shortened ? ' ui-metadata-pill--shortened' : ''}`;
   return opens
     ? `<button type="button" data-metadata-pill-counted aria-expanded="false" aria-label="${name}${rest ? ` +${rest}` : ''}, show all ${total} genre${total === 1 ? '' : 's'}" class="${classes}">${label}</button>`

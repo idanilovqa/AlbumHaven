@@ -90,6 +90,7 @@ export class GenrePills {
         pill: box(element.querySelector('.gallery-card__genre [data-metadata-pill-list] > .ui-metadata-pill:not([hidden])')),
         tracks: box(element.querySelector('.track-count')),
         length: box(element.querySelector('.album-length')),
+        rating: box([...element.querySelectorAll('.rating-text')].find((node) => node.getClientRects().length)),
       };
     });
   }

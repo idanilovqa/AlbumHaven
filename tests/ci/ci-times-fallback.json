@@ -2075,7 +2075,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/genrePills.functional.spec.js|FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then \"\u2026\" opening the rest over the page": [
       16.6
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/genrePills.functional.spec.js|FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/genrePills.functional.spec.js|FTC-GENRE-PILLS-002 on a phone every card with genres shows one whole and clear of its other lines, also in a narrower window, and Album Details shows genres only under the cover": [
       16.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/genrePills.functional.spec.js|FTC-GENRE-PILLS-003 on a desktop Album Details shows six short genres whole on its header line, with no \"\u2026\"": [

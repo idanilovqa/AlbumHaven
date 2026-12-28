@@ -140,7 +140,8 @@ function fitGalleryCardEditions(root) {
 // cannot hold it, every card of the row shows its genres on a line of their own below: as many whole pills as fit, the
 // last with the number of the rest. That line is the only height genres add; a card shorter than its row (another has
 // a longer title) fills the height it has left with further lines. A name wider than its card ends in "…".
-// A phone's cards and rows keep their height: the pills that fit the one line they have, or none.
+// A phone's cards follow the same rule with one line of pills, on the length's line or below it, so the genres of a row
+// stand at one level. A phone's list row keeps its height: the pills that fit the line it has, or none.
 // A row is fitted again when its width, its cards or their contents change: every stale row is put back to its first
 // form, everything is read in one layout, then everything is written.
 const GALLERY_CARD_GENRE_LIST_SELECTOR = '.gallery-card__genre > [data-metadata-pill-fit="count"]';
@@ -195,7 +196,7 @@ function probeGalleryGenrePills(list, lists) {
 }
 
 // How many leading genres, the last with the number of the rest, stand whole on so many lines of this width. Only a
-// name wider than the line itself may be shortened, and only on a genre line of its own.
+// name wider than the line itself may be shortened, and only on a genre line of its own. 0: not even the first one.
 function countGalleryGenrePills(values, width, lines, shortens) {
   const { names, counts, gap } = galleryGenrePillSizes;
   const room = width - 0.1;
@@ -222,7 +223,7 @@ function galleryCardGenrePillsHtml(values, shown, { width, shortens, reveal }) {
     const rest = last && !alone ? values.length - shown : 0;
     const shortened = shortens && names.get(name) > width;
     return metadataPillHtml(name, 'gold', 'compact', {
-      rest, shortened, total: values.length, opens: reveal && last && (rest > 0 || shortened || (alone && values.length > 1)),
+      rest, shortened, named: true, total: values.length, opens: reveal && last && (rest > 0 || shortened || (alone && values.length > 1)),
     });
   }).join('');
 }
@@ -268,18 +269,19 @@ function fitGalleryCardGenres(root) {
     if (phone) list.innerHTML = '<span style="flex:none;width:100vw"></span>';
   });
   const probe = probeGalleryGenrePills(lists[0].list, lists)();
-  const { names, counts, height, gap } = galleryGenrePillSizes;
+  const { names, height, gap } = galleryGenrePillSizes;
   const lineGap = parseFloat(getComputedStyle(lists[0].chips).getPropertyValue('--gallery-genre-line-gap')) || 0;
   stale.forEach((row) => {
     row.cards.forEach((entry) => {
       const scale = galleryCardDrawnScale(entry.card);
       const chips = entry.chips.getBoundingClientRect();
       entry.lineWidth = entry.list ? galleryGenreLineWidth(entry, phone) / scale : 0;
-      entry.cardWidth = chips.width / scale;
+      // A phone card's title is as wide as its lines; its tracks line has no box of its own.
+      entry.cardWidth = (phone ? entry.card.querySelector('.album-title').getBoundingClientRect() : chips).width / scale;
       entry.bottom = (chips.bottom - entry.card.getBoundingClientRect().top) / scale;
     });
-    row.own = !phone && row.cards.some(({ list, values, lineWidth }) => (
-      list && names.get(values[0]) + (counts.get(values.length - 1) || 0) > lineWidth + 0.5));
+    row.own = !(phone && row.cards[0].card.dataset.galleryDisplay === 'list') && row.cards.some(({ list, values, lineWidth }) => (
+      list && !countGalleryGenrePills(values, lineWidth, 1, false)));
     row.bottom = Math.max(...row.cards.map(({ list, bottom }) => bottom + (row.own && list ? lineGap + height : 0)));
   });
 
@@ -290,11 +292,11 @@ function fitGalleryCardGenres(root) {
     if (!list) return;
     const reveal = list.hasAttribute('data-metadata-pill-reveal');
     const width = own ? cardWidth : lineWidth;
-    const lines = own ? 1 + Math.max(0, Math.floor((bottom - entry.bottom - lineGap - height + 0.5) / (height + gap))) : 1;
+    const lines = own && !phone ? 1 + Math.max(0, Math.floor((bottom - entry.bottom - lineGap - height + 0.5) / (height + gap))) : 1;
     const shown = own || phone ? countGalleryGenrePills(values, width, lines, own) : 1;
     if (own) chips.setAttribute('data-gallery-genre-line', '');
-    // A phone's line too narrow for the first name shows no genre.
-    list.innerHTML = !shown && phone && names.get(values[0]) > width + 0.5 ? '' : galleryCardGenrePillsHtml(values, shown, { width, shortens: own, reveal });
+    // A phone list row's line too narrow for the first name shows no genre.
+    list.innerHTML = !shown && phone && !own && names.get(values[0]) > width + 0.5 ? '' : galleryCardGenrePillsHtml(values, shown, { width, shortens: own, reveal });
     list.dataset.metadataPillShown = String(list.children.length);
     bindMetadataPillListReveal(list, list.querySelector('[data-metadata-pill-counted]'));
   }));

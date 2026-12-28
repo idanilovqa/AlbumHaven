@@ -919,6 +919,7 @@ function initMobileNavigation() {
     placeMobileSearchCaretAtEnd(searchInput);
   });
   const applyLayoutProfileChange = () => {
+    if (galleryMainSurfaceController?.current?.()?.surface?.matches?.('.artist-info-overlay')) closeGalleryMainSurface(false);
     const saved = window.AlbumHavenDevicePreferences?.read('galleryDisplayPreferences', null);
     if (saved) {
       state.gallery.displayPreferences = saved;
@@ -932,7 +933,6 @@ function initMobileNavigation() {
     restorePlayerAppearance();
     updatePlayerUi();
     if (typeof renderMobileHome === 'function') renderMobileHome();
-    if (typeof keepGalleryArtistInfoThroughResize === 'function') keepGalleryArtistInfoThroughResize({ layoutChanged: true });
   };
   window.matchMedia('(max-width: 900px)').addEventListener('change', applyLayoutProfileChange);
   // The profile also depends on touch input and the user agent, which Chrome's device toolbar can switch

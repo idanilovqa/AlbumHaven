@@ -208,10 +208,10 @@ class MusicBrainzCorrectionService:
 
     def _found(self, sections: tuple[str, ...], query: str, wanted: QueueFilter | None = None) -> Found | None:
         """What a search finds in ``sections``, and whether that is only a part of it; None without a search."""
-        patterns = search_patterns(query)
+        patterns, operator = search_patterns(query)
         filtered = {} if wanted is None else {"queue_filter": wanted}
-        return self._repository.search(sections=sections, patterns=patterns, limit=SEARCH_ROW_LIMIT,
-                                       **filtered) if patterns else None
+        return self._repository.search(sections=sections, patterns=patterns, operator=operator,
+                                       limit=SEARCH_ROW_LIMIT, **filtered) if patterns else None
 
     def _section_read(self, section: str, collapsed: frozenset[str],
                       found: Found | None) -> tuple[dict[str, object], int]:

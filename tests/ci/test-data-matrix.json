@@ -78344,6 +78344,36 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P1-02: on a phone (390 px) an album title and its edition are one row in Solid Black, the edition on its own line, and one Undo takes back both",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-title-and-edition-one-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P1-02: on desktop an album title and its edition are one row in Solid Black, the edition on its own line, and one Undo takes back both",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-title-and-edition-one-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "D2-04: on a phone (390 px) Grouped and Flat list the same changes, no row overlaps another, and a long new value takes at most two lines",
     "profile": null,
     "setupScope": "suite",

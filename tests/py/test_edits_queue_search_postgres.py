@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 import uuid
 
+import pytest
+
 from music_app.services import replaced_files_postgres
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+from music_app.services.musicbrainz_corrections_postgres import _search_albums_sql
+from music_app.services.musicbrainz_corrections_search import SEARCH_ROW_LIMIT, search_patterns, search_text
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_corrections_postgres import _corrections
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
@@ -72,6 +76,73 @@ def test_a_search_lists_and_counts_only_the_changes_it_finds(monkeypatch):
     assert (nothing, no_counts) == (set(), {}) and queue["sections"]["review"]["pages"] == {}
     # Write to files writes the whole queue: its count is the same, searched or not.
     assert queue["write_count"] == service.edits_queue_sections()["write_count"]
+
+
+def test_a_short_name_alone_finds_the_changes_with_that_whole_name_by_the_search_indexes(monkeypatch):
+    setup_url, service = _searched(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for album_key, artist in (("rel-cedar", "k9"), ("rel-harbor", "k9unit")):
+            connection.execute("update library.local_album_musicbrainz_correction_rows"
+                               " set search_text = %s || E'\\n' || search_text where album_key = %s", (artist, album_key))
+    whole = _queue(service)[0]
+    cedar = {row for row in whole if row[2] == "rel-cedar" and row in _queue(service, "cedar")[0]}
+
+    for typed in ("k9", "K 9"):
+        assert cedar and _queue(service, typed)[0] == cedar, "the whole name, not a longer one that holds it"
+    assert _queue(service, "ce")[0] == set(), "a part this short finds nothing"
+
+    patterns, operator = search_patterns("k9")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("set local enable_seqscan = off")
+        connection.execute("set local enable_indexscan = off")
+        for table, index in (
+                ("library.local_album_musicbrainz_correction_rows", "local_album_musicbrainz_correction_rows_search_idx"),
+                ("library.replaced_file_changes", "replaced_file_changes_search_idx")):
+            sql = f"explain select 1 from {table} where search_text {operator} %s"
+            plan = "\n".join(str(list(dict(row).values())[0]) for row in connection.execute(sql, patterns).fetchall())
+            assert index in plan, plan
+
+
+LARGE_QUEUE = 40_000
+
+
+@pytest.mark.parametrize("name, longer", [("k9", "k9unit"), ("Эх", "Эхо"), ("東京", "東京駅")])
+def test_a_two_character_name_is_answered_by_the_search_index_on_a_large_queue(monkeypatch, name, longer):
+    # The planner's own choice, with nothing switched off: the index, and only the changes with that name read, though
+    # one in a hundred has a longer name that starts with it.
+    setup_url, _service = _searched(monkeypatch)
+    texts = [search_text([name if index % 10_000 == 7 else longer if index % 100 == 3 else f"Artist {index}",
+                          f"Album {index % 3_000}", f"Song {index}"]) for index in range(LARGE_QUEUE)]
+    patterns, operator = search_patterns(name)
+    statement = _search_albums_sql(len(patterns), operator)
+    params = {"word0": patterns[0], "limit": SEARCH_ROW_LIMIT + 1}
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows"
+            " (library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, search_text)"
+            " select albums.library_id, albums.album_key, 'title', 1, given.place, 'song', 'Song', 'case', 'review', given.text"
+            " from unnest(%s::text[]) with ordinality as given(text, place)"
+            " cross join (select library_id, album_key from library.local_albums where album_key = 'rel-cedar') albums",
+            (texts,))
+        connection.execute("analyze library.local_album_musicbrainz_correction_rows")
+        found = connection.execute(statement, params).fetchall()
+        plan = dict(connection.execute("explain (analyze, format json) " + statement, params).fetchone())["QUERY PLAN"]
+    assert len(found) == LARGE_QUEUE // 10_000
+
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", ()):
+            yield from nodes(child)
+
+    plan = json.loads(plan) if isinstance(plan, str) else plan
+    reads = [node for node in nodes(plan[0]["Plan"])
+             if node.get("Relation Name") == "local_album_musicbrainz_correction_rows"
+             or node.get("Index Name", "").startswith("local_album_musicbrainz_correction_rows")]
+    assert "local_album_musicbrainz_correction_rows_search_idx" in {node.get("Index Name") for node in reads}, reads
+    assert not [node for node in reads if node["Node Type"] in ("Seq Scan", "Parallel Seq Scan")], reads
+    # What the index hands over and the pattern then turns away: at most the longer names that start alike.
+    rechecked = sum(node.get("Rows Removed by Index Recheck", 0) for node in reads)
+    assert rechecked <= LARGE_QUEUE // 100, reads
 
 
 def test_a_search_brings_everything_it_found_whatever_is_closed_and_says_when_it_read_only_a_part(monkeypatch):

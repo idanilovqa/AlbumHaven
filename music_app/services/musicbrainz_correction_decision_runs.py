@@ -113,7 +113,8 @@ _CHOSEN_ALBUMS_SQL = _active_library_cte() + f"""
         and not correction.kind = any(%(passed_by)s::text[]) and {_MAY_BE_DECIDED_SQL}
 """
 # The same of the kinds a selection's rests name, or of a filtered queue: the rows the queue lists under one of the
-# album's groups the run decides, and what is decided together with them, as for picked rows (_CHOSEN_ROWS_SQL).
+# album's groups the run decides, and for a selection what is decided together with them, as for picked rows
+# (_CHOSEN_ROWS_SQL).
 _CHOSEN_LISTED_SQL = _listed_sql(states=True) + f"""
     , named as (
       select listed.* from listed
@@ -133,11 +134,14 @@ _CHOSEN_LISTED_SQL = _listed_sql(states=True) + f"""
         -- One decided after the page's read, in another tab, stays as it was decided.
         and (correction.decided_at is null or correction.decided_at <= %(seen_at)s::timestamptz)
         and (correction.id in (select id from named)
-             or (correction.field in ('album', 'edition') and correction.album_key in (
+             -- A filtered queue's run decides nothing the filter hides: the queue lists a title and the edition changing
+             -- with it as one change, so a filter shows both or neither.
+             or %(states)s::text[] is null and (
+               (correction.field in ('album', 'edition') and correction.album_key in (
                    select album_key from named where field in ('album', 'edition')))
-             or (%(decision)s::text = 'undone' and correction.mode = 'auto' and correction.field in ({_ALBUM_OWN_FIELDS_SQL})
+               or (%(decision)s::text = 'undone' and correction.mode = 'auto' and correction.field in ({_ALBUM_OWN_FIELDS_SQL})
                  and correction.album_key in (
-                   select album_key from named where mode = 'auto' and field in ({_ALBUM_OWN_FIELDS_SQL}))))
+                   select album_key from named where mode = 'auto' and field in ({_ALBUM_OWN_FIELDS_SQL})))))
 """
 _KEEP_PLACE_SQL = """
     update library.musicbrainz_correction_decision_runs

@@ -10,7 +10,7 @@ import pytest
 from music_app.services import edits_queue_states as states
 from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
-from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository, recount_albums
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decision_runs
 from tests.py.test_edits_queue_search_postgres import _searched
@@ -199,7 +199,6 @@ def test_a_change_that_could_not_be_written_says_why_until_a_write_saves_it_or_t
 def test_approve_all_and_undo_all_decide_exactly_what_the_filter_lists(monkeypatch, action, choice, sections):
     _url, service = _queue(monkeypatch)
     service._repository = runs = decision_runs(service._repository)
-    # One album's change waits on; the run may not reach it, though its album has others.
     before = _grouped(service, None)
     wanted = _choice(service, *choice)
     listed = _grouped(service, wanted)
@@ -212,10 +211,39 @@ def test_approve_all_and_undo_all_decide_exactly_what_the_filter_lists(monkeypat
 
     after = _grouped(service, None)
     changed = {key for key in before if after.get(key) != before[key]}
-    assert set(listed) <= changed
-    # Beyond them only what one decision always takes along: an album's own fields.
-    assert all(key[1] in ("album", "edition", "year", "album_artist") for key in changed - set(listed))
+    assert changed == set(listed), "nothing the filter hides"
     assert runs.latest()["checked_changes"] == len(listed)
+
+
+def test_undo_all_of_a_filtered_list_leaves_the_albums_other_fields_and_never_parts_a_title_from_its_edition(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    service._repository = runs = decision_runs(service._repository)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # One album whose title, edition and year change by themselves, the first two as the comparison joins them.
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows where album_key = 'rel-harbor'")
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, kind, mode, joined_kind, search_text)"
+            " select library_id, album_key, own.field, 0, 0, own.old, own.new, own.kind, 'auto', own.joined, 'harbor'"
+            " from library.local_albums cross join (values"
+            " ('album', 'Harbor Fild (Deluxe)', 'Harbor Field', 'album_title', 'album_title'),"
+            " ('edition', '', 'Deluxe', 'edition_suffix', 'album_title'), ('year', '1994', '1987', 'original_year', null))"
+            " own(field, old, new, kind, joined) where album_key = 'rel-harbor'")
+        recount_albums(connection, ["rel-harbor"])
+
+    def undone(kinds):
+        wanted = _choice(service, "applied", kinds=kinds)
+        listed = _grouped(service, wanted)
+        assert runs.start(action="undo", sections=["review", "applied"], actor_account_id=None, observed_at=NOW,
+                          queue_filter=wanted)["total_changes"] == len(listed)
+        while runs.decide_next(observed_at=NOW)[0]:
+            pass
+        states_now = {key[1]: state for key, state in _grouped(service, None).items() if key[0] == "rel-harbor"}
+        return {key[1] for key in listed}, states_now
+
+    assert undone(["original_year"]) == ({"year"}, {"year": "undone", "album": "applied", "edition": "applied"})
+    assert _grouped(service, _choice(service, kinds=["edition_suffix"])) == {}, "the edition stands with its title"
+    assert undone(["album_title"]) == ({"album", "edition"}, dict.fromkeys(("album", "edition", "year"), "undone"))
 
 
 def test_a_run_of_one_kind_leaves_the_others(monkeypatch):
@@ -267,7 +295,7 @@ def test_the_filter_gives_no_number_until_every_album_is_stored_by_state(monkeyp
         return found["ready"]
 
     assert told() is False
-    from music_app.services.musicbrainz_corrections_postgres import _LOCK_SQL, _active_library_cte, recount_albums
+    from music_app.services.musicbrainz_corrections_postgres import _LOCK_SQL, _active_library_cte
 
     ready, active = [], _active_library_cte()
     with isolatedPostgres._connect(setup_url) as connection:
@@ -350,3 +378,26 @@ def test_a_filtered_queue_reads_one_page_and_its_counts_at_production_album_coun
               f" batches, longest {max(batches) * 1000:.1f} ms; one approval"
               f" {(time.perf_counter() - decided) * 1000:.1f} ms", flush=True)
     assert {read: (small[read], rows) for read, rows in large.items() if rows > READ_BUDGET} == {}
+
+
+def test_the_fill_joins_a_title_and_its_edition_stored_before_they_were_one_change(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows where album_key = 'rel-harbor'")
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, kind, mode, search_text)"
+            " select library_id, album_key, own.field, 0, 0, own.old, own.new, own.kind, 'auto', own.text"
+            " from library.local_albums cross join (values"
+            " ('album', 'Ember Rd (Live)', 'Ember Road', 'album_title', 'emberroad'),"
+            " ('edition', '', 'Live', 'edition_suffix', 'live')) own(field, old, new, kind, text)"
+            " where album_key = 'rel-harbor'")
+        recount_albums(connection, ["rel-harbor"])
+    _before_the_fill(setup_url)
+
+    service._repository.refresh(observed_at=NOW)
+
+    listed = service.edits_queue_page(section="applied", kind="album_title", after=None, limit=50)["albums"]
+    assert [[row["field"] for row in album["rows"]] for album in listed if album["album_key"] == "rel-harbor"] == [
+        ["album", "edition"]]
+    assert {key[1] for key in _grouped(service, None, "live") if key[0] == "rel-harbor"} == {"album", "edition"}

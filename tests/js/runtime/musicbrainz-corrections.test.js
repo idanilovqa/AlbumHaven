@@ -279,6 +279,67 @@ test('changes the server does not join stay rows of their own, and so do joined 
   assert.equal(parted.length, 3, 'the album artist, and a row a disc');
 });
 
+// An album whose title loses the edition its tag takes, as the server lists the two changes.
+const TITLE_CHANGE = { ...ARTIST_ROW, field: 'album', label: 'Album title', current_value: 'Lumor (Live)', proposed_value: 'Lumor',
+  kind: 'edition_suffix', mode: 'auto', state: 'applied' };
+const EDITION_CHANGE = { ...TITLE_CHANGE, field: 'edition', label: 'Edition', current_value: '', proposed_value: 'Live' };
+const YEAR_CHANGE = { ...TITLE_CHANGE, field: 'year', label: 'Year', current_value: '2004', proposed_value: '1998', kind: 'original_year' };
+const openedWithTitles = (kinds, extra = {}) => {
+  const listed = Object.entries(kinds).map(([kind, rows]) => ({ kind, albums: 1, rows: rows.length }));
+  const pages = Object.fromEntries(Object.entries(kinds).map(([kind, rows]) => [kind, { albums: [{ ...ALBUM, rows }], next_after: null }]));
+  const queue = (applied) => ({ status: 200, body: { section: 'all', write_count: 0, settings: APPLIED.settings,
+    sections: { review: { kinds: [], pages: {} }, applied } } });
+  return queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all': queue({ kinds: listed, pages }),
+    [`GET ${countsOnlyUrl('all', Object.keys(kinds).sort())}`]: queue({ kinds: listed, pages: {} }),
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 2 } },
+    'POST /api/musicbrainz/corrections/rows/redo': { status: 200, body: { decided: 2 } }, ...extra });
+};
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const listedTitles = (context) => context.editsQueueShownRows(vm.runInContext('editsQueueListedRows()', context));
+const sentRows = (requests) => requests.filter(([method]) => method === 'POST').map(([, , body]) => body.rows.map((row) => row.field));
+
+test('an album title and the edition changing with it are one row, and an edition changing alone keeps its own', async () => {
+  for (const flat of [false, true]) {
+    const { context, detail } = openedWithTitles({ edition_suffix: [TITLE_CHANGE, EDITION_CHANGE] });
+    await context.loadUtilityEditsQueue(true);
+    if (flat) assert.equal(context.editsQueueFlatRows().length, 1, 'Flat lists the same row');
+    assert.deepEqual(plain(listedTitles(context).map((row) => row.members.map((member) => member.field))), [['album', 'edition']]);
+    assert.match(text(detail.innerHTML), /Album title and edition Lumor \(Live\) → Lumor Edition: none → Live/);
+  }
+
+  const alone = openedWithTitles({ edition_suffix: [EDITION_CHANGE] });
+  await alone.context.loadUtilityEditsQueue(true);
+  assert.match(text(alone.detail.innerHTML), /Edition none → Live/);
+  assert.doesNotMatch(text(alone.detail.innerHTML), /Album title and edition/);
+});
+
+test('Undo on the title and edition row sends both values and leaves one undone row; one decided before stands apart', async () => {
+  const { context, requests } = openedWithTitles({ edition_suffix: [TITLE_CHANGE, EDITION_CHANGE] });
+  await context.loadUtilityEditsQueue(true);
+  await context.decideEditsQueueRows('undo', listedTitles(context)[0].members);
+  assert.deepEqual(sentRows(requests), [['album', 'edition']]);
+  assert.deepEqual(plain(listedTitles(context).map((row) => [row.members.length, row.state])), [[2, 'undone']]);
+  requests.length = 0;
+  await context.decideEditsQueueRows('redo', listedTitles(context)[0].members);
+  assert.deepEqual(sentRows(requests), [['album', 'edition']]);
+
+  const parted = openedWithTitles({ edition_suffix: [TITLE_CHANGE, { ...EDITION_CHANGE, state: 'undone' }] });
+  await parted.context.loadUtilityEditsQueue(true);
+  assert.deepEqual(plain(listedTitles(parted.context).map((row) => [row.field, row.state, row.fieldLabel ?? null])),
+    [['album', 'applied', null], ['edition', 'undone', null]]);
+  await parted.context.decideEditsQueueRows('undo', listedTitles(parted.context)[0].members);
+  assert.deepEqual(sentRows(parted.requests), [['album']], 'the one undone before is not sent again');
+  assert.deepEqual(plain(listedTitles(parted.context).map((row) => [row.members.length, row.state])), [[2, 'undone']], 'alike again, one row again');
+});
+
+test('undoing an album\'s year takes its title and its edition along, still as one row', async () => {
+  const { context, requests } = openedWithTitles({ edition_suffix: [TITLE_CHANGE, EDITION_CHANGE], original_year: [YEAR_CHANGE] });
+  await context.loadUtilityEditsQueue(true);
+  await context.decideEditsQueueRows('undo', listedTitles(context).find((row) => row.field === 'year').members);
+  assert.deepEqual(sentRows(requests)[0].sort(), ['album', 'edition', 'year']);
+  assert.deepEqual(plain(listedTitles(context).map((row) => [row.members.length, row.state])).sort(), [[1, 'undone'], [2, 'undone']]);
+});
+
 test('deciding a part of a joined change reads the queue again, and deciding all of it does not', async () => {
   const undo = { 'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1, write_count: 0 } } };
   for (const whole of [false, true]) {
@@ -286,7 +347,7 @@ test('deciding a part of a joined change reads the queue again, and deciding all
     await context.loadUtilityEditsQueue(true);
     const rows = vm.runInContext('editsQueueListedRows()', context);
     const picked = whole ? rows : rows.slice(0, 1);
-    assert.equal(context.editsQueueArtistsRegroup(picked, new Set(picked.map((row) => row.id))), !whole);
+    assert.equal(context.editsQueueRegroups(picked, new Set(picked.map((row) => row.id))), !whole);
   }
 });
 
@@ -2623,17 +2684,44 @@ test('a search reads the queue once with the typed words, lists what it found, a
   assert.deepEqual(requests, []);
 });
 
-test('words of one or two letters alone search nothing and say nothing: the whole queue stays; beside a longer word they are sent', async () => {
-  const found = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false, sections: { review: { kinds: [], pages: {} },
-    applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }], pages: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } } } };
-  const { context, detail, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all&query=k9%20sail': { status: 200, body: found } });
+test('words of one or two letters alone find a whole name in one read; none, or one letter, leaves the queue as it is', async () => {
+  const none = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false,
+    sections: { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} } } };
+  const hit = { ...none, sections: { ...none.sections, applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }],
+    pages: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } } } };
+  const url = (query) => `/api/musicbrainz/corrections/edits?section=all&query=${query}`;
+  const { context, detail, requests } = queueContext({ [`GET ${url('k9')}`]: { status: 200, body: hit },
+    [`GET ${url('am')}`]: { status: 200, body: none }, [`GET ${url('sail')}`]: { status: 200, body: hit } });
   await context.loadUtilityEditsQueue(true);
   const whole = text(detail.innerHTML);
-  requests.length = 0;
+  const reads = () => requests.splice(0).map(([, address]) => address).filter((address) => address.includes('/corrections/edits'));
+  const shown = () => vm.runInContext('editsQueue.query', context);
+  reads();
 
-  assert.equal(context.searchEditsQueue('k9 a'), null);
-  assert.deepEqual(requests, [], 'no read: such a search would read every change');
-  assert.equal(text(detail.innerHTML), whole, 'the whole queue stays, with no message');
+  assert.equal(context.searchEditsQueue('k'), null);
+  await context.searchEditsQueue('am');
+  assert.deepEqual([reads(), shown(), text(detail.innerHTML)], [[url('am')], '', whole], 'one read for the name, and the queue stays');
+
+  await context.searchEditsQueue('k9');
+  assert.deepEqual([reads(), shown()], [[url('k9')], 'k9'], 'the answer to the name is the one drawn');
+  assert.notEqual(text(detail.innerHTML), whole);
+  assert.equal(vm.runInContext("[editsQueueSearchFinds(['K-9']), editsQueueSearchFinds(['K9 Unit'])].join()", context), 'true,false');
+
+  await context.searchEditsQueue('am');
+  assert.deepEqual([reads().length, shown(), text(detail.innerHTML)], [2, '', whole], 'no such name: the whole queue is read back');
+
+  const late = context.searchEditsQueue('k9');
+  await context.searchEditsQueue('sail');
+  await late;
+  assert.equal(shown(), 'sail', 'a late answer to a name typed before is dropped');
+});
+
+test('a word of one or two letters beside a longer word is sent with it', async () => {
+  const found = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false, sections: { review: { kinds: [], pages: {} },
+    applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }], pages: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } } } };
+  const { context, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all&query=k9%20sail': { status: 200, body: found } });
+  await context.loadUtilityEditsQueue(true);
+  requests.length = 0;
 
   await context.searchEditsQueue('k9 - sail');
   assert.deepEqual(requests.map(([, url]) => url).filter((url) => url.includes('/corrections/')),

@@ -131,6 +131,21 @@ READY_SQL = f"""exists (select 1 from library.musicbrainz_correction_refresh_run
                       and filled.completed_at is not null)"""
 
 
+# A title and the edition changing with it, compared before they were one change of the queue: told and found as the
+# comparison does (joined_kinds, shared_values), so that no filter shows one without the other.
+_JOIN_TITLES_SQL = """
+    update library.local_album_musicbrainz_correction_rows correction
+    set joined_kind = title.kind, search_text = correction.search_text || E'\\n' || other.search_text
+    from library.local_album_musicbrainz_correction_rows title
+    join library.local_album_musicbrainz_correction_rows edition
+      on edition.library_id = title.library_id and edition.album_key = title.album_key and edition.field = 'edition'
+     and edition.mode = title.mode and edition.kind <> title.kind and edition.joined_kind is null
+    cross join lateral (values (title.id, edition.search_text), (edition.id, title.search_text)) other(id, search_text)
+    where title.album_key = any(%(album_keys)s::text[]) and title.field = 'album' and title.joined_kind is null
+      and correction.library_id = title.library_id and correction.album_key = title.album_key and correction.id = other.id;
+"""
+
+
 def unopened_fill(connection: object, *, active_library: str) -> list[dict]:
     """The active library while its fill has not started, with its albums. Needs no lock. ``active_library`` is the
     statement's start that names it."""
@@ -144,6 +159,11 @@ def next_fill_batch(connection: object, *, unopened: list[Mapping[str, object]],
         connection.execute(_OPEN_FILL_SQL, library)
     rows = [dict(row) for row in connection.execute(active_library + _BATCH_SQL).fetchall()]
     return (int(rows[0]["id"]), [str(row["album_key"]) for row in rows if row["album_key"] is not None]) if rows else None
+
+
+def join_titles(connection: object, album_keys: list[str]) -> None:
+    """The batch's albums' titles and editions that are one change, marked so before the albums are stored anew."""
+    connection.execute(_JOIN_TITLES_SQL, {"album_keys": album_keys})
 
 
 def move_fill_on(connection: object, run_id: int, album_keys: list[str]) -> None:

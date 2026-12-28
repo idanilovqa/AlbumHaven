@@ -865,9 +865,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844,
     await expect(rowOf('Ember Season').getByRole('button', { name: 'Approve' })).toBeEnabled();
     await expect(rowOf('Ember Season')).not.toContainText('Choose a folder first');
     await expect(rowOf('Quiet Harbor').getByRole('button', { name: 'Approve' })).toBeDisabled();
-    await expect(rowOf('Quiet Harbor').getByText('Choose a folder first')).toBeVisible();
+    // The table keeps its other layout's change cell hidden: the reason is on screen once.
+    const reasonShown = rowOf('Quiet Harbor').getByText('Choose a folder first').filter({ visible: true });
+    await expect(reasonShown).toHaveCount(1);
     // The reason stays inside its row and the screen.
-    const [row, reason] = await Promise.all([rowOf('Quiet Harbor'), rowOf('Quiet Harbor').getByText('Choose a folder first')]
+    const [row, reason] = await Promise.all([rowOf('Quiet Harbor'), reasonShown]
       .map((part) => part.evaluate((node) => node.getBoundingClientRect().toJSON())));
     expect(reason.top).toBeGreaterThanOrEqual(row.top);
     expect(reason.bottom).toBeLessThanOrEqual(row.bottom + 0.5);

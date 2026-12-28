@@ -121,6 +121,14 @@ def execute_album_move(
     except Exception as exc:
         raise AlbumMoveError(f"Failed to move album folder: {exc}", status_code=500) from exc
 
+    album_track_paths = set(track_path_map.values())
+    # The folder's other songs, such as one kept out of the album, moved with it: their records take the new paths
+    # here. On another drive no later scan could tell that they are the same files.
+    track_path_map.update(_other_moved_songs(
+        source_folder, destination_folder, album_track_paths,
+        {str(extension).lower() for extension in config.get("SUPPORTED_EXTENSIONS") or ()},
+    ))
+
     try:
         updated_file_cache, new_track_paths = _refresh_cache_after_move(
             config=config,
@@ -173,7 +181,7 @@ def execute_album_move(
     )
 
     follow_up = build_follow_up(
-        new_track_paths,
+        album_track_paths,
         find_albums_by_track_paths=find_albums_by_track_paths,
         find_problematic_album_by_track_paths=find_problematic_album_by_track_paths,
     )
@@ -185,7 +193,7 @@ def execute_album_move(
         move_action=action,
         source_folder=str(source_folder),
         destination_folder=str(destination_folder),
-        moved_track_count=len(new_track_paths),
+        moved_track_count=len(album_track_paths),
         previous_album_count=previous_album_count,
         updated_album_count=len(list(follow_up.get("updated_albums") or [])),
     )
@@ -193,7 +201,7 @@ def execute_album_move(
         action=action,
         source_folder=str(source_folder),
         destination_folder=str(destination_folder),
-        moved_track_paths=new_track_paths,
+        moved_track_paths=album_track_paths,
         follow_up=follow_up,
     )
 
@@ -324,6 +332,18 @@ def _build_track_path_map(
             ) from exc
         path_map[str(old_path)] = str((destination_folder / relative_path).resolve(strict=False))
     return path_map
+
+
+def _other_moved_songs(
+    source_folder: Path, destination_folder: Path, album_track_paths: set[str], audio_extensions: set[str],
+) -> dict[str, str]:
+    """Old to new path of the moved folder's audio files outside the album; a folder that cannot be listed gives none."""
+    return {
+        str(source_folder / path.relative_to(destination_folder)): str(path)
+        for folder, _subfolders, names in os.walk(destination_folder)
+        for path in (Path(folder, name) for name in names)
+        if path.suffix.lower() in audio_extensions and str(path) not in album_track_paths
+    }
 
 
 def _refresh_cache_after_move(

@@ -159,6 +159,7 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     assert service.edits_queue(section="applied") == {"section": "applied", "kinds": [
         {"kind": "case", "albums": 1, "rows": 2}], "write_count": 4,
         "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}, "refreshing": None,
+        "flat_ready": False,
         "measuring": None, "deciding": None, "seen": (31, NOW),
         "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
     assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \

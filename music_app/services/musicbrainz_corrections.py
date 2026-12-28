@@ -93,8 +93,10 @@ class MusicBrainzCorrectionService:
     """Owner operations behind ``/api/musicbrainz/corrections``; routes own authorization."""
 
     def __init__(self, repository, *, now: Callable[[], datetime] | None = None, song_starts=None,
-                 loose_tracks=None) -> None:
+                 loose_tracks=None, flat_pages=None) -> None:
         self._repository = repository
+        # The Flat view's pages by the stored order (edits_queue_flat_pages); without them Flat lists what is loaded.
+        self._flat_pages = flat_pages
         # The Loose Tracks rows (musicbrainz_loose_track_edits): listed, counted and decided by the track.
         self._loose_tracks = loose_tracks
         self._now = now or (lambda: datetime.now(timezone.utc))
@@ -188,6 +190,7 @@ class MusicBrainzCorrectionService:
 
     def _queue_state(self, settings: Mapping[str, object], write_count: int, found: Found | None) -> dict[str, object]:
         return {"write_count": write_count, "settings": self._settings_payload(settings),
+                "flat_ready": self._flat_pages is not None and settings.get("flat_ready") is True,
                 "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings),
                 "deciding": _open_run(settings),
                 **({} if found is None else {"partial": found[1]})}
@@ -207,6 +210,12 @@ class MusicBrainzCorrectionService:
         for row in (row for album in page["albums"] for row in album["rows"]) if seen else ():
             row["late"] = (row.get("row_id") or 0) > seen[0] or bool(row.get("asked_at") and row["asked_at"] > seen[1])
         return page
+
+    def edits_queue_flat_page(self, *, after: Mapping[str, object] | None, limit: int,
+                              through: str | None = None) -> dict[str, object]:
+        """The Flat view's next page, both sections and the loose tracks together by the stored order (0950)."""
+        page = self._flat_pages.page(after=after, limit=limit, rows=EDITS_QUEUE_PAGE_ROWS, now=self._now(), through=through)
+        return {**page, "albums": _labelled_pages({"flat": {"albums": page["albums"], "more": False}})["flat"]["albums"]}
 
     def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
                limit: int, through: str | None = None) -> dict[str, dict[str, object]]:
@@ -468,13 +477,14 @@ def _measuring_progress(settings: Mapping[str, object]) -> dict[str, int] | None
 
 
 def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:
+    from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
     from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
     from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
     from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
     return MusicBrainzCorrectionService(MusicBrainzCorrectionDecisionRuns(config),
                                         song_starts=OneFileSteps(config).song_starts,
-                                        loose_tracks=LooseTrackEdits(config))
+                                        loose_tracks=LooseTrackEdits(config), flat_pages=EditsQueueFlatPages(config))
 
 
 def _first_screen_kinds(kinds: list[dict[str, object]], collapsed: frozenset[str]) -> set[str]:

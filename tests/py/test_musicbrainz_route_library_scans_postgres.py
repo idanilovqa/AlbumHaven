@@ -383,6 +383,13 @@ def _queue_pages(library) -> None:
     assert first["albums"] and second["albums"] and first["albums"] != second["albums"]
 
 
+def _flat_pages(library) -> None:
+    first = library.json("GET", "/api/musicbrainz/corrections/flat", query={"limit": "50"})
+    second = library.json("GET", "/api/musicbrainz/corrections/flat", query={"limit": "50", "after": first["next_after"]})
+    assert first["albums"] and second["albums"]
+    assert not {album["album_key"] for album in first["albums"]} & {album["album_key"] for album in second["albums"]}
+
+
 def _correction_pages(library) -> None:
     first = library.json("GET", "/api/musicbrainz/corrections/albums", query={"offset": "0", "limit": "50"})
     second = library.json("GET", "/api/musicbrainz/corrections/albums",
@@ -556,6 +563,7 @@ GROUPS = {
         "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue": (
             _nothing, lambda library: library.request("GET", _EDITS, query={"section": "all"})),
         "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page": (_waiting_kind, _queue_pages),
+        "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page": (_nothing, _flat_pages),
         "py:routes/musicbrainz_corrections_asgi.py#list_correction_albums": (_nothing, _correction_pages),
         "py:routes/musicbrainz_corrections_asgi.py#get_album_correction": (_nothing, _album_row),
         "py:routes/musicbrainz_corrections_asgi.py#decide_rows": (_pick_waiting_row, _approve),

@@ -2784,6 +2784,84 @@ test('the flat view fills the same way, and the chain ends when the Edits Queue 
   assert.equal(leftTraffic.seen, 1, 'the read on its way ends; no further kind is asked for');
 });
 
+// The Flat view's own pages: `pages` answers its reads in turn, each given as [album key, artist, title] entries.
+function flatQueue(pages, { ready = true } = {}) {
+  const opened = { ...openedWithKinds(['case']), flat_ready: ready };
+  opened.sections.applied.kinds = [{ kind: 'case', albums: 9, rows: 9 }];
+  const { context, detail, requests, toasts } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: opened } });
+  const real = context.fetch;
+  const asked = [];
+  const answers = { opened, pages: [...pages] };
+  context.fetch = async (url, options) => {
+    const address = String(url);
+    const body = address.includes('/corrections/flat?') ? (() => {
+      asked.push(new URL(address, 'http://queue').searchParams);
+      const [albums, next] = answers.pages.shift();
+      return { albums: albums.map(([key, artist, title]) => ({ ...ALBUM, section: 'applied', album_key: key, artist_name: artist,
+        album_title: title, rows: [CASE_ROW] })), next_after: next, reached: false };
+    })() : address.includes('/corrections/edits?section=all&collapsed=') ? answers.opened : null;
+    return body ? { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(body)) } : real(url, options);
+  };
+  detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? { querySelectorAll: () => [], addEventListener() {}, querySelector: () => null } : null);
+  context.installEditsQueueSelection = () => {};
+  vm.runInContext("editsQueue.view = 'flat'", context);
+  const listed = () => JSON.parse(vm.runInContext("JSON.stringify(editsQueueListRows('flat').map((row) => row.album_key))", context));
+  return { context, detail, requests, toasts, asked, answers, listed };
+}
+
+test('Flat reads its own pages in the stored order once it is ready, and names every change of the queue', async () => {
+  const flat = flatQueue([[[['b', 'Amber', 'Two'], ['a', 'Zephyr', 'One']], 'cursor-1'], [[['a', 'Aaron', 'One'], ['c', 'Beryl', 'Three']], null]]);
+  await flat.context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  // The order of the pages, never of the shown names: a renamed album's row keeps the place it was stored at.
+  assert.deepEqual(flat.listed(), ['b', 'a']);
+  assert.match(text(flat.detail.innerHTML), /9 changes/);
+  assert.equal(flat.asked[0].get('after'), null);
+
+  // Renamed while the list is read, "a" comes again: the row on screen stays, and it is there once.
+  await flat.context.loadEditsQueueFlatMore();
+  assert.deepEqual(flat.listed(), ['b', 'a', 'c']);
+  assert.equal(flat.asked[1].get('after'), 'cursor-1');
+  await flat.context.loadEditsQueueFlatMore();
+  assert.equal(flat.asked.length, 2, 'the last page has no next one');
+  // What Shift-click takes is what stands between two rows of the list.
+  const order = JSON.parse(vm.runInContext('JSON.stringify(editsQueueRowOrder())', flat.context));
+  assert.equal(order.length, 3);
+  assert.ok(order.every((key) => !key.startsWith('rest:')));
+});
+
+test('Flat sorts the loaded changes until its order is stored, and then changes over with the next read', async () => {
+  const flat = flatQueue([[[['b', 'Amber', 'Two']], null]], { ready: false });
+  await flat.context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  assert.equal(flat.asked.length, 0);
+  const before = flat.listed();
+  assert.ok(before.length && !before.includes('b'));
+
+  flat.answers.opened.flat_ready = true;
+  const reading = flat.context.loadUtilityEditsQueue(true);
+  assert.deepEqual(flat.listed(), before, 'the rows on screen stay until the pages are here');
+  await reading;
+  await settleEditsQueue();
+  assert.deepEqual(flat.listed(), ['b']);
+});
+
+test('a Flat list read again keeps its rows until the new pages are here, and one that fails keeps them', async () => {
+  const flat = flatQueue([[[['a', 'Amber', 'One'], ['b', 'Beryl', 'Two']], null], [[['b', 'Beryl', 'Two']], null]]);
+  await flat.context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  await flat.context.loadUtilityEditsQueue(true);
+  assert.deepEqual(flat.listed(), ['a', 'b']);
+  await settleEditsQueue();
+  assert.deepEqual(flat.listed(), ['b']);
+  // No answer is left: the read fails.
+  await flat.context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  assert.deepEqual(flat.listed(), ['b']);
+  assert.equal(flat.asked.length, 3, 'a read that failed is not asked again until the queue is read again');
+  assert.equal(flat.toasts.length, 1);
+});
+
 test('a kind whose read fails is not asked for again by the chain, and the kinds after it are still read', async () => {
   const kinds = ['case', 'spacing', 'accents'];
   const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) },

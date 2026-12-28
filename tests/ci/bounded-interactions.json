@@ -7179,6 +7179,28 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueFlatPage",
+      "action": "Read one page of the Flat view: the next as its list nears the end, or from the top as far as the reader has come",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueFlatPage:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/flat"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueJson",
       "action": "Read the Edits Queue sections and one page of a kind",
       "entrypoints": [
@@ -17531,6 +17553,38 @@
       "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the bounded data-correction commits together with migration 0260's readers."
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page",
+      "action": "Serve GET /flat: one page of the Edits Queue's Flat view, by the stored order's indexes",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page:route:GET /flat"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py",
+        "music_app/services/edits_queue_flat_pages.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 1400
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the Flat page's commits; migration 0950 may stay."
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page",

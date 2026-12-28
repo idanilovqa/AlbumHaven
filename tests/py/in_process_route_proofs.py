@@ -69,6 +69,13 @@ _PROOFS = {
         {"pool_leases": 3, "sql_statements": 6, "candidate_rows": 600},
         "candidate_rows",
     ),
+    # One page of the Flat view: the next and the moved albums and the next loose tracks (51 each at most, a track's
+    # changes at most four), and the kept albums' rows by key.
+    _C + "get_edits_queue_flat_page": (
+        (60, 15000),
+        {"pool_leases": 1, "sql_statements": 4, "candidate_rows": 357},
+        "candidate_rows",
+    ),
     _C + "get_edits_queue_page": (
         (10, 15000),
         {"pool_leases": 1, "sql_statements": 2, "candidate_rows": 60},

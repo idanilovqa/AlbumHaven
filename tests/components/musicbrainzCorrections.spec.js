@@ -1532,6 +1532,95 @@ test('a Shift-click across kinds selects the unread changes between its rows, co
     [undefined, [{ section: 'applied', kind: 'case', after: '["x","99"]', before: 100, changes: 84900 }], '[31, "2026-12-27T10:00:00+00:00"]']]);
 });
 
+// A queue of 150 albums with one change each, in the order Flat stores them: its pages of 50, and the first page of
+// their one kind, which holds every third. Album 10 comes again with the second page, renamed.
+async function mountFlatQueue(page, { ready = true } = {}) {
+  await page.evaluate(async (isReady) => {
+    document.querySelector('.utility-modal-dialog').style.height = '800px';
+    document.querySelector('.utility-modal-body').style.height = '100%';
+    const album = (index, artist = 'Glass Orchard') => ({ section: 'applied', album_key: `album ${index}`,
+      album_title: `album ${String(index).padStart(3, '0')}`, artist_name: artist, rows: [{ field: 'title', disc_number: 1,
+        track_number: 1, track_title: 'song', current_value: `song ${index}`, proposed_value: `Song ${index}`, kind: 'case',
+        mode: 'auto', state: 'applied' }] });
+    const run = (from, count, step = 1) => Array.from({ length: count }, (_, index) => album(from + index * step));
+    window.toasts = [];
+    window.showToast = (message) => window.toasts.push(message);
+    window.flatReady = isReady;
+    window.sent = [];
+    window.fetch = async (url, options = {}) => {
+      if (options.method === 'POST') window.sent.push(JSON.parse(options.body));
+      const start = Number(new URL(url, 'http://queue').searchParams.get('after') || 0);
+      const body = options.method === 'POST' ? { decided: 59 }
+        : url.includes('/corrections/flat?') ? { albums: [...(start === 50 ? [album(10, 'Yarrow Lane')] : []), ...run(start, 50)],
+          next_after: start < 100 ? String(start + 50) : null, reached: start >= 50 }
+          : { write_count: 0, seen: '[31, "2026-12-27T10:00:00+00:00"]', settings: {}, flat_ready: window.flatReady, sections: {
+            review: { kinds: [], pages: {} }, applied: { kinds: [{ kind: 'case', albums: 150, rows: 150 }],
+              pages: { case: { albums: run(0, 50, 3), next_after: null } } } } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    Object.assign(editsQueue, { view: 'grouped', selected: new Set(), collapsed: new Set() });
+    await loadUtilityEditsQueue(true);
+  }, ready);
+}
+
+// Flat reads one order from the top, so a Shift-click takes what stands between its two rows, without a message, also
+// when an album in the range is renamed while it is open and comes again on the next page.
+test('in Flat a Shift-click takes exactly the rows between its two, through a page that arrives and a renamed album', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await mountFlatQueue(page);
+  await page.locator('[data-edits-queue-view="flat"]').click();
+  await expect(page.locator('[data-edits-queue-flat-count]')).toHaveText('150 changes');
+  const row = (index) => page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: new RegExp(`Song ${index}(?!\\d)`) });
+  const reveal = (index) => page.evaluate((at) => editsQueue.lists.get('flat').reveal(editsQueueListRows('flat')[at].id), index);
+  const place = { position: { x: 4, y: 8 } };
+  await holdRow(page, row(2));
+  await expect(undoPair(page)).toHaveText('Undo selected (1)');
+
+  // Album 10, on screen already, is renamed: the second page brings it again under its new name.
+  await reveal(49);
+  await expect.poll(() => page.evaluate(() => editsQueueListRows('flat').length)).toBeGreaterThanOrEqual(100);
+  await reveal(60);
+  await row(60).locator('[data-cdt-column="field"]').click({ ...place, modifiers: ['Shift'] });
+  await expect(undoPair(page)).toHaveText('Undo selected (59)');
+  expect(await page.evaluate(() => window.toasts), 'without a message').toEqual([]);
+
+  await undoPair(page).click();
+  await expect.poll(() => page.evaluate(() => window.sent.length)).toBe(1);
+  const sent = await page.evaluate(() => window.sent);
+  expect(sent[0].rests).toBeUndefined();
+  expect(sent[0].rows.map((entry) => entry.album_key)).toEqual(Array.from({ length: 59 }, (_, index) => `album ${index + 2}`));
+});
+
+test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await mountFlatQueue(page, { ready: false });
+  await page.locator('[data-edits-queue-view="flat"]').click();
+  // Only every third change is loaded with its kind: the stored order puts many rows above the one at the top.
+  await page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: /Song 90(?!\d)/ }).scrollIntoViewIfNeeded();
+  expect(await page.evaluate(() => editsQueueListRows('flat').length)).toBe(50);
+  const first = () => page.evaluate(() => {
+    const row = [...document.querySelectorAll('#edits-queue-flat [data-edits-queue-row]')]
+      .find((node) => node.getBoundingClientRect().bottom > editsQueueVisibleTop());
+    return { id: row.dataset.editsQueueRow, top: Math.round(row.getBoundingClientRect().top) };
+  });
+  const before = await first();
+  expect(await page.evaluate((id) => editsQueueListRows('flat').findIndex((row) => row.id === id), before.id)).toBeGreaterThan(10);
+
+  await page.evaluate(async () => { window.flatReady = true; await loadUtilityEditsQueue(true); });
+  await expect.poll(() => page.evaluate(() => editsQueueListRows('flat').length)).toBeGreaterThanOrEqual(100);
+  await expect(page.locator('[data-edits-queue-flat-count]')).toHaveText('150 changes');
+  expect(await first()).toEqual(before);
+  // The rows around it are now the stored order's: the next album follows it.
+  expect(await page.evaluate((id) => { const rows = editsQueueListRows('flat'); const at = rows.findIndex((row) => row.id === id);
+    return Number(rows[at + 1].album_key.slice(6)) - Number(rows[at].album_key.slice(6)); }, before.id)).toBe(1);
+
+  // A decision draws the list again: it stays there too.
+  await page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: /Song 70(?!\d)/ }).getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.sent.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => editsQueue.busy)).toBeFalsy();
+  expect(await first()).toEqual(before);
+});
+
 // Kinds are listed by name, so long kinds stand above others. One the user has scrolled past asked for its next page
 // while its end was still near: the page arrives above everything on screen. What is on screen stays where it is, the
 // kind reads no further while it is out of view, and reads on once its end is back.

@@ -207,6 +207,7 @@ class GeneratedPreviewRelocationWorker:
                 for item in items:
                     result = _relocate_item(item, operation_id=operation_id)
                     source_to_delete = result.pop("source_to_delete", None)
+                    target = Path(str(item["target_path"]))
                     # The source is deleted only while it still holds exactly the bytes that were published.
                     if source_to_delete is not None and _matches(
                         source_to_delete,
@@ -214,7 +215,7 @@ class GeneratedPreviewRelocationWorker:
                         str(result["sha256"]),
                     ):
                         try:
-                            source_to_delete.unlink()
+                            _delete_moved_preview(source_to_delete, target)
                         except OSError as exc:
                             result["status"] = "failed"
                             result["error"] = str(exc)
@@ -335,9 +336,41 @@ def _remove_superseded_custom_previews(
         previous_state.get("mode") == "custom"
         and previous_root
         and state.get("operation_state") == "completed"
-        and state.get("active_root") != previous_root
     ):
-        shutil.rmtree(Path(str(previous_root)) / "v1" / "cover_variants", ignore_errors=True)
+        _delete_moved_preview(
+            _preview_folder(previous_root),
+            _preview_folder(state["active_root"]) if state.get("active_root") else None,
+            whole_folder=True,
+        )
+
+
+def _preview_folder(root: object) -> Path:
+    return Path(str(root)) / "v1" / "cover_variants"
+
+
+def _delete_moved_preview(moved: Path, destination: Path | None, *, whole_folder: bool = False) -> None:
+    """Every deletion of a preview, or of the whole folder a move emptied, goes through here: never the one that is
+    also the destination or holds it, however either path is written."""
+    if destination is not None:
+        kept = [destination]
+        if whole_folder:
+            resolved = Path(os.path.realpath(destination))
+            kept += [resolved, *resolved.parents]
+        if any(_is_same_file(moved, path) for path in kept):
+            return
+    if whole_folder:
+        shutil.rmtree(moved, ignore_errors=True)
+    else:
+        moved.unlink(missing_ok=True)
+
+
+def _is_same_file(first: Path, second: Path) -> bool:
+    if os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second)):
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except FileNotFoundError:
+        return False
 
 
 # Owner (2026-12-05): a failed move says why in plain words. A failure keeps its raw error (it names paths);
@@ -376,7 +409,7 @@ def _relocate_item(item: Mapping[str, object], *, operation_id: str) -> dict[str
     try:
         if _matches(target, expected_bytes, expected_sha256):
             result["status"] = "completed"
-            result["source_to_delete"] = source if source != target else None
+            result["source_to_delete"] = source
             return result
         # Owner (11-09, UI-8): previews are regenerable, so an inventory checksum that went stale (the preview was
         # regenerated after it was recorded) must not fail the owner's move. A valid preview moves with its current
@@ -579,13 +612,13 @@ def _move_leftover_preview(source: Path, target: Path, operation_id: str) -> str
     if current is None:
         return "gone"
     if not _is_valid_image(source):
-        source.unlink(missing_ok=True)
+        _delete_moved_preview(source, target)
         return "dropped"
     published = _fingerprint(target)
     if published is not None:
         if published != current:
             return "conflict"
-        source.unlink(missing_ok=True)
+        _delete_moved_preview(source, target)
         return "moved"
     target.parent.mkdir(parents=True, exist_ok=True)
     if _same_volume(source, target):
@@ -593,5 +626,5 @@ def _move_leftover_preview(source: Path, target: Path, operation_id: str) -> str
     else:
         _copy_publish(source, target, operation_id, *current)
         if _matches(source, *current):
-            source.unlink()
+            _delete_moved_preview(source, target)
     return "moved"

@@ -269,6 +269,93 @@ def test_live_repair_album_never_writes_into_another_song(songs):
     assert payload.get("ok") is False and "replaced on disk" in str(payload.get("error")), (status, payload)
 
 
+def _is_free(path, *, within_seconds):
+    """Whether the next save of this file gets its turn, or waits behind a reservation nobody released."""
+    from music_app.services.file_lock_keys import path_lock_key
+    from music_app.services.save_tasks import acquire_structural_tag_edit_reservation
+
+    waited = threading.Event()
+    timer = threading.Timer(within_seconds, waited.set)
+    timer.start()
+    try:
+        held = acquire_structural_tag_edit_reservation({path_lock_key(path)}, cancel_event=waited)
+    finally:
+        timer.cancel()
+    if held is not None:
+        held.release()
+    return held is not None
+
+
+@pytest.mark.parametrize("end", ("nothing-to-write", "refused", "failed-before-its-save-task", "written"))
+def test_live_repair_album_releases_its_songs_however_it_ends(songs, monkeypatch, end):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services.metadata import apply_text_repairs_to_file
+    from tests.py.asgi_testing import decode_json, run_asgi_request
+
+    route, first, second, page = songs
+    if end != "nothing-to-write":
+        broken = "\u00cf\u00e5\u00f1\u00ed\u00ff \u00ee \u00e4\u00ee\u00ec\u00e5"  # Cyrillic read as Western
+        apply_text_repairs_to_file(Path(first), {"title": broken})
+        _publish(route, first)
+    if end == "refused":
+        _exchange(first, second)
+    acquired, failures = [], []
+    acquire = routes.acquire_structural_tag_edit_reservation_async
+
+    async def counted(*args, **kwargs):
+        acquired.append(await acquire(*args, **kwargs))
+        return acquired[-1]
+
+    monkeypatch.setattr(routes, "acquire_structural_tag_edit_reservation_async", counted)
+    if end == "failed-before-its-save-task":
+        def no_task(_kind):
+            failures.append("no save task")
+            raise RuntimeError("no save task")
+
+        monkeypatch.setattr(routes, "create_save_task", no_task)
+
+    try:
+        status, _headers, body = run_asgi_request(route.app, "POST", "/utilities/repair-album", json_body={
+            "confirmed": True, "selected_rows": [f"{first}::title"],
+            "album": {"album_id": route.album["id"], "key": route.album["album_key"], "name": ALBUM, "tracks": page}})
+    except RuntimeError as error:
+        assert end == "failed-before-its-save-task" and "no save task" in str(error)
+    else:
+        if end == "failed-before-its-save-task":
+            assert status >= 500, (status, body)
+        else:
+            payload = decode_json(body)
+            assert payload.get("ok") is (end != "refused"), (status, payload)
+            if end != "refused":
+                assert payload["changed_count"] == (1 if end == "written" else 0), payload
+
+    assert len(acquired) == 1 and bool(failures) is (end == "failed-before-its-save-task")
+    assert all(_is_free(path, within_seconds=20) for path in route.entries), "the repair still holds its songs"
+
+
+def test_live_a_page_from_before_the_sign_in_key_was_replaced_still_saves(songs, monkeypatch):
+    """Its marks fit no file any more. The file's length, title and track number say that it is the shown song."""
+    route, first, _second, page = songs
+    shown = next(track for track in page if track["file_name"] == Path(first).name)
+    monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "another made-up key of a test, long enough to sign with")
+    marks = {track["path"]: track["file_mark"] for track in _shown_tracks(route)}
+    assert shown["file_mark"] and shown["file_mark"] != marks[shown["path"]], "the key must change the marks"
+
+    status, payload, _elapsed = _post_edit(route, {shown["path"]: {"title": NEW_TITLE}}, tracks=page)
+
+    assert status == 200 and payload.get("ok") is True, (status, payload)
+    assert _file_title(first) == NEW_TITLE
+
+
+def test_live_a_page_from_before_the_sign_in_key_was_replaced_never_writes_into_another_song(songs, monkeypatch):
+    route, first, second, page = songs
+    monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "another made-up key of a test, long enough to sign with")
+    _exchange(first, second)
+    _publish(route, first, second)
+    status, payload, _elapsed = _post_edit(route, {first: {"title": NEW_TITLE}}, tracks=page)
+    _assert_refused_and_nothing_written(route, first, second, status, payload)
+
+
 def test_live_recovery_after_a_stop_never_puts_old_tags_into_another_song(songs):
     """The app stopped in a save that exchanges two track numbers, after its first file. The files change places
     before the next start: each path then holds a number the save knows, in the other song."""

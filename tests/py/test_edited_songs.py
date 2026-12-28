@@ -69,6 +69,15 @@ def test_a_new_file_must_agree_in_everything(disk, changed, written):
     assert _check(_shown("7:100")) is written and disk["reads"] == 1
 
 
+@pytest.mark.parametrize("lying_there, written", [(SONG, True), (OTHER, False)], ids=["same-song", "other-song"])
+def test_after_the_key_was_replaced_the_shown_song_decides(disk, monkeypatch, lying_there, written):
+    shown = _shown("7:100")
+    monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "another made-up key of a test, long enough to sign with")
+    disk["tags"] = lying_there
+    assert shown["file_mark"] != edited_songs.file_mark(PATH, "7:100")
+    assert _check(shown, entry=lying_there) is written and disk["reads"] == 1
+
+
 @pytest.mark.parametrize("changed, written", [
     ({"title": "Renamed"}, True), ({"track_number": 2}, True), ({"title": "Renamed", "track_number": 2}, False),
     ({"duration_seconds": 240}, False),

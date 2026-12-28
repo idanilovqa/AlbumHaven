@@ -57879,7 +57879,8 @@ async function confirmManualTagEdit() {
       failedUnfinishedTracks = Array.isArray(data.unfinished_tracks) ? data.unfinished_tracks : [];
 
 
-      if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
+
+      if (['tracks_not_in_library', 'file_replaced'].includes(data.code)) failedRefusalText = String(data.error || '').trim();
       throw new Error(data.error || 'Failed to apply tag edits');
     }
     const updatedAlbums = Array.isArray(data.updated_albums)

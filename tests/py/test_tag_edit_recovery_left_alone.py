@@ -27,11 +27,14 @@ class _Library:
         for path in self.paths:
             path.write_bytes(b"old bytes")
             self.tags[path.name] = "Old"
+        from music_app.services.edited_songs import file_number
+        from music_app.services.storage_devices import file_identity
         from music_app.services.tag_edit_left_alone import file_stamp
 
         self.record = {"id": "intent-1", "status": status, "changes": [
             {"path": str(path), "old_values": {field: "Old"}, "requested_values": {field: "New"},
-             "file_before": file_stamp(str(path))} for path in self.paths
+             "file_before": file_stamp(str(path)), "file_number": file_number(file_identity(path, path.stat()))}
+            for path in self.paths
         ]}
         library = self
 

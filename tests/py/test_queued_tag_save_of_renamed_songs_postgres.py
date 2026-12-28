@@ -1,0 +1,283 @@
+"""A tag save writes only into the songs the user edited, also when files are renamed after the user pressed Save
+or while the editor was open. Otherwise the user's tags land in another song's file.
+
+The real app and its save route, tagged MP3 files, a throwaway database. The files at two paths change places on
+disk; the library learns of it before the save, or while the save waits its turn, or not at all.
+"""
+from __future__ import annotations
+
+import logging
+import subprocess
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live fixture)
+    ALBUM, _file_title, _post_edit, _rows, _write_mp3, edit_route,
+)
+
+NEW_TITLE = "Written By The Save"
+
+
+def _entry(path):
+    """The library's entry of the file now at this path, as a scan or the watcher reads it."""
+    from music_app.services.metadata import read_metadata_for_file
+
+    stat = Path(path).stat()
+    return {**read_metadata_for_file(Path(path)), "path": str(path), "mtime": stat.st_mtime, "size": stat.st_size,
+            "library_root_id": "rows-root", "library_root_category": "main_library", "exception_type": None}
+
+
+def _publish(route, *paths):
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    PostgresScanCacheAdapter(route.config, connect=isolatedPostgres._connect).persist_targeted_inventory_mutation(
+        root_id="rows-root", active_file_entries={str(path): _entry(path) for path in paths}, caller="reconciliation")
+
+
+def _file_number(path):
+    from music_app.services.storage_devices import file_identity
+
+    volume, number = file_identity(path, Path(path).stat())
+    return f"{volume}:{number}"
+
+
+def _shown_tracks(route):
+    """The album's songs as an open page holds them: the app's own Album Details answer."""
+    from tests.py.asgi_testing import decode_json, run_asgi_request
+
+    status, _headers, body = run_asgi_request(route.app, "GET", "/album-details", query={"album_id": route.album["id"]})
+    answer = decode_json(body)
+    tracks = (answer.get("album") or answer).get("tracks")
+    assert status == 200 and {track["path"] for track in tracks} == set(route.entries), (status, answer)
+    return tracks
+
+
+def _exchange(first, second):
+    """The files at two paths change places, as a renumbering does."""
+    parked = Path(first).with_suffix(".parked")
+    Path(first).rename(parked)
+    Path(second).rename(first)
+    parked.rename(second)
+
+
+@pytest.fixture(params=("other-length", "same-length"))
+def songs(request, edit_route, tmp_path, monkeypatch):  # noqa: F811
+    """Two songs of one album, known to the library by their file numbers, and what an open page shows of them."""
+    import imageio_ffmpeg
+
+    monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "a made-up key of a test, long enough to sign with")
+    first, second, _third = edit_route.entries
+    if request.param == "other-length":
+        longer = tmp_path / "longer.mp3"
+        subprocess.run(
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+             "-i", "sine=frequency=440:duration=9:sample_rate=44100", "-codec:a", "libmp3lame", "-q:a", "9",
+             str(longer)], check=True, capture_output=True)
+        _write_mp3(longer, Path(second), title=edit_route.entries[second]["title"], number=2)
+    _publish(edit_route, first, second)
+    stored = _rows(
+        edit_route.setup_url, "select file_object_id from library.local_track_files where private_path = any(%s)",
+        ([first, second],))
+    assert len(stored) == 2 and all(row["file_object_id"] is not None for row in stored), "the files need their numbers"
+    return edit_route, first, second, _shown_tracks(edit_route)
+
+
+def _hold(path):
+    """What the watcher holds while it reads and records changed files."""
+    from music_app.services.file_lock_keys import path_lock_key
+    from music_app.services.save_tasks import acquire_structural_tag_edit_reservation
+
+    return acquire_structural_tag_edit_reservation({path_lock_key(path)}, caller="watcher")
+
+
+def _wait_until_queued(route):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if _rows(route.setup_url, "select 1 from library.media_write_reservations where granted_at is null"):
+            return
+        time.sleep(0.02)
+    raise AssertionError("The save never queued behind the held file.")
+
+
+def _save_while_held(route, path, page, meanwhile):
+    held, answer = _hold(path), []
+    save = threading.Thread(
+        target=lambda: answer.append(_post_edit(route, {path: {"title": NEW_TITLE}}, tracks=page)), daemon=True)
+    try:
+        save.start()
+        _wait_until_queued(route)
+        meanwhile()
+    finally:
+        held.release()
+    save.join(60)
+    assert answer, "The save gave no answer."
+    status, payload, _elapsed = answer[0]
+    return status, payload
+
+
+def _assert_refused_and_nothing_written(route, first, second, status, payload):
+    titles = {path: _file_title(path) for path in (first, second)}
+    assert titles == {first: route.entries[second]["title"], second: route.entries[first]["title"]}, (
+        f"The save wrote the user's tags into another song: {titles}")
+    assert payload.get("ok") is False and status in (409, 500), (status, payload)
+    assert "reopen Edit Tags" in str(payload.get("error")), payload
+
+
+def test_live_a_save_waiting_while_its_songs_are_renamed_never_writes_into_another_song(songs):
+    route, first, second, page = songs
+
+    def rename():
+        _exchange(first, second)
+        _publish(route, first, second)
+
+    status, payload = _save_while_held(route, first, page, rename)
+    _assert_refused_and_nothing_written(route, first, second, status, payload)
+
+
+def test_live_a_save_waiting_while_its_songs_are_renamed_unseen_never_writes_into_another_song(songs):
+    route, first, second, page = songs
+    status, payload = _save_while_held(route, first, page, lambda: _exchange(first, second))
+    _assert_refused_and_nothing_written(route, first, second, status, payload)
+
+
+def test_live_an_editor_opened_before_a_rename_never_writes_into_another_song(songs):
+    route, first, second, page = songs
+    _exchange(first, second)
+    _publish(route, first, second)
+    status, payload, _elapsed = _post_edit(route, {first: {"title": NEW_TITLE}}, tracks=page)
+    _assert_refused_and_nothing_written(route, first, second, status, payload)
+
+
+def test_live_a_page_from_before_an_update_never_writes_into_another_song(songs):
+    """It holds no mark of its files. The number noted when the save joined the queue stands in for it."""
+    route, first, second, page = songs
+
+    def rename():
+        _exchange(first, second)
+        _publish(route, first, second)
+
+    unmarked = [{key: value for key, value in track.items() if key != "file_mark"} for track in page]
+    status, payload = _save_while_held(route, first, unmarked, rename)
+    _assert_refused_and_nothing_written(route, first, second, status, payload)
+
+
+def test_live_one_exchanged_song_keeps_the_whole_save_from_being_written(songs):
+    route, first, second, page = songs
+    third = next(path for path in route.entries if path not in (first, second))
+    _exchange(first, second)
+    _publish(route, first, second)
+    status, payload, _elapsed = _post_edit(
+        route, {third: {"genre": "Jazz"}, first: {"title": NEW_TITLE}}, tracks=page)
+    _assert_refused_and_nothing_written(route, first, second, status, payload)
+    assert _entry(third)["genre"] != "Jazz", "the save is refused as a whole"
+
+
+def test_live_an_exception_is_never_set_on_another_song(songs):
+    """An exception is not in the file: the app keeps it by path, so it would land on the song lying there now."""
+    route, first, second, page = songs
+    _exchange(first, second)
+    _publish(route, first, second)
+    status, payload, _elapsed = _post_edit(route, {first: {"exception_type": "Non-album rarity"}}, tracks=page)
+    _assert_refused_and_nothing_written(route, first, second, status, payload)
+    assert not _rows(route.setup_url, "select 1 from library.exception_overrides"), "no exception is stored"
+
+
+def test_live_a_song_another_program_saved_as_a_new_file_is_still_written(songs):
+    """Many tag programs write a new file and put it in the old one's place: another number, the same song."""
+    route, first, _second, page = songs
+    copy = Path(first).with_suffix(".new")
+    copy.write_bytes(Path(first).read_bytes())
+    copy.replace(first)
+    status, payload, _elapsed = _post_edit(route, {first: {"title": NEW_TITLE}}, tracks=page)
+    assert status == 200 and payload.get("ok") is True, (status, payload)
+    assert _file_title(first) == NEW_TITLE
+
+
+def test_live_songs_saved_as_new_files_and_exchanged_are_never_written(songs):
+    """Neither the number nor the path names the edited song any more."""
+    route, first, second, page = songs
+    for path in (first, second):
+        copy = Path(path).with_suffix(".new")
+        copy.write_bytes(Path(path).read_bytes())
+        copy.replace(path)
+    _exchange(first, second)
+    status, payload, _elapsed = _post_edit(route, {first: {"title": NEW_TITLE}}, tracks=page)
+    _assert_refused_and_nothing_written(route, first, second, status, payload)
+
+
+def test_live_a_save_waiting_behind_another_save_of_the_same_song_is_still_written(songs):
+    """The other side: an earlier save changes the song's tags, size and time, and it is still the same song."""
+    route, first, _second, page = songs
+
+    def earlier_save():
+        from music_app.services.metadata import apply_text_repairs_to_file
+
+        apply_text_repairs_to_file(Path(first), {"title": "Earlier Save", "track_number": "7", "genre": "Jazz"})
+        _publish(route, first)
+
+    status, payload = _save_while_held(route, first, page, earlier_save)
+    assert status == 200 and payload.get("ok") is True, (status, payload)
+    assert _file_title(first) == NEW_TITLE
+
+
+def test_live_an_editor_opened_before_another_save_of_the_same_song_is_still_written(songs):
+    route, first, _second, page = songs
+    status, payload, _elapsed = _post_edit(route, {first: {"title": "Earlier Save", "track_number": "7"}}, tracks=page)
+    assert status == 200 and payload.get("ok") is True, (status, payload)
+    status, payload, _elapsed = _post_edit(route, {first: {"title": NEW_TITLE}}, tracks=page)
+    assert status == 200 and payload.get("ok") is True, (status, payload)
+    assert _file_title(first) == NEW_TITLE
+
+
+def test_live_repair_album_never_writes_into_another_song(songs):
+    """A repair is worked out from the library's entry of a path. The file there may be another song by now."""
+    from music_app.services.metadata import apply_text_repairs_to_file, build_text_repairs_for_entry
+    from tests.py.asgi_testing import decode_json, run_asgi_request
+
+    route, first, second, page = songs
+    broken = "\u00cf\u00e5\u00f1\u00ed\u00ff \u00ee \u00e4\u00ee\u00ec\u00e5"  # Cyrillic read as Western
+    apply_text_repairs_to_file(Path(first), {"title": broken})
+    assert "title" in build_text_repairs_for_entry(_entry(first)), "the library must offer a repair of this title"
+    _publish(route, first)
+    _exchange(first, second)
+
+    status, _headers, body = run_asgi_request(route.app, "POST", "/utilities/repair-album", json_body={
+        "confirmed": True, "selected_rows": [f"{first}::title"],
+        "album": {"album_id": route.album["id"], "key": route.album["album_key"], "name": ALBUM, "tracks": page}})
+
+    titles = {path: _file_title(path) for path in (first, second)}
+    assert titles == {first: route.entries[second]["title"], second: broken}, (
+        f"The repair of one song was written into another: {titles}")
+    payload = decode_json(body)
+    assert payload.get("ok") is False and "replaced on disk" in str(payload.get("error")), (status, payload)
+
+
+def test_live_recovery_after_a_stop_never_puts_old_tags_into_another_song(songs):
+    """The app stopped in a save that exchanges two track numbers, after its first file. The files change places
+    before the next start: each path then holds a number the save knows, in the other song."""
+    from music_app.services.library_roots import library_root_cache_identity
+    from music_app.services.metadata import apply_text_repairs_to_file
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+    from music_app.services.tag_edit_recovery import reconcile_unfinished_tag_edit_intents_on_startup
+
+    route, first, second, _page = songs
+    PostgresTagEditIntentRepository(route.config).prepare_intent(
+        library_root_identity=library_root_cache_identity(route.config),
+        changes=[{"path": path, "old_values": {"track_number": old}, "requested_values": {"track_number": new},
+                  "file_number": _file_number(path),
+                  "file_before": [Path(path).stat().st_size, Path(path).stat().st_mtime]}
+                 for path, old, new in ((first, "1", "2"), (second, "2", "1"))])
+    apply_text_repairs_to_file(Path(first), {"track_number": "2"})
+    _exchange(first, second)
+    before = {path: Path(path).read_bytes() for path in (first, second)}
+
+    summary = reconcile_unfinished_tag_edit_intents_on_startup(
+        SimpleNamespace(config=route.config, logger=logging.getLogger(__name__)))
+
+    written = [Path(path).name for path in before if Path(path).read_bytes() != before[path]]
+    assert written == [], f"Recovery wrote one song's old tags into another: {written} {summary}"

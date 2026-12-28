@@ -73,7 +73,8 @@ def test_a_title_and_its_edition_wait_together_and_approving_either_approves_bot
     assert _own(repository) == _both("applied")
 
 
-RESPELLED = "Harber Field (Deluxe Edition)"
+# A slip, so still the release's title on a disc without a name of its own.
+RESPELLED = "Harbour Field (Deluxe Edition)"
 
 
 def _listed(service, repository):
@@ -129,7 +130,7 @@ def test_a_title_and_its_edition_stored_before_they_were_joined_join_as_the_one_
     repository.refresh(observed_at=NOW)  # Drains the fill.
     assert _listed(service, repository) == together
     # A search for either's values finds the whole change.
-    for typed in ("harber", "deluxe"):
+    for typed in ("harbour", "deluxe"):
         found = service.edits_queue_sections(query=typed)["sections"]["applied"]["pages"]["album_title"]["albums"]
         assert [row["field"] for album in found for row in album["rows"]] == ["album", "edition"]
 

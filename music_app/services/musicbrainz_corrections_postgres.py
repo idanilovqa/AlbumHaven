@@ -32,8 +32,8 @@ from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY
 from music_app.services.edits_queue_states import QueueFilter
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
-    TITLE_FIELDS, contains_indexed, contains_patterns, fill_search_texts, joined_kinds, row_search_text, shared_values,
-    unopened_fills)
+    FILL_REASON as SEARCH_FILL_REASON, TITLE_FIELDS, contains_indexed, contains_patterns, fill_search_texts, joined_kinds,
+    row_search_text, shared_values, unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_FOLDER_FILES, ALBUM_OWN_FIELDS, DISC_MISSING_GROUP, SOUND_KIND, WHOLE_ALBUM_GROUP, compare_album,
     credited_album_artist, mark_foreign_folders, mark_other_albums_folders, numbers_parts_bare)
@@ -1322,6 +1322,45 @@ _COMPACT_COUNTS_SQL = """
     group by library_id, section, grouping, leaves_at
     having sum(album_count) <> 0 or sum(row_count) <> 0;
 """
+# The states' totals (0961) fold in the background: only the filter reads them, so no decision waits for it.
+_FOLD_STATE_COUNTS_SQL = """
+    with folded as (
+      select library_id, section, grouping, leaves_at from library.musicbrainz_correction_state_counts
+      group by library_id, section, grouping, leaves_at
+      having count(*) > 1 or sum(row_count) = 0
+    ), removed as (
+      delete from library.musicbrainz_correction_state_counts counts
+      using folded
+      where counts.library_id = folded.library_id and counts.section = folded.section
+        and counts.grouping = folded.grouping and counts.leaves_at = folded.leaves_at
+      returning counts.*
+    )
+    insert into library.musicbrainz_correction_state_counts
+      (library_id, section, grouping, leaves_at, album_count, row_count)
+    select library_id, section, grouping, leaves_at, sum(album_count), sum(row_count)
+    from removed
+    group by library_id, section, grouping, leaves_at
+    having sum(album_count) <> 0 or sum(row_count) <> 0;
+"""
+# What a refresh has left to do once no album is marked: the one-time fills not complete yet, the groups that have left
+# the queue, and totals to fold. One read by keys and small tables: with nothing due, a refresh takes no lock for it.
+def _fill_due_sql(libraries: str, reason: str) -> str:
+    return f"""exists (select 1 from {libraries} filling where not exists (
+             select 1 from library.musicbrainz_correction_refresh_runs run
+             where run.library_id = filling.library_id and run.reason = '{reason}' and run.completed_at is not null))"""
+
+
+_ALL_LIBRARIES_SQL = "(select id as library_id from library.libraries)"
+_UPKEEP_DUE_SQL = _active_library_cte() + f"""
+    select exists (select 1 from library.local_album_musicbrainz_correction_groups
+                   where leaves_at > '-infinity' and leaves_at <= %(now)s and leaves_at < 'infinity') as left_groups,
+           {_fill_due_sql(_ALL_LIBRARIES_SQL, SEARCH_FILL_REASON)} as search_texts,
+           {_fill_due_sql(_ALL_LIBRARIES_SQL, edits_queue_flat_order.FILL_REASON)} as flat_order,
+           {_fill_due_sql("active_library", edits_queue_states.FILL_REASON)} as states,
+           exists (select 1 from library.musicbrainz_correction_state_counts
+                   group by library_id, section, grouping, leaves_at
+                   having count(*) > 1 or sum(row_count) = 0) as state_counts;
+"""
 # One section's groups, and the rows Write to files writes (the 'write' group the setting names).
 _KIND_COUNTS_SQL = _active_library_cte() + f"""
     select counts.section, counts.grouping as kind, sum(counts.album_count)::integer as albums,
@@ -1688,15 +1727,16 @@ _FILTERED_PAGE_ALBUMS_SQL = _active_library_cte() + f"""
     order by page.kind, page.sort_title, page.album_key;
 """
 # How many changes stand in each stored state, by kind, and how many more that left the queue and are still to be
-# written: the totals of 0961's groups, by the counts' index.
+# written: 0961's totals, by their index.
 _STATE_COUNTS_SQL = _active_library_cte() + f"""
     select counts.section as state, counts.grouping as kind,
            coalesce(sum(counts.row_count) filter (where counts.leaves_at > %(now)s), 0)::integer as rows,
            coalesce(sum(counts.row_count) filter (where counts.leaves_at <= %(now)s
                                                     and counts.section in ({_WRITTEN_STATES_SQL})), 0)::integer as left_rows
-    from library.musicbrainz_correction_group_counts counts
+    from library.musicbrainz_correction_state_counts counts
     where counts.library_id = (select library_id from active_library) and counts.section = any(%(states)s::text[])
     group by counts.section, counts.grouping
+    having sum(counts.row_count) <> 0
     order by counts.section, counts.grouping;
 """
 _STATES_READY_SQL = _active_library_cte() + f"""
@@ -2203,11 +2243,11 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
       -- Held in a scan's order before a row that follows their key is written (_HOLD_ALBUMS_SQL): Postgres reads a
       -- part that takes locks once, whole, before the parts that need it. An album whose key
       -- changed while this waited keeps its rows in the queue: the next click takes them.
+      -- The array has them found by their keys, never by reading the library's albums.
       select albums.library_id, albums.album_key from library.local_albums albums
-      where (albums.library_id, albums.album_key) in (
-        select groups.library_id, groups.album_key from library.local_album_musicbrainz_correction_groups groups
-        join active_library on active_library.library_id = groups.library_id
-        where groups.section = %(section)s)
+      where albums.library_id = (select library_id from active_library) and albums.album_key = any(array(
+        select groups.album_key from library.local_album_musicbrainz_correction_groups groups
+        where groups.library_id = (select library_id from active_library) and groups.section = %(section)s))
       order by albums.id
       for key share of albums
     ), chosen as ({_CHOSEN_COLUMNS_SQL}
@@ -2697,6 +2737,21 @@ class MusicBrainzCorrectionsPostgresRepository:
         return tuple(sorted(str(_row_mapping(row)["album_key"]) for row in connection.execute(
             _SYNC_SQL, {"album_keys": album_keys}).fetchall()))
 
+    def _keep_up(self, connection: Any) -> None:
+        """What is due beside the marked albums (_UPKEEP_DUE_SQL)."""
+        with _transaction(connection):
+            due = _row_mapping(connection.execute(_UPKEEP_DUE_SQL, {"now": _utc_now()}).fetchone())
+        if due["left_groups"]:
+            self._remove_left_groups(connection)
+        if due["search_texts"]:
+            self._fill_search_texts(connection)
+        if due["flat_order"]:
+            self._fill_flat_order(connection)
+        if due["states"]:
+            self._fill_states(connection)
+        if any(due.values()):  # The work above moves totals, too.
+            self._fold_state_counts(connection)
+
     def _remove_left_groups(self, connection: Any) -> None:
         """Remove the stored groups that have left the Edits Queue, a batch per transaction. No read waits for it."""
         while True:
@@ -2739,6 +2794,14 @@ class MusicBrainzCorrectionsPostgresRepository:
                     edits_queue_states.join_titles(connection, album_keys)
                     recount_albums(connection, album_keys)
                 edits_queue_states.move_fill_on(connection, run_id, album_keys)
+
+    @staticmethod
+    def _fold_state_counts(connection: Any) -> None:
+        """One row for each of the states' totals again. No read waits for it."""
+        foreground_requests.step_aside()
+        with _transaction(connection):
+            connection.execute(_LOCK_SQL)
+            connection.execute(_FOLD_STATE_COUNTS_SQL)
 
     def _fill_flat_order(self, connection: Any) -> None:
         """The one-time fill of the Flat order (0950), a batch per transaction. No read waits for it."""
@@ -3195,9 +3258,10 @@ class MusicBrainzCorrectionsPostgresRepository:
                 result = _row_mapping(connection.execute(_CHOSEN_SECTION_SQL + _RECORD_CLEAR_SQL, params).fetchone())
                 finished = _row_mapping(connection.execute(_CLEAR_FINISHED_SQL, {"now": params["now"]}).fetchone())
                 cleared = int(result.get("decided") or 0) + int(finished.get("decided") or 0)
-                changed = self._store_derived(connection, sorted(
-                    {str(key) for key in (*result["album_keys"], *finished["album_keys"])})) if cleared else ()
-        self._changed(changed)
+                if cleared:
+                    # What the app shows stays: a row that left the queue is as applied as before.
+                    recount_albums(connection, sorted(
+                        {str(key) for key in (*result["album_keys"], *finished["album_keys"])}))
         return cleared
 
     def refresh(self, *, album_ids: Iterable[int] | None = None, observed_at: datetime | None = None) -> int:
@@ -3243,10 +3307,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                     if len(marks) < REFRESH_BATCH_MARKS:
                         if self._mark_for_new_rules(connection):
                             continue  # Its marks come after those read so far.
-                        self._remove_left_groups(connection)
-                        self._fill_search_texts(connection)
-                        self._fill_flat_order(connection)
-                        self._fill_states(connection)
+                        self._keep_up(connection)
                         return total
         finally:
             # Batches committed before a failure changed values too.
@@ -3398,8 +3459,8 @@ def recount_albums(connection: Any, album_keys: list[str]) -> None:
 
 
 def _compact_counts(connection: Any, touched: list[object]) -> None:
-    """Fold the totals of the groups a statement ``touched``."""
-    rows = [_row_mapping(row) for row in touched]
+    """Fold the sections' totals of the groups a statement ``touched``."""
+    rows = [row for row in map(_row_mapping, touched) if row["section"] not in edits_queue_states.SECTION_OF]
     if rows:
         connection.execute(_COMPACT_COUNTS_SQL, {
             "libraries": [int(row["library_id"]) for row in rows],

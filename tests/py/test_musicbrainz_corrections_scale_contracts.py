@@ -45,6 +45,7 @@ _FILL_RUN_READS = {" ".join(statement.split()).lower()
                                      corrections._active_library_cte() + edits_queue_states._COUNT_FILL_SQL,
                                      corrections._active_library_cte() + edits_queue_states._BATCH_SQL,
                                      musicbrainz_rules_refresh._ANY_DUE_SQL)}
+_UPKEEP_DUE_SQL = " ".join(corrections._UPKEEP_DUE_SQL.split()).lower()
 
 
 class _Result:
@@ -135,6 +136,10 @@ class _Library:
             f"psycopg would refuse it: {sql[:200]}"
         if sql in _FILL_RUN_READS:
             return _Result([])  # the library's one-time fill is complete (0774, 0950): its run's row by key, no other
+        if sql == _UPKEEP_DUE_SQL:
+            # Every fill is complete and no group has left; the decisions since the last refresh moved totals.
+            return _Result([{"left_groups": False, "search_texts": False, "flat_order": False, "states": False,
+                             "state_counts": True}])
         self.counts.candidate_rows += self._reached(sql, params)
         if "%(after_artist)s" in sql:
             return _Result([] if "track_id" in sql else [
@@ -161,12 +166,13 @@ class _Library:
             return _Result([{"tracks": limit, "changes": limit * 4, "decided": limit * 4, "last_track_id": limit}])
         if "groups.album_key > %(cursor)s" in sql:
             return _Result([{"album_key": f"album-{n}", "changes": 1} for n in range(min(params["limit"], self.albums))])
-        if "musicbrainz_correction_group_counts" in sql and "page_key" not in sql:
+        if ("musicbrainz_correction_group_counts" in sql or "musicbrainz_correction_state_counts" in sql) and "page_key" not in sql:
             # Every kind the Edits Queue groups by holds rows, so it opens with a first page of each.
             return _Result([{"section": section, "state": "state_applied", "left_rows": 0, "kind": f"kind-{number}", "albums": self.albums, "rows": self.albums}
                             for section in ("applied", "write") for number in range(KINDS)])
-        if sql.startswith("select exception.album_key, exception.field"):
-            return _Result([])  # the albums keep no change of their own
+        if sql.startswith(("select exception.album_key, exception.field",
+                           "select album_key, field, disc_number, track_number, current_value, proposed_value, decision")):
+            return _Result([])  # the albums keep no change of their own, and none is decided
         # One row that answers every read of this repository for one album.
         return _Result([{
             "ready": True, "automatic": True,
@@ -219,6 +225,8 @@ def test_correction_refresh_contract_reads_only_changed_albums_at_production_alb
     monkeypatch.setattr(corrections, "_REFRESH_ENABLED", {URL})
     monkeypatch.setattr(corrections, "_REFRESH_RUNNING", {})
     monkeypatch.setattr(corrections, "_ON_CHANGE", {URL: lambda _keys: None})
+    failures: list[str] = []
+    monkeypatch.setattr(corrections, "_cause", lambda error: failures.append(repr(error)))
     refresh = corrections.MusicBrainzCorrectionsPostgresRepository.refresh
 
     def run(album_count: int) -> OperationCounts:
@@ -241,6 +249,7 @@ def test_correction_refresh_contract_reads_only_changed_albums_at_production_alb
         target, args = started.pop()
         target(*args)
         assert started == [] and URL not in corrections._REFRESH_RUNNING, "the loop settles and exits"
+        assert failures == [], failures
         return counts
 
     measure_scale_pair(run=run, **_registered("py:services/musicbrainz_corrections_postgres.py#_refresh_until_settled"))

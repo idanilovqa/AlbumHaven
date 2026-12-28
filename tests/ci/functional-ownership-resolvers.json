@@ -1106,6 +1106,9 @@
     "library.musicbrainz_correction_refresh_runs": {
       "kind": "aggregate"
     },
+    "library.musicbrainz_correction_state_counts": {
+      "kind": "aggregate"
+    },
     "library.musicbrainz_cover_credit_backfills": {
       "kind": "aggregate"
     },

@@ -2,8 +2,9 @@
 -- MusicBrainz Delivery 2: the Edits Queue is filtered by state and by kind.
 --
 -- Beside its listed groups each album stores how many of its changes stand in each state, a group per state and kind.
--- Every change is in exactly one of them, so several states together are a sum. Their totals follow by the trigger
--- every group has (0768, below once per statement). The states are finer than what the filter names:
+-- Every change is in exactly one of them, so several states together are a sum. Their totals follow by triggers as
+-- every group's do (0768, below once per statement), in a table of their own. The states are finer than what the
+-- filter names:
 --   state_pending          waits for approval
 --   state_approved         approved, Write to files writes it
 --   state_approved_shown   approved, shown in the app only
@@ -28,9 +29,24 @@ alter table library.local_album_musicbrainz_correction_groups
       'state_written', 'state_undone', 'state_held',
       'state_failed_approved', 'state_failed_applied', 'state_failed_chosen')) not valid;
 
+-- The states' totals, apart from the sections': a read of the queue, or a decision, meets no total that only the filter
+-- needs. A change adds rows to them, and the background refresh folds these.
+create table if not exists library.musicbrainz_correction_state_counts (
+  id bigint generated always as identity primary key,
+  library_id bigint not null,
+  section text not null,
+  grouping text not null,
+  leaves_at timestamptz not null,
+  album_count bigint not null,
+  row_count bigint not null
+);
+comment on table library.musicbrainz_correction_state_counts is
+  'How many changes of the Edits Queue stand in each stored state, by kind: a total is the sum of its rows.';
+create index if not exists musicbrainz_correction_state_counts_leaves_idx
+  on library.musicbrainz_correction_state_counts (library_id, section, grouping, leaves_at);
+
 -- The totals follow stored and removed groups once per statement and not once per row: a change of many albums, each
--- with the groups above besides its own, adds one row to each total it moves. A group whose counts change keeps 0768's
--- trigger, which a save that gives an album another key, and with it only its groups' key, does not fire.
+-- with the groups above besides its own, adds one row to each total it moves.
 create or replace function library.count_musicbrainz_correction_groups()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
@@ -38,17 +54,38 @@ begin
     insert into library.musicbrainz_correction_group_counts
       (library_id, section, grouping, leaves_at, album_count, row_count)
     select library_id, section, grouping, leaves_at, sum(album_count), sum(row_count) from added
-    group by library_id, section, grouping, leaves_at;
+    where left(section, 6) <> 'state_' group by library_id, section, grouping, leaves_at;
+    insert into library.musicbrainz_correction_state_counts
+      (library_id, section, grouping, leaves_at, album_count, row_count)
+    select library_id, section, grouping, leaves_at, sum(album_count), sum(row_count) from added
+    where left(section, 6) = 'state_' group by library_id, section, grouping, leaves_at;
   else
     insert into library.musicbrainz_correction_group_counts
       (library_id, section, grouping, leaves_at, album_count, row_count)
     select library_id, section, grouping, leaves_at, -sum(album_count), -sum(row_count) from removed
-    group by library_id, section, grouping, leaves_at;
+    where left(section, 6) <> 'state_' group by library_id, section, grouping, leaves_at;
+    insert into library.musicbrainz_correction_state_counts
+      (library_id, section, grouping, leaves_at, album_count, row_count)
+    select library_id, section, grouping, leaves_at, -sum(album_count), -sum(row_count) from removed
+    where left(section, 6) = 'state_' group by library_id, section, grouping, leaves_at;
   end if;
   return null;
 end;
 $$;
 revoke all on function library.count_musicbrainz_correction_groups() from public;
+
+-- A state's group whose counts change, as 0768's trigger counts a section's.
+create or replace function library.count_musicbrainz_correction_state()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  insert into library.musicbrainz_correction_state_counts
+    (library_id, section, grouping, leaves_at, album_count, row_count)
+  values (old.library_id, old.section, old.grouping, old.leaves_at, -old.album_count, -old.row_count),
+         (new.library_id, new.section, new.grouping, new.leaves_at, new.album_count, new.row_count);
+  return null;
+end;
+$$;
+revoke all on function library.count_musicbrainz_correction_state() from public;
 
 drop trigger if exists musicbrainz_correction_group_change on library.local_album_musicbrainz_correction_groups;
 drop trigger if exists musicbrainz_correction_groups_insert on library.local_album_musicbrainz_correction_groups;
@@ -59,6 +96,20 @@ drop trigger if exists musicbrainz_correction_groups_delete on library.local_alb
 create trigger musicbrainz_correction_groups_delete after delete on library.local_album_musicbrainz_correction_groups
   referencing old table as removed
   for each statement execute function library.count_musicbrainz_correction_groups();
+-- A group whose counts change keeps 0768's trigger, a state's has its own. A save that gives an album another key, and
+-- with it only its groups' key, fires neither.
+drop trigger if exists musicbrainz_correction_group_recount on library.local_album_musicbrainz_correction_groups;
+create trigger musicbrainz_correction_group_recount
+  after update of row_count, album_count on library.local_album_musicbrainz_correction_groups
+  for each row when (left(new.section, 6) <> 'state_'
+                     and (old.row_count, old.album_count) is distinct from (new.row_count, new.album_count))
+  execute function library.count_musicbrainz_correction_group();
+drop trigger if exists musicbrainz_correction_state_recount on library.local_album_musicbrainz_correction_groups;
+create trigger musicbrainz_correction_state_recount
+  after update of row_count, album_count on library.local_album_musicbrainz_correction_groups
+  for each row when (left(new.section, 6) = 'state_'
+                     and (old.row_count, old.album_count) is distinct from (new.row_count, new.album_count))
+  execute function library.count_musicbrainz_correction_state();
 
 -- Flat's order within one state and kind. A page reads the first rows of each wanted pair.
 create index if not exists local_album_musicbrainz_correction_groups_flat_state_idx
@@ -96,19 +147,25 @@ alter table library.musicbrainz_correction_decision_runs
   add column if not exists states_left text[] not null default '{}',
   add column if not exists kinds text[];
 
-revoke all on table library.local_album_musicbrainz_correction_failures from public;
+revoke all on table library.local_album_musicbrainz_correction_failures,
+  library.musicbrainz_correction_state_counts from public;
+revoke all on sequence library.musicbrainz_correction_state_counts_id_seq from public;
 
 do $privileges$
 begin
   if pg_catalog.to_regrole('album_haven_app') is not null then
     grant select, insert, update, delete on table library.local_album_musicbrainz_correction_failures to album_haven_app;
+    grant select, insert, delete on table library.musicbrainz_correction_state_counts to album_haven_app;
+    grant usage, select on sequence library.musicbrainz_correction_state_counts_id_seq to album_haven_app;
   end if;
   if pg_catalog.to_regrole('album_haven_readonly') is not null then
-    grant select on table library.local_album_musicbrainz_correction_failures to album_haven_readonly;
+    grant select on table library.local_album_musicbrainz_correction_failures,
+      library.musicbrainz_correction_state_counts to album_haven_readonly;
   end if;
   if pg_catalog.to_regrole('album_haven_migrator') is not null then
-    grant select, insert, update, delete on table library.local_album_musicbrainz_correction_failures
-      to album_haven_migrator;
+    grant select, insert, update, delete on table library.local_album_musicbrainz_correction_failures,
+      library.musicbrainz_correction_state_counts to album_haven_migrator;
+    grant usage, select on sequence library.musicbrainz_correction_state_counts_id_seq to album_haven_migrator;
   end if;
 end
 $privileges$;

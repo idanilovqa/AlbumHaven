@@ -135,6 +135,171 @@ function fitGalleryCardEditions(root) {
   });
 }
 
+// A card's genres, decided for a whole row of cards before the gallery measures it. Where the first genre with the
+// number of the others fits beside the tracks and the length on every card of the row, it stands there. Where one card
+// cannot hold it, every card of the row shows its genres on a line of their own below: as many whole pills as fit, the
+// last with the number of the rest. That line is the only height genres add; a card shorter than its row (another has
+// a longer title) fills the height it has left with further lines. A name wider than its card ends in "…".
+// A phone's cards and rows keep their height: the pills that fit the one line they have, or none.
+// A row is fitted again when its width, its cards or their contents change: every stale row is put back to its first
+// form, everything is read in one layout, then everything is written.
+const GALLERY_CARD_GENRE_LIST_SELECTOR = '.gallery-card__genre > [data-metadata-pill-fit="count"]';
+const galleryCardGenreFits = new WeakMap();
+// The width of each genre's pill and of each number, for the font they were measured in: a scroll measures new names only.
+let galleryGenrePillSizes = { font: '', height: 0, gap: 0, names: new Map(), counts: new Map() };
+
+// Empty when no list draws a pill to read the font from: the sizes are then measured again.
+function galleryGenrePillFont(lists) {
+  const pill = lists.map(({ list }) => list.querySelector('.ui-metadata-pill')).find(Boolean);
+  if (!pill) return '';
+  const style = getComputedStyle(pill);
+  return [style.fontSize, style.fontWeight, style.fontFamily, style.letterSpacing, style.padding, window.devicePixelRatio].join('|');
+}
+
+// A gallery drawn through a transform (a pinch, the side bar's fold) shows its cards smaller or larger than their
+// layout: how much, 1 outside it. A layout width is whole pixels, so a difference below a pixel or two is none.
+function galleryCardDrawnScale(card) {
+  const scale = card.getBoundingClientRect().width / card.offsetWidth;
+  return Math.abs(scale - 1) < 0.015 ? 1 : scale;
+}
+
+// Draws the pills not measured yet beside a list, out of sight; the caller reads them with everything else.
+function probeGalleryGenrePills(list, lists) {
+  const sizes = galleryGenrePillSizes;
+  const names = new Set(), counts = new Set();
+  lists.forEach(({ values }) => values.forEach((name, index) => {
+    if (!sizes.names.has(name)) names.add(name);
+    const rest = values.length - index - 1;
+    if (rest && !sizes.counts.has(rest)) counts.add(rest);
+  }));
+  if (!names.size && !counts.size && sizes.height) return () => {};
+  const probe = document.createElement('div');
+  probe.className = 'ui-metadata-pill-list';
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText = 'position:absolute;visibility:hidden;width:max-content;max-width:none';
+  probe.innerHTML = [...[...names].map((name) => metadataPillHtml(name, 'gold', 'compact')),
+    ...[...counts].map((rest) => metadataPillHtml('x', 'gold', 'compact', { rest }))].join('');
+  list.parentElement.append(probe);
+  return () => {
+    const scale = galleryCardDrawnScale(list.closest('.album-card'));
+    const pills = Array.from(probe.children);
+    [...names].forEach((name, index) => sizes.names.set(name, pills[index].getBoundingClientRect().width / scale));
+    [...counts].forEach((rest, index) => {
+      const [name, count] = pills[names.size + index].children;
+      sizes.counts.set(rest, (count.getBoundingClientRect().right - name.getBoundingClientRect().right) / scale);
+    });
+    sizes.height = pills[0].getBoundingClientRect().height / scale;
+    sizes.gap = parseFloat(getComputedStyle(probe).columnGap) || 0;
+    return probe;
+  };
+}
+
+// How many leading genres, the last with the number of the rest, stand whole on so many lines of this width. Only a
+// name wider than the line itself may be shortened, and only on a genre line of its own.
+function countGalleryGenrePills(values, width, lines, shortens) {
+  const { names, counts, gap } = galleryGenrePillSizes;
+  const room = width - 0.1;
+  let line = 1, used = 0, shown = 0;
+  for (let index = 0; index < values.length; index += 1) {
+    const name = names.get(values[index]);
+    if (name > room && !shortens) break;
+    const rest = values.length - index - 1;
+    const counted = name + (rest ? counts.get(rest) : 0);
+    const place = (pill) => (used && used + gap + pill > room ? { line: line + 1, used: pill } : { line, used: used ? used + gap + pill : pill });
+    if (place(Math.min(counted, room)).line <= lines && (counted <= room || name > room)) shown = index + 1;
+    ({ line, used } = place(Math.min(name, room)));
+    if (line > lines) break;
+  }
+  return shown;
+}
+
+function galleryCardGenrePillsHtml(values, shown, { width, shortens, reveal }) {
+  const { names } = galleryGenrePillSizes;
+  // No line holds the first name with its number: the name alone, which still lists the others.
+  const alone = !shown;
+  return values.slice(0, shown || 1).map((name, index) => {
+    const last = index === (shown || 1) - 1;
+    const rest = last && !alone ? values.length - shown : 0;
+    const shortened = shortens && names.get(name) > width;
+    return metadataPillHtml(name, 'gold', 'compact', {
+      rest, shortened, total: values.length, opens: reveal && last && (rest > 0 || shortened || (alone && values.length > 1)),
+    });
+  }).join('');
+}
+
+// The width a card's tracks line leaves its genres. A phone list row draws them at the right of the track count's own
+// column, so there the count's text takes its part first.
+function galleryGenreLineWidth({ card, list, chips }, phone) {
+  const { right, width } = list.getBoundingClientRect();
+  const tracks = phone && card.dataset.galleryDisplay === 'list' && chips.querySelector('.track-count');
+  if (!tracks) return width;
+  const text = document.createRange();
+  text.selectNodeContents(tracks);
+  return Math.max(0, Math.min(width, right - text.getBoundingClientRect().right - 6));
+}
+
+function fitGalleryCardGenres(root) {
+  if (!root?.querySelectorAll) return;
+  const phone = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
+  const rowOf = (list) => list.closest('.album-row') || list.closest('.album-card')?.parentElement;
+  const text = (node, selector) => node.querySelector(selector)?.textContent || '';
+  const stale = [...new Set(Array.from(root.querySelectorAll(GALLERY_CARD_GENRE_LIST_SELECTOR), rowOf))].filter(Boolean).map((row) => {
+    const cards = Array.from(row.querySelectorAll('.album-card'), (card) => {
+      const list = card.querySelector(GALLERY_CARD_GENRE_LIST_SELECTOR);
+      return { card, list, chips: card.querySelector('.chip-row') };
+    }).filter(({ chips }) => chips);
+    const width = cards[0]?.card.clientWidth;
+    const fit = JSON.stringify([width, phone, window.devicePixelRatio, cards.map(({ card, list, chips }) => [
+      text(card, '.album-title'), text(chips, '.track-count'), text(chips, '.album-length'),
+      list?.dataset.metadataPillValues, chips.parentElement.childElementCount])]);
+    return { cards, width, fit };
+  }).filter(({ cards, width, fit }) => width && cards.some(({ card, list }) => (
+    galleryCardGenreFits.get(card) !== fit || (list && !list.dataset.metadataPillShown))));
+  const lists = stale.flatMap(({ cards }) => cards.filter(({ list }) => list));
+  if (!lists.length) return;
+  lists.forEach((entry) => { entry.values = JSON.parse(entry.list.dataset.metadataPillValues); });
+  const font = galleryGenrePillFont(lists);
+  if (!font || galleryGenrePillSizes.font !== font) galleryGenrePillSizes = { font, height: 0, gap: 0, names: new Map(), counts: new Map() };
+
+  lists.forEach(({ list, chips }) => {
+    if (list.dataset.metadataPillOpen) closeMetadataPillPopover(list);
+    chips.removeAttribute('data-gallery-genre-line');
+    // A phone list row's genre box is as wide as its pills: one wider than any line shows the room there is.
+    if (phone) list.innerHTML = '<span style="flex:none;width:100vw"></span>';
+  });
+  const probe = probeGalleryGenrePills(lists[0].list, lists)();
+  const { names, counts, height, gap } = galleryGenrePillSizes;
+  const lineGap = parseFloat(getComputedStyle(lists[0].chips).getPropertyValue('--gallery-genre-line-gap')) || 0;
+  stale.forEach((row) => {
+    row.cards.forEach((entry) => {
+      const scale = galleryCardDrawnScale(entry.card);
+      const chips = entry.chips.getBoundingClientRect();
+      entry.lineWidth = entry.list ? galleryGenreLineWidth(entry, phone) / scale : 0;
+      entry.cardWidth = chips.width / scale;
+      entry.bottom = (chips.bottom - entry.card.getBoundingClientRect().top) / scale;
+    });
+    row.own = !phone && row.cards.some(({ list, values, lineWidth }) => (
+      list && names.get(values[0]) + (counts.get(values.length - 1) || 0) > lineWidth + 0.5));
+    row.bottom = Math.max(...row.cards.map(({ list, bottom }) => bottom + (row.own && list ? lineGap + height : 0)));
+  });
+
+  probe?.remove();
+  stale.forEach(({ cards, own, bottom, fit }) => cards.forEach((entry) => {
+    const { card, list, values, chips, lineWidth, cardWidth } = entry;
+    galleryCardGenreFits.set(card, fit);
+    if (!list) return;
+    const reveal = list.hasAttribute('data-metadata-pill-reveal');
+    const width = own ? cardWidth : lineWidth;
+    const lines = own ? 1 + Math.max(0, Math.floor((bottom - entry.bottom - lineGap - height + 0.5) / (height + gap))) : 1;
+    const shown = own || phone ? countGalleryGenrePills(values, width, lines, own) : 1;
+    if (own) chips.setAttribute('data-gallery-genre-line', '');
+    // A phone's line too narrow for the first name shows no genre.
+    list.innerHTML = !shown && phone && names.get(values[0]) > width + 0.5 ? '' : galleryCardGenrePillsHtml(values, shown, { width, shortens: own, reveal });
+    list.dataset.metadataPillShown = String(list.children.length);
+    bindMetadataPillListReveal(list, list.querySelector('[data-metadata-pill-counted]'));
+  }));
+}
+
 function syncGalleryCardMetadataMotion(root) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   if (!mobile) { galleryCardMetadataMotion?.dispose(); galleryCardMetadataMotion = null; return; }

@@ -1,6 +1,7 @@
-// Genre pill lists. A card (web and phone) shows one compact label: the first genre and the number of the others,
-// "folk metal +5". Its line holds it whole or it gives up the number, then leaves; it is never cut, never a number
-// alone and has no "…". On a desktop, hover, focus or a press on it lists every genre above it, inside the card.
+// Genre pill lists. A card shows whole compact labels, the last with the number of the others, "folk metal +5", never
+// a number alone and with no "…" pill: one beside its tracks, or a genre line for its whole row of cards. A phone card
+// fills the one line it has, or shows none. On a desktop, hover, focus or a press on the counted label lists every
+// genre above it, inside the card.
 // The Album Details header shows at most four, then a "…" pill that opens the rest below without moving or growing
 // anything. Phone cards line their genres up.
 const path = require('node:path');
@@ -47,10 +48,9 @@ async function mountCards(page, cards, { columns, cardWidth, align = 'stretch' }
 
 const box = (locator) => locator.evaluate((node) => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom }; });
 
-// A card draws at most one label, whole and inside the line, and the card has no "…" or popover.
+// Every label a card draws is whole and inside the line, and the card has no "…" or popover.
 async function expectWholePillsOnly(card) {
   const list = card.locator('.ui-metadata-pill-list');
-  expect(await list.locator('> .ui-metadata-pill').count()).toBeLessThanOrEqual(1);
   await expect(list.locator('[data-metadata-pill-more]')).toHaveCount(0);
   await expect(card.locator('.ui-metadata-pill-popover')).toHaveCount(0);
   await expect(card.getByText('…', { exact: true })).toHaveCount(0);
@@ -110,7 +110,8 @@ for (const [font, size] of [['Arial', 16], ['Times New Roman', 16], ['Segoe UI',
         await mountCards(page, [{ genres: ['folk', 'idm'] }, {}].map((config) => (
           { title: 'Debut', artist: 'Avlen', year: '1993', displayMode, ...config })), { columns: 1, cardWidth: 300, align: 'start' });
         const [withGenres, plain] = [0, 1].map((index) => page.locator('section.album-card').nth(index));
-        await expect(withGenres.locator(GENRE_LABEL)).toHaveText(['folk +1']);
+        // A phone fills its line with every genre that fits; a desktop card's tracks line has one label.
+        await expect(withGenres.locator(GENRE_LABEL)).toHaveText(phone ? ['folk', 'idm'] : ['folk +1']);
         await expectWholePillsOnly(withGenres);
         for (const part of ['.gallery-card-info', '.chip-row']) {
           const [one, other] = [await box(withGenres.locator(part)), await box(plain.locator(part))];
@@ -145,15 +146,182 @@ for (const [mode, palette] of [['dark', 'solid-black'], ['dark', null], ['light'
   });
 }
 
-test('cards in a row line their genre lines up at the bottom, a taller card beside them or not', async ({ page }) => {
+// A card's genres are decided for its whole row (fitGalleryCardGenres): beside the tracks where the first genre and
+// its number fit there on every card, else on a line of their own on every card.
+const ROW = {
+  short: { title: 'Debut', artist: 'Avlen', year: '1993', rating: 4, genres: ['folk', 'idm', 'house'] },
+  plain: { title: 'Post', artist: 'Avlen', year: '1995', rating: 4 },
+  long: { title: 'Homogenic', artist: 'Avlen', year: '1997', rating: 4, genres: ['atmospheric black metal', 'folk', 'idm', 'house', 'pop', 'rock'] },
+  tall: { title: 'A Title Of Many Words That Certainly Takes Two Lines', artist: 'Avlen', year: '2001', rating: 4, genres: ['folk', 'idm'] },
+  wide: { title: 'Volta', artist: 'Avlen', year: '2007', rating: 4, genres: ['progressive atmospheric post-black metal with folk elements', 'idm'] },
+};
+
+// Each card as drawn: whether its genres have their own line, its pills by line, and the boxes that must not move.
+const readRow = (page) => page.locator('section.album-card').evaluateAll((cards) => cards.map((card) => {
+  const rect = (node) => { const { x, y, right, bottom, height } = node.getBoundingClientRect(); return { x, y, right, bottom, height }; };
+  const info = card.querySelector('.gallery-card-info');
+  const pills = [...card.querySelectorAll('[data-metadata-pill-list] > .ui-metadata-pill')];
+  const tops = [...new Set(pills.map((pill) => rect(pill).y))];
+  return {
+    card: rect(card), stars: rect(card.querySelector('.gallery-card__status-group')), tracks: rect(card.querySelector('.track-count')),
+    chips: rect(card.querySelector('.chip-row')), length: rect(card.querySelector('.album-length')),
+    room: rect(info).bottom - parseFloat(getComputedStyle(info).paddingBottom),
+    own: card.querySelector('.chip-row').hasAttribute('data-gallery-genre-line'),
+    lines: tops.map((top) => pills.filter((pill) => rect(pill).y === top).map((pill) => pill.textContent)),
+    pills: pills.map((pill) => ({ ...rect(pill), text: pill.textContent, opens: pill.matches('button'),
+      whole: [pill, ...pill.children].every((node) => node.scrollWidth <= node.clientWidth || getComputedStyle(node).display === 'inline') })),
+  };
+}));
+
+// What holds in every row: the tracks line right under the stars, pills inside the card, all but the last whole names.
+function expectRowRules(row) {
+  const gaps = row.map(({ stars, chips }) => chips.y - stars.bottom);
+  gaps.forEach((gap) => expect(gap, 'the tracks line follows the stars, free space is below').toBeCloseTo(6, 0));
+  expect(new Set(row.map(({ card }) => card.height)).size, 'one height for the row').toBe(1);
+  for (const { chips, room, pills, lines, own, tracks } of row) {
+    pills.forEach((pill) => {
+      expect(pill.x).toBeGreaterThanOrEqual(chips.x - 0.5);
+      expect(pill.right).toBeLessThanOrEqual(chips.right + 0.5);
+      if (own) {
+        expect(pill.y).toBeGreaterThanOrEqual(tracks.bottom);
+        expect(pill.bottom).toBeLessThanOrEqual(room + 0.5);
+      }
+    });
+    pills.slice(0, -1).forEach((pill) => expect(pill.text).not.toMatch(/\+\d+$/));
+    if (!own) expect(lines.flat().length).toBeLessThanOrEqual(1);
+  }
+}
+
+test('a row whose first genres all fit keeps them on the tracks line, a two-line title beside them or not', async ({ page }) => {
   await mount(page, { width: 1440 });
-  await mountCards(page, [
-    { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES, rating: 4 },
-    { title: 'Post', artist: 'Avlen', year: '1995', genres: GENRES.slice(0, 3), sourceCategories: ['hoard'] },
-  ], { columns: 2, cardWidth: 252 });
-  const lines = page.locator('.gallery-card__genre');
-  const [first, second] = [await box(lines.nth(0)), await box(lines.nth(1))];
-  expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(0.5);
+  await mountCards(page, [ROW.short, ROW.plain, ROW.tall], { columns: 3, cardWidth: 240 });
+  const row = await readRow(page);
+  expectRowRules(row);
+  expect(row.map(({ own }) => own)).toEqual([false, false, false]);
+  expect(row.map(({ lines }) => lines.flat())).toEqual([['folk +2'], [], ['folk +1']]);
+  for (const { pills, tracks } of [row[0], row[2]]) {
+    expect(Math.abs(pills[0].y + pills[0].height / 2 - (tracks.y + tracks.height / 2))).toBeLessThanOrEqual(1);
+  }
+});
+
+test('one card whose tracks line cannot hold its genre and number gives the whole row a genre line', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await mountCards(page, [ROW.short, ROW.plain, ROW.long], { columns: 3, cardWidth: 240 });
+  const row = await readRow(page);
+  expectRowRules(row);
+  expect(row[0].own && row[2].own).toBe(true);
+  expect(row[0].lines, 'every genre that fits, one name each').toEqual([['folk', 'idm', 'house']]);
+  expect(row[1].pills, 'a card without genres shows none').toEqual([]);
+  expect(row[2].lines, 'one line of whole pills').toHaveLength(1);
+  const shown = row[2].lines[0];
+  expect(shown).toEqual([...ROW.long.genres.slice(0, shown.length - 1), `${ROW.long.genres[shown.length - 1]} +${ROW.long.genres.length - shown.length}`]);
+  expect(row[2].pills.every(({ whole }) => whole)).toBe(true);
+  expect(row[0].pills[0].y).toBeCloseTo(row[2].pills[0].y, 0);
+  // The length stays at the right of the tracks line, not under it.
+  for (const { length, tracks } of row) expect(length.y).toBeLessThan(tracks.bottom);
+
+  // Genres alone add one genre line to the row, however many there are.
+  const { pills: [pill] } = row[0];
+  await mountCards(page, [ROW.plain, ROW.plain, ROW.plain], { columns: 3, cardWidth: 240 });
+  expect(row[0].card.height - (await readRow(page))[0].card.height).toBeCloseTo(5 + pill.height, 0);
+});
+
+// The name alone would fit: the number decides, so the width is taken from the label's own.
+test('a tracks line with room for the name but not for its number takes the genre line', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  const own = async (cardWidth) => { await mountCards(page, [ROW.long], { columns: 1, cardWidth }); return (await readRow(page))[0].own; };
+  await mountCards(page, [ROW.long], { columns: 1, cardWidth: 400 });
+  const { pills: [label], length } = (await readRow(page))[0];
+  const slack = length.x - 8 - label.right;
+  expect(slack).toBeGreaterThan(4);
+  expect(await own(400 - Math.floor(slack) + 1)).toBe(false);
+  expect(await own(400 - Math.ceil(slack) - 2)).toBe(true);
+});
+
+test('a card shorter than its row fills it with further lines of genres and never makes the row higher', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await mountCards(page, [ROW.long, ROW.tall, ROW.plain], { columns: 3, cardWidth: 240 });
+  const row = await readRow(page);
+  expectRowRules(row);
+  expect(row.map(({ lines }) => lines.length)).toEqual([2, 1, 0]);
+  expect(row[0].lines.flat().length).toBeGreaterThan(2);
+  // The row is as high as its two-line card with one genre line: the same card alone is no shorter.
+  await mountCards(page, [ROW.tall, ROW.long], { columns: 2, cardWidth: 240, align: 'start' });
+  const alone = await readRow(page);
+  expect(alone[0].own).toBe(true);
+  expect(row[0].card.height).toBeCloseTo(alone[0].card.height, 0);
+});
+
+test('a genre wider than its card is shortened before its number, and its pill still lists every genre', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await mountCards(page, [ROW.wide, ROW.short], { columns: 2, cardWidth: 240 });
+  const row = await readRow(page);
+  expectRowRules(row);
+  expect(row[0].pills).toHaveLength(1);
+  const pill = page.locator('section.album-card').first().locator('[data-metadata-pill-counted]');
+  await expect(pill.locator('.ui-metadata-pill__count')).toHaveText('+1');
+  expect(await pill.evaluate((node) => {
+    const [name, count] = node.children;
+    return { cut: name.scrollWidth > name.clientWidth, style: getComputedStyle(name).textOverflow,
+      count: count.getBoundingClientRect().right < node.getBoundingClientRect().right };
+  })).toEqual({ cut: true, style: 'ellipsis', count: true });
+  await pill.hover();
+  await expect(page.locator('.ui-metadata-pill-popover .ui-metadata-pill')).toHaveText(ROW.wide.genres);
+});
+
+test('a row is decided again after a resize and when a card joins or leaves it, and its list still opens', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await mountCards(page, [ROW.long, ROW.tall, ROW.short], { columns: 3, cardWidth: 400 });
+  const wide = await readRow(page);
+  expectRowRules(wide);
+  expect(wide.map(({ own }) => own)).toEqual([false, false, false]);
+  const resize = (cardWidth) => page.evaluate((width) => {
+    host.style.gridTemplateColumns = `repeat(3, ${width}px)`;
+    fitMetadataPillLists(host);
+  }, cardWidth);
+  await resize(240);
+  const narrow = await readRow(page);
+  expectRowRules(narrow);
+  expect(narrow.map(({ own }) => own)).toEqual([true, true, true]);
+  await mountCards(page, [ROW.long, ROW.tall, ROW.short], { columns: 3, cardWidth: 240 });
+  expect(narrow, 'as a row drawn at that width').toEqual(await readRow(page));
+  await page.locator('[data-metadata-pill-counted]').first().hover();
+  await expect(page.locator('.ui-metadata-pill-popover .ui-metadata-pill')).toHaveText(ROW.long.genres);
+  await page.mouse.move(1200, 850);
+  await expect(page.locator('.ui-metadata-pill-popover')).toHaveCount(0);
+
+  // The card that needed the genre line leaves: the others return to their tracks line. It comes back: so does the line.
+  await page.evaluate(() => { window.left = host.firstElementChild; left.remove(); fitMetadataPillLists(host); });
+  expect((await readRow(page)).map(({ own }) => own)).toEqual([false, false]);
+  await page.evaluate(() => { host.prepend(left); fitMetadataPillLists(host); });
+  expect(await readRow(page)).toEqual(narrow);
+  await resize(400);
+  expect(await readRow(page)).toEqual(wide);
+});
+
+// A scroll draws the window again and again: a row already fitted writes nothing, and a new row of known names adds
+// no measurement of its own.
+test('a fitted row is not written again, and genre names are measured once', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await mountCards(page, [ROW.long, ROW.tall, ROW.short], { columns: 3, cardWidth: 240 });
+  const count = await page.evaluate(async () => {
+    const records = [];
+    const observer = new MutationObserver((list) => records.push(...list));
+    observer.observe(host, { subtree: true, childList: true, attributes: true });
+    fitMetadataPillLists(host);
+    await Promise.resolve();
+    const again = records.length;
+    const next = host.cloneNode(true);
+    next.querySelectorAll('[data-metadata-pill-shown]').forEach((list) => list.removeAttribute('data-metadata-pill-shown'));
+    observer.disconnect();
+    document.body.append(next);
+    const probes = [];
+    const append = Element.prototype.append;
+    Element.prototype.append = function appendCounted(...nodes) { probes.push(...nodes); return append.apply(this, nodes); };
+    try { fitMetadataPillLists(next); } finally { Element.prototype.append = append; }
+    return { again, probes: probes.length };
+  });
+  expect(count).toEqual({ again: 0, probes: 0 });
 });
 
 // The card clips what leaves it and the next row's cards cover what is below it, so the list opens inside the card.
@@ -205,16 +373,17 @@ test('a card\'s counted genre lists every genre on hover, focus and a press, ins
   await expect(popover).toHaveCount(0);
 });
 
-test('a card\'s label without its number still lists every genre, and a phone card\'s label is text', async ({ page }) => {
+test('a card whose genre line cannot hold the number keeps the name, which still lists every genre, and a phone card\'s label is text', async ({ page }) => {
   await mount(page, { width: 1440 });
   const genres = ['folk metal', 'idm', 'house'];
   await mountCards(page, [{ title: 'Debut', artist: 'Avlen', year: '1993', genres }], { columns: 1, cardWidth: 226 });
   await page.evaluate((genres) => {
     host.innerHTML = buildGalleryCardHtml({ trackCount: 1, lengthDisplay: '46m', title: 'Debut', artist: 'Avlen', year: '1993', genres,
       artboxHtml: '<span class="album-artbox album-artbox--ready" style="display:block;aspect-ratio:1"></span>' });
-    const list = host.querySelector('.ui-metadata-pill-list');
-    const [name, label] = ['.ui-metadata-pill__name', '.ui-metadata-pill'].map((part) => list.querySelector(part).getBoundingClientRect());
-    host.querySelector('.gallery-card__genre').style.maxWidth = `${name.right - label.left + 10}px`;
+    // The card is as wide as the name's label and a little: too narrow for its number on any line.
+    const [name, label] = ['.ui-metadata-pill__name', '.ui-metadata-pill'].map((part) => host.querySelector(part).getBoundingClientRect());
+    const { paddingLeft } = getComputedStyle(host.querySelector('.gallery-card-info'));
+    host.style.gridTemplateColumns = `${name.right - label.left + 10 + 2 * parseFloat(paddingLeft) + 2}px`;
     fitMetadataPillLists(host);
   }, genres);
   const label = page.locator('[data-metadata-pill-counted]');
@@ -227,9 +396,8 @@ test('a card\'s label without its number still lists every genre, and a phone ca
     host.innerHTML = buildGalleryCardHtml({ trackCount: 1, lengthDisplay: '46m', title: 'Debut', artist: 'Avlen', year: '1993', genres, artboxHtml: '' });
     fitMetadataPillLists(host);
   }, genres);
-  await expect(page.locator(GENRE_LABEL)).toHaveText('folk metal +2');
   await expect(page.locator('.ui-metadata-pill-list button')).toHaveCount(0);
-  await page.locator(GENRE_LABEL).click();
+  await page.locator(GENRE_LABEL).first().click();
   await expect(page.locator('.ui-metadata-pill-popover')).toHaveCount(0);
 });
 
@@ -315,6 +483,23 @@ test('phone cards in a row keep their genres at the same level (row 32)', async 
     return Math.round(line.bottom);
   }));
   expect(new Set(bottoms).size).toBe(1);
+});
+
+test('a phone list row fills the room beside its track count with genres and never covers the count', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  for (const cardWidth of [220, 260, 300, 350]) {
+    await mountCards(page, [{ title: 'Debut', artist: 'Avlen', year: '1993', rating: 4, displayMode: 'list', genres: GENRES }], { columns: 1, cardWidth });
+    const card = page.locator('section.album-card');
+    await expectWholePillsOnly(card);
+    const textRight = await card.locator('.track-count').evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect().right;
+    });
+    const pills = await card.locator(GENRE_LABEL).all();
+    if (pills.length) expect((await box(pills[0])).x, `${cardWidth} px`).toBeGreaterThanOrEqual(textRight + 5);
+    if (cardWidth === 350) expect(pills.length).toBeGreaterThan(0);
+  }
 });
 
 // Each line's width comes from the label's own measured widths, so the case says the same in any font.

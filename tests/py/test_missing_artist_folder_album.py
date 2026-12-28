@@ -2,11 +2,15 @@
 album tag and numbers it lacks. Their missing artist stays missing. Anything less certain leaves them as they are."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from music_app.services import album_local_membership as membership
 from music_app.services.album_local_membership import folder_album_identities
 from music_app.services.library import build_albums_from_file_cache
+from music_app.services.library_browse_postgres import _selected_artist_album_payloads
+from music_app.services.library_file_changes import _labelled
 from music_app.services.scan_cache_persistence import (
     _file_cache_with_inferred_blank_album_memberships, _inventory_rows_from_albums)
 
@@ -64,6 +68,41 @@ def test_songs_without_an_artist_among_one_album_s_songs_are_that_album_s():
     assert not entry.get("local_album_membership_problem"), "it is no loose track"
     [track] = [row for row in tracks if row["track_key"] == path]
     assert track["artist_key"] == "unknown artist", "the matched release proposes the artist"
+
+
+def test_an_entry_that_lists_no_artists_is_stored_under_none_either():
+    """A file entry may hold the artist alone: the album's artist, by which the song is grouped, is not its own."""
+    songs = [(path, {name: value for name, value in entry.items() if name != "artists"})
+             for path, entry in (_song(FOLDER, 1, 1), _untagged(FOLDER, 1, 2), _song(FOLDER, 1, 3))]
+    keys, _albums, _featured, tracks, _files, _artists = _published(songs)
+    assert set(keys.values()) == {ALBUM}
+    assert {row["track_number"]: row["artist_key"] for row in tracks} == {
+        1: "orrin vale", 2: "unknown artist", 3: "orrin vale"}
+
+
+def _shown(songs, *, album_artist="Orrin Vale"):
+    """The numbers of the songs the gallery and Album Details show of the album the songs are stored on."""
+    rows = [{"album_id": 1, "album_key": ALBUM, "album_title": "Harbour Lights", "artist_name": album_artist,
+             "album_metadata": {"album_artist": album_artist}, "track_id": place, "track_key": path,
+             "track_title": entry["title"], "track_number": entry["track_number"], "disc_number": 1,
+             "duration_seconds": entry["duration_seconds"], "file_private_path": path, "file_entry": entry}
+            for place, (path, entry) in enumerate(songs, start=1)]
+    albums = _selected_artist_album_payloads(rows, album_artist)
+    return [(track["track_number"], track["artist"]) for album in albums for track in album["tracks"]]
+
+
+def test_the_album_shows_a_song_the_scan_put_on_it_without_an_artist():
+    named = [_song(FOLDER, 1, number) for number in (1, 3)]
+    assert _shown([*named, _untagged(FOLDER, 1, 2)]) == [(1, "Orrin Vale"), (2, "Unknown Artist"), (3, "Orrin Vale")]
+    labelled = _untagged(FOLDER, 1, 2, local_album_membership_problem="Missing artist")
+    assert _shown([*named, labelled]) == [(1, "Orrin Vale"), (3, "Orrin Vale")], "the scan kept it off the album"
+    assert _shown([_untagged(FOLDER, 1, 2)], album_artist="Unknown Artist") == [], "no album of an unknown artist"
+
+
+def test_a_split_or_converted_file_without_an_artist_gets_the_label_a_scan_gives_it():
+    entries = [entry for _path, entry in (_song(FOLDER, 1, 1), _untagged(FOLDER, 1, 2), _untagged(FOLDER, 1, 1, copy="b"))]
+    labelled = _labelled(None, SimpleNamespace(files=entries, album_id=None, gone=()))
+    assert [entry["local_album_membership_problem"] for entry in labelled] == [None, None, "Missing artist"]
 
 
 @pytest.mark.parametrize("year", [None, 1998])

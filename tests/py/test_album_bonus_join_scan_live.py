@@ -19,11 +19,11 @@ from music_app.services.album_bonus_joins import songs_signature
 from music_app.services.album_separation_drain import drain
 
 
-def _entries(fixture, album, count, *, folder=None, mtime=0.0):
+def _entries(fixture, album, count, *, folder=None, mtime=0.0, songs=None):
     entries = []
     for number in range(1, count + 1):
         entry = fixture.entry(f"Library/{folder or album}/{number:02}.flac", album=album)
-        entry.update(title=f"{album} song {number}", track_number=number, duration_seconds=200 + number)
+        entry.update(title=f"{songs or album} song {number}", track_number=number, duration_seconds=200 + number)
         entry["mtime"] += mtime
         entries.append(entry)
     return entries
@@ -49,9 +49,10 @@ def _albums(connection, *titles):
                 " where albums.title = any(%s) group by albums.id", (list(titles),)).fetchall()}
 
 
-def _join(fixture, *others, bonus_title="Solenium Extras", bonus_disc=None):
-    """The two albums scanned (with any ``others``) and a decided join between them, applied by the pass."""
-    main_entries, bonus_entries = _entries(fixture, "Solenium", 3), _entries(fixture, bonus_title, 2)
+def _join(fixture, *others, bonus_title="Solenium Extras", bonus_disc=None, bonus_songs=None):
+    """The two albums scanned (with any ``others``) and a decided join between them, applied by the pass. The bonus
+    songs are named after their album, or after ``bonus_songs``."""
+    main_entries, bonus_entries = _entries(fixture, "Solenium", 3), _entries(fixture, bonus_title, 2, songs=bonus_songs)
     fixture.seed(*main_entries, *bonus_entries, *others)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         albums = _albums(connection, "Solenium", bonus_title)

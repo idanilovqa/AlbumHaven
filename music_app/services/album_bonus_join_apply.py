@@ -281,7 +281,9 @@ set main_track_ids = array(
   select added.id::bigint from jsonb_array_elements_text(given.track_ids) added(id)
   order by 1)
 from jsonb_to_recordset(%(own)s::jsonb) as given(bonus_album_key text, track_ids jsonb)
-where joins.library_id = %(library_id)s and joins.bonus_album_key = given.bonus_album_key
+-- The keys as a list too: by it the records are read by their primary key, whatever the planner takes ``own`` for.
+where joins.library_id = %(library_id)s and joins.bonus_album_key = any(%(keys)s::text[])
+  and joins.bonus_album_key = given.bonus_album_key
 """
 
 
@@ -375,7 +377,7 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
                 records[str(row["bonus_album_key"])]["renamed_to"] = row
         steps = bonus_join_steps(records.values())
         if own := _own_songs_to_name(records, steps):
-            cursor.execute(_OWN_SONGS_SQL, {**parameters, "own": json.dumps(own)})
+            _name_own_songs(cursor, parameters, own)
         if not steps:
             return ()
         follows = [step for step in steps if step.kind == "follow"]
@@ -405,8 +407,6 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         if follows:
             cursor.execute(_FOLLOWED_SQL, {**parameters, "keys": [step.bonus_key for step in follows],
                                            "targets": [step.target_key for step in follows]})
-            changed |= {str(key) for step in follows
-                        for key in (step.target_key, records[step.bonus_key]["main_album_key"])}
         entries = [_history_entry(step, records[step.bonus_key]) for step in steps]
         if any(entries):
             append_many(connection, int(library_id), [entry for entry in entries if entry])
@@ -427,6 +427,11 @@ def _own_songs_to_name(records: Mapping[str, Mapping[str, object]], steps: list[
             if (kinds.get(key) in ("join", "again") or (key not in kinds and record.get("applied")))
             and set(record.get("main_own_ids") or []) - set(record.get("main_track_ids") or [])
             and (record.get("main_track_ids") or _songs_as_decided(record))]
+
+
+def _name_own_songs(cursor: Any, parameters: Mapping[str, object], own: list[dict[str, object]]) -> None:
+    cursor.execute(_OWN_SONGS_SQL, {
+        **parameters, "keys": [item["bonus_album_key"] for item in own], "own": json.dumps(own)})
 
 
 def _songs_as_decided(record: Mapping[str, object]) -> bool:
@@ -463,7 +468,7 @@ def name_main_songs(connection: Any, library_id: int, after: int, last: int) -> 
             if row["state"] == "joined" and row["applied"] and not row["main_track_ids"]}
         own = _own_songs_to_name(records, [])
         if own:
-            cursor.execute(_OWN_SONGS_SQL, {"library_id": int(library_id), "own": json.dumps(own)})
+            _name_own_songs(cursor, {"library_id": int(library_id)}, own)
     return len(own)
 
 

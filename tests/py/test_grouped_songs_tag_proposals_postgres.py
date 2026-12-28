@@ -107,7 +107,9 @@ def test_live_an_approved_title_keeps_the_disc_on_its_album_and_is_proposed_no_m
     proposes no title."""
     fixture = watcher_repair_inventory
     monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres._utc_now", lambda: NOW)
-    main_entries, disc_entries, library_id, main, disc = _join(fixture, bonus_title=title, bonus_disc=2)
+    main_entries, disc_entries, library_id, main, disc = _join(
+        # Songs of their own: under the main songs' titles they would stand for them, and the whole album wait.
+        fixture, bonus_title=title, bonus_disc=2, bonus_songs="Night Ferry")
     songs = _medium(1, *((entry["title"], "Owner") for entry in main_entries))
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         _store_release(connection, RELEASE, "Solenium Harbour", _credit("Owner"), [songs])

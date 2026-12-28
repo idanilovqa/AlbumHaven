@@ -7501,7 +7501,10 @@ def _inventory_rows_from_albums(
             file_entry = file_entries_by_path.get(track_key) or {}
             private_path = str(file_entry.get("path") or track_key).strip()
             represented_private_paths.add(private_path)
-            track_artist_name = _text_or_none(getattr(track, "artist", None) or getattr(album, "album_artist", None))
+            # A song without an artist tag is grouped by its album's artist, and stored under none of its own.
+            track_artist_name = _text_or_none(
+                file_entry.get("artist") or "Unknown Artist" if track_key in without_artist
+                else getattr(track, "artist", None) or getattr(album, "album_artist", None))
             raw_track_artist_names = file_entry.get("artists")
             attached_track_artist_names = (
                 _deduped_artist_names(list(raw_track_artist_names))

@@ -19,6 +19,7 @@ from tests.py.bounded_interactions import (
     CountingConnection, LeaseTracker, OperationCounts, _checked_in_entries, measure_scale_pair)
 
 DAMAGED = {"cause": "HeaderNotFoundError", "tags_read": False}
+SHORT = {"cause": "UnderOneSecond", "tags_read": True}
 FRAMES = (b"\xff\xfb\x90\x00" + bytes(413)) * 50
 
 
@@ -113,22 +114,24 @@ def library(tmp_path):
         made.remove()
 
 
-def test_the_pass_reads_only_files_without_a_length_and_lists_the_damaged_ones(library):
+def test_the_pass_reads_only_files_without_a_length_or_of_length_0_and_lists_the_damaged_ones(library):
     damaged = library.add("damaged/zeros.mp3", bytes(60_000))
     tagged = library.add("tagged.mp3", bytes(60_000), problem=None)  # its tags put it into an album
+    short = library.add("short.mp3", FRAMES[:5_000], length=0, problem=None)  # under a second, stored as 0
     library.add("plays.mp3", FRAMES)
+    library.add("now-plays.mp3", FRAMES, length=0)
     library.add("empty.mp3", b"")
     library.add("known.mp3", bytes(60_000), length=180)
     library.add("changed.mp3", bytes(60_000), size=1)  # changed since it was indexed: the watcher's
     library.query("update library.problematic_loose_groups set marked_xid=null where library_id=%s", library.library_id)
 
-    assert library.run() == (True, ["plays.mp3", "tagged.mp3", "zeros.mp3"])
-    assert library.recorded() == {damaged: DAMAGED, tagged: DAMAGED}
+    assert library.run() == (True, ["now-plays.mp3", "plays.mp3", "short.mp3", "tagged.mp3", "zeros.mp3"])
+    assert library.recorded() == {damaged: DAMAGED, tagged: DAMAGED, short: SHORT}
     marked = library.query("""select folder from library.problematic_loose_groups
         where root_id=%s and marked_xid is not null""", library.root_id)
     assert [Path(row["folder"].replace("\\", "/")).name for row in marked] == ["damaged"], "only that folder's item"
     state = library.state()
-    assert state["completed_at"] is not None and state["damaged"] == 2 and state["checked"] == state["total"]
+    assert state["completed_at"] is not None and state["damaged"] == 3 and state["checked"] == state["total"]
 
     library.add("later.mp3", bytes(60_000))
     assert library.run() == (True, []), "a completed pass never reads a file again"

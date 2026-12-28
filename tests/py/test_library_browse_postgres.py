@@ -12498,9 +12498,9 @@ def test_problematic_files_summary_sql_prefilters_a_safe_superset_without_changi
     assert "library.local_track_files.scan_file_album as file_album" in summary_sql
     assert "library.local_track_files.scan_file_track_number as file_track_number" in summary_sql
     # The summary opens a stored file entry in one place only: to say that the file of a track without a length
-    # is damaged.
+    # or of length 0 is damaged.
     damaged_read = (
-        "case when selected_tracks.duration_seconds is null then library.local_track_files.metadata "
+        "case when selected_tracks.duration_seconds is null or selected_tracks.duration_seconds <= 0 then library.local_track_files.metadata "
         "#> '{scan_cache,file_entry,audio_read_problem}' end as file_audio_read_problem"
     )
     assert summary_sql.count(damaged_read) == 1
@@ -15991,7 +15991,7 @@ def test_problematic_active_header_discovery_is_bounded_before_mapping():
     assert candidate_cte.count("limit %(limit)s::integer") == 13
     assert candidate_cte.count("join library.local_albums candidate_album") == 13
     assert "from library.album_duplicate_results results" in candidate_cte
-    assert "where tracks.duration_seconds is null and jsonb_typeof(files.metadata" in candidate_cte
+    assert "where (tracks.duration_seconds is null or tracks.duration_seconds <= 0) and jsonb_typeof(files.metadata" in candidate_cte
     assert "(select album_id from cue_problem_album_ids) candidate_source" in candidate_cte
     assert "select active_candidate_ids.album_id from active_candidate_ids union" not in candidate_cte
     assert candidate_cte.count('collate "und-x-icu")') == 39

@@ -412,6 +412,11 @@ def read_tags(path: Path) -> dict[str, object]:
                 data["bitrate"] = round(path.stat().st_size * 8 / info.length)
             data["sample_rate"] = getattr(info, "sample_rate", None)
             data["bit_depth"] = getattr(info, "bits_per_sample", None)
+        if data.get("duration_seconds") == 0 and opened is not None:
+            # Under a second of sound: stored as length 0, which the Edits Queue lists as a broken file too.
+            read_problem = _audio_read_problem(handle, path, opened, None)
+            if read_problem is not None:
+                read_problem["cause"] = "UnderOneSecond"
         for key, value in _apev2_tags(handle, path).items():
             data.setdefault(key, value)
     except Exception as error:
@@ -425,7 +430,7 @@ def read_tags(path: Path) -> dict[str, object]:
             handle.close()
     if "duration_seconds" not in data and path.suffix.casefold() == ".wv":
         data.update(_wavpack_stream(path))
-    if read_problem is not None and "duration_seconds" not in data:
+    if read_problem is not None and not data.get("duration_seconds"):
         data[_READ_PROBLEM] = {**read_problem, "tags_read": bool(data)}
     return data
 

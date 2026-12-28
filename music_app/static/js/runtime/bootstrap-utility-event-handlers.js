@@ -187,9 +187,12 @@ async function handleUtilityBootstrapClick(event) {
     });
   }
 
-  if (!event.target.closest('.utility-problem-filter-button, .utility-problem-filter-menu') && state.utility.problemDropdownOpen) {
-    state.utility.problemDropdownOpen = false;
-    renderProblemFilterControls(getUtilityModalElements());
+  if (!event.target.closest('.utility-problem-filter-button, .utility-problem-filter-menu')) {
+    if (state.utility.problemDropdownOpen) {
+      state.utility.problemDropdownOpen = false;
+      renderProblemFilterControls(getUtilityModalElements());
+    }
+    if (typeof closeEditsQueueFilter === 'function') closeEditsQueueFilter();
   }
   if (
     !event.target.closest('#cover-lookup-drawer, [data-toggle-cover-lookup-drawer="1"], #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #image-lightbox, #track-modal, #tag-editor-modal, #tag-edit-confirm-modal, #app-form-modal')
@@ -1676,6 +1679,7 @@ function handleUtilityBootstrapKeyDown(event) {
     tabs[next].scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     return true;
   }
+  if (typeof handleEditsQueueFilterKeydown === 'function' && handleEditsQueueFilterKeydown(event)) return true;
   const filterTarget = event.target?.closest?.('#utility-problem-filter-button, #utility-problem-filter-menu');
   const filterInput = event.target?.matches?.('input, textarea, [contenteditable="true"]');
   if (state.utility.activeTab === 'problematic-files' && filterTarget && !filterInput) {
@@ -1697,11 +1701,7 @@ function handleUtilityBootstrapKeyDown(event) {
         renderProblemFilterControls(els);
       }
       const options = Array.from(els.problemFilterMenu.querySelectorAll?.('[data-problem-filter-value]') || []);
-      const current = options.indexOf(event.target);
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
-        : current < 0 ? (event.key === 'ArrowUp' ? options.length - 1 : 0)
-          : (current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
-      options[next]?.focus();
+      focusUtilityFilterOption(options, event);
       return true;
     }
   }

@@ -41,12 +41,16 @@ async function rowStrayed(page, { id, top }, act) {
 // The shared search field as the page's template holds it for the Edits Queue: the macro's own markup with the
 // template's arguments, so the field under test is the shared one.
 function editsQueueSearchTemplate() {
-  const call = read('music_app/templates/partials/primary-modals.html')
-    .match(/<template id="edits-queue-search-template">\{\{ search_input\('([^']+)', placeholder='([^']+)', label='([^']+)', button_type='([^']+)'\) \}\}<\/template>/);
-  const macro = read('music_app/templates/partials/search-input.html').match(/\{% macro search_input\([^)]*\) -%\}([\s\S]*?)\{%- endmacro %\}/)[1];
+  const held = read('music_app/templates/partials/primary-modals.html').match(/<template id="edits-queue-search-template">([\s\S]*?)<\/template>/)[1];
+  const call = held.match(/\{% call\(action_class\) search_input\('([^']+)', placeholder='([^']+)', label='([^']+)', button_type='([^']+)'\) %\}([\s\S]*?)\{% endcall %\}/);
+  const shared = read('music_app/templates/partials/search-input.html');
+  const macro = shared.match(/\{% macro search_input\([^)]*\) -%\}([\s\S]*?)\{%- endmacro %\}/)[1];
+  const icon = shared.match(/\{% macro search_filter_icon\(\) -%\}([\s\S]*?)\{%- endmacro %\}/)[1];
+  const actions = call[5].replace('{{ action_class }}', 'search-field-button').replace('{{ search_filter_icon() }}', icon);
   const values = { input_id: call[1], placeholder: call[2], label: call[3], button_type: call[4], name: 'q', value: '', button_label: 'Search' };
-  return `<template id="edits-queue-search-template">${macro.replace(/\{% if [^%]*%\}[\s\S]*?\{% endif %\}/g, '')
-    .replace(/\{\{ (\w+) \}\}/g, (_match, name) => values[name])}</template>`;
+  const field = macro.replace(/\{% if caller is defined %\}[\s\S]*?\{% endif %\}/, () => actions)
+    .replace(/\{% if [^%]*%\}[\s\S]*?\{% endif %\}/g, '').replace(/\{\{ (\w+) \}\}/g, (_match, name) => values[name]);
+  return `<template id="edits-queue-search-template">${held.replace(call[0], () => field)}</template>`;
 }
 
 async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
@@ -96,6 +100,8 @@ async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
     'music_app/static/js/runtime/gallery-main-components.js',
     'music_app/static/js/runtime/album-details-components.js',
     'music_app/static/js/runtime/musicbrainz-corrections.js',
+    'music_app/static/js/runtime/edits-queue-filter.js',
+    'music_app/static/js/runtime/trigger-anchor.js',
   ]) {
     await page.addScriptTag({ path: path.join(root, file) });
   }
@@ -323,7 +329,6 @@ async function dragAcrossText(page, locator, text) {
 test('D2-08: a row\'s text highlights with the mouse and copies without selecting the row, and a hold or a drag off the text still selects rows', async ({ page }) => {
   await mount(page);
   // The library document confines a highlight to the table it started in (gallery-main-interactions.js installs it).
-  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/trigger-anchor.js') });
   await page.evaluate(() => installPanelSelectionBoundary());
   await showQueue(page, { sections: ['review'] });
   const detail = page.locator('#utility-problematic-detail');
@@ -2801,4 +2806,133 @@ test('D2-SEARCH: at a 1180 px window the controls stay one line with several cha
   expect(narrow, 'the search box keeps a usable width').toBeGreaterThanOrEqual(120);
   await expect(undoPair(page)).toHaveText('Undo selected (3)');
   await expect(page.getByRole('button', { name: 'Clear selection' })).toBeVisible();
+});
+
+// The filter's queue: the server's part of it answered here from the rows by the states and kinds a read names.
+async function readFilteredQueue(page, { ready = true } = {}) {
+  await page.evaluate(async (statesReady) => {
+    const row = (state, kind, n, title) => ({ stored: state, section: /pending|approved/.test(state) ? 'review' : 'applied', kind, field: 'title',
+      disc_number: 1, track_number: n, track_title: title, current_value: title.toLowerCase(), proposed_value: title,
+      mode: /pending|approved/.test(state) ? 'review' : 'auto', state: state.replace('state_', '') });
+    const rows = [row('state_pending', 'track_title', 1, 'Low Tide'), row('state_pending', 'track_title', 2, 'Grey Heron'),
+      row('state_approved', 'track_title', 3, 'Ferry Bell'), row('state_pending', 'spacing', 4, 'Harbour Wall'),
+      row('state_applied', 'case', 5, 'Lantern Song'), row('state_undone', 'case', 6, 'Copper Hills')];
+    const choices = [['pending', ['state_pending']], ['to_write', ['state_approved']], ['applied', ['state_applied']], ['written', ['state_written']],
+      ['undone', ['state_undone']], ['failed', ['state_failed_approved']]].map(([key, states]) => ({ key, states, left: key === 'to_write' ? states : [] }));
+    window.filterRequests = [];
+    window.fetch = async (url, options = {}) => {
+      const asked = new URL(String(url), 'http://queue.test');
+      window.filterRequests.push([options.method || 'GET', asked.pathname + decodeURIComponent(asked.search), options.body ? JSON.parse(options.body) : null]);
+      const answer = (body) => ({ ok: true, status: 200, json: async () => body });
+      if (asked.pathname.endsWith('/edits/filter')) {
+        const counts = Object.values(rows.reduce((held, item) => {
+          const key = `${item.stored}:${item.kind}`;
+          held[key] = held[key] || { state: item.stored, kind: item.kind, rows: 0, left_rows: 0 };
+          held[key].rows += 1;
+          return held;
+        }, {}));
+        return answer({ ready: statesReady, choices, counts: statesReady ? counts : [] });
+      }
+      if (options.method === 'POST') return answer({ run: null });
+      if (!asked.pathname.endsWith('/corrections/edits')) return answer({ batches: [] });
+      const named = (name) => (asked.searchParams.get(name) || '').split(',').filter(Boolean);
+      const [states, kinds] = [named('states'), named('kinds')];
+      const filtered = states.length + kinds.length > 0;
+      const shown = rows.filter((item) => (!states.length || states.includes(item.stored)) && (!kinds.length || kinds.includes(item.kind)));
+      const section = (name) => {
+        const own = [...new Set(shown.filter((item) => item.section === name).map((item) => item.kind))].sort();
+        const of = (kind) => shown.filter((item) => item.section === name && item.kind === kind);
+        return { kinds: own.map((kind) => ({ kind, albums: filtered ? null : 1, rows: of(kind).length })),
+          pages: Object.fromEntries(own.map((kind) => [kind, { next_after: null, albums: [{ album_key: 'ferry', album_title: 'Night Ferry',
+            artist_name: 'Harbor Lights', track_count: 9, source: 'musicbrainz', rows: of(kind).map(({ stored, section: _own, ...item }) => item) }] }])) };
+      };
+      return answer({ section: 'all', write_count: 1, writes_enabled: true, states_ready: statesReady, choices,
+        settings: { auto_submit_bulks: false }, sections: { review: section('review'), applied: section('applied') } });
+    };
+    // As the app hands them over (bootstrap-utility-event-handlers.js).
+    document.addEventListener('click', (event) => { if (!event.target.closest('.utility-problem-filter-button, .utility-problem-filter-menu')) closeEditsQueueFilter(); });
+    document.addEventListener('keydown', handleEditsQueueFilterKeydown);
+    await loadUtilityEditsQueue(true);
+  }, ready);
+}
+const queueRows = (page) => page.locator('#utility-problematic-detail [data-edits-queue-row]');
+const filterMenu = (page) => page.getByRole('listbox', { name: 'Filters' });
+const filterOption = (page, name) => filterMenu(page).getByRole('option', { name });
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`EQ-FILTER: on ${name} the filter shows only the chosen states and sections, with their numbers, and its buttons decide only those`, async ({ page }) => {
+    await mount(page, viewport);
+    await readFilteredQueue(page);
+    await expect(queueRows(page)).toHaveCount(6);
+    const controls = page.locator('.edits-queue-controls');
+    const height = (await controls.boundingBox()).height;
+
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await expect(filterOption(page, /^Approval needed/)).toContainText('3');
+    await expect(filterOption(page, /^Undone/)).toContainText('1');
+    await expect(filterOption(page, /^Track title: substantial change/)).toContainText('3');
+    // The whole menu is on the screen and over the list.
+    const menu = await filterMenu(page).boundingBox();
+    expect(menu.x).toBeGreaterThanOrEqual(0);
+    expect(menu.x + menu.width).toBeLessThanOrEqual(viewport.width);
+    const last = filterOption(page, /^Undone/);
+    expect(await last.evaluate((node) => { const box = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(box.left + 40, box.top + box.height / 2)); })).toBe(true);
+
+    await filterOption(page, /^Approval needed/).click();
+    await expect(queueRows(page)).toHaveCount(3);
+    await expect(filterMenu(page), 'a pick leaves the menu open for the next one').toBeVisible();
+    await expect(filterOption(page, /^Track title: substantial change/)).toContainText('2');
+    await filterOption(page, /^Track title: substantial change/).click();
+    await expect(queueRows(page)).toHaveCount(2);
+    await page.keyboard.press('Escape');
+    await expect(filterMenu(page)).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Filters' })).toBeFocused();
+
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.locator('[data-edits-queue-filtered]')).toContainText('Approval needed · Track title: substantial change');
+    await expect(detail.locator('[data-edits-queue-filtered]')).toContainText('2 changes.');
+    await expect(detail).toContainText('Low Tide');
+    await expect(detail).not.toContainText('Harbour Wall');
+    expect((await controls.boundingBox()).height, 'the controls keep their lines').toBe(height);
+    await page.getByRole('button', { name: 'Approve all shown' }).click();
+    const sent = await page.evaluate(() => window.filterRequests.filter(([method]) => method === 'POST'));
+    expect(sent).toEqual([['POST', '/api/musicbrainz/corrections/rows/approve',
+      { all: true, filter: { states: ['state_pending'], left: [], kinds: ['track_title'] } }]]);
+
+    await page.getByRole('button', { name: 'Clear filter' }).click();
+    await expect(queueRows(page)).toHaveCount(6);
+    await expect(page.getByRole('button', { name: 'Approve all', exact: true })).toBeVisible();
+  });
+
+  test(`EQ-FILTER: on ${name} the short cut beside Write to files shows only what it writes, and all of it again`, async ({ page }) => {
+    await mount(page, viewport);
+    await readFilteredQueue(page);
+    await page.getByRole('button', { name: 'Show only the changes to be written' }).click();
+    await expect(queueRows(page)).toHaveCount(1);
+    await expect(page.locator('#utility-problematic-detail')).toContainText('Ferry Bell');
+    await expect(page.getByRole('button', { name: /^Write to files \(1\)/ })).toBeEnabled();
+    await page.getByRole('button', { name: 'Show all changes' }).click();
+    await expect(queueRows(page)).toHaveCount(6);
+  });
+
+  test(`EQ-FILTER: on ${name} "Selected" shows the selection alone, and a change no longer selected leaves it`, async ({ page }) => {
+    await mount(page, viewport);
+    await readFilteredQueue(page);
+    await selectRows(page, 2);
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await filterOption(page, /^Selected/).click();
+    await expect(queueRows(page)).toHaveCount(2);
+    await page.keyboard.press('Escape');
+    await page.locator('[data-edits-queue-clear-selection]').click();
+    await expect(queueRows(page)).toHaveCount(6);
+  });
+}
+
+test('EQ-FILTER: while the changes are still being counted the menu says so and shows no number', async ({ page }) => {
+  await mount(page);
+  await readFilteredQueue(page, { ready: false });
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await expect(filterMenu(page)).toHaveText('The changes are still being counted. The filter is ready in a moment.');
+  await expect(filterMenu(page).getByRole('option')).toHaveCount(0);
+  await expect(queueRows(page)).toHaveCount(6);
 });

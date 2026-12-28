@@ -86,6 +86,7 @@
       "js/runtime/musicbrainz-lookups.js",
       "js/runtime/musicbrainz-album-info.js",
       "js/runtime/musicbrainz-corrections.js",
+      "js/runtime/edits-queue-filter.js",
       "js/runtime/musicbrainz-tag-warnings.js",
       "js/runtime/tag-editor-musicbrainz-hints.js",
       "js/runtime/tag-editor-and-optimistic-updates.js",

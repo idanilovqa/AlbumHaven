@@ -198,12 +198,11 @@ def test_live_one_exchanged_song_keeps_the_whole_save_from_being_written(songs):
     assert _entry(third)["genre"] != "Jazz", "the save is refused as a whole"
 
 
-def test_live_a_refusal_for_a_wrong_stored_length_is_not_repeated_after_the_file_was_read_again(songs, monkeypatch, tmp_path):
-    """A song without a stored file number whose stored length is wrong is refused once. The refusal asks for exactly
-    that file to be read again; with its real length stored, the save from the reopened editor is written."""
+def _a_song_without_a_number_and_with_a_wrong_stored_length(route, first, tmp_path, monkeypatch):
+    """The library knows the song by path alone, as on a drive that numbers no files, and holds a wrong length of
+    it. Answers the paths the library is asked to read again."""
     from music_app.services import save_tasks
 
-    route, first, _second, _page = songs
     _write_mp3(_nine_seconds(tmp_path), Path(first), title=route.entries[first]["title"], number=1)
     _publish(route, first)
     _rows(route.setup_url, "update library.local_track_files set file_volume_id = null, file_object_id = null "
@@ -212,24 +211,53 @@ def test_live_a_refusal_for_a_wrong_stored_length_is_not_repeated_after_the_file
                            "(select track_id from library.local_track_files where private_path = %s)", (first,))
     asked = []
     monkeypatch.setattr(save_tasks, "_media_write_reconcile", asked.append)
+    return asked
 
-    def save_from_a_reopened_editor():
-        page = _shown_tracks(route)
-        shown = next(track for track in page if track["file_name"] == Path(first).name)
-        status, payload, _elapsed = _post_edit(route, {shown["path"]: {"title": NEW_TITLE}}, tracks=page)
-        return status, payload
 
-    status, payload = save_from_a_reopened_editor()
-    assert (status, payload.get("code")) == (409, "file_replaced"), (status, payload)
-    assert payload.get("error") == "The app must look at this file again; reopen Edit Tags and save once more.", (
-        "nobody replaced this file, and the message must not say so")
-    assert _file_title(first) == route.entries[first]["title"], "a refused save writes nothing"
-    assert [Path(path) for path in asked] == [Path(first)], "the refusal asks for this file to be read again"
+def _save_from_a_reopened_editor(route, path):
+    page = _shown_tracks(route)
+    shown = next(track for track in page if track["file_name"] == Path(path).name)
+    assert round(float(shown["duration_seconds"])) == 90, "the page shows the wrongly stored length"
+    status, payload, _elapsed = _post_edit(route, {shown["path"]: {"title": NEW_TITLE}}, tracks=page)
+    return status, payload
 
-    _publish(route, first)  # the read of the path that was asked for, as the watcher makes it
-    status, payload = save_from_a_reopened_editor()
+
+def _stored_length(route, path):
+    return float(_rows(route.setup_url, """select tracks.duration_seconds from library.local_track_files files
+        join library.local_tracks tracks on tracks.id = files.track_id where files.private_path = %s""", (path,))[0][
+            "duration_seconds"])
+
+
+def test_live_a_wrong_stored_length_does_not_keep_a_save_from_being_written(songs, monkeypatch, tmp_path):
+    """Nobody replaced the file: its tags are the ones the page showed, so the save is written at the first try.
+    The save asks for the file to be read again, and that read stores its real length."""
+    route, first, _second, _page = songs
+    asked = _a_song_without_a_number_and_with_a_wrong_stored_length(route, first, tmp_path, monkeypatch)
+
+    status, payload = _save_from_a_reopened_editor(route, first)
     assert status == 200 and payload.get("ok") is True, (status, payload)
     assert (_file_title(first), _persisted_title(route, first)) == (NEW_TITLE, NEW_TITLE)
+    assert [Path(path) for path in asked] == [Path(first)], "the save asks for this file to be read again"
+
+    _publish(route, first)  # the read of the path that was asked for, as the watcher makes it
+    assert round(_stored_length(route, first)) == 9
+
+
+def test_live_other_tags_at_the_path_of_a_song_with_a_wrong_stored_length_are_not_overwritten(
+        songs, monkeypatch, tmp_path):
+    """A tag the page showed has another value in the file: someone changed it elsewhere, or it is another song."""
+    route, first, _second, _page = songs
+    _a_song_without_a_number_and_with_a_wrong_stored_length(route, first, tmp_path, monkeypatch)
+    from mutagen.id3 import ID3, TDRC
+
+    tags = ID3(first)
+    tags.add(TDRC(encoding=3, text=["2025"]))  # the page shows the year the library holds, 2026
+    tags.save(first)
+
+    status, payload = _save_from_a_reopened_editor(route, first)
+    assert (status, payload.get("code")) == (409, "file_replaced"), (status, payload)
+    assert payload.get("error") == "This file was replaced on disk; reopen Edit Tags to see its current tags."
+    assert _file_title(first) == route.entries[first]["title"], "a refused save writes nothing"
 
 
 def test_live_an_exception_is_never_set_on_another_song(songs):

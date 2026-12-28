@@ -1763,8 +1763,8 @@ for (const [name, viewport] of VIEWPORTS) {
   });
 }
 
-async function mountFlatQueue(page, { ready = true } = {}) {
-  await page.evaluate(async (isReady) => {
+async function mountFlatQueue(page, { ready = true, albums = 150 } = {}) {
+  await page.evaluate(async ([isReady, total]) => {
     document.querySelector('.utility-modal-dialog').style.height = '800px';
     document.querySelector('.utility-modal-body').style.height = '100%';
     const album = (index, artist = 'Glass Orchard') => ({ section: 'applied', album_key: `album ${index}`,
@@ -1781,15 +1781,15 @@ async function mountFlatQueue(page, { ready = true } = {}) {
       const start = Number(new URL(url, 'http://queue').searchParams.get('after') || 0);
       const body = options.method === 'POST' ? { decided: 59 }
         : url.includes('/corrections/flat?') ? { albums: [...(start === 50 ? [album(10, 'Yarrow Lane')] : []), ...run(start, 50)],
-          next_after: start < 100 ? String(start + 50) : null, reached: start >= 50 }
+          next_after: start + 50 < total ? String(start + 50) : null, reached: start >= 50 }
           : { write_count: 0, seen: '[31, "2026-12-27T10:00:00+00:00"]', settings: {}, flat_ready: window.flatReady, sections: {
-            review: { kinds: [], pages: {} }, applied: { kinds: [{ kind: 'case', albums: 150, rows: 150 }],
+            review: { kinds: [], pages: {} }, applied: { kinds: [{ kind: 'case', albums: total, rows: total }],
               pages: { case: { albums: run(0, 50, 3), next_after: null } } } } };
       return { ok: true, status: 200, json: async () => body };
     };
     Object.assign(editsQueue, { view: 'grouped', selected: new Set(), collapsed: new Set() });
     await loadUtilityEditsQueue(true);
-  }, ready);
+  }, [ready, albums]);
 }
 
 // Flat reads one order from the top, so a Shift-click takes what stands between its two rows, without a message, also
@@ -1822,24 +1822,32 @@ test('in Flat a Shift-click takes exactly the rows between its two, through a pa
 
 test('while the scroll bar is held Flat keeps its length through the rows that arrive, and lists them once it is let go', async ({ page }) => {
   await mount(page, { width: 1440, height: 900 });
-  await mountFlatQueue(page);
+  // More than Flat reads ahead from its top: a page is left to arrive while the bar is held.
+  await mountFlatQueue(page, { albums: 600 });
   await page.locator('[data-edits-queue-view="flat"]').click();
-  await expect.poll(() => page.evaluate(() => editsQueue.pages[EDITS_QUEUE_FLAT_PAGE]?.rows.length)).toBeGreaterThanOrEqual(50);
+  const loaded = () => page.evaluate(() => editsQueue.pages[EDITS_QUEUE_FLAT_PAGE]?.rows.length);
+  await expect.poll(loaded).toBeGreaterThanOrEqual(50);
   await settleFrames(page);
   const height = () => page.evaluate(() => window.queueScroller.scrollHeight);
+  const barHeld = () => page.evaluate(() => ProblematicFilesVirtualList.barHeld(editsQueue.drawn.tables));
   // The press lands beside the content, where the area's bar is.
   await page.evaluate(() => {
     window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
     while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
     const box = queueScroller.getBoundingClientRect();
+    // The page is scrolled by script here, which ends at once; a hand that holds the bar ends no scroll.
+    window.addEventListener('scrollend', (event) => event.stopImmediatePropagation(), true);
     queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
   });
-  const held = await height();
-  await page.evaluate(() => { editsQueue.lists.get('flat').reveal(editsQueueListRows('flat')[49].id); });
-  await expect.poll(() => page.evaluate(() => editsQueue.pages[EDITS_QUEUE_FLAT_PAGE].rows.length), 'the next page came').toBeGreaterThanOrEqual(100);
+  expect(await barHeld()).toBe(true);
+  const [held, listed] = [await height(), await loaded()];
+  expect(listed, 'a page is left to arrive').toBeLessThan(600);
+  await page.evaluate(() => { editsQueue.lists.get('flat').reveal(editsQueueListRows('flat').at(-1).id); });
+  await expect.poll(loaded, 'the next page came').toBeGreaterThan(listed);
   // What nobody asked for meanwhile: a kind's page, and the queue drawn again.
   await page.evaluate(() => { renderEditsQueueKind('case'); renderUtilityEditsQueue(); });
   await settleFrames(page);
+  expect(await barHeld(), 'still held').toBe(true);
   expect(await height(), 'the bar stays as long as it was').toBe(held);
 
   await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0 })));

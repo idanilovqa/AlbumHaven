@@ -197,7 +197,8 @@ for (const accepted of ['while the refresh still loads', 'before the refresh ans
     await page.evaluate(() => {
       window.pf.holdArtists = true;
       claimProblematicSaveTaskMutation('repair', findProblematicItemByKey('shown-023'), 'shown-023');
-      void loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+      // A refresh that was asked for: it reads the Artist rows again too, a background one keeps them.
+      void loadProblematicFiles(true, { preserveSelectedDetail: true });
     });
     await expect.poll(() => held(page, 'first-page')).toBe(1);
     const acceptSave = () => page.evaluate(async () => {

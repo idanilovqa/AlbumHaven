@@ -3409,6 +3409,7 @@ function readPortOwningProcesses(port, options = {}) {
   const runCommandFn = options.runCommandFn || runCommand;
   const result = runCommandFn('C:\\Windows\\System32\\NETSTAT.EXE', ['-ano'], {
     stdio: 'pipe',
+    maxBuffer: 64 * 1024 * 1024, // a test's closed connections stay listed for minutes, by the thousand
     windowsHide: true,
   });
   if (result.error) {

@@ -262,7 +262,7 @@ def migrated_empty_library(monkeypatch):
 
 
 def _run_asgi_http_get(app, path: str) -> tuple[int, dict[str, str], bytes]:
-    return run_asgi_request(app, "GET", path)
+    return run_asgi_request(app, "GET", path, stays_connected=True)
 
 
 def _hold_the_warm_up_thread_at_its_start(monkeypatch):

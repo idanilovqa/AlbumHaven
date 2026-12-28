@@ -73,7 +73,8 @@ def test_live_the_cover_check_reads_the_same_at_three_library_sizes(no_autovacuu
 
 @pytest.mark.parametrize("indexed", [True, False], ids=["indexed", "unindexed"])
 def test_live_the_cover_check_refuses_the_same_edits_with_and_without_its_index(library, indexed):
-    """A song may not leave an album with selected covers, nor join one; every other edit passes."""
+    """A song may not leave an album with selected covers, nor join one; every other edit passes. A blank album name
+        joins only the album of the files beside it, which has none here."""
     path = library.tracks[0]["path"]
     _seed_albums(library, 300, analyse=False)
     _select_covers(library, "bulk album 1", "bulk album 2")
@@ -92,10 +93,11 @@ def test_live_the_cover_check_refuses_the_same_edits_with_and_without_its_index(
             join library.local_tracks tracks on tracks.id = files.track_id
             join library.local_albums albums on albums.id = tracks.album_id where albums.title = 'bulk album 2'""")
         assert [refused(updates) for updates in (
-            {path: {"album": "bulk album 1"}}, {path: {"album": ""}}, {inside["private_path"]: {"artist": "Wick Guest"}},
-            {path: {"album": "bulk album 3"}}, {path: {"artist": "Wick Guest"}},
+            {path: {"album": "bulk album 1"}}, {inside["private_path"]: {"album": ""}},
+            {inside["private_path"]: {"artist": "Wick Guest"}},
+            {path: {"album": ""}}, {path: {"album": "bulk album 3"}}, {path: {"artist": "Wick Guest"}},
             {inside["private_path"]: {"title": "Another Title"}},
-        )] == [True, True, True, False, False, False]
+        )] == [True, True, True, False, False, False, False]
     finally:
         if not indexed:
             _rows(library, """create index local_albums_ordered_covers_idx on library.local_albums (library_id)

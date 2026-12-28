@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import urllib.error
 
+import pytest
+
 from music_app.services import cover_remote_image_downloads
 
 
 JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00H\x00H\x00\x00\xff\xd9"
 PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+WEBP_BYTES = b"RIFF\x04\x00\x00\x00WEBPVP8 "
 
 
 class FakeResponse:
@@ -42,8 +45,8 @@ class FakeResponse:
 
 def test_missing_url_does_not_fetch(monkeypatch):
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("Missing URL must not fetch")),
     )
 
@@ -56,8 +59,8 @@ def test_missing_url_does_not_fetch(monkeypatch):
 
 def test_successful_image_response_returns_bytes_and_content_type(monkeypatch):
     response = FakeResponse(
-        b"image-bytes",
-        headers={"Content-Type": "image/png; charset=binary", "Content-Length": "11"},
+        PNG_BYTES,
+        headers={"Content-Type": "image/png; charset=binary", "Content-Length": str(len(PNG_BYTES))},
     )
     captured: dict[str, object] = {}
 
@@ -67,7 +70,7 @@ def test_successful_image_response_returns_bytes_and_content_type(monkeypatch):
         captured["context"] = context
         return response
 
-    monkeypatch.setattr(cover_remote_image_downloads.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(cover_remote_image_downloads, "open_public_url", fake_urlopen)
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
 
     result = cover_remote_image_downloads.fetch_remote_image(
@@ -76,7 +79,7 @@ def test_successful_image_response_returns_bytes_and_content_type(monkeypatch):
     )
 
     request = captured["request"]
-    assert result.payload == b"image-bytes"
+    assert result.payload == PNG_BYTES
     assert result.mime_type == "image/png"
     assert result.reason == "ok"
     assert request.get_header("User-agent") == "AlbumHavenTests/1.0"
@@ -94,7 +97,7 @@ def test_progarchives_image_fetch_uses_shared_referer_header_behavior(monkeypatc
         captured["request"] = request
         return response
 
-    monkeypatch.setattr(cover_remote_image_downloads.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(cover_remote_image_downloads, "open_public_url", fake_urlopen)
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
 
     result = cover_remote_image_downloads.fetch_remote_image(
@@ -109,10 +112,10 @@ def test_progarchives_image_fetch_uses_shared_referer_header_behavior(monkeypatc
 
 
 def test_missing_content_type_falls_back_to_image_extension(monkeypatch):
-    response = FakeResponse(b"image-bytes", url="https://cdn.example/final.webp")
+    response = FakeResponse(WEBP_BYTES, url="https://cdn.example/final.webp")
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda request, timeout, context: response,
     )
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
@@ -122,7 +125,7 @@ def test_missing_content_type_falls_back_to_image_extension(monkeypatch):
         user_agent="AlbumHavenTests/1.0",
     )
 
-    assert result.payload == b"image-bytes"
+    assert result.payload == WEBP_BYTES
     assert result.mime_type == "image/webp"
     assert result.reason == "ok"
 
@@ -130,8 +133,8 @@ def test_missing_content_type_falls_back_to_image_extension(monkeypatch):
 def test_missing_content_type_extensionless_url_allows_valid_image_bytes(monkeypatch):
     response = FakeResponse(JPEG_BYTES, url="https://cdn.example/image/abc123")
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda request, timeout, context: response,
     )
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
@@ -154,8 +157,8 @@ def test_octet_stream_extensionless_url_allows_valid_png_bytes(monkeypatch):
         headers={"Content-Type": "application/octet-stream"},
     )
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda request, timeout, context: response,
     )
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
@@ -173,13 +176,13 @@ def test_octet_stream_extensionless_url_allows_valid_png_bytes(monkeypatch):
 
 def test_octet_stream_content_type_falls_back_to_image_extension(monkeypatch):
     response = FakeResponse(
-        b"image-bytes",
+        JPEG_BYTES,
         url="https://cdn.example/final.jpg",
         headers={"Content-Type": "application/octet-stream"},
     )
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda request, timeout, context: response,
     )
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
@@ -189,7 +192,7 @@ def test_octet_stream_content_type_falls_back_to_image_extension(monkeypatch):
         user_agent="AlbumHavenTests/1.0",
     )
 
-    assert result.payload == b"image-bytes"
+    assert result.payload == JPEG_BYTES
     assert result.mime_type == "image/jpeg"
     assert result.reason == "ok"
 
@@ -197,8 +200,8 @@ def test_octet_stream_content_type_falls_back_to_image_extension(monkeypatch):
 def test_text_html_content_type_fails_as_unsupported(monkeypatch):
     response = FakeResponse(b"<html></html>", headers={"Content-Type": "text/html"})
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda request, timeout, context: response,
     )
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
@@ -217,8 +220,8 @@ def test_text_html_content_type_fails_as_unsupported(monkeypatch):
 def test_json_content_type_fails_as_unsupported(monkeypatch):
     response = FakeResponse(b'{"ok": false}', headers={"Content-Type": "application/json"})
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda request, timeout, context: response,
     )
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
@@ -243,8 +246,8 @@ def test_content_length_over_cap_fails_before_body_read(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda request, timeout, context: response,
     )
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
@@ -266,8 +269,8 @@ def test_body_over_cap_fails_when_content_length_missing(monkeypatch):
         headers={"Content-Type": "image/jpeg"},
     )
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda request, timeout, context: response,
     )
     monkeypatch.setattr(cover_remote_image_downloads, "_http_ssl_context", lambda: "ssl-context")
@@ -285,8 +288,8 @@ def test_body_over_cap_fails_when_content_length_missing(monkeypatch):
 
 def test_fetch_failure_shapes_candidate_download_failed(monkeypatch):
     monkeypatch.setattr(
-        cover_remote_image_downloads.urllib.request,
-        "urlopen",
+        cover_remote_image_downloads,
+        "open_public_url",
         lambda request, timeout, context: (_ for _ in ()).throw(
             urllib.error.URLError("network down")
         ),
@@ -301,3 +304,24 @@ def test_fetch_failure_shapes_candidate_download_failed(monkeypatch):
     assert result.payload is None
     assert result.mime_type == "application/octet-stream"
     assert result.reason == "candidate_download_failed"
+
+
+@pytest.mark.parametrize("payload", [
+    b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    b"<!doctype html><script>alert(1)</script>",
+])
+def test_markup_declared_as_an_image_is_refused(monkeypatch, payload):
+    for content_type, url in (("image/svg+xml", "https://cdn.example/a.svg"), ("image/png", "https://cdn.example/a.png")):
+        response = FakeResponse(payload, url=url, headers={"Content-Type": content_type})
+        monkeypatch.setattr(
+            cover_remote_image_downloads, "open_public_url", lambda request, timeout, context, r=response: r,
+        )
+        result = cover_remote_image_downloads.fetch_remote_image(url, user_agent="AlbumHavenTests/1.0")
+        assert (result.payload, result.reason) == (None, "unsupported_content_type")
+
+
+def test_the_served_type_comes_from_the_bytes_not_the_declaration(monkeypatch):
+    response = FakeResponse(PNG_BYTES, headers={"Content-Type": "image/svg+xml"})
+    monkeypatch.setattr(cover_remote_image_downloads, "open_public_url", lambda request, timeout, context: response)
+    result = cover_remote_image_downloads.fetch_remote_image("https://cdn.example/a", user_agent="AlbumHavenTests/1.0")
+    assert (result.payload, result.mime_type) == (PNG_BYTES, "image/png")

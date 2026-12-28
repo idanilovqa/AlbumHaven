@@ -20,6 +20,7 @@ import json, sys, uuid
 import psycopg
 from psycopg.rows import dict_row
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
 from music_app.services.musicbrainz_rules_refresh import REASON as NEW_RULES
 
 database_url, listed_count, synthetic_count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
@@ -88,13 +89,15 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " select rows.release, rows.release_group, rows.title, now()"
         " from jsonb_to_recordset(%s::jsonb) as rows(release uuid, release_group uuid, title text)"
         " on conflict (mbid) do nothing", (json.dumps(rows),))
+    # Matched under the current rules: a decision of an older matcher is made again, which for these artists is up to
+    # 800 MusicBrainz requests each beside the test. A case that needs that matching seeds an older version itself.
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
         " release_mbid, matcher_version, observed_at, certainty_tier, uncertain_evidence)"
-        " select %s, rows.album_key, 'release', rows.release_group, rows.release, 2, now(), rows.tier,"
+        " select %s, rows.album_key, 'release', rows.release_group, rows.release, %s, now(), rows.tier,"
         "        case when rows.tier is not null then array['closest_edition'] end"
         " from jsonb_to_recordset(%s::jsonb) as rows(album_key text, release_group uuid, release uuid, tier text)"
-        " on conflict (library_id, album_key) do nothing", (library_id, json.dumps(rows)))
+        " on conflict (library_id, album_key) do nothing", (library_id, RELEASE_MATCHER_VERSION, json.dumps(rows)))
 repository = MusicBrainzCorrectionsPostgresRepository(
     {"ALBUM_HAVEN_APP_DATABASE_URL": database_url},
     connect=lambda url: psycopg.connect(url, row_factory=dict_row))

@@ -658,6 +658,18 @@ test('readPortOwningProcesses ignores the localized state column', () => {
   assert.deepEqual(owners, [777]);
 });
 
+test('readPortOwningProcesses reads a list of tens of thousands of closed connections', () => {
+  const closed = '  TCP    127.0.0.1:50000        127.0.0.1:4173         TIME_WAIT       0\\r\\n';
+  const listener = '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       777\\r\\n';
+  const owners = _private.readPortOwningProcesses(4173, {
+    // A child process answers in netstat's place, so the real limit of its output applies.
+    runCommandFn: (_command, _args, options) => spawnSync(process.execPath,
+      ['-e', `process.stdout.write('${closed}'.repeat(40000) + '${listener}')`], options),
+  });
+
+  assert.deepEqual(owners, [777]);
+});
+
 test('readPortOwningProcesses fails closed when netstat fails', () => {
   assert.throws(
     () => _private.readPortOwningProcesses(4173, {

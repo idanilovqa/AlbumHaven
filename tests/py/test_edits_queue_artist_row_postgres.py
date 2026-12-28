@@ -28,7 +28,11 @@ KEYS = ("field", "disc_number", "track_number", "current_value", "proposed_value
 def _signed_in(setup_url):
     """The library's owner as an account of this database: a decision is stored with who made it."""
     with isolatedPostgres._connect(setup_url) as connection:
-        account = connection.execute("insert into app.accounts (display_name) values ('Queue Test') returning id").fetchone()
+        account = connection.execute("""
+            insert into app.accounts (display_name, account_kind, username_display, username_normalized,
+                                      contact_email, contact_email_normalized)
+            values ('Queue Test', 'managed_user', 'queue-test', 'queue-test',
+                    'queue-test@example.test', 'queue-test@example.test') returning id""").fetchone()
     return replace(owner(), account_id=account["id"])
 
 

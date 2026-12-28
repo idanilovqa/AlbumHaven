@@ -103,6 +103,13 @@ class CompressedStaticFiles(StaticFiles):
             mimetypes.init()
         super().__init__(*args, **kwargs)
 
+    def get_path(self, scope: Scope) -> str:
+        # On Windows a backslash or colon can name a network share, a drive or an alternate stream,
+        # and looking such a path up is already a visit. No asset has one in its address.
+        if any(character in scope["path"] for character in "\\:\0"):
+            raise HTTPException(status_code=404)
+        return super().get_path(scope)
+
     async def get_response(self, path: str, scope) -> Response:
         response = await super().get_response(path, scope)
         if not isinstance(response, FileResponse) or response.status_code != 200:

@@ -804,7 +804,7 @@ def test_isolated_library_launcher_is_setup_only_and_runs_the_production_asgi_ap
 
 def test_ci_runtime_installs_uvicorn_websocket_transport():
     requirements = {
-        line.strip().casefold()
+        line.strip().casefold().split("==")[0]
         for line in Path("requirements-runtime.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }

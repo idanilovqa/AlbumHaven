@@ -18,16 +18,16 @@ _ACCOUNT_SETTINGS_SQL = """select s.account_id,s.provider_username,s.timezone_na
 def load_account_settings(adapter, account_id):
     owner = _owner(account_id)
     with adapter._connect_to_database() as connection:
-        return load_settings_for_accounts(connection, [owner]).get(owner, {})
+        return load_settings_for_accounts(connection, [owner], adapter.session_keys).get(owner, {})
 
 
-def load_settings_for_accounts(connection, account_ids):
+def load_settings_for_accounts(connection, account_ids, session_keys):
     """Each listed account's saved settings, in one query on the caller's connection."""
     owners = sorted({_owner(account_id) for account_id in account_ids})
     if not owners:
         return {}
     rows = connection.execute(_ACCOUNT_SETTINGS_SQL, (owners,)).fetchall()
-    return {row["account_id"]: _settings_from_row(row) for row in rows}
+    return {row["account_id"]: _settings_from_row(row, session_keys) for row in rows}
 
 
 def save_account_settings(adapter, settings, account_id):
@@ -46,5 +46,5 @@ def save_account_settings(adapter, settings, account_id):
             connection.execute("""insert into integration.lastfm_sessions(account_id,provider_username,session_key_encrypted,is_active,metadata)
                 values(%s,%s,%s,true,%s) on conflict(account_id,provider_username) do update
                 set session_key_encrypted=excluded.session_key_encrypted,is_active=true,metadata=excluded.metadata,updated_at=now()""",
-                (owner,username,key,_jsonb({"source":"runtime_lastfm_settings_adapter","connected_at":_text(settings.get("connected_at")),"source_payload":public})))
+                (owner,username,adapter.session_keys.seal(key,owner=username),_jsonb({"source":"runtime_lastfm_settings_adapter","connected_at":_text(settings.get("connected_at")),"source_payload":public})))
     return dict(settings)

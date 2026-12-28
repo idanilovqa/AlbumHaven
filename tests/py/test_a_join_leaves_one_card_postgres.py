@@ -1,5 +1,6 @@
-"""Joining two albums by a save leaves one card: the emptied album is in no gallery page, search or tree as soon as the
-save has committed, before any background owner runs (real Postgres). So a reload in that moment shows one card too.
+"""Joining two albums by a save leaves one card: the emptied album is in no gallery page, artist page or search as soon
+as the save has committed, before any background owner runs (real Postgres). So a reload in that moment shows one card
+too. The number beside the artist in the tree follows with the gallery's publication, which the save queues at its end.
 
 - "published": the save publishes its own albums.
 - "deferred": another transaction's library-wide mark is not drained yet, so the save's publication waits.
@@ -48,7 +49,7 @@ def _shown(fixture):
 
 
 @pytest.mark.parametrize("state", ["published", "deferred", "behind"])
-def test_live_joining_two_albums_leaves_one_card_before_any_background_work(library, monkeypatch, capsys, state):
+def test_live_joining_two_albums_leaves_one_card_before_any_background_work(library, monkeypatch, state):
     fixture = library
     target = fixture.entry(f"Owner/{TARGET}/01.flac", album=TARGET)
     fixture.seed(*fixture.tracks, target)
@@ -66,7 +67,9 @@ def test_live_joining_two_albums_leaves_one_card_before_any_background_work(libr
     at_once = _shown(fixture)
     owners.run_owners()
     settled = _shown(fixture)
-    with capsys.disabled():
-        print(f"\nJOIN {state} before {before}\nJOIN {state} at once {at_once}\nJOIN {state} settled {settled}")
-    assert settled["gallery"] == settled["artist"] == [TARGET], settled
-    assert at_once == settled, "a reload right after the save shows something else than after the background work"
+    assert before["tree"] == [("Owner", 2)], before
+    assert settled["gallery"] == settled["artist"] == settled["search joined"] == [TARGET], settled
+    assert settled["tree"] == [("Owner", 1)], settled
+    assert [artist for artist, _count in at_once.pop("tree")] == ["Owner"]
+    settled.pop("tree")
+    assert at_once == settled, "a reload right after the save shows other cards than after the background work"

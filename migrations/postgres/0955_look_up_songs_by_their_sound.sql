@@ -71,8 +71,9 @@ create index if not exists sound_lookups_approved_idx on library.sound_lookups (
 create or replace function library.mark_sound_lookup_album()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 declare
-  changed library.sound_lookups := case when TG_OP = 'DELETE' then old else new end;
+  changed library.sound_lookups;
 begin
+  if TG_OP = 'DELETE' then changed := old; else changed := new; end if;
   insert into library.musicbrainz_correction_refresh_marks (album_id)
   select albums.id from library.local_albums albums
   where albums.library_id = changed.library_id and albums.album_key = changed.album_key;

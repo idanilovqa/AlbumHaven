@@ -181,11 +181,12 @@
     },
     {
       "id": "js:admin-members.js#mount",
-      "action": "album-haven:surface-opening/change/click/scroll/submit/wheel listeners, requestJson requests installed by mount",
+      "action": "album-haven:surface-opening/change/click/resize/scroll/submit/wheel listeners, requestJson requests installed by mount",
       "entrypoints": [
         "js:music_app/static/js/admin-members.js#mount:event:album-haven:surface-opening",
         "js:music_app/static/js/admin-members.js#mount:event:change",
         "js:music_app/static/js/admin-members.js#mount:event:click",
+        "js:music_app/static/js/admin-members.js#mount:event:resize",
         "js:music_app/static/js/admin-members.js#mount:event:scroll",
         "js:music_app/static/js/admin-members.js#mount:event:submit",
         "js:music_app/static/js/admin-members.js#mount:event:wheel",

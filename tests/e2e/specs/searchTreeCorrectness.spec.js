@@ -1067,6 +1067,7 @@ test('FTC-MBID-060 the open search suggestions stay at the search box while the 
   searchToolbarActions,
   stepLogger,
 }) => {
+  const { navigationPanel: sideBar } = navigationPanelActions;
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await stepLogger.step('Search once and open the suggestions beside the open side bar', async () => {
@@ -1077,17 +1078,26 @@ test('FTC-MBID-060 the open search suggestions stay at the search box while the 
     await searchToolbarActions.search(ONE_FAMILY_QUERY, { submitWithEnter: true });
     await searchToolbarActions.waitForQuery(ONE_FAMILY_QUERY);
     await galleryActions.waitForGalleryReady();
+    // The pointer in the side bar starts its 30 s again.
+    await sideBar.sidebarList.hover();
     await searchToolbarActions.openRecentSearches();
     expect(await searchToolbarActions.readRecentSearchQueries()).toEqual([ONE_FAMILY_QUERY]);
   });
 
-  for (const [name, folded] of [['Fold', true], ['Unfold', false]]) {
-    await stepLogger.step(`${name} the side bar: the suggestions move with the search box in every frame`, async () => {
-      const { frames, travel } = await searchToolbarActions.expectRecentSearchesStayAtTheBox(
-        () => navigationPanelActions.setArtistTreeFolded(folded),
-      );
+  // A click on the fold button closes the suggestions, like any click beside them. The side bar moves the page under
+  // open ones when its view buttons hide after 30 s without use and when the pointer at the screen's edge brings them
+  // back. The wait is real: the page clock would replace the animation frames this case is about.
+  for (const [name, movement] of [
+    ['Unused, the side bar narrows', () => expect(sideBar.libraryViewsBar).toBeHidden({ timeout: 45_000 })],
+    ['Pointed at its edge, the side bar widens', async () => {
+      await page.mouse.move(1, 300);
+      await expect(sideBar.libraryViewsBar).toBeVisible();
+    }],
+  ]) {
+    await stepLogger.step(`${name}: the suggestions move with the search box in every frame`, async () => {
+      const { moving, travel } = await searchToolbarActions.expectRecentSearchesStayAtTheBox(movement);
       expect(travel, 'the search box moved').toBeGreaterThan(50);
-      expect(frames, 'the move was watched frame by frame').toBeGreaterThan(5);
+      expect(moving, 'the move was watched frame by frame').toBeGreaterThan(2);
     });
   }
 

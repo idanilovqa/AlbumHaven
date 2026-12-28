@@ -223,6 +223,10 @@ def test_live_looking_for_an_approval_reads_nothing_while_suggestions_wait(
     record_property("one_approved", f"rows {read}, blocks {blocks}, {milliseconds} ms")
     _run(fixture, decide, (group, "undone", LATER))
     assert store.claim_approved(now=LATER, lease=LEASE) is None and _approved_read(fixture)[0] == 0
+    # An approval taken back in the Edits Queue is a deleted decision: nothing waits, nothing is read.
+    _run(fixture, decide, (group, "approved", LATER))
+    _run(fixture, "delete from library.local_album_musicbrainz_correction_decisions where album_key = 'open-7'")
+    assert store.claim_approved(now=LATER, lease=LEASE) is None and _approved_read(fixture)[0] == 0
     _run(fixture, decide, (group, "approved", LATER))
     approved = store.claim_approved(now=LATER, lease=LEASE)
     assert approved["album_key"] == "open-7"

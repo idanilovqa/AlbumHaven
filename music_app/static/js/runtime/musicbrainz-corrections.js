@@ -1644,7 +1644,7 @@ const EDITS_QUEUE_ALBUM_FIELDS = ['album', 'year', 'album_artist'];
 const EDITS_QUEUE_ALBUM_SET_STATES = { undo: 'applied', redo: 'undone' };
 
 // What a change that left its album's proposals (its tag or its release changed since) answers to Redo.
-const EDITS_QUEUE_NOT_SUGGESTED = 'This change is no longer suggested, so there is nothing to redo.';
+const EDITS_QUEUE_NOT_SUGGESTED = 'This change is no longer suggested, nothing to redo.';
 
 // A row of an album's track order stands for the whole order: its listed rows go and update together. So do, on
 // Undo and Redo, the automatic rows of an album's own fields that are applied or undone.

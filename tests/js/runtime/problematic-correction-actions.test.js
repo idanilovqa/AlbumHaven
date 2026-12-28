@@ -153,7 +153,7 @@ test('a change that is no longer suggested says so, and the album is read again'
   click(context, 'data-problematic-edits-queue-redo');
   await settle();
 
-  assert.ok(events.some((event) => String(event).startsWith('toast:info:') && /no longer suggested/.test(event)));
+  assert.ok(events.includes('toast:info:This change is no longer suggested, nothing to redo.'));
   assert.ok(events.includes('reload:album:lanterns:true'));
 });
 

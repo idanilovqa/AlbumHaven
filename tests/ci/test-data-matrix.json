@@ -89963,6 +89963,32 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/editsQueueFilter.spec.js",
+    "case": "FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-filter",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-filter"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-state-and-a-section-list-exactly-their-changes-with-the-menus-numbers",
+      "grouped-and-flat-list-the-same-filtered-changes",
+      "undo-all-shown-undoes-only-the-listed-changes",
+      "clear-filter-lists-the-whole-queue-again"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-filter",
+      "filesystemCopy": "media/cases/edits-queue-filter"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/editsQueueSearch.spec.js",
     "case": "FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else",
     "profile": "functional-core",

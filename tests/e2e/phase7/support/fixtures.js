@@ -21,14 +21,14 @@ export async function databaseState() {
   return response.json();
 }
 
-export async function waitForMessage(recipient, matcher = () => true) {
+export async function waitForMessage(recipient, matcher = () => true, timeout = 10000) {
   let matched;
   await expect.poll(async () => {
     matched = (await messages()).find(
       (message) => message.to === recipient && matcher(message),
     );
     return Boolean(matched);
-  }).toBe(true);
+  }, { timeout }).toBe(true);
   return matched;
 }
 
@@ -42,6 +42,17 @@ export async function releaseMail() {
 
 export async function databaseAction(action) {
   await control(`/database/${action}`);
+}
+
+export async function serverCommand(name) {
+  await control(`/server-command/${name}`);
+}
+
+// The kinds of security email queued for one account, oldest first. A sign-in or a change queues its email at once.
+export async function noticesFor(username) {
+  const { accounts, outbox } = await databaseState();
+  const { id } = accounts.find((account) => account.username_display.toLowerCase() === username);
+  return outbox.filter((row) => row.account_id === id && row.notice_kind).map((row) => row.notice_kind);
 }
 
 export { expect } from '@playwright/test';

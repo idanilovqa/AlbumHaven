@@ -173,7 +173,7 @@ test.describe('desktop library navigation inactivity', () => {
     await page.getByLabel('Password', { exact: true }).fill(PERFORMANCE_AUTH_PASSWORD);
     await Promise.all([
       page.waitForResponse(response => response.request().isNavigationRequest() && response.ok()),
-      page.getByRole('button', { name: 'Sign in' }).click(),
+      page.getByRole('button', { name: 'Sign in', exact: true }).click(),
     ]);
     await galleryActions.waitForGalleryReady();
 
@@ -218,7 +218,7 @@ test.describe('desktop library navigation inactivity', () => {
     await page.getByLabel('Password', { exact: true }).fill(PERFORMANCE_AUTH_PASSWORD);
     await Promise.all([
       page.waitForResponse(response => response.request().isNavigationRequest() && response.ok()),
-      page.getByRole('button', { name: 'Sign in' }).click(),
+      page.getByRole('button', { name: 'Sign in', exact: true }).click(),
     ]);
     await galleryActions.waitForGalleryReady();
     // The Artist Tree fold is saved per account; this case needs the expanded tree whatever an earlier test left.

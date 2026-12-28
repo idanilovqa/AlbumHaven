@@ -1,7 +1,7 @@
 import { GalleryPage } from '../../poms/galleryPage.js';
 import { createMobileBrowserSessions } from '../../support/mobileFixtures.js';
 import { AccountPage, LoginPage, RecoveryPage } from '../poms/authPages.js';
-import { OWNER, resetLinkFrom, signIn } from '../actions/authActions.js';
+import { LISTENER, OWNER, putOffSecondStep, resetLinkFrom, signIn } from '../actions/authActions.js';
 import {
   databaseAction,
   databaseState,
@@ -132,8 +132,8 @@ test('FTC-SIGN-IN-002 a sign-in page left open past its token life still signs i
   const login = new LoginPage(page);
   await login.open('/');
   const statuses = loginPostStatuses(page);
-  await login.username.fill(OWNER.username);
-  await login.password.fill(OWNER.password);
+  await login.username.fill(LISTENER.username);
+  await login.password.fill(LISTENER.password);
   await databaseAction('expire-login-tokens');
 
   await login.submit.click();
@@ -149,8 +149,8 @@ test('FTC-SIGN-IN-003 signing in from an older sign-in tab after a newer one ope
   await page.bringToFront();
   const statuses = loginPostStatuses(page);
 
-  await first.username.fill(OWNER.username);
-  await first.password.fill(OWNER.password);
+  await first.username.fill(LISTENER.username);
+  await first.password.fill(LISTENER.password);
   await first.submit.click();
 
   await expectSignedInGallery(page, statuses);
@@ -203,6 +203,7 @@ test('FTC-PERMISSIONS-006 completes a token-free, single-use reset and revokes p
   }
   expect((await loginResponse(page, OWNER.username, OWNER.password)).status()).toBe(401);
   expect((await loginResponse(page, OWNER.username, newPassword)).status()).toBe(200);
+  await putOffSecondStep(page);
   await expect(page).toHaveURL(/\/account$/);
   // One email for each of the two browsers and one for the password; this browser is known by now.
   expect((await databaseState()).outbox.map((row) => row.notice_kind).filter(Boolean))

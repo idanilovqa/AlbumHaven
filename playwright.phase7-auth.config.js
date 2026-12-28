@@ -18,7 +18,8 @@ const runtimeDatabaseURL = process.env.ALBUM_HAVEN_FAKE_E2E_DATABASE_URL
   || 'postgresql://album_haven_app@localhost:5432/album_haven_fake_e2e';
 
 process.env.PHASE7_AUTH_CONTROL_URL = `http://127.0.0.1:${controlPort}`;
-process.env.PHASE7_AUTH_WORKER_URL = `http://127.0.0.1:${workerPort}`;
+// By name: a browser makes passkeys for a host name, never for an IP address.
+process.env.PHASE7_AUTH_WORKER_URL = `http://localhost:${workerPort}`;
 
 module.exports = defineConfig({
   // On a GitHub pull request the default git diff capture shallow-fetches the base commit
@@ -35,13 +36,13 @@ module.exports = defineConfig({
   reporter: withTimesReporter(process.env.CI ? [['list'], ['github']] : [['list']], 'phase7-auth'),
   use: {
     ...browserUse,
-    baseURL: `http://127.0.0.1:${port}`,
+    baseURL: `http://localhost:${port}`,
     trace: FAILURE_ONLY_TRACE,
     screenshot: 'only-on-failure',
   },
   projects: [{ name: 'phase7-auth-lifecycle' }],
   webServer: {
-    command: `"${pythonExe}" "${launcher}" --port ${port} --smtp-port ${smtpPort} --control-port ${controlPort} --worker-port ${workerPort}`,
+    command: `"${pythonExe}" "${launcher}" --port ${port} --smtp-port ${smtpPort} --control-port ${controlPort} --worker-port ${workerPort} --two-step`,
     url: `http://127.0.0.1:${port}/health`,
     reuseExistingServer: false,
     stdout: 'pipe',

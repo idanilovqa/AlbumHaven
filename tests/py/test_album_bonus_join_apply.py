@@ -39,6 +39,19 @@ def _applied(on=MAIN, row=None, **changes):
     return record
 
 
+def test_bonus_songs_the_folder_rule_put_on_a_part_album_of_the_main_album_go_onto_it_again():
+    """The folder rule once made the joined songs' folder a part album of the main album. The join stands: they go
+    back onto the main album, with no Log History line. A part album of another album is none of this join's."""
+    from music_app.services.album_bonus_join_apply import _history_entry
+
+    split = _applied(on=f"{MAIN}::part::0123456789ab", row=9)
+    (step,) = bonus_join_steps([split])
+    assert step == Step("again", BONUS, (11, 12))
+    assert _history_entry(step, split) is None
+    elsewhere = _applied(on=f"{BONUS}::part::0123456789ab", row=9)
+    assert bonus_join_steps([elsewhere]) == [Step("end", BONUS, (), "album_changed")]
+
+
 def test_a_decided_join_moves_the_bonus_songs_onto_the_main_album():
     assert bonus_join_steps([_record()]) == [Step("join", BONUS, (11, 12))]
 

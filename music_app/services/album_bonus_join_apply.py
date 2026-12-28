@@ -30,7 +30,9 @@ keeps its id when its key changes in place).
   none of its jobs.
 - ``again``: bonus songs of a standing join found on the bonus album go back onto the main album, in the same
   transaction as the write that put them there. A scan writes from the file entries it read at its start: a join
-  applied while it runs is not in them, and its next save groups the songs by their tags. No Log History line.
+  applied while it runs is not in them, and its next save groups the songs by their tags. So do bonus songs found
+  on a part album of the main album, where the folder rule put them before it left a join's songs alone; that part
+  album, left empty, is retired into the main album. No Log History line.
 - ``follow``: an applied join whose main album holds no song of its own any more, all of them (``main_track_ids``,
   those that still exist) being on one other album, or on the same row under another key: the main album was given
   another title, edition or artist. The join names that album from then on and the bonus songs go there, in the same
@@ -89,7 +91,7 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
                 steps.append(Step("back", bonus_key, back if record.get("bonus_exists") else ()))
         elif record.get("applied"):
             if record.get("main_exists") and record.get("main_own_live"):
-                home = _ids(song for song in songs if song.get("current_key") == bonus_key)
+                home = _ids(song for song in songs if song.get("current_key") == bonus_key or _on_a_part(song, main_key))
                 if home and row == record.get("main_album_id"):
                     steps.append(Step("again", bonus_key, home))
                     continue
@@ -112,6 +114,12 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
         elif _as_decided(record, songs) and not away and not record.get("choices_differ"):
             steps.append(Step("join", bonus_key, tuple(sorted(int(song["track_id"]) for song in songs))))
     return steps
+
+
+def _on_a_part(song: Mapping[str, object], main_key: str) -> bool:
+    """Whether the bonus song is on a part album of the join's main album: where the folder rule put it while it did
+    not know the songs of a join."""
+    return str(song.get("current_key") or "").startswith(f"{main_key}::part::")
 
 
 def _contradicts(record: Mapping[str, object], target: Mapping[str, object], followed: set[tuple[str, int]]) -> bool:
@@ -400,6 +408,10 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         retire_vacated_local_albums(connection, [
             vacated for step in steps if step.kind in ("end", "back")
             for vacated in _left_empty(records[step.bonus_key], step)] + [
+            # A part album of the main album that gave a standing join its songs back.
+            (int(song["current_album_id"]), int(records[step.bonus_key]["main_album_id"]))
+            for step in steps if step.kind == "again" for song in records[step.bonus_key].get("bonus_songs") or []
+            if _on_a_part(song, str(records[step.bonus_key]["main_album_key"]))] + [
             # The row a renamed main album's songs left, empty now that its bonus songs follow: its ratings go along.
             (int(records[step.bonus_key]["joined_row_id"]), int(records[step.bonus_key]["renamed_to"]["album_id"]))
             for step in follows

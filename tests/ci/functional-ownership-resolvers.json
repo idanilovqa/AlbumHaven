@@ -1318,6 +1318,21 @@
     "library.series_tree_revisions": {
       "kind": "aggregate"
     },
+    "library.sound_lookup_cursors": {
+      "kind": "ephemeral"
+    },
+    "library.sound_lookups": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ],
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.tag_edit_intents": {
       "kind": "ephemeral"
     },
@@ -1342,6 +1357,14 @@
         [
           "private_path",
           "path"
+        ]
+      ]
+    },
+    "library.track_sounds": {
+      "owner": [
+        [
+          "track_id",
+          "track"
         ]
       ]
     },

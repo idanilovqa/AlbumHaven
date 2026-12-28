@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 from music_app.services.metadata import entry_with_original_tag_text
-from music_app.services.utils import earlier_text_readings, misread_text_reading
+from music_app.services.utils import earlier_text_readings
 
 
 def _reread_albums(
@@ -20,8 +20,8 @@ def _reread_albums(
     track_rows: Iterable[Mapping[str, object]],
     file_entries: Mapping[str, Mapping[str, object]],
 ) -> list[dict[str, object]]:
-    """The incoming albums with a misread album or album artist tag, and the names those tags were shown as before."""
-    is_misread: dict[str, bool] = {}
+    """The incoming albums whose album or album artist tag may have been shown under another reading, and those."""
+    readings_by_text: dict[str, set[str]] = {}
     names_by_album: dict[str, dict[str, set[str]]] = {}
     paths_by_album: dict[str, list[str]] = {}
     for track in track_rows:
@@ -33,10 +33,10 @@ def _reread_albums(
         tags = entry_with_original_tag_text(dict(entry))
         for field in ("album", "album_artist"):
             text = str(tags.get(field) or "").strip()
-            if text not in is_misread:
-                is_misread[text] = misread_text_reading(text) is not None
-            if is_misread[text]:
-                names_by_album.setdefault(album_key, {}).setdefault(field, set()).update(earlier_text_readings(text))
+            if text not in readings_by_text:
+                readings_by_text[text] = earlier_text_readings(text)
+            if readings_by_text[text]:
+                names_by_album.setdefault(album_key, {}).setdefault(field, set()).update(readings_by_text[text])
     if not names_by_album:
         return []
     reread = []

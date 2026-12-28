@@ -237,6 +237,23 @@ def _cyrillic_read_as_western(text: str) -> str | None:
     return reading if all(_is_cyrillic_word(word) for word in words if len(word) >= 3) else None
 
 
+def _breaks_a_latin_word(reading: str) -> bool:
+    """Whether a mostly Latin word of ``reading`` holds Cyrillic letters ("Bдcker" for "Bäcker"): never a clear one."""
+    if not any(0x0400 <= ord(char) <= 0x04FF for char in reading):
+        return False
+    for word in re.findall(r"[^\W\d_]+", reading):
+        cyrillic = sum(0x0400 <= ord(char) <= 0x04FF for char in word)
+        if 0 < cyrillic < _count_latin_letters(word):
+            return True
+    return False
+
+
+def _has_only_lone_cyrillic_letters(reading: str) -> bool:
+    """Whether the Cyrillic of a partly Latin ``reading`` is single letters only: "а la carte" was "à la carte"."""
+    words = [word for word in re.findall(r"[^\W\d_]+", reading) if 0x0400 <= ord(word[0]) <= 0x04FF]
+    return bool(words) and all(len(word) == 1 for word in words) and _count_latin_letters(reading) > 0
+
+
 def misread_utf8_reading(text: str) -> str | None:
     """The certain reading of UTF-8 shown as Western, or None. A text misread twice is read twice."""
     reading = None
@@ -253,11 +270,16 @@ def misread_text_reading(text: str) -> str | None:
     if text.isascii():
         return None
     reading = misread_utf8_reading(text)
+    if reading and (_breaks_a_latin_word(reading) or _has_only_lone_cyrillic_letters(reading)):
+        return None
     return _cyrillic_read_as_western(reading or text) or reading
 
 
 def earlier_text_readings(text: str) -> set[str]:
-    """What a misread ``text`` may have been shown as before its certain reading was known: itself or one re-reading."""
+    """What ``text`` may have been shown as by an earlier version: itself or one re-reading; empty for a text that never
+    looked misread."""
+    if not _has_strong_mojibake_signal(text):
+        return set()
     readings = {text}
     for source_encoding in ("latin-1", "cp1252"):
         for target_encoding in ("utf-8", "cp1251"):
@@ -265,7 +287,7 @@ def earlier_text_readings(text: str) -> set[str]:
                 readings.add(text.encode(source_encoding).decode(target_encoding).strip())
             except UnicodeError:
                 continue
-    return readings
+    return readings if len(readings) > 1 else set()
 
 
 @lru_cache(maxsize=16384)
@@ -299,7 +321,7 @@ def _repair_text_candidates(text: str) -> list[str]:
                 repaired = text.encode(source_encoding).decode(target_encoding)
             except Exception:
                 continue
-            if repaired and repaired != text and repaired not in candidates:
+            if repaired and repaired != text and repaired not in candidates and not _breaks_a_latin_word(repaired):
                 candidates.append(repaired)
     for source_encoding, target_encoding in (("utf-16be", "utf-16le"), ("utf-16le", "utf-16be")):
         try:

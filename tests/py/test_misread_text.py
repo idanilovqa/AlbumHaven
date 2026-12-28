@@ -86,6 +86,7 @@ def test_a_mix_of_latin_and_cyrillic_is_offered_as_written(meant, encoding):
     "Björn", "Rósa Sól", "Törfhaus", "José Martínez", "Ñandú (Edit)", "Þórr", "ÅÄÖ", "äöüß", "ÄÖÜß",
     "Émile Blanc", "CAFÉ…", "“CAFÉ”", "«BLÅ»", "TVÅ…", "BLÅ’s", "JÄ“", "AMANHÃ…", "«MANHÃ»", "“AMANHÃ”", "JOSÉ®", "SÃO PAULO",
     "“Désolé”…", "fiancé’”", "Æ×Å", "3×½", "Ágætur dagur", "Où ça?", "Ísland", "Bel-Âge", "ÆØÅ", "Čeština", "Łódź",
+    "Der Bäcker saß draußen", "Weiß, süß äh", "Blёm", "Luftушки",
     "Клин", "Песня о доме", "Live в Москве", "日本", "Ελλάδα", "Plain Title", "",
 ])
 def test_a_text_that_is_right_stays_untouched(text, field):
@@ -100,6 +101,12 @@ def test_a_text_only_partly_misread_gets_no_certain_reading(text):
     from music_app.services.utils import misread_text_reading
 
     assert misread_text_reading(text) is None
+
+
+@pytest.mark.parametrize("meant", ["écoles du matin", "un pas à la fois"])
+def test_western_text_misread_as_cyrillic_and_then_as_western_is_not_offered_as_cyrillic(meant):
+    stored = _western(meant.encode("cp1252").decode("cp1251").encode("utf-8"), "latin-1")
+    assert _offered("title", stored) is None
 
 
 def test_the_scan_reads_an_artist_credit_misread_twice():

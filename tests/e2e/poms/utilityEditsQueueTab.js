@@ -22,6 +22,10 @@ export class UtilityEditsQueueTab extends BasePage {
     this.searchClearButton = this.controls.locator('[data-search-clear]');
     this.tables = page.locator('.edits-queue-tables');
     this.clearAppliedButton = page.locator('[data-edits-queue-clear-applied]');
+    // Undo in the controls line: the whole queue, or the selection with its number.
+    this.undoSelectionButton = page.locator('[data-edits-queue-top-action="undo"]');
+    // The progress of a decision over changes the page has not read.
+    this.decidingProgress = page.locator('[data-edits-queue-deciding]');
     // An album in one file's Split dialog (the shared app form dialog), and its table of new files.
     this.splitDialog = page.locator('#app-form-modal');
     this.splitDialogFiles = this.splitDialog.locator('[data-cdt-column="file"]');
@@ -58,6 +62,11 @@ export class UtilityEditsQueueTab extends BasePage {
   // A row's state badge beside its buttons (Applied, Undone).
   rowStateBadge(row) {
     return row.locator('[data-cdt-column="actions"] .ui-status-badge');
+  }
+
+  // Where a row takes a press for the selection: a cell without a button.
+  rowSelectionCell(row) {
+    return row.locator('[data-cdt-column="field"], [data-cdt-column="summary"]').filter({ visible: true }).first();
   }
 
   kindRowActions(kind) {

@@ -54,6 +54,20 @@
           "runBy": "scripts/ci/android-real-server-e2e.sh, one class per Gradle run against the real server"
         }
       ]
+    },
+    {
+      "id": "api36-real-server-return",
+      "title": "API 36 real server return",
+      "api": 36,
+      "runs": [
+        {
+          "module": "app",
+          "annotation": "RealServerReturnJob",
+          "flavors": ["stable"],
+          "flavorException": "Stable only, as api36-real-server: the real server's test CA and origin are wired into the stable debug build only.",
+          "runBy": "scripts/ci/android-real-server-e2e.sh, one class per Gradle run against the real server"
+        }
+      ]
     }
   ]
 }

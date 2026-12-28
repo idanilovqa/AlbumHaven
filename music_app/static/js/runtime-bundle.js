@@ -19634,6 +19634,8 @@ function sendAndroidBridgeCommand(name, payload = {}) {
 
 function acknowledgeAndroidForeground(token) {
   if (!isAndroidShell() || !Number.isSafeInteger(token) || token <= 0) return false;
+
+  resyncAndroidNativePlayback();
   const deadline = Date.now() + 4000;
   const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => {
     if (document.visibilityState !== 'hidden') {
@@ -19825,6 +19827,9 @@ const androidNativePlayback = {
   ownerIntent: false,
 
   seekHold: null,
+
+  resyncPending: 0,
+  resyncSequence: 0,
   refs: new Map(),
   snapshot: { currentTime: 0, duration: 0, paused: true, ended: false, src: '', readyState: 0 },
 };
@@ -20196,7 +20201,10 @@ async function adoptAndroidNativePlayback(persistedState) {
 
 function sendAndroidNativeTransport(name, payload = {}) {
   if (!androidNativePlayback.appliedRevision) return Promise.resolve(false);
-  return sendAndroidBridgeCommand(name, payload).then(() => true);
+  const sent = sendAndroidBridgeCommand(name, payload).then(() => true);
+
+  if (androidNativePlayback.resyncPending) resyncAndroidNativePlayback();
+  return sent;
 }
 
 
@@ -20490,6 +20498,38 @@ function catchUpAndroidNativeItem(payload, cause) {
   return true;
 }
 
+
+
+
+
+
+
+
+const ANDROID_NATIVE_RESYNC_DROPPED_EVENTS = new Set([
+  'playback.state', 'playback.position', 'playback.currentItem', 'playback.loopWrapped',
+]);
+
+function resyncAndroidNativePlayback() {
+  const native = androidNativePlayback;
+  if (!isAndroidNativePlayback() || !native.appliedRevision) return false;
+  native.resyncSequence += 1;
+  const token = native.resyncSequence;
+  native.resyncPending = token;
+  sendAndroidBridgeCommand('playback.snapshot').then((payload) => {
+    if (native.resyncPending !== token) return;
+    native.resyncPending = 0;
+
+    if (payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision) return;
+    noteAndroidNativeSampleRate(payload);
+    catchUpAndroidNativeItem(payload, 'return');
+    handleAndroidNativeState({ ...payload, initiator: 'system' });
+  }, () => {
+
+    if (native.resyncPending === token) native.resyncPending = 0;
+  });
+  return true;
+}
+
 function handleAndroidNativeState(payload) {
   const native = androidNativePlayback;
   const snapshot = native.snapshot;
@@ -20542,6 +20582,10 @@ function handleAndroidNativePosition(payload) {
   catchUpAndroidNativeItem(payload, 'position');
   const trackPath = String(native.items[native.index]?.path || '');
   native.snapshot.currentTime = androidNativeReportedSeconds(payload);
+
+
+
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   if (typeof handleStreamingPlaybackPosition === 'function' && trackPath) {
     observeAndroidNativeFacade(handleStreamingPlaybackPosition({
       generation: native.generation, streamId: native.streamId, trackPath,
@@ -20681,6 +20725,14 @@ function registerAndroidNativePlaybackEvents() {
         }
         return;
       }
+
+      if (androidNativePlayback.resyncPending && ANDROID_NATIVE_RESYNC_DROPPED_EVENTS.has(name)) return;
+
+
+
+      if ((name === 'playback.state' || name === 'playback.currentItem')
+          && typeof document !== 'undefined' && document.visibilityState === 'hidden'
+          && resyncAndroidNativePlayback()) return;
       noteAndroidNativeSampleRate(payload);
       handler(payload);
     });
@@ -77833,6 +77885,8 @@ window.addEventListener('focus', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+
+    if (typeof resyncAndroidNativePlayback === 'function') resyncAndroidNativePlayback();
     if (typeof reconcileBrowserPlaybackOnForeground === 'function') {
       void Promise.resolve(reconcileBrowserPlaybackOnForeground()).catch((error) => {
         console.warn('[AlbumHaven][Playback] Foreground recovery failed.', error);

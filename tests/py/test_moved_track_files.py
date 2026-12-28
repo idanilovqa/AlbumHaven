@@ -11,8 +11,9 @@ from music_app.services import moved_track_files
 
 
 class _Connection:
-    def __init__(self, holders):
+    def __init__(self, holders, known=()):
         self.holders = holders
+        self.known = known
         self.repointed = []
 
     def execute(self, sql, params=None):
@@ -20,6 +21,10 @@ class _Connection:
 
         if sql is moved_track_files._MOVE_SOURCES_SQL:
             return SimpleNamespace(fetchall=lambda: connection.holders)
+        if sql is moved_track_files._KNOWN_ELSEWHERE_SQL:
+            return SimpleNamespace(fetchall=lambda: [
+                {"path": asked["path"]} for asked in json.loads(params["asked"])
+                if (asked["volume_id"], int(asked["object_id"])) in connection.known])
         moves = json.loads(params["moves"]) if sql is moved_track_files._REPOINT_SQL else []
         connection.repointed.extend((move["old_path"], move["new_path"]) for move in moves)
         return SimpleNamespace(fetchall=lambda: [
@@ -31,7 +36,7 @@ class _Connection:
 def _holder(tmp_path, *, root=None, track_id=1, missing=False, own_track_id=None):
     return {"new_path": str(tmp_path / "new" / "song.flac"), "old_path": str(tmp_path / "old" / "song.flac"),
             "root_id": "main", "root_path": str(root or tmp_path), "track_id": track_id, "missing": missing,
-            "own_track_id": own_track_id}
+            "volume_id": 7, "object_id": 42, "seconds": 1, "own_track_id": own_track_id}
 
 
 def _entry(path, volume_id=7, object_id=42):
@@ -45,6 +50,7 @@ def _gone(_path):
 def _adopt(connection, tmp_path, stat=_gone, *, incoming=None):
     return len(moved_track_files.adopt_moved_files(
         connection, incoming or [_entry(tmp_path / "new" / "song.flac")], stat=stat,
+        identity=lambda _path, there: there,
     ).paths)
 
 
@@ -65,7 +71,7 @@ def test_an_old_path_that_cannot_be_read_is_no_move(tmp_path, error):
 
 def test_an_old_path_that_still_exists_is_no_move(tmp_path):
     connection = _Connection([_holder(tmp_path)])
-    assert _adopt(connection, tmp_path, lambda _path: object()) == 0 and connection.repointed == []
+    assert _adopt(connection, tmp_path, lambda _path: (7, 42)) == 0 and connection.repointed == []
 
 
 def test_an_old_path_on_an_unreachable_root_is_no_move(tmp_path):
@@ -101,3 +107,19 @@ def test_the_most_specific_reported_move_names_the_old_path(path, moves, source)
              for old, new, folder in moves]
     found = moved_track_files.reported_sources([str(Path(path))], moves)
     assert found == ({str(Path(path)): str(Path(source))} if source else {})
+
+
+@pytest.mark.parametrize("known, new_file_seconds, moves", (
+    ({(7, 43)}, None, 1),  # another song of the library was renamed to the old path
+    ((), 2, 1),            # a new song was put there: read by the same publication, of another length
+    ((), 1, 0),            # the song saved anew there, the old file kept beside it as a backup
+    ((), None, 0),         # nobody can say
+))
+def test_an_old_path_another_song_took_over_is_a_move_and_a_backup_copy_is_not(
+    tmp_path, known, new_file_seconds, moves,
+):
+    connection = _Connection([_holder(tmp_path)], known)
+    incoming = [_entry(tmp_path / "new" / "song.flac")]
+    if new_file_seconds:
+        incoming.append({**_entry(tmp_path / "old" / "song.flac", 7, 43), "duration_seconds": new_file_seconds})
+    assert _adopt(connection, tmp_path, lambda _path: (7, 43), incoming=incoming) == moves

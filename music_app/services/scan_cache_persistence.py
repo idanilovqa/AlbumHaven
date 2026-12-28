@@ -28,7 +28,7 @@ from music_app.services.file_lock_keys import local_path_key
 from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import MISSING_DELETED, missing_reasons
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted, untouched_deleted
-from music_app.services.moved_track_files import adopt_moved_files, reported_sources
+from music_app.services.moved_track_files import adopt_moved_files, files_now_elsewhere, reported_sources
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
 from music_app.services.cover_mutation import (
@@ -1526,6 +1526,19 @@ class PostgresScanCacheAdapter:
                 context_seed_paths.update(stale_subtree_paths)
                 stale_context_paths.update(stale_subtree_paths)
                 context_seed_paths.discard("")
+            # A deleted file another path already holds under a record of its own: that path is published with it,
+            # so the file's first record takes it over.
+            heirs = files_now_elsewhere(connection, stale_context_paths) if retirement is None else {}
+            if heirs.keys() - file_cache.keys():
+                for row in connection.execute(
+                    _load_file_entries_sql(targeted_paths=True), {"source": _SOURCE, "paths": sorted(heirs.keys() - file_cache.keys())},
+                ).fetchall():
+                    if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None:
+                        file_cache[hydrated[0]] = hydrated[1]
+                        active_paths_by_root.setdefault(
+                            str(hydrated[1].get("library_root_id") or normalized_root_id).strip(), set(),
+                        ).add(hydrated[0])
+                context_seed_paths.update(file_cache)
             existing_memberships = [
                 _row_mapping(row)
                 for row in connection.execute(
@@ -1540,12 +1553,19 @@ class PostgresScanCacheAdapter:
                 if str(row.get("private_path") or "").strip()
             }
             # A moved file's rows take its new path before the rows below are built, so this publication and every
-            # later one see the file as it always was there. Only a path without a present row, or one a move
-            # reported, can be one: a save of files the library holds asks nothing.
-            reported = reported_sources(file_cache, moves)
+            # later one see the file as it always was there. Only a path without a present row, one whose row is of
+            # another file, or one a move reported can be one: a save of files the library holds asks nothing.
+            reported = {**reported_sources(file_cache, moves), **{
+                path: old_path for path, old_path in heirs.items() if path in file_cache}}
+            stored_identities = {
+                str(row.get("private_path") or ""): (int(row["file_volume_id"]), int(row["file_object_id"]))
+                for row in existing_memberships if row.get("file_object_id") is not None
+            }
             moved_entries = [
                 {**entry, "path": path} for path, entry in file_cache.items()
-                if path in reported or path not in existing_track_paths
+                if path in reported or path not in existing_track_paths or (
+                    entry.get("file_object_id") is not None and path in stored_identities
+                    and stored_identities[path] != (int(entry["file_volume_id"]), int(entry["file_object_id"])))
             ]
             if moved_entries and retirement is None:
                 adopted = adopt_moved_files(connection, moved_entries, reported=reported)
@@ -3988,6 +4008,7 @@ class PostgresScanCacheAdapter:
                     remove_untouched_deleted(
                         connection, (int(_row_mapping(row)["id"]) for row in missing_candidates),
                     )
+                    deferred_missing_job = _moved_songs_job(connection, missing_candidates, unreachable_scope)
             cancellation.check()
             connection.execute(_retire_placeholder_albums_sql(), {"album_ids": None})
             relation_source_rows = list(
@@ -4120,7 +4141,7 @@ class PostgresScanCacheAdapter:
         if deferred_missing_job is not None:
             deferred_missing_marks.queue(
                 self._config, deferred_missing_job, connect=self._connect_to_database,
-                after_batches=self._after_deferred_missing_marks(after_missing_marks),
+                after_batches=self._after_missing_marks_job(deferred_missing_job, after_missing_marks),
             )
         if repaired_cover_entries or newer_cover_selections or moved_exceptions:
             # The caller applies these to the in-memory library, so it shows the
@@ -4176,6 +4197,7 @@ class PostgresScanCacheAdapter:
                     unreachable_root_ids=unreachable_root_ids, unreachable_paths=unreachable_paths,
                 )
                 remove_untouched_deleted(connection, (int(_row_mapping(row)["id"]) for row in missing_candidates))
+                deferred_missing_job = _moved_songs_job(connection, missing_candidates, unreachable_scope)
             scan_cache = {
                 "source": _SOURCE,
                 "library_root_identity": str(root_identity),
@@ -4200,12 +4222,39 @@ class PostgresScanCacheAdapter:
         if deferred_missing_job is not None:
             deferred_missing_marks.queue(
                 self._config, deferred_missing_job, connect=self._connect_to_database,
-                after_batches=self._after_deferred_missing_marks(after_missing_marks),
+                after_batches=self._after_missing_marks_job(deferred_missing_job, after_missing_marks),
             )
         with self._connect_to_database() as connection:
             # The status's relations step reports the published artists, as a full publication's end does: one
             # count over the projection's primary key, no rebuild.
             return {"artist_count": int(_first_row(connection.execute(_published_artist_count_sql()))["artists"])}
+
+    def _after_missing_marks_job(
+        self, job: deferred_missing_marks.MissingMarkJob,
+        announce: Callable[[int, deferred_missing_marks.MissingMarks], object] | None,
+    ) -> Callable[[deferred_missing_marks.MissingMarks], object]:
+        """Then the job's files that are present under another record are published as the watcher would report
+        their deletion, which joins the two records (moved_track_files)."""
+        publish_marks = self._after_deferred_missing_marks(announce)
+
+        def after(marks: deferred_missing_marks.MissingMarks) -> object:
+            published = publish_marks(marks)
+            with self._connect_to_database() as connection:
+                moved = set(files_now_elsewhere(
+                    connection, (str(row["private_path"]) for row in job.candidates)).values())
+            by_root: dict[str, list[str]] = {}
+            for row in job.candidates:
+                if str(row["private_path"]) in moved and row.get("root_id"):
+                    by_root.setdefault(str(row["root_id"]), []).append(str(row["private_path"]))
+            for root_id, paths in by_root.items():
+                result = self.persist_targeted_inventory_mutation(
+                    root_id=root_id, active_file_entries={}, deleted_paths=tuple(paths), caller="missing_marks")
+                if announce is not None:
+                    published = announce(int(result["inventory_mutation_revision"]), deferred_missing_marks.MissingMarks(
+                        tuple(str(key) for key in result["affected_album_keys"]), tuple(paths)))
+            return published
+
+        return after
 
     def _after_deferred_missing_marks(
         self, announce: Callable[[int, deferred_missing_marks.MissingMarks], object] | None,
@@ -10733,6 +10782,8 @@ def _load_targeted_album_memberships_sql() -> str:
         library.local_albums.metadata ->> 'release_date' as release_date,
           library.local_albums.metadata ->> 'edition' as edition,
             library.local_track_files.scan_file_album_artist as album_artist,
+            library.local_track_files.file_volume_id,
+            library.local_track_files.file_object_id,
           library.local_artists.artist_key
         from bootstrap_context
         join library.local_track_files
@@ -12326,6 +12377,23 @@ def _mark_missing_track_files(
         {"ids": [int(row["id"]) for row in rows], "reasons": reasons, "source": _SOURCE,
          "published_at": published_at},
     ).fetchall()
+
+
+def _moved_songs_job(
+    connection: Any, candidates: Iterable[object], unreachable_scope: Mapping[str, object] | None,
+) -> deferred_missing_marks.MissingMarkJob | None:
+    """The files just marked missing that are present under another record: joined after the scan, on the thread that
+    writes the deferred marks (they are marked already, so the job's own marks change nothing)."""
+    rows = [_row_mapping(row) for row in candidates]
+    moved = set(files_now_elsewhere(connection, (str(row["private_path"]) for row in rows)).values())
+    if not moved:
+        return None
+    return deferred_missing_marks.MissingMarkJob(
+        candidates=tuple(dict(row) for row in rows if str(row["private_path"]) in moved),
+        unreachable_root_ids=tuple((unreachable_scope or {}).get("root_ids") or ()),
+        unreachable_paths=tuple((unreachable_scope or {}).get("paths") or ()),
+        published_at=_first_row(connection.execute("select now() as published_at"))["published_at"],
+    )
 
 
 def mark_deferred_missing_batch(

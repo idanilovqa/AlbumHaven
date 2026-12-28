@@ -229,6 +229,12 @@ def test_live_a_folder_of_2000_songs_moves_by_key_and_a_save_waits_only_for_it(
     fixture.seed(*songs, other)
     for number in range(0, count, 100):
         _rate(fixture, songs[number]["path"], 5)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(
+            """insert into integration.listen_history (account_id, library_id, track_key, played_at)
+               select account_id, library_id, 'other/' || n, now() from app.track_preferences
+               cross join generate_series(1, 100000) n where track_key = %s""", (songs[0]["path"],))
+        connection.execute("analyze integration.listen_history")
     before = _records(fixture)
     source = Path(fixture.roots[0]["path"]) / "Owner"
     target = source.with_name("Owner Renamed")
@@ -359,3 +365,147 @@ def test_live_carrying_a_songs_data_reads_only_that_songs_rows(watcher_repair_in
         with_data = connection.execute(moved_track_files._WITH_USER_DATA_SQL, {"track_ids": [record]}).fetchall()
     assert [row["track_id"] for row in with_data] == [record]
     assert {number: rows for number, rows in read.items() if rows > 20} == {}, read
+
+
+def _album(fixture, count=3):
+    """Songs 1..count, each with its number as its rating and a length of its own."""
+    songs = []
+    for number in range(1, count + 1):
+        song = fixture.entry(f"Owner/Album/{number:02d}.flac")
+        Path(song["path"]).write_bytes(b"song" * number)
+        songs.append({**_with_identity(song), "track_number": number, "title": f"Song {number}",
+                      "duration_seconds": 60 + number})
+    fixture.seed(*songs)
+    for number, song in enumerate(songs, 1):
+        _rate(fixture, song["path"], number)
+    return songs
+
+
+def _rename_all(songs, names):
+    """Renames the files at once, as a renumbering does, and returns their entries under the new names."""
+    waiting = [(song, Path(song["path"]).with_name(f"waiting-{index}"), Path(song["path"]).with_name(name))
+               for index, (song, name) in enumerate(zip(songs, names))]
+    for song, between, _target in waiting:
+        os.replace(song["path"], between)
+    for _song_entry, between, target in waiting:
+        os.replace(between, target)
+    return [{**song, "path": str(target)} for song, _between, target in waiting]
+
+
+@pytest.mark.parametrize("names", (
+    ("02.flac", "03.flac", "04.flac"), ("02.flac", "01.flac", "03.flac"), ("02.flac", "03.flac", "01.flac"),
+), ids=("renumbered", "exchanged", "in-a-circle"))
+@pytest.mark.parametrize("batches", ("at-once", "first-song-first", "last-song-first", "full-scan"))
+def test_live_renumbered_songs_each_keep_their_own_record_and_rating(
+    watcher_repair_inventory, names, batches,  # noqa: F811
+):
+    fixture = watcher_repair_inventory
+    songs = _album(fixture)
+    before = _records(fixture)
+    renamed = _rename_all(songs, names)
+
+    if batches == "full-scan":
+        _publish(fixture, *renamed)
+    elif batches == "at-once":
+        _publish_targeted(fixture, *renamed, deleted=[
+            song["path"] for song in songs if song["path"] not in {entry["path"] for entry in renamed}])
+    else:
+        for entry in renamed if batches == "first-song-first" else reversed(renamed):
+            _publish_targeted(fixture, entry)
+
+    records = _records(fixture)
+    assert {entry["path"]: records.get(entry["path"], {}).get("song") for entry in renamed} == {
+        entry["path"]: before[song["path"]]["song"] for song, entry in zip(songs, renamed)}
+    assert not any(records[entry["path"]]["missing"] for entry in renamed)
+    assert _ratings(fixture) == {
+        entry["path"]: (before[song["path"]]["song"], number)
+        for number, (song, entry) in enumerate(zip(songs, renamed), 1)}
+    assert set(records) == {entry["path"] for entry in renamed}
+
+
+def test_live_a_new_song_put_first_leaves_the_others_their_ratings(watcher_repair_inventory):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs = _album(fixture)
+    before = _records(fixture)
+    renamed = _rename_all(songs, ("02.flac", "03.flac", "04.flac"))
+    first = fixture.entry("Owner/Album/01.flac")
+    Path(first["path"]).write_bytes(b"a new song")
+    first = {**_with_identity(first), "title": "New", "track_number": 1, "duration_seconds": 99}
+
+    _publish_targeted(fixture, first, *renamed)
+
+    assert _ratings(fixture) == {
+        entry["path"]: (before[song["path"]]["song"], number)
+        for number, (song, entry) in enumerate(zip(songs, renamed), 1)}
+    assert _records(fixture)[first["path"]]["song"] not in {row["song"] for row in before.values()}
+
+
+def test_live_a_song_moved_over_another_keeps_its_rating_and_the_others_stays_stored(
+    watcher_repair_inventory,  # noqa: F811
+):
+    fixture = watcher_repair_inventory
+    first, second = _album(fixture, 2)
+    before = _records(fixture)
+    renamed = _moved(first, "02.flac")
+
+    _publish_targeted(fixture, renamed, deleted=(first["path"],))
+
+    ratings = {track: (path, rating) for path, (track, rating) in _ratings(fixture).items()}
+    assert ratings[before[first["path"]]["song"]] == (second["path"], 1)
+    aside, rating = ratings[before[second["path"]]["song"]]
+    assert rating == 2 and aside.startswith(second["path"] + ".superseded-")
+    assert _records(fixture)[aside]["missing"] is True
+
+
+@pytest.mark.parametrize("found_by", ("watcher", "full-scan"))
+@pytest.mark.parametrize("new_rating", (None, 2), ids=("empty-new-record", "both-rated"))
+def test_live_two_records_of_one_file_are_joined_when_the_old_path_is_found_deleted(
+    watcher_repair_inventory, found_by, new_rating,  # noqa: F811
+):
+    """The new path was published first and not joined then; the deletion, reported by itself, joins them."""
+    from music_app.services import deferred_missing_marks
+    from music_app.services.moved_track_files import AdoptedMoves
+
+    fixture = watcher_repair_inventory
+    song = _song(fixture, "Owner/Album/first.flac")
+    fixture.seed(song)
+    _rate(fixture, song["path"], 4)
+    renamed = _moved(song, "renamed.flac")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(scan_cache_persistence, "adopt_moved_files", lambda *_args, **_kwargs: AdoptedMoves())
+        _publish_targeted(fixture, renamed)
+    if new_rating:
+        _rate(fixture, renamed["path"], new_rating)
+    before = _records(fixture)
+    assert set(before) == {song["path"], renamed["path"]}
+
+    if found_by == "watcher":
+        _publish_targeted(fixture, deleted=(song["path"],))
+    else:
+        _publish(fixture, renamed)
+        deferred_missing_marks._EXECUTOR.submit(lambda: None).result(timeout=60)
+
+    records = _records(fixture)
+    if new_rating:
+        assert set(records) == {song["path"], renamed["path"]}
+        assert {rating for _track, rating in _ratings(fixture).values()} == {4, 2}
+    else:
+        assert set(records) == {renamed["path"]}
+        assert _ratings(fixture) == {renamed["path"]: (before[song["path"]]["song"], 4)}
+        assert records[renamed["path"]]["missing"] is False
+
+
+def test_live_a_new_record_with_only_a_loop_order_is_not_empty(watcher_repair_inventory):  # noqa: F811
+    from music_app.services import moved_track_files
+
+    fixture = watcher_repair_inventory
+    song = _song(fixture, "Owner/Album/first.flac")
+    fixture.seed(song)
+    record = _records(fixture)[song["path"]]["song"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert moved_track_files._with_user_data(connection, [record]) == set()
+        connection.execute(
+            """insert into app.saved_loop_orders (account_id, library_id, track_id)
+               select l.owner_account_id, l.id, t.id from library.local_tracks t
+               join library.libraries l on l.id = t.library_id where t.id = %s""", (record,))
+        assert moved_track_files._with_user_data(connection, [record]) == {record}

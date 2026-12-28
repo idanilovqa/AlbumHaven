@@ -67,7 +67,44 @@ _FILE_SUPPORTS_OPEN_BY_FILE_ID = 0x01000000
 _UNSTABLE_POSIX_FILESYSTEMS = frozenset({"vfat", "msdos", "exfat", "fat", "fuseblk", "ntfs3", "cifs", "smb3", "9p"})
 # Per volume (st_dev), a property of the mounted filesystem, never app data: one lookup per volume per process.
 _PERSISTENT_FILE_ID_VOLUMES: dict[int, bool] = {}
+# Whether a deleted file's ID may soon be given to a new file. NTFS and ReFS on a local drive count each reuse in
+# the ID itself; any other volume, and a share whose server only calls itself NTFS, may hand the same ID out again.
+_FILE_ID_REUSING_VOLUMES: dict[str, bool] = {}
+_DRIVE_REMOTE = 4
 _SIGNED_64 = 1 << 63
+
+
+def _windows_volume_reuses_file_ids(root: str) -> bool:
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if kernel32.GetDriveTypeW(root) == _DRIVE_REMOTE:
+        return True
+    name = ctypes.create_unicode_buffer(64)
+    if not kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, len(name)):
+        return True
+    return name.value.casefold() not in {"ntfs", "refs"}
+
+
+def volume_reuses_file_ids(path: Path | str) -> bool:
+    """Whether the volume of `path` may give a deleted file's ID to another file; one lookup per folder."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    # A folder can be another volume's mount point, so the volume is asked for the folder, once per folder.
+    folder = str(Path(path).parent)
+    if folder not in _FILE_ID_REUSING_VOLUMES:
+        try:
+            root = ctypes.create_unicode_buffer(1024)
+            found = ctypes.WinDLL("kernel32", use_last_error=True).GetVolumePathNameW(folder, root, len(root))
+            answer = not found or _windows_volume_reuses_file_ids(root.value)
+        except Exception:
+            return True
+        if len(_FILE_ID_REUSING_VOLUMES) >= 4096:
+            _FILE_ID_REUSING_VOLUMES.clear()
+        _FILE_ID_REUSING_VOLUMES[folder] = answer
+    return _FILE_ID_REUSING_VOLUMES[folder]
 
 
 def _windows_volume_supports_file_ids(path: Path) -> bool:

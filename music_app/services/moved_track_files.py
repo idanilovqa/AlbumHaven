@@ -6,14 +6,18 @@ it, and the rows the user's data stores by path (_CARRY_SQL) and the album's cho
 publication then moves the track to the album its tags give, and retires an album the move emptied
 (empty_local_album_retirement carries its ratings). No missing row is left behind.
 
-The proof, always with the old path gone (its folder readable, the file deleted from it):
+The proof, always with the file gone from its old path (its folder readable, and the file deleted from it or
+another song of the library in its place, as in a renumbered album):
 
 * the watcher or the app reported the move, or
 * exactly one row holds the new file's stored identity (volume and file ID, migration 0358) and its length. Where
-  a file ID can be given to another file later (not on Windows), the size must be the same too.
+  a file ID can be given to another file later, or no length is known, the size must be the same too.
 
-A record the new path got first gives way when nothing of the user's is on it. When both records carry user data,
-neither is touched, and one log line says how many.
+A record the same file got under the new path first gives way when nothing of the user's is on it. When both
+records carry user data, neither is touched, and one log line says how many. A record another file left at the new
+path is first set aside under a path of its own, with its data: it then moves on to its own new path, waits there
+as missing for its file to be found, or goes if nothing of the user's is on it. So chains and exchanged names need
+no order.
 
 Anything short of that proof leaves the new file new and the old row to the missing marks, as before: a file
 without an identity (a volume without file IDs, a copy to another volume), an identity two new paths or two
@@ -33,6 +37,7 @@ from typing import Any, NamedTuple
 
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_reachability import MISSING_DELETED, missing_reasons
+from music_app.services.storage_devices import file_identity, volume_reuses_file_ids
 
 _LOGGER = logging.getLogger("music_app")
 
@@ -41,17 +46,19 @@ _LOGGER = logging.getLogger("music_app")
 _MOVE_SOURCES_SQL = """
     with incoming as materialized (
       select * from jsonb_to_recordset(%(incoming)s::jsonb) as incoming(
-        private_path text, reported_path text, file_volume_id bigint, file_object_id numeric, size bigint, seconds integer)
+        private_path text, reported_path text, file_volume_id bigint, file_object_id numeric, size bigint, seconds integer, same_size boolean)
     ), found as (
       select incoming.private_path as new_path, files.id, files.track_id, files.private_path as old_path,
-        files.scan_cache_stale, files.library_root_id, files.metadata ->> 'library_root_id' as entry_root_id
+        files.scan_cache_stale, files.library_root_id, files.metadata ->> 'library_root_id' as entry_root_id,
+        files.file_volume_id as volume_id, files.file_object_id as object_id
       from incoming
       cross join lateral (
         select held.* from library.local_track_files held where held.private_path = incoming.reported_path offset 0
       ) as files
       union all
       select incoming.private_path, files.id, files.track_id, files.private_path,
-        files.scan_cache_stale, files.library_root_id, files.metadata ->> 'library_root_id'
+        files.scan_cache_stale, files.library_root_id, files.metadata ->> 'library_root_id',
+        files.file_volume_id, files.file_object_id
       from incoming
       cross join lateral (
         select held.* from library.local_track_files held
@@ -63,13 +70,40 @@ _MOVE_SOURCES_SQL = """
       ) as tracks
       where (select true from library.local_track_files source where source.private_path = incoming.reported_path limit 1) is null
         and tracks.duration_seconds is not distinct from incoming.seconds
-        and (not %(same_size)s or files.file_size_bytes is not distinct from incoming.size)
+        and (files.file_size_bytes = incoming.size or not (incoming.same_size or incoming.seconds is null))
     )
     select found.new_path, found.old_path, found.track_id, found.scan_cache_stale as missing,
+      found.volume_id, found.object_id,
+      (select tracks.duration_seconds from library.local_tracks tracks where tracks.id = found.track_id) as seconds,
       coalesce(nullif(roots.metadata ->> 'root_id', ''), found.entry_root_id) as root_id, roots.root_path,
-      (select own.track_id from library.local_track_files own where own.private_path = found.new_path limit 1) as own_track_id
+      own.track_id as own_track_id, own.file_volume_id as own_volume_id, own.file_object_id as own_object_id
     from found
     left join library.library_roots roots on roots.id = found.library_root_id
+    left join lateral (
+      select files.track_id, files.file_volume_id, files.file_object_id from library.local_track_files files
+      where files.private_path = found.new_path limit 1
+    ) as own on true
+"""
+
+# The files now at some old paths that the library knows as another path's: a song that moved there itself.
+_KNOWN_ELSEWHERE_SQL = """
+    select asked.path from jsonb_to_recordset(%(asked)s::jsonb) as asked(path text, volume_id bigint, object_id numeric)
+    where (select true from library.local_track_files files where files.file_volume_id = asked.volume_id
+             and files.file_object_id = asked.object_id and files.private_path <> asked.path limit 1)
+"""
+# The present files that hold the identity of these files under another path.
+_HEIRS_SQL = """
+    select gone.private_path as old_path, heir.private_path as new_path, heir.track_id, gone.track_id as old_track_id,
+      heir.file_size_bytes = gone.file_size_bytes as same_size,
+      (select tracks.duration_seconds from library.local_tracks tracks where tracks.id = gone.track_id) as old_seconds,
+      (select tracks.duration_seconds from library.local_tracks tracks where tracks.id = heir.track_id) as new_seconds
+    from library.local_track_files gone
+    cross join lateral (
+      select held.private_path, held.track_id, held.file_size_bytes from library.local_track_files held
+      where held.file_volume_id = gone.file_volume_id and held.file_object_id = gone.file_object_id
+        and held.private_path <> gone.private_path and held.scan_cache_stale is false offset 0
+    ) as heir
+    where gone.private_path = any(%(paths)s::text[])
 """
 
 # A file row moves only with its path-keyed track, and only to a path no row or track holds yet. The relative path
@@ -139,6 +173,8 @@ SONG_PATH_COLUMNS = {
     "library.local_mbid_assertions": "target_key",
     "app.saved_loops": "source_private_path",
 }
+# The user's rows that name the song's record alone, and so move with it: a record with one is not empty.
+USER_ROWS_BY_TRACK = ("app.saved_loop_orders", "library.cue_corrections")
 # One row per account, or per library, and path.
 _UNIQUE_BY = {
     "app.track_preferences": "account_id",
@@ -229,6 +265,7 @@ _WITH_USER_DATA_SQL = """
       for table, column in SONG_PATH_COLUMNS.items() if column == "track_key"),
     *(f"(select true from {table} kept where kept.track_id = songs.track_id limit 1)"
       for table in SONG_PATH_COLUMNS if table != "library.ignored_repairs"),
+    *(f"(select true from {table} kept where kept.track_id = songs.track_id limit 1)" for table in USER_ROWS_BY_TRACK),
     """(select true from library.local_track_files files
           join library.local_track_file_text_correction_writes writes on writes.track_file_id = files.id
           where files.track_id = songs.track_id limit 1)""",
@@ -251,6 +288,14 @@ _VACATE_SQL = """
     update library.local_tracks tracks
     set track_key = 'superseded:' || tracks.id || ':' || tracks.track_key, album_id = null
     where tracks.id = any(%(track_ids)s::bigint[])
+"""
+# A record set aside whose own file no move of this publication explains: missing, until its file is read somewhere.
+_LEFT_ASIDE_SQL = """
+    update library.local_track_files files
+    set metadata = jsonb_set(coalesce(files.metadata, '{}'::jsonb), '{scan_cache}',
+      coalesce(files.metadata -> 'scan_cache', '{}'::jsonb)
+        || jsonb_build_object('stale', true, 'stale_marked_at', now()::text, 'missing_reason', 'deleted'))
+    where files.private_path = any(%(paths)s::text[])
 """
 _REMOVE_VACATED_SQL = """
     select coalesce(sum(removed.removed_track_count), 0) as removed
@@ -277,8 +322,8 @@ _EXCEPTIONS_SQL = """
 
 
 class AdoptedMoves(NamedTuple):
-    """The new paths whose files kept their tracks, and the exception the user set on each that has one: a
-    publication read its entries before it knew the old path, so they do not show it."""
+    """The new paths whose files kept their tracks, and the exception the user set on each that has one, or none
+    where another song's record was: a publication read its entries before it knew the old path."""
 
     paths: frozenset[str] = frozenset()
     exceptions: Mapping[str, str] = {}
@@ -310,7 +355,9 @@ def repoint_track_files(connection: Any, moves: Iterable[Mapping[str, object]]) 
 
     Each move names old_path and new_path, and optionally relative_path and root_id (the destination's).
     """
-    return len(_repoint(connection, moves))
+    moved = _repoint(connection, moves)
+    _move_chosen_covers(connection, moved)
+    return len(moved)
 
 
 def _repoint(connection: Any, moves: Iterable[Mapping[str, object]]) -> list[Mapping[str, Any]]:
@@ -329,7 +376,6 @@ def _repoint(connection: Any, moves: Iterable[Mapping[str, object]]) -> list[Map
         apply_pending_intents(connection)
         for statement in _CARRY_SQL:
             connection.execute(statement, _carry_params(moved))
-        _move_chosen_covers(connection, moved)
     return moved
 
 
@@ -347,14 +393,14 @@ def adopt_moved_files(
     incoming: Iterable[Mapping[str, object]],
     *,
     reported: Mapping[str, str] | None = None,
-    stat: Callable[[str], object] = os.stat,
-    file_ids_are_reused: bool = os.name != "nt",
+    stat: Callable[[str], os.stat_result] = os.stat,
+    identity: Callable[[str, os.stat_result], tuple[int, int] | None] = file_identity,
 ) -> AdoptedMoves:
     """Repoint the rows of files these new paths moved from.
 
     ``incoming`` holds the entries of the files a publication read (path, size, duration_seconds, file_volume_id,
     file_object_id); ``reported`` names the old path of those a move event explains. One indexed query when a file
-    has an identity or a reported move, and one stat per row found.
+    has an identity or a reported move, one stat per row found, and a second query when another file is at an old path.
     """
     reported = reported or {}
     asked: dict[str, dict[str, object]] = {}
@@ -371,6 +417,7 @@ def adopt_moved_files(
             "file_volume_id": int(volume_id) if identified else None,
             "file_object_id": str(int(object_id)) if identified else None,
             "size": _whole(entry.get("size")), "seconds": _whole(entry.get("duration_seconds")),
+            "same_size": identified and volume_reuses_file_ids(path),
         }
     for paths in paths_by_identity.values():
         # Two new paths of one file are links, never a move (file alias prevention decides between them).
@@ -380,7 +427,7 @@ def adopt_moved_files(
     if not asked:
         return AdoptedMoves()
     found = [_mapping(row) for row in connection.execute(_MOVE_SOURCES_SQL, {
-        "incoming": json.dumps([asked[path] for path in sorted(asked)]), "same_size": file_ids_are_reused,
+        "incoming": json.dumps([asked[path] for path in sorted(asked)]),
     }).fetchall()]
     # A present row comes before one already missing, which an earlier move may have left behind.
     present = {row["new_path"] for row in found if not row["missing"]}
@@ -389,17 +436,30 @@ def adopt_moved_files(
     candidates = [
         row for row in found
         if by_new[row["new_path"]] == 1 and by_old[row["old_path"]] == 1 and row["track_id"] != row["own_track_id"]
-        and (_respelled(row) or _gone(str(row["old_path"]), stat))
     ]
-    if not candidates:
-        return AdoptedMoves()
+    now_there = {str(row["old_path"]): _file_at(str(row["old_path"]), stat, identity) for row in candidates}
+    replaced = _replaced_by_a_song(connection, candidates, now_there, asked)
+    gone = [row for row in candidates if now_there[row["old_path"]] is _NOTHING and not _respelled(row)]
     reasons = missing_reasons(
-        (str(row["old_path"]), str(row.get("root_id") or ""), str(row.get("root_path") or "")) for row in candidates
+        (str(row["old_path"]), str(row.get("root_id") or ""), str(row.get("root_path") or "")) for row in gone
     )
-    proven = _without_occupied_paths(connection, [
-        row for row, reason in zip(candidates, reasons) if reason == MISSING_DELETED or _respelled(row)
+    deleted = {row["old_path"] for row, reason in zip(gone, reasons) if reason == MISSING_DELETED}
+    proven = [
+        row for row in candidates
+        if _respelled(row) or row["old_path"] in deleted or row["old_path"] in replaced
+    ]
+    if not proven:
+        return AdoptedMoves()
+    proven, aside = _with_free_paths(connection, proven, asked)
+    moved = _repoint(connection, [
+        {"old_path": aside.get(row["old_path"], row["old_path"]), "new_path": row["new_path"]} for row in proven
     ])
-    moved = _repoint(connection, [{"old_path": row["old_path"], "new_path": row["new_path"]} for row in proven])
+    # The pictures' folders are the files' own, not the paths some records were set aside under.
+    old_paths = {row["new_path"]: row["old_path"] for row in proven}
+    _move_chosen_covers(connection, [{**row, "old_path": old_paths[row["new_path"]]} for row in moved])
+    left = aside.keys() - old_paths.values()
+    if left:
+        connection.execute(_LEFT_ASIDE_SQL, {"paths": sorted(aside[path] for path in left)})
     if not moved:
         return AdoptedMoves()
     from music_app.services.rule_state_postgres import exception_type_from_payload
@@ -409,30 +469,109 @@ def adopt_moved_files(
         "paths": sorted(paths), "library_ids": sorted({int(row["library_id"]) for row in moved}),
     }).fetchall()
     return AdoptedMoves(paths, {
-        str(row["track_key"]): exception_type_from_payload(row) for row in map(_mapping, stored)
+        **{path: "" for path in paths & aside.keys()},
+        **{str(row["track_key"]): exception_type_from_payload(row) for row in map(_mapping, stored)},
     })
 
 
-def _without_occupied_paths(connection: Any, rows: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """The moves whose new path is free, once each empty record there has given way."""
-    occupied = {int(row["own_track_id"]): row for row in rows if row["own_track_id"] is not None}
-    if not occupied:
-        return rows
-    both = [*occupied, *(int(row["track_id"]) for row in occupied.values())]
-    with_data = {
-        int(_mapping(row)["track_id"])
-        for row in connection.execute(_WITH_USER_DATA_SQL, {"track_ids": both}).fetchall()
+def files_now_elsewhere(connection: Any, paths: Iterable[str]) -> dict[str, str]:
+    """For files a publication finds deleted, the present path that already holds the same file under an empty record:
+    the pairs a publication of the new path left apart (it could not read the old folder then, or did not look)."""
+    asked = sorted(set(paths))
+    rows = [_mapping(row) for row in connection.execute(_HEIRS_SQL, {"paths": asked}).fetchall()] if asked else []
+    by_old, by_new = Counter(row["old_path"] for row in rows), Counter(row["new_path"] for row in rows)
+    rows = [
+        row for row in rows
+        if by_old[row["old_path"]] == 1 and by_new[row["new_path"]] == 1 and row["old_seconds"] == row["new_seconds"]
+        and (row["same_size"] or not (row["old_seconds"] is None or volume_reuses_file_ids(str(row["new_path"]))))
+    ]
+    with_data = _with_user_data(connection, (
+        int(row[column]) for row in rows for column in ("track_id", "old_track_id")))
+    _log_both_with_data(sum(1 for row in rows if {int(row["track_id"]), int(row["old_track_id"])} <= with_data))
+    return {str(row["new_path"]): str(row["old_path"]) for row in rows if int(row["track_id"]) not in with_data}
+
+
+def _replaced_by_a_song(
+    connection: Any, rows: list[Mapping[str, Any]], now_there: Mapping[str, object], asked: Mapping[str, Mapping[str, object]],
+) -> set[str]:
+    """The old paths another song took over: the file there is another path's in the library, or was read by this
+    publication with another length. Any other file there may be the same song saved anew, with the old file kept
+    under the new name as a backup; that is no move."""
+    others = {}
+    for row in rows:
+        there = now_there[row["old_path"]]
+        if isinstance(there, tuple) and row["volume_id"] is not None and there != (int(row["volume_id"]), int(row["object_id"])):
+            others[str(row["old_path"])] = (there, row)
+    if not others:
+        return set()
+    replaced = {
+        str(_mapping(row)["path"]) for row in connection.execute(_KNOWN_ELSEWHERE_SQL, {"asked": json.dumps([
+            {"path": path, "volume_id": there[0], "object_id": str(there[1])} for path, (there, _row) in others.items()
+        ])}).fetchall()
     }
-    empty = sorted(occupied.keys() - with_data)
+    for path, (there, row) in others.items():
+        read = asked.get(path)
+        if read and (read["file_volume_id"], int(read["file_object_id"] or 0)) == there \
+                and None not in (read["seconds"], row["seconds"]) and read["seconds"] != row["seconds"]:
+            replaced.add(path)
+    return replaced
+
+
+def _with_user_data(connection: Any, track_ids: Iterable[int]) -> set[int]:
+    ids = sorted(set(track_ids))
+    return {
+        int(_mapping(row)["track_id"])
+        for row in connection.execute(_WITH_USER_DATA_SQL, {"track_ids": ids}).fetchall()
+    } if ids else set()
+
+
+def _with_free_paths(
+    connection: Any, rows: list[Mapping[str, Any]], asked: Mapping[str, Mapping[str, object]],
+) -> tuple[list[Mapping[str, Any]], dict[str, str]]:
+    """The moves whose new path is free once the record there gave way or was set aside, and where each was set."""
+    occupied = [row for row in rows if row["own_track_id"] is not None]
+    if not occupied:
+        return rows, {}
+    movers = {int(row["track_id"]) for row in rows}
+    with_data = _with_user_data(connection, (
+        int(track_id) for row in occupied for track_id in (row["own_track_id"], row["track_id"])))
+    empty, displaced, disputed = [], [], set()
+    for row in occupied:
+        own = int(row["own_track_id"])
+        if own in movers:
+            displaced.append(row)
+        elif own not in with_data:
+            empty.append(own)
+        elif _another_files_record(row, asked[row["new_path"]]):
+            displaced.append(row)
+        else:
+            disputed.add(row["new_path"])
+    _log_both_with_data(sum(
+        1 for row in occupied if row["new_path"] in disputed and int(row["track_id"]) in with_data))
     if empty:
-        connection.execute(_VACATE_SQL, {"track_ids": empty})
-        removed = _mapping(connection.execute(_REMOVE_VACATED_SQL, {"track_ids": empty}).fetchone())["removed"]
+        connection.execute(_VACATE_SQL, {"track_ids": sorted(empty)})
+        removed = _mapping(connection.execute(_REMOVE_VACATED_SQL, {"track_ids": sorted(empty)}).fetchone())["removed"]
         if int(removed) != len(empty):
             _LOGGER.warning("%s of %s replaced song record(s) stay as missing.", len(empty) - int(removed), len(empty))
-    disputed = sum(1 for own, row in occupied.items() if own in with_data and int(row["track_id"]) in with_data)
-    if disputed:
-        _LOGGER.warning("%s moved song(s) not joined: the old and the new record both carry user data.", disputed)
-    return [row for row in rows if row["own_track_id"] is None or int(row["own_track_id"]) in empty]
+    # A name beside the file's own, so the record still reads as a file missing from its folder.
+    aside = {str(row["new_path"]): f"{row['new_path']}.superseded-{row['own_track_id']}" for row in displaced}
+    _repoint(connection, [{"old_path": path, "new_path": to} for path, to in aside.items()])
+    return [row for row in rows if row["new_path"] not in disputed], aside
+
+
+def _log_both_with_data(songs: int) -> None:
+    if songs:
+        _LOGGER.warning("%s moved song(s) not joined: the old and the new record both carry user data.", songs)
+
+
+def _another_files_record(row: Mapping[str, Any], read: Mapping[str, object]) -> bool:
+    """Whether the record at the new path is known to be of another file than both the one read there and the one
+    that moved."""
+    if None in (row["own_volume_id"], row["volume_id"], read["file_volume_id"]):
+        return False
+    own = (int(row["own_volume_id"]), int(row["own_object_id"]))
+    return own not in {
+        (int(row["volume_id"]), int(row["object_id"])), (read["file_volume_id"], int(str(read["file_object_id"])))}
 
 
 def _move_chosen_covers(connection: Any, moved: list[Mapping[str, Any]]) -> None:
@@ -498,14 +637,19 @@ def _whole(value: object) -> int | None:
         return None
 
 
-def _gone(path: str, stat: Callable[[str], object]) -> bool:
+_NOTHING = object()
+
+
+def _file_at(
+    path: str, stat: Callable[[str], os.stat_result], identity: Callable[[str, os.stat_result], tuple[int, int] | None],
+) -> object:
+    """_NOTHING when no file is at the path, else the identity of the file there; None when it cannot be told."""
     try:
-        stat(path)
+        return identity(path, stat(path))
     except (FileNotFoundError, NotADirectoryError):
-        return True
+        return _NOTHING
     except OSError:
-        pass  # unreadable is not gone
-    return False
+        return None  # unreadable is not gone
 
 
 def _mapping(row: object) -> Mapping[str, Any]:

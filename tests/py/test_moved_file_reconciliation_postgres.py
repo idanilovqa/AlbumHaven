@@ -305,8 +305,14 @@ def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_
         ).fetchone()
 
     incoming = {"incoming": json.dumps([{"private_path": new_path, "file_volume_id": 7, "file_object_id": 7,
-                                         "seconds": 60}]), "same_size": False}
+                                         "seconds": 60, "same_size": False}])}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_track_files set file_volume_id = 7, file_object_id = 8, private_path = %s"
+                           " where private_path = %s", (others[0]["path"] + ".x", others[0]["path"]))
     cases = {
+        "known elsewhere": (moved_track_files._KNOWN_ELSEWHERE_SQL, {"asked": json.dumps([
+            {"path": old_path, "volume_id": 7, "object_id": 8}])}),
+        "files now elsewhere": (moved_track_files._HEIRS_SQL, {"paths": [old_path]}),
         "move sources": (moved_track_files._MOVE_SOURCES_SQL, incoming),
         "alias conflicts": (scan_cache_persistence._FILE_ALIAS_CONFLICTS_SQL, incoming),
         "identity conflicts": (scan_cache_persistence._semantic_identity_conflicts_with_ordered_membership_sql(), {
@@ -330,4 +336,5 @@ def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_
     assert [row["existing_path"] for row in answers["alias conflicts"]] == [old_path]
     assert [row["existing_album_key"] for row in answers["identity conflicts"]] == [album["album_key"]]
     assert answers["repoint"] == 1
+    assert [row["path"] for row in answers["known elsewhere"]] == [old_path]
     assert {name: rows for name, rows in read.items() if rows > 20} == {}, read

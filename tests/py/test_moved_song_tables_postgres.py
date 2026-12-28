@@ -5,7 +5,7 @@ moved_track_files.SONG_PATH_COLUMNS holds it. This test reads the migrated datab
 """
 import re
 
-from music_app.services.moved_track_files import SONG_PATH_COLUMNS
+from music_app.services.moved_track_files import SONG_PATH_COLUMNS, USER_ROWS_BY_TRACK
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
@@ -56,3 +56,28 @@ def test_live_every_column_naming_a_songs_path_moves_with_the_song_or_is_explain
     assert unexplained == [], (
         "These columns name a path. If the user's data hangs on it, add the column to SONG_PATH_COLUMNS and its "
         "statement to _CARRY_SQL; if not, say why in EXPLAINED.")
+
+
+# Rows that go with a song's record or its file's, and are not the user's.
+NOT_THE_USERS = {
+    "library.local_track_files": "the record", "library.cue_track_segments": "read from the sheet",
+    "library.local_track_waveform_peaks": "derived", "library.local_track_file_text_corrections": "derived from tags",
+    "library.prevented_file_aliases": "found again", "library.local_track_decoded_lengths": "derived",
+}
+
+
+def test_live_every_table_naming_a_songs_record_counts_as_the_users_data_or_is_explained(
+    watcher_repair_inventory,  # noqa: F811
+):
+    """An empty record gives way and is removed with the rows that hang on it, so none of them may be the user's."""
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        tables = {row["name"] for row in connection.execute(
+            """select distinct referrer.relnamespace::regnamespace || '.' || referrer.relname as name
+               from pg_constraint keys join pg_class referrer on referrer.oid = keys.conrelid
+               where keys.contype = 'f' and keys.confrelid
+                 in ('library.local_tracks'::regclass, 'library.local_track_files'::regclass)""").fetchall()}
+    counted = {*SONG_PATH_COLUMNS, *USER_ROWS_BY_TRACK, "library.local_track_file_text_correction_writes"}
+    assert sorted(tables - counted - NOT_THE_USERS.keys()) == [], (
+        "These tables name a song's record. If the user's data is in one, add it to USER_ROWS_BY_TRACK; if not, say "
+        "why in NOT_THE_USERS.")
+    assert sorted(set(USER_ROWS_BY_TRACK) - tables) == []

@@ -17,7 +17,7 @@ import pytest
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live fixture)
-    ALBUM, _file_title, _post_edit, _rows, _write_mp3, edit_route,
+    ALBUM, _file_title, _persisted_title, _post_edit, _rows, _write_mp3, edit_route,
 )
 
 NEW_TITLE = "Written By The Save"
@@ -127,6 +127,17 @@ def _assert_refused_and_nothing_written(route, first, second, status, payload):
         f"The save wrote the user's tags into another song: {titles}")
     assert payload.get("ok") is False and status in (409, 500), (status, payload)
     assert "reopen Edit Tags" in str(payload.get("error")), payload
+
+
+def test_live_an_ordinary_save_from_the_open_page_is_written(songs):
+    """The set-up's own case: with no file moved, what the page shows is enough to save one of its songs. If this one
+    fails, the other cases of this file say nothing."""
+    route, first, second, page = songs
+    shown = next(track for track in page if track["file_name"] == Path(first).name)
+    status, payload, _elapsed = _post_edit(route, {shown["path"]: {"title": NEW_TITLE}}, tracks=page)
+    assert status == 200 and payload.get("ok") is True, (status, payload)
+    assert (_file_title(first), _persisted_title(route, first)) == (NEW_TITLE, NEW_TITLE)
+    assert _file_title(second) == route.entries[second]["title"]
 
 
 def test_live_a_save_waiting_while_its_songs_are_renamed_never_writes_into_another_song(songs):

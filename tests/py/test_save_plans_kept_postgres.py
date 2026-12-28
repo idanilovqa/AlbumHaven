@@ -12,6 +12,9 @@ STATEMENTS = {"named albums": "targeted_files as materialized", "covers": "with 
               "album identity": "as blocked_by_ordered_selection"}
 # PostgreSQL plans a statement for its values five times before it may keep one plan.
 PLANNED_FOR_VALUES = 5
+# The driver prepares a statement only after five uses, and a save's work is spread over two pooled connections: so
+# many saves let each connection reach a kept plan and use it.
+SAVES_PER_ROUND = 40
 
 
 def _save(fixture, album):
@@ -39,7 +42,7 @@ def test_live_a_tag_save_keeps_its_plans_on_the_app_s_own_connection(numbered_li
     for opened in range(2):
         postgres_connections.close_pools()
         seen.clear()
-        for number in range(8):
+        for number in range(SAVES_PER_ROUND // 2):
             _save(fixture, f"Side {opened} {number}")
             _save(fixture, fixture.tracks[0]["album"])
         plans = {name: [0, 0] for name in STATEMENTS}

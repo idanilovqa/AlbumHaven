@@ -28,11 +28,12 @@ KEYS = ("field", "disc_number", "track_number", "current_value", "proposed_value
 def _signed_in(setup_url):
     """The library's owner as an account of this database: a decision is stored with who made it."""
     with isolatedPostgres._connect(setup_url) as connection:
-        account = connection.execute("""
+        connection.execute("""
             insert into app.accounts (display_name, account_kind, username_display, username_normalized,
                                       contact_email, contact_email_normalized)
             values ('Queue Test', 'managed_user', 'queue-test', 'queue-test',
-                    'queue-test@example.test', 'queue-test@example.test') returning id""").fetchone()
+                    'queue-test@example.test', 'queue-test@example.test') on conflict do nothing""")
+        account = connection.execute("select id from app.accounts where username_normalized = 'queue-test'").fetchone()
     return replace(owner(), account_id=account["id"])
 
 
@@ -201,17 +202,28 @@ def test_an_artist_and_album_artist_changing_alike_are_marked_one_change_in_ever
         assert _decided(built, "approve", section, rows) == songs + 1
         rows = assert_one_change(section, {"approved"})
     assert _decided(built, "undo", section, rows) == songs + 1
-    # An undone change is listed with the applied ones; redone, it applies again, or waits again where it had waited.
-    rows = assert_one_change("applied", {"undone"})
+    # An undone change that had applied by itself stays listed with the applied ones. One that had waited leaves the
+    # queue; Problematic Files keeps it, and redoes it from there.
+    if certain:
+        rows = assert_one_change("applied", {"undone"})
+    else:
+        assert [_artists(built, path) for path in whole] == [[]] * len(whole)
+        status, listed = request(built, "GET", f"{ROOT}/albums")
+        assert status == 200 and "musicbrainz-correction:rel-cedar" in [item["key"] for item in listed["items"]], listed
+        status, body = request(built, "GET", f"{ROOT}?album_key=rel-cedar")
+        assert status == 200, body
+        rows = [{**row, "disc_number": row.get("disc_number") or 0, "track_number": row.get("track_number") or 0}
+                for row in body["correction"]["corrections"] if row["field"] in ("artist", "album_artist")]
+        assert [row["state"] for row in rows] == ["undone"] * (songs + 1)
     assert _decided(built, "redo", "applied", rows) == songs + 1
-    rows = assert_one_change(section, {"applied", "approved", "pending"})
-    assert len({row["state"] for row in rows}) == 1
+    # Redone, it applies again, or is approved where it had waited.
+    rows = assert_one_change(section, {"applied" if certain else "approved"})
 
     # Once one song is decided apart they are changes of their own.
     assert _decided(built, "undo", section, [next(row for row in rows if row["track_number"] == 1)]) == 1
     for path in whole:
         apart = _artists(built, path)
-        assert len(apart) == songs + 1 and not any("artists_joined" in row for row in apart), path
+        assert len(apart) == (songs + 1 if certain else songs) and not any("artists_joined" in row for row in apart), path
 
 
 def _at_once(count, work):

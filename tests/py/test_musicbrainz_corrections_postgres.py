@@ -63,9 +63,10 @@ def _decide(connection, album_key, *, state="release", release=RELEASE, disc_pos
          album_key))
 
 
-# The rows one Edits Queue action decides, as album details reads them: approved rows read "applied".
+# The rows one Edits Queue action decides, as album details reads them: approved rows read "applied", and those whose
+# change is to the files "approved".
 _PICKABLE = {("approve", "review"): {("review", "pending")},
-             ("undo", "review"): {("review", "pending"), ("review", "applied")},
+             ("undo", "review"): {("review", "pending"), ("review", "applied"), ("review", "approved")},
              ("undo", "applied"): {("auto", "applied")},
              ("redo", "applied"): {("auto", "undone"), ("review", "undone")}}
 
@@ -2713,7 +2714,18 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
     repository.refresh(observed_at=NOW)
     row, decided = approve()
     assert (row["move_parent"], row["move_folder_custom"], decided) == ("C:\\fixture\\Harbor\\Example", False, 1)
+    # Approved, not applied, in album details and in the queue: the file moves with the next write.
     assert folder_rows() == [("folder", "shared", "1:1", "release_folder", "review", "approved")]
+    [album] = repository.kind_pages(section="review", kinds=["release_folder"], after=None, limit=10,
+                                    rows=50)["release_folder"]["albums"]
+    assert [listed["state"] for listed in album["rows"]] == ["approved"]
+    # Undone as album details list it, and redone from there, it is approved again.
+    [listed] = [row for row in service.get_correction(album_key="rel-cedar")["corrections"] if row["field"] == "folder"]
+    change = {"album_key": "rel-cedar", **{name: listed[name] for name in (
+        "field", "disc_number", "track_number", "current_value", "proposed_value")}}
+    for action, section, state in (("undo", "review", "undone"), ("redo", "applied", "approved")):
+        assert service.decide_rows(action=action, section=section, rows=[change], actor_account_id=None) == 1
+        assert [row[5] for row in folder_rows()] == [state]
     move = album_write_moves(repository, "rel-cedar")[0]
     assert (move["parent_path"], move["folder_name"]) == (
         "C:\\fixture\\Harbor\\Example", f"1993 - Robin Example - {tracks[0]['album']}"), "written where it shows"

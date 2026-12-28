@@ -14,6 +14,7 @@ from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decide_all
 from tests.py.test_musicbrainz_corrections_postgres import (
     _corrections,
+    _disc_beside_its_main_album,
     _waiting_and_automatic,
     decide_album,
     library_writes_tags,
@@ -50,6 +51,7 @@ def _listed(service, section):
 def test_an_automatic_change_leaves_seven_days_after_it_was_applied_and_a_new_comparison_does_not_restart_them(
         monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
+    _disc_beside_its_main_album(setup_url)
     library_writes_tags(setup_url, True)
     clock = _Clock(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=clock)

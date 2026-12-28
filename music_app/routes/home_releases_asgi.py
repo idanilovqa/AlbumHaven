@@ -1,4 +1,5 @@
-"""Home: new and upcoming releases, shop editions, and Add to Library for an album that is not in the library."""
+"""Home: new and upcoming releases, shop editions, reviews, the sites they come from, and Add to Library for an
+album that is not in the library."""
 from __future__ import annotations
 
 import logging
@@ -9,16 +10,21 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.auth_asgi import _policy_config
+from music_app.routes.bounded_json import read_bounded_json_object
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes, remote_cover_card_preview
 from music_app.services.policy_asgi import _library_scope, allowed_actions_for_request
 from music_app.services.release_catalog import GENRES, PostgresReleaseCatalog
-from music_app.services.release_sources import release_sources
+from music_app.services.release_member_sites import (
+    check_member_site, fetch_public_text, site_address, site_host,
+)
+from music_app.services.release_sources import BUILT_IN_HOSTS, built_in_source_keys, member_source, release_sources
 
 router = APIRouter()
 _LOGGER = logging.getLogger(__name__)
 _NO_STORE = {"Cache-Control": "no-store, max-age=0"}
 _IMAGE_CACHE = {"Cache-Control": "private, max-age=86400"}
 _REMOVE_ACTION = "library.releases.remove"
+_SITE_BODY_BYTES = 4096
 
 
 def _catalog(request: Request) -> PostgresReleaseCatalog:
@@ -105,19 +111,114 @@ async def remove_release_from_library(request: Request, release_id: int) -> JSON
     return JSONResponse({"ok": True, "added": False}, headers=_NO_STORE)
 
 
+def _account_sources(catalog: PostgresReleaseCatalog, account_id: int) -> list[dict[str, object]]:
+    return release_sources(
+        catalog.source_states(), switched_off=catalog.site_switches(account_id),
+        member_sites=catalog.member_sites(account_id),
+    )
+
+
 @router.get("/home/release-sources")
 async def home_release_sources(request: Request) -> JSONResponse:
+    account_id = request.state.current_actor.account_id
     try:
-        states = await run_in_threadpool(_catalog(request).source_states)
+        sources = await run_in_threadpool(_account_sources, _catalog(request), account_id)
     except Exception as error:
         return await _unavailable(error)
-    return JSONResponse({"ok": True, "sources": release_sources(states)}, headers=_NO_STORE)
+    return JSONResponse({"ok": True, "sources": sources}, headers=_NO_STORE)
+
+
+async def _body(request: Request) -> dict[str, object]:
+    return await read_bounded_json_object(request, max_bytes=_SITE_BODY_BYTES) or {}
+
+
+def _invalid(error: str, status: int = 400) -> JSONResponse:
+    return JSONResponse({"ok": False, "error": error}, status_code=status, headers=_NO_STORE)
+
+
+def _add_site(catalog: PostgresReleaseCatalog, account_id: int, address: str, user_agent: str) -> dict[str, object] | None:
+    """Stores the site for this member and reads it once, so the answer says whether it can be read."""
+    site = catalog.add_member_site(account_id, address, site_host(address))
+    if site is None:
+        return None
+    if site["status"] != "ok":
+        site = check_member_site(
+            catalog, site, lambda url: fetch_public_text(url, user_agent=user_agent), date.today(),
+        )
+    return member_source(site, ())
+
+
+@router.post("/home/release-sites")
+async def add_release_site(request: Request) -> JSONResponse:
+    account_id = request.state.current_actor.account_id
+    try:
+        address = site_address((await _body(request)).get("address"))
+    except ValueError:
+        return _invalid("invalid_site_address")
+    if site_host(address) in BUILT_IN_HOSTS:
+        return _invalid("site_already_listed", 409)
+    user_agent = str(_policy_config(request).get("MUSICBRAINZ_USER_AGENT") or "AlbumHaven")
+    try:
+        site = await run_in_threadpool(_add_site, _catalog(request), account_id, address, user_agent)
+    except Exception as error:
+        return await _unavailable(error)
+    if site is None:
+        return _invalid("site_limit_reached", 409)
+    return JSONResponse({"ok": True, "site": site}, headers=_NO_STORE)
+
+
+@router.delete("/home/release-sites/{site_id:int}")
+async def remove_release_site(request: Request, site_id: int) -> JSONResponse:
+    account_id = request.state.current_actor.account_id
+    try:
+        removed = await run_in_threadpool(_catalog(request).remove_member_site, account_id, site_id)
+    except Exception as error:
+        return await _unavailable(error)
+    if not removed:
+        return _invalid("site_not_found", 404)
+    return JSONResponse({"ok": True}, headers=_NO_STORE)
+
+
+def _switch_site(catalog: PostgresReleaseCatalog, account_id: int, key: str, enabled: bool) -> bool:
+    own = {f"site:{int(site['id'])}" for site in catalog.member_sites(account_id)}
+    if key not in built_in_source_keys() and key not in own:
+        return False
+    catalog.set_site_switch(account_id, key, enabled=enabled)
+    return True
+
+
+@router.put("/home/release-sources/switch")
+async def switch_release_source(request: Request) -> JSONResponse:
+    """Whether this member reads a site. It changes nothing for anyone else."""
+    account_id = request.state.current_actor.account_id
+    body = await _body(request)
+    key, enabled = body.get("key"), body.get("enabled")
+    if not isinstance(key, str) or not isinstance(enabled, bool) or not 0 < len(key) <= 300:
+        return _invalid("invalid_site_switch")
+    try:
+        known = await run_in_threadpool(_switch_site, _catalog(request), account_id, key, enabled)
+    except Exception as error:
+        return await _unavailable(error)
+    if not known:
+        return _invalid("site_not_found", 404)
+    return JSONResponse({"ok": True, "key": key, "enabled": enabled}, headers=_NO_STORE)
+
+
+@router.get("/home/reviews")
+async def home_reviews(request: Request) -> JSONResponse:
+    account_id = request.state.current_actor.account_id
+    try:
+        reviews = await run_in_threadpool(_catalog(request).list_reviews, account_id=account_id)
+    except Exception as error:
+        return await _unavailable(error)
+    return JSONResponse({"ok": True, "reviews": reviews}, headers=_NO_STORE)
 
 
 @router.get("/home/shop-editions")
 async def home_shop_editions(request: Request) -> JSONResponse:
+    account_id = request.state.current_actor.account_id
     try:
-        albums = await run_in_threadpool(_catalog(request).shop_editions)
+        albums = await run_in_threadpool(_catalog(request).shop_editions, account_id=account_id)
     except Exception as error:
         return await _unavailable(error)
     return JSONResponse({"ok": True, "albums": albums}, headers=_NO_STORE)
@@ -149,6 +250,16 @@ async def home_release_cover(request: Request, release_id: int) -> Response:
     except Exception:
         return Response(status_code=503, headers=_NO_STORE)
     return await _image(request, source, preview=thumbnail)
+
+
+@router.get("/home/reviews/{review_id:int}/image")
+async def home_review_image(request: Request, review_id: int) -> Response:
+    account_id = request.state.current_actor.account_id
+    try:
+        source = await run_in_threadpool(_catalog(request).review_image_source, review_id, account_id=account_id)
+    except Exception:
+        return Response(status_code=503, headers=_NO_STORE)
+    return await _image(request, source, preview=True)
 
 
 @router.get("/home/shop-editions/{link_id:int}/image")

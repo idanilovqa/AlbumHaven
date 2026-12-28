@@ -17,6 +17,10 @@ GENRES = ("Prog", "Metal", "Rock", "Folk", "World", "Jazz", "Electronic", "Pop")
 NEW_RELEASE_DAYS = 365
 RELEASE_PAGE_LIMIT = 600
 SHOP_LINK_LIMIT = 2000
+REVIEW_PAGE_LIMIT = 300
+REVIEW_KEEP_DAYS = 365
+MEMBER_SITE_LIMIT = 50
+MEMBER_SITES_PER_RUN = 500
 # A shop row not seen by a refresh for this long has left the shop's feed.
 SHOP_LINK_KEEP_DAYS = 14
 NEWSLETTER_READS = 3
@@ -74,9 +78,9 @@ where (integration.release_catalog.release_date, integration.release_catalog.dat
 _SHOP_UPSERT_SQL = """
 insert into integration.release_shop_links
   (edition_key, shop, url, identity_key, artist, title, format, edition_name, release_date, listed_date,
-   image_url, preorder)
+   image_url, preorder, site_id)
 values (%(edition_key)s, %(shop)s, %(url)s, %(identity_key)s, %(artist)s, %(title)s, %(format)s,
-        %(edition_name)s, %(release_date)s, %(listed_date)s, %(image_url)s, %(preorder)s)
+        %(edition_name)s, %(release_date)s, %(listed_date)s, %(image_url)s, %(preorder)s, %(site_id)s)
 on conflict (edition_key, shop) do update set
   url = excluded.url, release_date = coalesce(excluded.release_date, integration.release_shop_links.release_date),
   listed_date = coalesce(integration.release_shop_links.listed_date, excluded.listed_date),
@@ -87,9 +91,55 @@ on conflict (edition_key, shop) do update set
 _SHOP_LIST_SQL = """
 select id, edition_key, shop, url, identity_key, artist, title, format, edition_name, release_date, listed_date,
        image_url <> '' as has_image, preorder
-from integration.release_shop_links
+from integration.release_shop_links link
+where (
+    (link.site_id is null and not exists (
+       select 1 from integration.release_site_switches off
+       where off.account_id = %(account_id)s and off.source = 'shop:' || link.shop))
+    or (link.site_id is not null
+        and exists (select 1 from integration.release_member_site_members mine
+                    where mine.account_id = %(account_id)s and mine.site_id = link.site_id)
+        and not exists (select 1 from integration.release_site_switches off
+                        where off.account_id = %(account_id)s and off.source = 'site:' || link.site_id))
+  )
 order by coalesce(release_date, listed_date) desc nulls last, identity_key, edition_key, shop
-limit %s
+limit %(limit)s
+"""
+
+# A member sees the built-in sites they did not switch off, and their own sites.
+_REVIEW_VISIBLE = """(
+    (review.site_id is null and not exists (
+       select 1 from integration.release_site_switches off
+       where off.account_id = %(account_id)s and off.source = review.source))
+    or (review.site_id is not null
+        and exists (select 1 from integration.release_member_site_members mine
+                    where mine.account_id = %(account_id)s and mine.site_id = review.site_id)
+        and not exists (select 1 from integration.release_site_switches off
+                        where off.account_id = %(account_id)s and off.source = 'site:' || review.site_id))
+  )"""
+
+_REVIEW_LIST_SQL = f"""
+select review.id, review.site_name, review.url, review.artist, review.title, review.verdict, review.posted,
+       (review.image_url <> '' or coalesce(album.cover_url, '') <> '') as has_image
+from integration.release_reviews review
+left join integration.release_catalog album on album.identity_key = review.identity_key
+where {_REVIEW_VISIBLE}
+order by review.posted desc, review.id desc
+limit %(limit)s
+"""
+
+_REVIEW_UPSERT_SQL = """
+insert into integration.release_reviews
+  (source, site_id, site_name, url, identity_key, artist, title, verdict, image_url, posted)
+values (%(source)s, %(site_id)s, %(site_name)s, %(url)s, %(identity_key)s, %(artist)s, %(title)s, %(verdict)s,
+        %(image_url)s, %(posted)s)
+on conflict (source, url) do update set
+  identity_key = excluded.identity_key, artist = excluded.artist, title = excluded.title, verdict = excluded.verdict,
+  image_url = case when excluded.image_url <> '' then excluded.image_url else integration.release_reviews.image_url end,
+  site_name = excluded.site_name, seen_at = now()
+where (integration.release_reviews.artist, integration.release_reviews.title, integration.release_reviews.verdict,
+       integration.release_reviews.site_name)
+      is distinct from (excluded.artist, excluded.title, excluded.verdict, excluded.site_name)
 """
 
 
@@ -165,9 +215,9 @@ class PostgresReleaseCatalog:
             ).fetchone()
         return str(row["image_url"] or "") if row else ""
 
-    def shop_editions(self) -> list[dict[str, object]]:
+    def shop_editions(self, *, account_id: int) -> list[dict[str, object]]:
         with self._connection() as connection:
-            rows = connection.execute(_SHOP_LIST_SQL, (SHOP_LINK_LIMIT,)).fetchall()
+            rows = connection.execute(_SHOP_LIST_SQL, {"account_id": account_id, "limit": SHOP_LINK_LIMIT}).fetchall()
         albums: dict[str, dict[str, object]] = {}
         editions: dict[tuple[str, str], dict[str, object]] = {}
         for row in rows:
@@ -190,6 +240,113 @@ class PostgresReleaseCatalog:
                 album["editions"].append(edition)
             edition["shops"].append({"shop": row["shop"], "url": row["url"]})
         return list(albums.values())
+
+    # --- reviews and a member's own sites ----------------------------------------------------------------------
+
+    def list_reviews(self, *, account_id: int) -> list[dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute(_REVIEW_LIST_SQL, {"account_id": account_id, "limit": REVIEW_PAGE_LIMIT}).fetchall()
+        return [{
+            "id": int(row["id"]), "site": row["site_name"], "url": row["url"], "artist": row["artist"],
+            "title": row["title"], "verdict": row["verdict"], "date": row["posted"].isoformat(),
+            "image_url": f"/home/reviews/{int(row['id'])}/image" if row["has_image"] else "",
+        } for row in rows]
+
+    def review_image_source(self, review_id: int, *, account_id: int) -> str:
+        with self._connection() as connection:
+            row = connection.execute(
+                f"""
+                select coalesce(nullif(album.cover_thumbnail_url, ''), nullif(album.cover_url, ''), review.image_url) as url
+                from integration.release_reviews review
+                left join integration.release_catalog album on album.identity_key = review.identity_key
+                where review.id = %(id)s and {_REVIEW_VISIBLE}
+                """,
+                {"id": review_id, "account_id": account_id},
+            ).fetchone()
+        return str(row["url"] or "") if row else ""
+
+    def member_sites(self, account_id: int) -> list[dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                select site.id, site.address, site.name, site.kind, site.reader, site.read_url, site.status,
+                       site.reason, site.checked_at
+                from integration.release_member_sites site
+                join integration.release_member_site_members mine on mine.site_id = site.id
+                where mine.account_id = %s
+                order by lower(site.name), site.id
+                """,
+                (account_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_member_site(self, account_id: int, address: str, name: str) -> dict[str, object] | None:
+        """The site at this address, shared by everyone who adds it. None when the member has the most allowed."""
+        with self._connection() as connection:
+            held = connection.execute(
+                "select count(*) as held from integration.release_member_site_members where account_id = %s", (account_id,)
+            ).fetchone()["held"]
+            if held >= MEMBER_SITE_LIMIT:
+                return None
+            site = connection.execute(
+                """
+                insert into integration.release_member_sites (address, name) values (%s, %s)
+                on conflict (address) do update set address = excluded.address
+                returning id, address, name, kind, reader, read_url, status, reason, checked_at
+                """,
+                (address, name),
+            ).fetchone()
+            connection.execute(
+                """
+                insert into integration.release_member_site_members (account_id, site_id) values (%s, %s)
+                on conflict do nothing
+                """,
+                (account_id, site["id"]),
+            )
+        return dict(site)
+
+    def remove_member_site(self, account_id: int, site_id: int) -> bool:
+        with self._connection() as connection:
+            removed = connection.execute(
+                "delete from integration.release_member_site_members where account_id = %s and site_id = %s",
+                (account_id, site_id),
+            ).rowcount
+            connection.execute(
+                "delete from integration.release_site_switches where account_id = %s and source = %s",
+                (account_id, f"site:{site_id}"),
+            )
+            # The site, its reviews and its editions go with its last member.
+            connection.execute(
+                """
+                delete from integration.release_member_sites site where site.id = %s and not exists (
+                  select 1 from integration.release_member_site_members held where held.site_id = site.id)
+                """,
+                (site_id,),
+            )
+        return bool(removed)
+
+    def site_switches(self, account_id: int) -> set[str]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "select source from integration.release_site_switches where account_id = %s", (account_id,)
+            ).fetchall()
+        return {row["source"] for row in rows}
+
+    def set_site_switch(self, account_id: int, source: str, *, enabled: bool) -> None:
+        with self._connection() as connection:
+            if enabled:
+                connection.execute(
+                    "delete from integration.release_site_switches where account_id = %s and source = %s",
+                    (account_id, source),
+                )
+            else:
+                connection.execute(
+                    """
+                    insert into integration.release_site_switches (account_id, source) values (%s, %s)
+                    on conflict do nothing
+                    """,
+                    (account_id, source),
+                )
 
     # --- Add to Library ----------------------------------------------------------------------------------------
 
@@ -282,12 +439,49 @@ class PostgresReleaseCatalog:
         count = 0
         with self._connection() as connection:
             for link in links:
-                count += connection.execute(_SHOP_UPSERT_SQL, dict(link)).rowcount
+                count += connection.execute(_SHOP_UPSERT_SQL, {"site_id": None, **link}).rowcount
             connection.execute(
                 "delete from integration.release_shop_links where seen_at < now() - make_interval(days => %s)",
                 (SHOP_LINK_KEEP_DAYS,),
             )
         return count
+
+    def upsert_reviews(self, reviews: Iterable[Any], *, site_id: int | None = None) -> int:
+        count = 0
+        with self._connection() as connection:
+            for review in reviews:
+                count += connection.execute(_REVIEW_UPSERT_SQL, {
+                    "source": review.source, "site_id": site_id, "site_name": review.site_name, "url": review.url,
+                    "identity_key": review.identity_key, "artist": review.artist, "title": review.title,
+                    "verdict": review.verdict, "image_url": review.image_url, "posted": review.posted,
+                }).rowcount
+            connection.execute(
+                "delete from integration.release_reviews where posted < current_date - %s::integer", (REVIEW_KEEP_DAYS,)
+            )
+        return count
+
+    def member_sites_to_read(self) -> list[dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                select id, address, name, kind, reader, read_url from integration.release_member_sites
+                order by checked_at nulls first, id limit %s
+                """,
+                (MEMBER_SITES_PER_RUN,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_member_site_read(self, site_id: int, read: Mapping[str, object]) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """
+                update integration.release_member_sites
+                set name = %(name)s, kind = %(kind)s, reader = %(reader)s, read_url = %(read_url)s,
+                    status = %(status)s, reason = %(reason)s, checked_at = now()
+                where id = %(id)s
+                """,
+                {**read, "id": site_id},
+            )
 
     def newsletters_to_read(self, message_ids: Iterable[str]) -> set[str]:
         """The mails never read, and those due another look: MusicBrainz often lists an album weeks after its mail."""

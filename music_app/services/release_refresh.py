@@ -20,6 +20,7 @@ from music_app.services.cover_provider_discogs import discogs_api_get_json
 from music_app.services.release_announcements import Announcement
 from music_app.services.release_catalog import PostgresReleaseCatalog
 from music_app.services.release_feeds import FEEDS, read_posts
+from music_app.services.release_member_sites import fetch_public_text, check_member_site
 from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import Mail, newsletter_mailbox, read_new_mail
@@ -314,6 +315,7 @@ def refresh_releases(
     config: Mapping[str, object], *, logger, checkpoint: Callable[[], None] = lambda: None,
     progress: Callable[..., None] = lambda **_: None, catalog: PostgresReleaseCatalog | None = None,
     fetch: Callable[..., object] | None = None, fetch_text: Callable[[str], str] | None = None,
+    fetch_site_text: Callable[[str], str] | None = None,
     read_mail: Callable[..., list[Mail]] = read_new_mail, today: date | None = None,
     pause: Callable[[float], None] = time.sleep,
 ) -> dict[str, object]:
@@ -321,6 +323,7 @@ def refresh_releases(
     user_agent = str(config.get("MUSICBRAINZ_USER_AGENT") or "AlbumHaven")
     fetch = fetch or (lambda url, body=None: http_json(url, user_agent=user_agent, body=body))
     fetch_text = fetch_text or (lambda url: http_text(url, user_agent=user_agent))
+    fetch_site_text = fetch_site_text or (lambda url: fetch_public_text(url, user_agent=user_agent))
     musicbrainz = str(config.get("MUSICBRAINZ_BASE_URL") or "https://musicbrainz.org/ws/2").rstrip("/")
     today = today or date.today()
     summary: dict[str, object] = {}
@@ -346,8 +349,9 @@ def refresh_releases(
     mails: list[Mail] = []
 
     def read_feed(feed: Mapping[str, str]) -> int:
-        found, albums = read_posts(feed, fetch_text(feed["url"]), today)
+        found, albums, reviews = read_posts(feed, fetch_text(feed["url"]), today)
         posts.extend(found)
+        catalog.upsert_reviews(reviews)
         for album in albums:  # the newest post about an album has its latest date
             if album.identity_key not in announced or announced[album.identity_key].posted < album.posted:
                 announced[album.identity_key] = album
@@ -454,6 +458,17 @@ def refresh_releases(
         return catalog.upsert_shop_links(links.values())
 
     source("shop:Just For Kicks", just_for_kicks)
+
+    def member_sites() -> int:
+        """The sites members added. One site's failure is recorded on that site and never stops the next."""
+        read = 0
+        for site in catalog.member_sites_to_read():
+            checkpoint()
+            pause(_SOURCE_PAUSE_SECONDS)
+            read += check_member_site(catalog, site, fetch_site_text, today)["status"] == "ok"
+        return read
+
+    source("member-sites", member_sites)
 
     def details() -> int:
         done = 0

@@ -1,14 +1,17 @@
 """The news feeds the daily refresh reads (owner approved 2026-12-26).
 
-A post confirms albums the databases list, and announces those they do not list yet (`release_announcements.py`)."""
+A post confirms albums the databases list, announces those they do not list yet (`release_announcements.py`), and
+may be an album review (`release_reviews.py`)."""
 from __future__ import annotations
 
 import email.utils
+import re
 import xml.etree.ElementTree as ElementTree
 from datetime import date
 
 from music_app.services.release_announcements import Announcement, announced_album
 from music_app.services.release_mentions import Post, plain_text
+from music_app.services.release_reviews import Review, post_review, review_subject
 
 # genre: used for an album whose artist has no tags; '' for a feed that covers several genres.
 FEEDS = tuple({"name": name, "genre": genre, "url": url} for name, genre, url in (
@@ -60,6 +63,9 @@ FEEDS = tuple({"name": name, "genre": genre, "url": url} for name, genre, url in
     ("Uproxx", "", "https://uproxx.com/music/feed/"),
 ))
 _TEXT_FIELDS = {"title", "description", "encoded", "summary", "content"}
+# Every post of these feeds is an album review.
+REVIEW_FEEDS = frozenset({"The Prog Mind", "Sound Voyager", "NME Album Reviews", "Rolling Stone Album Reviews"})
+_FIRST_IMAGE = re.compile(r"""<img\b[^>]*?\bsrc\s*=\s*["'](https://[^"'\s>]+)""", re.I)
 
 
 def _posted(fields: dict[str, str], today: date) -> date:
@@ -70,19 +76,58 @@ def _posted(fields: dict[str, str], today: date) -> date:
         return today
 
 
-def read_posts(feed: dict[str, str], document: str, today: date) -> tuple[list[Post], list[Announcement]]:
+def _fields(element) -> dict[str, str]:
+    """A post's fields by name, with its own address as "link" and its picture as "image"."""
+    fields: dict[str, str] = {}
+    for child in element:
+        name = child.tag.rsplit("}", 1)[-1]
+        if name == "link" and child.get("href"):  # Atom: several links, the post's own is "alternate"
+            if (child.get("rel") or "alternate") == "alternate":
+                fields["link"] = child.get("href")
+            continue
+        if name in {"enclosure", "content", "thumbnail"} and child.get("url"):
+            if (child.get("type") or child.get("medium") or "image").startswith("image"):
+                fields.setdefault("image", child.get("url"))
+            if not (child.text or "").strip():
+                continue
+        fields[name] = child.text or ""
+    return fields
+
+
+def feed_entries(document: str) -> tuple[str, list[dict[str, str]]]:
+    """A feed's own title and its posts. Anything that is not an RSS or Atom document raises ValueError."""
     if "<!DOCTYPE" in document[:2000] or "<!ENTITY" in document:
         raise ValueError("A feed with its own document type is not read.")
-    posts, announced = [], []
-    for element in ElementTree.fromstring(document.lstrip("\ufeff \r\n\t").encode("utf-8")).iter():
-        if element.tag.rsplit("}", 1)[-1] not in {"item", "entry"}:
-            continue
-        fields = {child.tag.rsplit("}", 1)[-1]: child.text or "" for child in element}
+    root = ElementTree.fromstring(document.lstrip("\ufeff \r\n\t").encode("utf-8"))
+    if root.tag.rsplit("}", 1)[-1] not in {"rss", "feed", "RDF"}:
+        raise ValueError("Not a feed.")
+    head = next((child for child in root if child.tag.rsplit("}", 1)[-1] == "channel"), root)
+    title = next((child.text or "" for child in head if child.tag.rsplit("}", 1)[-1] == "title"), "")
+    return title, [_fields(element) for element in root.iter() if element.tag.rsplit("}", 1)[-1] in {"item", "entry"}]
+
+
+def read_posts(
+    feed: dict[str, str], document: str, today: date,
+) -> tuple[list[Post], list[Announcement], list[Review]]:
+    """``feed["reviews"]``: "all" when every post is a review, "most" to decide that from the headlines."""
+    entries = feed_entries(document)[1]
+    every_post = feed.get("reviews") == "all" or feed["name"] in REVIEW_FEEDS
+    if feed.get("reviews") == "most":
+        every_post = sum(review_subject(entry.get("title", "")) is not None for entry in entries) * 5 >= len(entries) * 3
+    posts, announced, reviews = [], [], []
+    for fields in entries:
         posts.append(Post(
             feed["name"], plain_text("\n<br>".join(text for name, text in fields.items() if name in _TEXT_FIELDS)), feed["genre"],
         ))
         body = next((fields[name] for name in ("encoded", "content", "description", "summary") if fields.get(name)), "")
-        album = announced_album(feed["name"], feed["genre"], fields.get("title", ""), body, _posted(fields, today))
+        posted = _posted(fields, today)
+        album = announced_album(feed["name"], feed["genre"], fields.get("title", ""), body, posted)
         if album is not None:
             announced.append(album)
-    return posts, announced
+        picture = _FIRST_IMAGE.search(body)
+        review = post_review(
+            feed, {**fields, "image": fields.get("image") or (picture[1] if picture else "")}, body, posted, every_post=every_post,
+        )
+        if review is not None:
+            reviews.append(review)
+    return posts, announced, reviews

@@ -78,8 +78,8 @@ test('Home offers the release sections only to an account that may read releases
   assert.deepEqual(Array.from(context.homeSectionTabs(), tab => tab.key), ['recent']);
   assert.equal(context.buildHomeReleasePanelsHtml(), '');
   allowed = true;
-  assert.deepEqual(Array.from(context.homeSectionTabs(), tab => tab.label), ['Recent', 'New releases', 'Upcoming releases', 'Shop editions']);
-  assert.equal((context.buildHomeReleasePanelsHtml().match(/role="tabpanel"/g) || []).length, 3);
+  assert.deepEqual(Array.from(context.homeSectionTabs(), tab => tab.label), ['Recent', 'New releases', 'Upcoming releases', 'Shop editions', 'Reviews']);
+  assert.equal((context.buildHomeReleasePanelsHtml().match(/role="tabpanel"/g) || []).length, 4);
 });
 
 test('shop editions sort pre-orders first then newest, filter by format and availability, and group by shop', () => {
@@ -161,6 +161,40 @@ test('a Recent card opens the gallery card menu with the full album, and a later
   loads[1].resolve({ key: 'album-1' });
   await settle();
   assert.equal(menus.length, 1);
+});
+
+test('a review card shows the album, the verdict as written and a link to the review; Reviews asks once', async () => {
+  const requests = [];
+  const panel = { innerHTML: '' };
+  const context = load({
+    window: { AlbumHavenCapabilities: { allows: () => true }, addEventListener() {} },
+    document: { getElementById: () => null },
+    fetch: async (url) => { requests.push(url); return { ok: true, json: async () => ({ ok: true, reviews: [
+      { id: 3, site: 'A <Blog>', url: 'https://blog.example/low-water', artist: 'Northlight', title: 'Low Water', verdict: '4.0 / 5', date: '2026-12-27', image_url: '/home/reviews/3/image' },
+      { id: 4, site: 'Voyager', url: 'https://voyager.example/x', artist: 'Mira Vale', title: 'Lanterns', verdict: '', date: '2026-12-20', image_url: '' },
+    ] }) }; },
+    buildAlbumArtboxHtml: ({ state, coverHtml }) => `<figure data-state="${state}">${coverHtml}</figure>`,
+    buildGalleryCardHtml: ({ title, artist, artboxHtml }) => `<section class="album-card">${artboxHtml}<h3>${title}</h3><p>${artist}</p><span class="track-count">0 tracks</span></section>`,
+    ButtonComponent: { renderIconSvg: () => '<svg></svg>' },
+    setTimeout: () => 1, clearTimeout() {},
+  }, 'home-releases.js');
+  const host = { querySelector: selector => (selector === '[data-home-section="reviews"]' ? panel : null), querySelectorAll: () => [], contains: () => false };
+  context.syncHomeReleases(host, true);
+  context.showHomeSection('reviews');
+  context.showHomeSection('reviews');
+  for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.filter(url => url === '/home/reviews'), ['/home/reviews']);
+  const [first, second] = panel.innerHTML.split('</section>');
+  assert.match(first, /class="album-card home-review-card" data-home-review-url="https:\/\/blog\.example\/low-water"/);
+  assert.match(first, /<img[^>]+src="\/home\/reviews\/3\/image"[\s\S]*Low Water[\s\S]*Northlight/);
+  assert.match(first, /<p class="home-review-verdict">4\.0 \/ 5<\/p><a class="home-review-link" href="https:\/\/blog\.example\/low-water" target="_blank" rel="noopener noreferrer">A &#60;Blog&#62;/);
+  assert.doesNotMatch(first, /0 tracks/);
+  assert.match(second, /data-state="empty"[\s\S]*Lanterns/);
+  assert.doesNotMatch(second, /home-review-verdict/);
+  // A site switched off or added: the section is asked again when it is next shown.
+  context.refreshHomeAfterSiteChange();
+  for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.filter(url => url === '/home/reviews').length, 2);
 });
 
 // Bounded-interaction contracts (tests/ci/bounded-interactions.json).

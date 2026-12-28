@@ -1,4 +1,4 @@
-/* Home's sections (mobile-home.js owns the page): Recent, New releases, Upcoming releases and Shop editions.
+/* Home's sections (mobile-home.js owns the page): Recent, New releases, Upcoming releases, Shop editions and Reviews.
    Each section asks the server when it is first shown; a filter or period change asks for that section alone. */
 const HOME_RECENT_PERIODS = Object.freeze([['week', 'Last week'], ['month', 'Last month'], ['half_year', 'Last 6 months'], ['year', 'Last year']]);
 const HOME_SHOP_SORTS = Object.freeze([['date', 'Release date'], ['artist', 'Artist'], ['shop', 'Shop']]);
@@ -16,6 +16,7 @@ const homeReleasesState = {
   new: { releases: null, genres: [], selected: [], status: 'idle', request: 0 },
   upcoming: { releases: null, genres: [], selected: [], status: 'idle', request: 0 },
   shops: { albums: null, status: 'idle', request: 0, sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
+  reviews: { reviews: null, status: 'idle', request: 0 },
   details: new Map(),
   detailsLoads: new Map(),
   recentMenuRequest: 0,
@@ -33,7 +34,8 @@ function homeSectionTabs() {
   if (homeReleasesAllowed('read')) {
     tabs.push({ key: 'new', label: 'New releases', panelId: 'mobile-home-new' },
       { key: 'upcoming', label: 'Upcoming releases', panelId: 'mobile-home-upcoming' },
-      { key: 'shops', label: 'Shop editions', panelId: 'mobile-home-shops' });
+      { key: 'shops', label: 'Shop editions', panelId: 'mobile-home-shops' },
+      { key: 'reviews', label: 'Reviews', panelId: 'mobile-home-reviews' });
   }
   return tabs;
 }
@@ -337,6 +339,61 @@ function clearHomeReleaseLongPress() {
   homeReleasesState.longPress = null;
 }
 
+/* Reviews: gallery cards, newest first, with the reviewer's rating or verdict and a link to the review. */
+function buildHomeReviewCardHtml(review) {
+  const id = Number(review.id);
+  const title = String(review.title || '');
+  const image = String(review.image_url || '').trim();
+  const artboxHtml = buildAlbumArtboxHtml({
+    state: image ? 'ready' : 'empty',
+    label: `Album cover for ${title}`,
+    coverHtml: image ? `<img loading="lazy" decoding="async" src="${escapeHtml(image)}" alt="" data-cover-visual-state="ready">` : '',
+  });
+  const posted = new Date(`${review.date}T00:00:00`);
+  const day = Number.isFinite(posted.getTime()) ? posted.toLocaleDateString(undefined, { day: 'numeric', month: 'long' }) : '';
+  const verdict = String(review.verdict || '').trim();
+  const card = buildGalleryCardHtml({
+    identity: `home-review:${id}`, renderKey: `home-review:${id}`, albumKey: `home-review:${id}`, albumFallback: '',
+    openLabel: `Open the review of ${title}`, title, artist: review.artist, year: '', ratingHtml: '',
+    trackCount: 0, lengthDisplay: '', artboxHtml, sourceCategories: [], displayMode: 'cards',
+  }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(day)}</span>`)
+    .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-review-url="${escapeHtml(review.url)}"`);
+  const link = `<a class="home-review-link" href="${escapeHtml(review.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(review.site)}${ButtonComponent.renderIconSvg('external', { className: 'home-review-link__icon' })}</a>`;
+  return card.replace(/<\/section>\s*$/, `<div class="home-review-foot">${verdict ? `<p class="home-review-verdict">${escapeHtml(verdict)}</p>` : ''}${link}</div></section>`);
+}
+function renderHomeReviews() {
+  const panel = homeReleasesState.host?.querySelector('[data-home-section="reviews"]');
+  if (!panel) return;
+  const { reviews, status } = homeReleasesState.reviews;
+  panel.innerHTML = reviews?.length
+    ? `<div class="album-row mobile-home-grid home-review-grid">${reviews.map(buildHomeReviewCardHtml).join('')}</div>`
+    : buildHomeStatusHtml(reviews ? 'empty' : status, 'No reviews yet.');
+}
+async function loadHomeReviews() {
+  const section = homeReleasesState.reviews;
+  const request = ++section.request;
+  section.status = 'loading';
+  if (!section.reviews) renderHomeReviews();
+  try {
+    const payload = await fetchHomeJson('/home/reviews');
+    if (request !== section.request) return;
+    section.reviews = Array.isArray(payload.reviews) ? payload.reviews : [];
+    section.status = 'ready';
+  } catch (_error) {
+    if (request !== section.request) return;
+    section.reviews = null;
+    section.status = 'failed';
+  }
+  renderHomeReviews();
+}
+// A member added, removed or switched a site (release-sites.js): Reviews and Shop editions follow their sites.
+function refreshHomeAfterSiteChange() {
+  for (const section of ['reviews', 'shops']) {
+    homeReleasesState[section].status = 'idle';
+    if (homeReleasesState.shown && homeReleasesState.section === section) showHomeSection(section);
+  }
+}
+
 /* Shop editions: one framed block per album, sorted and filtered here. */
 function homeShopAlbumKey(album) {
   return `${album.artist}|${album.title}|${album.date}`;
@@ -456,6 +513,7 @@ function showHomeSection(section) {
   if (!homeReleasesState.shown || homeSectionLoaded(section)) return;
   if (section === 'recent') void loadHomeRecent();
   else if (section === 'shops') void loadHomeShops();
+  else if (section === 'reviews') void loadHomeReviews();
   else void loadHomeReleases(section);
 }
 function openHomeDropdown(input) {
@@ -512,6 +570,15 @@ function handleHomeReleasesClick(event) {
     if (availability) shops.availability = shops.availability === availability.dataset.homeShopAvailability ? 'all' : availability.dataset.homeShopAvailability;
     if (more) shops.expanded.add(more.dataset.homeShopMore);
     renderHomeShops();
+    return;
+  }
+  const review = target.closest('.home-review-card[data-home-review-url]');
+  if (review) {
+    // A review card is not a library album; anywhere on it opens the review on its own site.
+    event.stopImmediatePropagation();
+    if (target.closest('a[href]')) return;
+    event.preventDefault();
+    window.open(review.dataset.homeReviewUrl, '_blank', 'noopener');
     return;
   }
   const releaseId = homeReleaseCardId(target);

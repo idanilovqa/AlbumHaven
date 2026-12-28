@@ -385,6 +385,23 @@
         "data-gallery-context-mobile-summary",
         "data-gallery-context-summary"
       ]
+    },
+    {
+      "id": "floating-window",
+      "name": "FloatingWindow",
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "css": [
+        "music_app/static/css/floating-window.css"
+      ],
+      "classes": [
+        "floating-window",
+        "floating-window-backdrop",
+        "choice-select"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
     }
   ]
 }

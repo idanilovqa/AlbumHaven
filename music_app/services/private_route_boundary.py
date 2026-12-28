@@ -88,6 +88,12 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/home/releases/{release_id:int}/library"): "library.releases.add",
     ("DELETE", "/home/releases/{release_id:int}/library"): "library.releases.add",
     ("GET", "/home/release-sources"): "library.releases.read",
+    # A member's own list of sites and their switches: theirs alone, so reading New Releases is enough.
+    ("PUT", "/home/release-sources/switch"): "library.releases.read",
+    ("POST", "/home/release-sites"): "library.releases.read",
+    ("DELETE", "/home/release-sites/{site_id:int}"): "library.releases.read",
+    ("GET", "/home/reviews"): "library.releases.read",
+    ("GET", "/home/reviews/{review_id:int}/image"): "library.releases.read",
     ("GET", "/home/shop-editions"): "library.releases.read",
     ("GET", "/home/shop-editions/{link_id:int}/image"): "library.releases.read",
     ("GET", "/album-details"): "library.browse.read",

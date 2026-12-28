@@ -367,6 +367,8 @@ def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(
     class Catalog:
         def upsert_releases(self, releases): return len(list(releases))
         def upsert_shop_links(self, links): return len(list(links))
+        def upsert_reviews(self, reviews, **_kwargs): return len(list(reviews))
+        def member_sites_to_read(self): return []
         def newsletters_to_read(self, ids): return set(ids)
         def record_newsletter(self, *_args, **_kwargs): recorded.append(_args[0])
         def releases_needing_details(self, limit): return [{"id": n, "release_mbid": f"r{n}"} for n in range(limit)]
@@ -391,6 +393,8 @@ def test_a_refused_newsletter_waits_for_the_next_run_and_three_refusals_end_the_
     class Catalog:
         def upsert_releases(self, releases): return len(list(releases))
         def upsert_shop_links(self, links): return len(list(links))
+        def upsert_reviews(self, reviews, **_kwargs): return len(list(reviews))
+        def member_sites_to_read(self): return []
         def newsletters_to_read(self, ids): return set(ids)
         def record_newsletter(self, message_id, **_kwargs): recorded.append(message_id)
         def releases_needing_details(self, limit): return []
@@ -413,12 +417,19 @@ def test_a_refused_newsletter_waits_for_the_next_run_and_three_refusals_end_the_
 def test_one_failing_or_refusing_source_does_not_stop_the_others():
     class Catalog:
         def __init__(self):
-            self.recorded, self.links = {}, []
+            self.recorded, self.links, self.reviews, self.sites, self.read = {}, [], [], [], {}
         def upsert_releases(self, releases):
             return len(list(releases))
         def upsert_shop_links(self, links):
             self.links += list(links)
             return len(self.links)
+        def upsert_reviews(self, reviews, site_id=None):
+            self.reviews += [(site_id, review.title) for review in reviews]
+            return len(self.reviews)
+        def member_sites_to_read(self):
+            return [dict(site) for site in self.sites]
+        def save_member_site_read(self, site_id, read):
+            self.read[site_id] = (read["status"], read["reason"])
         def releases_needing_details(self, limit):
             return []
         def newsletters_to_read(self, message_ids):
@@ -442,3 +453,25 @@ def test_one_failing_or_refusing_source_does_not_stop_the_others():
     assert catalog.recorded["shop:GEP"] == "ok" and catalog.recorded["musicbrainz-details"] == "ok"
     assert catalog.recorded["shop:Just For Kicks"] == "failed"  # a page without products is a changed page
     assert "newsletters" not in catalog.recorded  # no mailbox set
+
+
+    # Sites members added are read with their own guarded fetch; one that fails is marked and the next is still read.
+    review = ("<rss><channel><title>A Blog</title><item><title>Northlight – Low Water Review</title>"
+              "<link>https://blog.example/low-water</link><description>Rating: 8/10</description></item></channel></rss>")
+    site = lambda number, host: {  # noqa: E731
+        "id": number, "address": f"https://{host}/", "name": host, "kind": "news", "reader": "feed", "read_url": f"https://{host}/feed"}
+    catalog.sites = [site(1, "gone.example"), site(2, "blog.example")]
+    asked = []
+
+    def fetch_site(url):
+        asked.append(url)
+        if "gone" in url:
+            raise OSError("no answer")
+        return review
+
+    release_refresh.refresh_releases(
+        {}, logger=logging.getLogger("test"), catalog=catalog, fetch=fetch, fetch_text=lambda _url: "",
+        fetch_site_text=fetch_site, today=TODAY, pause=lambda _seconds: None)
+    assert asked == ["https://gone.example/feed", "https://blog.example/feed"]
+    assert catalog.read == {1: ("unreadable", "The site could not be read last time."), 2: ("ok", "")}
+    assert catalog.reviews == [(2, "Low Water")] and catalog.recorded["member-sites"] == "ok"

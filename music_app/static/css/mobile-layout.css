@@ -301,6 +301,12 @@
 .mobile-album-identity, .gallery-bar__home-tabs { display: none; }
 /* Owner (2026-12-26): Home is the root page on web too. Its section tabs take a row of their own under the name. */
 .gallery-bar__home-tabs:not([hidden]) { display: block; grid-column: 1 / -1; flex: 0 0 100%; min-width: 0; }
+/* Home's tabs end with "Add a site" (release-sites.js). */
+.gallery-bar__home-tabs:not([hidden]):has(.home-add-site) { display: flex; align-items: center; gap: 12px; }
+.gallery-bar__home-tabs > .in-page-tabs { flex: 1 1 auto; }
+.home-add-site { flex: 0 0 auto; margin-left: auto; }
+/* Sites feed every section but Recent. */
+.gallery-bar__home-tabs:has([data-in-page-tab="recent"][aria-selected="true"]) > .home-add-site { display: none; }
 .mobile-home > [data-gallery-bar-instance="gallery"] { flex-wrap: wrap; }
 .mobile-home > [data-gallery-bar-instance="gallery"] > .gallery-bar__actions, .gallery-bar__actions[hidden] { display: none !important; }
 .mobile-home .in-page-tabs { justify-content: flex-start; gap: 24px; overflow-x: auto; scrollbar-width: none; }

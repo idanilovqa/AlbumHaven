@@ -61,6 +61,8 @@ def owned(runtime_url, monkeypatch):
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from integration.release_catalog where artist = %s", (artist,))
         connection.execute("delete from integration.release_shop_links where artist = %s", (artist,))
+        connection.execute("delete from integration.release_reviews where artist = %s", (artist,))
+        connection.execute("delete from integration.release_member_sites where address like %s", (f"%{handle}%",))
         connection.execute("delete from library.libraries where id = %s", (library,))
         connection.execute("delete from app.accounts where id = any(%s)", (accounts,))
 
@@ -158,7 +160,7 @@ def test_the_same_edition_at_two_shops_is_one_line_with_two_links(catalog, owned
     }
     catalog.upsert_shop_links([link("one", "black"), link("two", "black"), link("one", "gold")])
     catalog.upsert_shop_links([link("one", "black")])  # seen again: still one row
-    albums = [album for album in catalog.shop_editions() if album["artist"] == artist]
+    albums = [album for album in catalog.shop_editions(account_id=owned["adder"]) if album["artist"] == artist]
     assert len(albums) == 1
     album = albums[0]
     assert (album["date"], album["listed_date"], album["preorder"]) == ((TODAY + timedelta(days=3)).isoformat(), TODAY.isoformat(), True)
@@ -250,3 +252,63 @@ def test_what_each_site_answered_last_is_read_back(catalog):
     assert state["last_status"] == "refused" and state["last_finished_at"] is not None
     with catalog._connection() as connection:
         connection.execute("delete from integration.release_refresh_state where source = %s", (source,))
+
+
+def test_reviews_sites_and_switches_are_each_members_own(catalog, owned):
+    from music_app.services.release_reviews import Review
+
+    artist, adder, other = owned["artist"], owned["adder"], owned["other"]
+    host = f"releases-{artist[-10:]}.example"
+    louder = Review("feed:Louder", "Louder", f"https://louder.example/{host}", artist, "Reviewed", "8 / 10", "https://cdn.example/r.jpg", TODAY)
+    assert catalog.upsert_reviews([louder]) == 1
+    assert catalog.upsert_reviews([louder]) == 0  # read again, unchanged: nothing is written
+
+    site = catalog.add_member_site(adder, f"https://{host}/", host)
+    assert catalog.add_member_site(adder, f"https://{host}/", host)["id"] == site["id"]  # added twice: one site
+    assert (site["status"], site["reader"]) == ("waiting", "")
+    catalog.save_member_site_read(site["id"], {
+        "name": "A Blog", "kind": "news", "reader": "feed", "read_url": f"https://{host}/feed", "status": "ok", "reason": ""})
+    assert [(row["name"], row["status"]) for row in catalog.member_sites(adder)] == [("A Blog", "ok")]
+    assert catalog.member_sites(other) == []
+    assert site["id"] in {row["id"] for row in catalog.member_sites_to_read()}
+
+    key = f"site:{site['id']}"
+    catalog.upsert_reviews([Review(key, "A Blog", f"https://{host}/post", artist, "Own Pick", "", "", TODAY)], site_id=site["id"])
+    identity = release_identity_key(artist, "Own Shop Album")
+    catalog.upsert_shop_links([{
+        "edition_key": f"{identity}|cd", "shop": "A Blog", "url": f"https://{host}/cd", "identity_key": identity, "artist": artist,
+        "title": "Own Shop Album", "format": "CD", "edition_name": "cd", "release_date": TODAY, "listed_date": TODAY,
+        "image_url": "", "preorder": False, "site_id": site["id"],
+    }])
+
+    def seen(account):
+        return [(review["title"], review["verdict"], review["site"]) for review in catalog.list_reviews(account_id=account)
+                if review["artist"] == artist]
+
+    def shop_titles(account):
+        return [album["title"] for album in catalog.shop_editions(account_id=account) if album["artist"] == artist]
+
+    assert seen(adder) == [("Own Pick", "", "A Blog"), ("Reviewed", "8 / 10", "Louder")]
+    assert seen(other) == [("Reviewed", "8 / 10", "Louder")]  # another member's site is not theirs
+    assert shop_titles(adder) == ["Own Shop Album"] and shop_titles(other) == []
+    reviewed = next(review for review in catalog.list_reviews(account_id=other) if review["artist"] == artist)
+    assert reviewed["image_url"] == f"/home/reviews/{reviewed['id']}/image"
+    assert catalog.review_image_source(reviewed["id"], account_id=other) == "https://cdn.example/r.jpg"
+
+    # A switch is the member's own: off for one, still on for the other.
+    catalog.set_site_switch(adder, "feed:Louder", enabled=False)
+    catalog.set_site_switch(adder, "feed:Louder", enabled=False)
+    assert catalog.site_switches(adder) == {"feed:Louder"} and catalog.site_switches(other) == set()
+    assert seen(adder) == [("Own Pick", "", "A Blog")] and seen(other) == [("Reviewed", "8 / 10", "Louder")]
+    assert catalog.review_image_source(reviewed["id"], account_id=adder) == ""
+    catalog.set_site_switch(adder, key, enabled=False)
+    assert seen(adder) == [] and shop_titles(adder) == []
+    catalog.set_site_switch(adder, key, enabled=True)
+    catalog.set_site_switch(adder, "feed:Louder", enabled=True)
+    assert len(seen(adder)) == 2 and catalog.site_switches(adder) == set()
+
+    # Removing a site is for the member who has it; with its last member go its reviews and editions.
+    assert catalog.remove_member_site(other, site["id"]) is False
+    assert catalog.remove_member_site(adder, site["id"]) is True
+    assert seen(adder) == [("Reviewed", "8 / 10", "Louder")] and shop_titles(adder) == []
+    assert site["id"] not in {row["id"] for row in catalog.member_sites_to_read()}

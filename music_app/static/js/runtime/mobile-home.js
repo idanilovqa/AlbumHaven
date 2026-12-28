@@ -42,6 +42,8 @@ function syncMobileHome() {
       tabs = document.createElement('div');
       tabs.className = 'gallery-bar__home-tabs';
       tabs.innerHTML = buildInPageTabsHtml({ id: 'mobile-recents-navigation', label: 'Home sections', selectedKey: 'recent', tabs: homeSectionTabs() });
+      // Owner (2026-12-28): adding a site is a "+" icon at the end of the tabs, without text.
+      if (homeReleasesAllowed('read')) tabs.insertAdjacentHTML('beforeend', buildAddReleaseSiteButtonHtml('home-add-site'));
       bar.appendChild(tabs);
       mountInPageTabs(tabs.querySelector('[role="tablist"]'));
       host.setAttribute('aria-label', 'Home');

@@ -10,6 +10,7 @@
   // small: an icon beside a label inside one control (a duplicate copy's tab), no taller than the label.
   const actionButtonSizes = new Set(['medium', 'small']);
   const iconPaths = Object.freeze({
+    add: 'M12 5v14M5 12h14',
     calendar: 'M4 5h16v15H4V5ZM8 3v4M16 3v4M4 10h16',
     copy: 'M8 8h12v12H8V8ZM4 16H3V3h13v1M8 4H4v4',
     cover: 'M5 5h14v14H5V5Zm0 10 4-4 4 4 2-2 4 4M14.5 8.5h.01',

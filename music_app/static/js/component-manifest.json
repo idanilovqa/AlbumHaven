@@ -99,6 +99,7 @@
       "js/runtime/gallery-return-place.js",
       "js/runtime/in-page-tabs.js",
       "js/runtime/release-countdown.js",
+      "js/runtime/floating-window.js",
       "js/runtime/home-releases.js",
       "js/runtime/release-sites.js",
       "js/runtime/mobile-home.js",
@@ -1872,6 +1873,15 @@
       ],
       "hostReads": []
     },
+    "js/runtime/floating-window.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/library-settings.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/trigger-anchor.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/home-releases.js": {
       "requires": [
         "js/button-component.js",
@@ -1896,12 +1906,15 @@
     },
     "js/runtime/release-sites.js": {
       "requires": [
+        "js/button-component.js",
         "js/navigation-tree.js",
         "js/runtime/alert-components.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/floating-window.js",
         "js/runtime/home-releases.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
         "js/runtime/utility-list-builders.js",
         "js/runtime/utility-renderers-and-actions.js"
       ],
@@ -1913,6 +1926,7 @@
         "js/runtime/home-releases.js",
         "js/runtime/in-page-tabs.js",
         "js/runtime/mobile-navigation.js",
+        "js/runtime/release-sites.js",
         "js/runtime/view-state-helpers.js"
       ],
       "hostReads": []

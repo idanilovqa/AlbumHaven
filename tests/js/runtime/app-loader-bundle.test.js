@@ -133,6 +133,7 @@ const expectedRuntimeOrder = [
   'gallery-return-place.js',
   'in-page-tabs.js',
   'release-countdown.js',
+  'floating-window.js',
   'home-releases.js',
   'release-sites.js',
   'mobile-home.js',

@@ -28,13 +28,37 @@
 
 /* Settings, New releases (runtime/release-sites.js). */
 .release-sites { display: grid; margin: 8px 0 22px; padding: 0; list-style: none; }
-.release-site { display: grid; grid-template-columns: minmax(150px, 230px) minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 36px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.release-sites-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; font-size: 14px; }
+.release-site { display: grid; grid-template-columns: minmax(150px, 230px) minmax(0, 1fr) auto auto auto; align-items: center; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.release-site__state { grid-column: 3; }
+.release-site__remove { grid-column: 4; }
+:root .release-site__switch { grid-column: 5; width: auto; min-height: 0; padding: 0; }
+.release-site__switch > .gallery-switch__track { margin-left: 0; }
+.release-site__switch:disabled { opacity: .45; cursor: default; }
+
+
+/* Reviews: the card's own lines under the album. */
+.home-review-card { cursor: pointer; }
+.home-review-foot { display: grid; justify-items: start; gap: 4px; padding-top: 6px; }
+.home-review-verdict { margin: 0; color: var(--star-on); font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.home-review-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: inherit; font-size: 12px; text-underline-offset: 3px; }
+.home-review-link__icon { flex: 0 0 auto; width: 12px; height: 12px; }
+
+/* The one field of "Add a site" (FloatingWindow body). */
+.add-release-site { display: grid; gap: 8px; }
+.add-release-site > label, .add-release-site__message { margin: 0; color: var(--muted, currentColor); font-size: 13px; }
+.add-release-site__row { display: flex; gap: 8px; }
+.add-release-site__row > input { flex: 1 1 auto; width: auto; min-width: 0; min-height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
+.add-release-site__row > input:focus-visible { outline: 2px solid var(--appearance-focus-outline, var(--accent)); outline-offset: 1px; }
 .release-site a { overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .release-site__note { color: var(--muted, currentColor); font-size: 12px; }
 
 @media (max-width: 900px) {
-  .release-site { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 8px 0; }
+  .release-site { grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 2px 10px; padding: 8px 0; }
   .release-site__note { grid-row: 2; grid-column: 1 / -1; }
+  .release-site__state { grid-column: 2; }
+  .release-site__remove { grid-column: 3; }
+  :root .release-site__switch { grid-column: 4; }
   .home-section-bar { margin: 10px 0 12px; }
   .home-recent-plays { grid-column: 1 / -1; margin-top: 4px; font-size: 10px; }
   .home-shop-album { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px; }

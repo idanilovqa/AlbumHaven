@@ -5,7 +5,7 @@ member sees why nothing comes from it; the refresh never asks it.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from music_app.services.release_feeds import FEEDS
 from music_app.services.release_shops import JUST_FOR_KICKS, SHOPIFY_SHOPS, WOOCOMMERCE_SHOPS
@@ -48,18 +48,49 @@ def _site_of(url: str) -> str:
     return "/".join(url.split("/")[:3])
 
 
-def release_sources(states: Mapping[str, Mapping[str, object]]) -> list[dict[str, object]]:
-    """All sites by name. ``states`` is what the last refresh recorded for each source."""
+BUILT_IN_HOSTS = frozenset(
+    host.removeprefix("www.") for host in (
+        url.split("/")[2] for url in (
+            *(feed["url"] for feed in FEEDS), *(shop["base"] for shop in _SHOPS), *(site["url"] for site in UNREADABLE),
+        )
+    )
+)
+
+
+def built_in_source_keys() -> frozenset[str]:
+    return frozenset([*(f"feed:{feed['name']}" for feed in FEEDS), *(f"shop:{shop['shop']}" for shop in _SHOPS)])
+
+
+def member_source(site: Mapping[str, object], switched_off: Iterable[str]) -> dict[str, object]:
+    """A site the member added, as the list shows it."""
+    key = f"site:{int(site['id'])}"
+    checked = site.get("checked_at")
+    return {
+        "key": key, "id": int(site["id"]), "own": True, "enabled": key not in switched_off, "name": site["name"],
+        "kind": site["kind"], "url": site["address"], "status": site["status"], "reason": site["reason"],
+        "checked_at": checked.isoformat() if checked else "", "count": 0,
+    }
+
+
+def release_sources(
+    states: Mapping[str, Mapping[str, object]], *, switched_off: Iterable[str] = (),
+    member_sites: Iterable[Mapping[str, object]] = (),
+) -> list[dict[str, object]]:
+    """All sites by name. ``states`` is what the last refresh recorded for each source; the rest is the member's."""
+    switched_off = set(switched_off)
     def readable(kind: str, key: str, name: str, url: str) -> dict[str, object]:
         state = states.get(key) or {}
         status, reason = {
             "ok": ("ok", ""), "refused": ("unreadable", BLOCKED), "failed": ("unreadable", "The site could not be read last time."),
         }.get(str(state.get("last_status") or ""), ("waiting", ""))
         checked = state.get("last_finished_at")
-        return {"name": name, "kind": kind, "url": url, "status": status, "reason": reason,
+        return {"key": key, "own": False, "enabled": key not in switched_off,
+                "name": name, "kind": kind, "url": url, "status": status, "reason": reason,
                 "checked_at": checked.isoformat() if checked else "", "count": int(state.get("item_count") or 0)}
 
     sources = [readable("news", f"feed:{feed['name']}", feed["name"], _site_of(feed["url"])) for feed in FEEDS]
     sources += [readable("shop", f"shop:{shop['shop']}", shop["shop"], shop["base"]) for shop in _SHOPS]
-    sources += [{**site, "kind": "news", "status": "unreadable", "checked_at": "", "count": 0} for site in UNREADABLE]
+    sources += [{**site, "key": "", "own": False, "enabled": False, "kind": "news", "status": "unreadable",
+                 "checked_at": "", "count": 0} for site in UNREADABLE]
+    sources += [member_source(site, switched_off) for site in member_sites]
     return sorted(sources, key=lambda source: (source["kind"], str(source["name"]).casefold()))

@@ -77343,6 +77343,252 @@ function releaseCountdownTimerRunning() {
 
 // END js/runtime/release-countdown.js
 
+// BEGIN js/runtime/floating-window.js
+
+
+
+
+const floatingWindowState = { current: null };
+const FLOATING_WINDOW_EDGE = 8;
+
+function floatingWindowUsesSheet() {
+  return Number(window.innerWidth) <= 900;
+}
+
+
+function floatingWindowFloor() {
+  const player = document.querySelector('.global-player');
+  const top = player && !player.hidden ? player.getBoundingClientRect().top : window.innerHeight;
+  return Math.min(window.innerHeight, top > 0 ? top : window.innerHeight) - FLOATING_WINDOW_EDGE;
+}
+
+function placeFloatingWindow(element, left, top) {
+  const box = element.getBoundingClientRect();
+  const maxLeft = Math.max(FLOATING_WINDOW_EDGE, window.innerWidth - box.width - FLOATING_WINDOW_EDGE);
+  const maxTop = Math.max(FLOATING_WINDOW_EDGE, floatingWindowFloor() - box.height);
+  element.style.left = `${Math.round(Math.min(Math.max(FLOATING_WINDOW_EDGE, left), maxLeft))}px`;
+  element.style.top = `${Math.round(Math.min(Math.max(FLOATING_WINDOW_EDGE, top), maxTop))}px`;
+}
+
+function closeFloatingWindow(options = {}) {
+  const current = floatingWindowState.current;
+  if (!current) return;
+  floatingWindowState.current = null;
+  closeChoiceSelectMenu();
+  current.element.remove();
+  current.backdrop?.remove();
+  window.removeEventListener('resize', current.onResize);
+  window.removeEventListener('keydown', current.onKeyDown, true);
+  document.removeEventListener('click', current.onOutsideClick);
+  if (options.restoreFocus !== false && current.returnFocus?.isConnected) current.returnFocus.focus({ preventScroll: true });
+  current.onClose?.();
+}
+
+
+function openFloatingWindow({ title, bodyHtml = '', trailingHtml = '', anchor = null, onClose = null } = {}) {
+  closeFloatingWindow({ restoreFocus: false });
+  const sheet = floatingWindowUsesSheet();
+  const element = document.createElement('section');
+  element.className = `floating-window${sheet ? ' floating-window--sheet' : ''}`;
+  element.setAttribute('role', 'dialog');
+  element.setAttribute('aria-label', String(title || ''));
+  element.tabIndex = -1;
+
+  element.innerHTML = `<header class="floating-window__bar"><span class="floating-window__title" data-hover-label>${escapeHtml(title || '')}</span>`
+    + `<span class="floating-window__after-title">${trailingHtml}</span><span class="floating-window__end">${ButtonComponent.renderActionButton({
+      presentation: 'bare', ariaLabel: 'Close', title: 'Close', icon: 'close', attributes: { 'data-close-floating-window': '1' },
+    })}</span></header><div class="floating-window__body">${bodyHtml}</div>`;
+  let backdrop = null;
+  if (sheet) {
+    backdrop = document.createElement('div');
+    backdrop.className = 'floating-window-backdrop';
+    backdrop.addEventListener('click', () => closeFloatingWindow());
+    document.body.append(backdrop);
+    element.style.bottom = `${Math.max(0, window.innerHeight - floatingWindowFloor() - FLOATING_WINDOW_EDGE)}px`;
+  }
+  document.body.append(element);
+  const current = { element, backdrop, onClose, returnFocus: anchor || document.activeElement, onResize: null, onKeyDown: null, onOutsideClick: null };
+
+
+  current.onKeyDown = (event) => {
+    if (event.key !== 'Escape' || event.target.closest?.('.confirm-modal')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!closeChoiceSelectMenu(true)) closeFloatingWindow();
+  };
+
+  window.addEventListener('keydown', current.onKeyDown, true);
+
+  current.onOutsideClick = (event) => {
+    if (element.contains(event.target)) return;
+    requestAnimationFrame(() => {
+      if (floatingWindowState.current === current && anchor && !(anchor.isConnected && anchor.getClientRects().length)) closeFloatingWindow({ restoreFocus: false });
+    });
+  };
+  document.addEventListener('click', current.onOutsideClick);
+  current.onResize = () => {
+    if (floatingWindowUsesSheet() !== sheet) closeFloatingWindow();
+    else if (!sheet) { const box = element.getBoundingClientRect(); placeFloatingWindow(element, box.left, box.top); }
+  };
+  window.addEventListener('resize', current.onResize);
+  floatingWindowState.current = current;
+  if (!sheet) {
+    const beside = anchor?.getBoundingClientRect?.();
+    const width = element.getBoundingClientRect().width;
+
+
+    const under = beside && beside.height <= 80;
+    const left = !beside ? window.innerWidth - width - 32
+      : under ? beside.right - width
+        : beside.right + 12 + width <= window.innerWidth ? beside.right + 12 : beside.left - width - 12;
+    placeFloatingWindow(element, left, !beside ? 96 : under ? beside.bottom + 8 : beside.top);
+    bindFloatingWindowDrag(element);
+  }
+  element.addEventListener('click', (event) => {
+    if (event.target.closest('[data-close-floating-window]')) closeFloatingWindow();
+    else handleChoiceSelectClick(event);
+  });
+  element.addEventListener('keydown', handleChoiceSelectKeyDown);
+  (element.querySelector('[autofocus]') || element).focus({ preventScroll: true });
+  return {
+    element, body: element.querySelector('.floating-window__body'), close: closeFloatingWindow,
+    setTitleTrailing: (html) => { element.querySelector('.floating-window__after-title').innerHTML = html; },
+  };
+}
+
+function bindFloatingWindowDrag(element) {
+  const bar = element.querySelector('.floating-window__bar');
+  bar.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || event.target.closest('button, a, input')) return;
+    const box = element.getBoundingClientRect();
+    const offsetX = event.clientX - box.left;
+    const offsetY = event.clientY - box.top;
+    const move = (moved) => placeFloatingWindow(element, moved.clientX - offsetX, moved.clientY - offsetY);
+    const stop = () => {
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', stop);
+      bar.removeEventListener('pointercancel', stop);
+    };
+    bar.setPointerCapture(event.pointerId);
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', stop);
+    bar.addEventListener('pointercancel', stop);
+    event.preventDefault();
+  });
+}
+
+
+
+const choiceSelectState = { open: null };
+
+function buildChoiceSelectHtml({ name, label, options = [], value = '', className = '' } = {}) {
+
+  const choices = options.map((option) => ({ value: String(option.value), label: String(option.label), text: String(option.text ?? option.label) }));
+  const chosen = choices.find((option) => option.value === String(value)) || choices[0] || { value: '', label: '' };
+  return `<div class="ui-dropdown-control ui-dropdown-control--small choice-select${className ? ` ${escapeHtml(className)}` : ''}">`
+    + `<input type="text" readonly role="combobox" aria-haspopup="listbox" aria-expanded="false" autocomplete="off" aria-label="${escapeHtml(label)}"`
+    + ` data-choice-select="${escapeHtml(name)}" data-choice-value="${escapeHtml(chosen.value)}" data-choice-options="${escapeHtml(JSON.stringify(choices))}"`
+    + ` value="${escapeHtml(chosen.label)}"></div>`;
+}
+
+function closeChoiceSelectMenu(returnFocus = false) {
+  const open = choiceSelectState.open;
+  if (!open) return false;
+  choiceSelectState.open = null;
+  clearTriggerAnchor(open.menu);
+  open.menu.remove();
+  open.field.setAttribute('aria-expanded', 'false');
+  document.removeEventListener('pointerdown', open.onOutside, true);
+  window.removeEventListener('resize', open.position);
+  if (returnFocus) open.field.focus({ preventScroll: true });
+  return true;
+}
+
+function chooseChoiceSelectOption(field, value, label) {
+  const changed = field.getAttribute('data-choice-value') !== value;
+  field.setAttribute('data-choice-value', value);
+  field.value = label;
+  closeChoiceSelectMenu(true);
+  if (changed) field.dispatchEvent(new CustomEvent('choice-select-change', { bubbles: true, detail: { name: field.getAttribute('data-choice-select'), value } }));
+}
+
+function openChoiceSelectMenu(field) {
+  closeChoiceSelectMenu();
+  const choices = JSON.parse(field.getAttribute('data-choice-options') || '[]');
+  const selected = field.getAttribute('data-choice-value') || '';
+  const menu = document.createElement('div');
+  menu.className = 'gallery-anchored-menu choice-select-menu';
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', field.getAttribute('aria-label') || '');
+
+  menu.innerHTML = `<div class="trigger-anchor-scroll">${choices.map((choice, index) => ButtonComponent.renderButton({
+    label: choice.text ?? choice.label, className: 'gallery-menu-action',
+    attributes: { role: 'option', 'aria-selected': String(choice.value === selected), 'data-choice-index': String(index) },
+  })).join('')}</div>`;
+  document.body.append(menu);
+
+
+  const natural = measureUtilityChoiceListWidth(menu, '[data-choice-index]') + 20;
+  const check = '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+  menu.querySelectorAll('[data-choice-index]').forEach((row) => row.insertAdjacentHTML('afterbegin',
+    `<span class="utility-problem-filter-check" aria-hidden="true">${row.getAttribute('aria-selected') === 'true' ? check : ''}</span>`));
+  const position = () => {
+    if (!field.isConnected) { closeChoiceSelectMenu(); return; }
+    const box = field.getBoundingClientRect();
+
+    const width = Math.min(Math.max(box.width, natural), window.innerWidth - 16);
+    menu.style.width = `${width}px`;
+    menu.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - width - 8))}px`;
+    const vertical = resolveUtilityChoiceDropdownVerticalPlacement(box, menu.scrollHeight, floatingWindowFloor());
+    menu.style.top = `${vertical.top}px`;
+    menu.style.maxHeight = `${Math.min(vertical.maxHeight, 320)}px`;
+    syncTriggerAnchor(menu, field);
+  };
+  const onOutside = (event) => { if (!menu.contains(event.target) && event.target !== field) closeChoiceSelectMenu(); };
+  choiceSelectState.open = { field, menu, position, onOutside };
+  field.setAttribute('aria-expanded', 'true');
+  position();
+  document.addEventListener('pointerdown', onOutside, true);
+  window.addEventListener('resize', position);
+  menu.addEventListener('click', (event) => {
+    const choice = choices[Number(event.target.closest('[data-choice-index]')?.getAttribute('data-choice-index'))];
+    if (choice) chooseChoiceSelectOption(field, choice.value, choice.label);
+  });
+  menu.addEventListener('keydown', (event) => {
+    const buttons = [...menu.querySelectorAll('button')];
+    const index = buttons.indexOf(document.activeElement);
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); }
+      closeChoiceSelectMenu(true);
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+        : Math.max(0, Math.min(buttons.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus({ preventScroll: true });
+    }
+  });
+  (menu.querySelector('[aria-selected="true"]') || menu.querySelector('button'))?.focus({ preventScroll: true });
+}
+
+
+function handleChoiceSelectClick(event) {
+  const field = event.target.closest?.('[data-choice-select]');
+  if (!field) return false;
+  if (field.getAttribute('aria-expanded') === 'true') closeChoiceSelectMenu();
+  else openChoiceSelectMenu(field);
+  return true;
+}
+
+
+function handleChoiceSelectKeyDown(event) {
+  const field = event.target.closest?.('[data-choice-select]');
+  if (!field || !['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) return false;
+  event.preventDefault();
+  openChoiceSelectMenu(field);
+  return true;
+}
+
+// END js/runtime/floating-window.js
+
 // BEGIN js/runtime/home-releases.js
 
 
@@ -77363,6 +77609,7 @@ const homeReleasesState = {
   new: { releases: null, genres: [], selected: [], status: 'idle', request: 0 },
   upcoming: { releases: null, genres: [], selected: [], status: 'idle', request: 0 },
   shops: { albums: null, status: 'idle', request: 0, sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
+  reviews: { reviews: null, status: 'idle', request: 0 },
   details: new Map(),
   detailsLoads: new Map(),
   recentMenuRequest: 0,
@@ -77380,7 +77627,8 @@ function homeSectionTabs() {
   if (homeReleasesAllowed('read')) {
     tabs.push({ key: 'new', label: 'New releases', panelId: 'mobile-home-new' },
       { key: 'upcoming', label: 'Upcoming releases', panelId: 'mobile-home-upcoming' },
-      { key: 'shops', label: 'Shop editions', panelId: 'mobile-home-shops' });
+      { key: 'shops', label: 'Shop editions', panelId: 'mobile-home-shops' },
+      { key: 'reviews', label: 'Reviews', panelId: 'mobile-home-reviews' });
   }
   return tabs;
 }
@@ -77685,6 +77933,61 @@ function clearHomeReleaseLongPress() {
 }
 
 
+function buildHomeReviewCardHtml(review) {
+  const id = Number(review.id);
+  const title = String(review.title || '');
+  const image = String(review.image_url || '').trim();
+  const artboxHtml = buildAlbumArtboxHtml({
+    state: image ? 'ready' : 'empty',
+    label: `Album cover for ${title}`,
+    coverHtml: image ? `<img loading="lazy" decoding="async" src="${escapeHtml(image)}" alt="" data-cover-visual-state="ready">` : '',
+  });
+  const posted = new Date(`${review.date}T00:00:00`);
+  const day = Number.isFinite(posted.getTime()) ? posted.toLocaleDateString(undefined, { day: 'numeric', month: 'long' }) : '';
+  const verdict = String(review.verdict || '').trim();
+  const card = buildGalleryCardHtml({
+    identity: `home-review:${id}`, renderKey: `home-review:${id}`, albumKey: `home-review:${id}`, albumFallback: '',
+    openLabel: `Open the review of ${title}`, title, artist: review.artist, year: '', ratingHtml: '',
+    trackCount: 0, lengthDisplay: '', artboxHtml, sourceCategories: [], displayMode: 'cards',
+  }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(day)}</span>`)
+    .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-review-url="${escapeHtml(review.url)}"`);
+  const link = `<a class="home-review-link" href="${escapeHtml(review.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(review.site)}${ButtonComponent.renderIconSvg('external', { className: 'home-review-link__icon' })}</a>`;
+  return card.replace(/<\/section>\s*$/, `<div class="home-review-foot">${verdict ? `<p class="home-review-verdict">${escapeHtml(verdict)}</p>` : ''}${link}</div></section>`);
+}
+function renderHomeReviews() {
+  const panel = homeReleasesState.host?.querySelector('[data-home-section="reviews"]');
+  if (!panel) return;
+  const { reviews, status } = homeReleasesState.reviews;
+  panel.innerHTML = reviews?.length
+    ? `<div class="album-row mobile-home-grid home-review-grid">${reviews.map(buildHomeReviewCardHtml).join('')}</div>`
+    : buildHomeStatusHtml(reviews ? 'empty' : status, 'No reviews yet.');
+}
+async function loadHomeReviews() {
+  const section = homeReleasesState.reviews;
+  const request = ++section.request;
+  section.status = 'loading';
+  if (!section.reviews) renderHomeReviews();
+  try {
+    const payload = await fetchHomeJson('/home/reviews');
+    if (request !== section.request) return;
+    section.reviews = Array.isArray(payload.reviews) ? payload.reviews : [];
+    section.status = 'ready';
+  } catch (_error) {
+    if (request !== section.request) return;
+    section.reviews = null;
+    section.status = 'failed';
+  }
+  renderHomeReviews();
+}
+
+function refreshHomeAfterSiteChange() {
+  for (const section of ['reviews', 'shops']) {
+    homeReleasesState[section].status = 'idle';
+    if (homeReleasesState.shown && homeReleasesState.section === section) showHomeSection(section);
+  }
+}
+
+
 function homeShopAlbumKey(album) {
   return `${album.artist}|${album.title}|${album.date}`;
 }
@@ -77803,6 +78106,7 @@ function showHomeSection(section) {
   if (!homeReleasesState.shown || homeSectionLoaded(section)) return;
   if (section === 'recent') void loadHomeRecent();
   else if (section === 'shops') void loadHomeShops();
+  else if (section === 'reviews') void loadHomeReviews();
   else void loadHomeReleases(section);
 }
 function openHomeDropdown(input) {
@@ -77859,6 +78163,15 @@ function handleHomeReleasesClick(event) {
     if (availability) shops.availability = shops.availability === availability.dataset.homeShopAvailability ? 'all' : availability.dataset.homeShopAvailability;
     if (more) shops.expanded.add(more.dataset.homeShopMore);
     renderHomeShops();
+    return;
+  }
+  const review = target.closest('.home-review-card[data-home-review-url]');
+  if (review) {
+
+    event.stopImmediatePropagation();
+    if (target.closest('a[href]')) return;
+    event.preventDefault();
+    window.open(review.dataset.homeReviewUrl, '_blank', 'noopener');
     return;
   }
   const releaseId = homeReleaseCardId(target);
@@ -78067,16 +78380,40 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 // BEGIN js/runtime/release-sites.js
 
 
+
+
 const releaseSitesState = { sites: null, status: 'idle', view: 'news', request: 0 };
 const RELEASE_SITE_VIEWS = Object.freeze([['news', 'News and reviews'], ['shop', 'Shops']]);
+const RELEASE_SITE_ERRORS = Object.freeze({
+  invalid_site_address: 'Enter a web address.',
+  site_already_listed: 'This site is already in the list.',
+  site_limit_reached: 'You have added the most sites allowed.',
+});
+
+function buildAddReleaseSiteButtonHtml(className = '') {
+  return ButtonComponent.renderActionButton({
+    icon: 'add', presentation: 'bare', ariaLabel: 'Add a site', title: 'Add a site', className,
+    attributes: { 'data-add-release-site': '1' },
+  });
+}
 
 function buildReleaseSiteHtml(site) {
   const unreadable = site.status === 'unreadable';
   const checked = site.status === 'ok' ? `Read ${new Date(site.checked_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}` : 'Not read yet';
   const badge = unreadable ? buildStatusBadgeHtml({ label: "Can't be read", variant: 'warning' }) : '';
-  return `<li class="release-site${unreadable ? ' is-unreadable' : ''}" data-release-site="${escapeHtml(site.name)}">`
-    + `<a href="${escapeHtml(site.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(site.name)}</a>`
-    + `<span class="release-site__note">${escapeHtml(unreadable ? site.reason : checked)}</span>${badge}</li>`;
+  const name = escapeHtml(site.name);
+  const remove = site.own ? ButtonComponent.renderActionButton({
+    icon: 'close', presentation: 'bare', size: 'small', ariaLabel: `Remove ${site.name}`, title: 'Remove',
+    className: 'release-site__remove', attributes: { 'data-remove-release-site': String(site.id) },
+  }) : '';
+
+  const on = site.enabled === true && !unreadable;
+  const toggle = `<button class="gallery-switch release-site__switch" type="button" role="switch" aria-checked="${on}" aria-label="Read ${name}"`
+    + `${site.key && !unreadable ? ` data-release-site-switch="${escapeHtml(site.key)}"` : ' disabled'}>`
+    + '<span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span></button>';
+  return `<li class="release-site${unreadable ? ' is-unreadable' : ''}" data-release-site="${name}">`
+    + `<a href="${escapeHtml(site.url)}" target="_blank" rel="noopener noreferrer">${name}</a>`
+    + `<span class="release-site__note">${escapeHtml(unreadable ? site.reason : checked)}</span><span class="release-site__state">${badge}</span>${remove}${toggle}</li>`;
 }
 
 function buildReleaseSitesHtml() {
@@ -78085,8 +78422,11 @@ function buildReleaseSitesHtml() {
   const shown = sites.filter(site => site.kind === view);
   const section = (title, rows) => (rows.length
     ? `${buildUtilitySectionHeading(`${title} (${rows.length})`)}<ul class="release-sites">${rows.map(buildReleaseSiteHtml).join('')}</ul>` : '');
-  return section('Read every day', shown.filter(site => site.status !== 'unreadable'))
-    + section("Can't be read", shown.filter(site => site.status === 'unreadable'));
+  const title = RELEASE_SITE_VIEWS.find(([key]) => key === view)[1];
+  return `<div class="release-sites-bar"><strong>${title}</strong>${buildAddReleaseSiteButtonHtml()}</div>`
+    + section('Added by you', shown.filter(site => site.own))
+    + section('Read every day', shown.filter(site => !site.own && site.status !== 'unreadable'))
+    + section("Can't be read", shown.filter(site => !site.own && site.status === 'unreadable'));
 }
 
 function renderUtilityReleaseSites() {
@@ -78123,12 +78463,94 @@ async function loadUtilityReleaseSites() {
   if (state.utility.activeTab === 'release-sites') renderUtilityModalContent();
 }
 
+
+function releaseSitesChanged() {
+  if (state.utility.activeTab === 'release-sites') void loadUtilityReleaseSites();
+  else releaseSitesState.sites = null;
+  refreshHomeAfterSiteChange();
+}
+
+function jsonRequest(method, body) {
+  return { method, headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+async function switchReleaseSite(toggle) {
+  const enabled = toggle.getAttribute('aria-checked') !== 'true';
+  const key = toggle.getAttribute('data-release-site-switch');
+  toggle.setAttribute('aria-checked', String(enabled));
+  try {
+    await fetchHomeJson('/home/release-sources/switch', jsonRequest('PUT', { key, enabled }));
+    const site = releaseSitesState.sites?.find(candidate => candidate.key === key);
+    if (site) site.enabled = enabled;
+    refreshHomeAfterSiteChange();
+  } catch (_error) {
+    toggle.setAttribute('aria-checked', String(!enabled));
+    showToast('Unable to change this site.', 'error', 3200);
+  }
+}
+
+async function removeReleaseSite(id) {
+  try {
+    await fetchHomeJson(`/home/release-sites/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    releaseSitesChanged();
+  } catch (_error) {
+    showToast('Unable to remove this site.', 'error', 3200);
+  }
+}
+
+function buildAddReleaseSiteFormHtml() {
+  return '<form class="add-release-site" data-add-release-site-form novalidate>'
+    + '<label for="add-release-site-address">Address of a news, review or shop site</label>'
+    + '<div class="add-release-site__row"><input id="add-release-site-address" name="address" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" maxlength="2048" autofocus>'
+    + `${ButtonComponent.renderButton({ label: 'Add', type: 'submit', variant: 'primary' })}</div>`
+    + '<p class="add-release-site__message" role="status" hidden></p></form>';
+}
+
+function openAddReleaseSiteWindow(anchor) {
+  openFloatingWindow({ title: 'Add a site', bodyHtml: buildAddReleaseSiteFormHtml(), anchor });
+}
+
+async function submitAddReleaseSite(form) {
+  const field = form.querySelector('input[name="address"]');
+  const submit = form.querySelector('button[type="submit"]');
+  const message = form.querySelector('[role="status"]');
+  const say = (text) => { message.textContent = text; message.hidden = false; };
+  if (!field.value.trim()) { say(RELEASE_SITE_ERRORS.invalid_site_address); return; }
+  submit.disabled = true;
+  say('Reading the site…');
+  try {
+    const { site } = await fetchHomeJson('/home/release-sites', jsonRequest('POST', { address: field.value.trim() }));
+    if (!form.isConnected) return;
+    if (site.status === 'ok') {
+      field.value = '';
+      say(`Added: ${site.name}.`);
+    } else say(`Added, but it can't be read: ${String(site.reason || '').replace(/\.$/, '').toLowerCase()}. It is listed in Settings.`);
+    releaseSitesChanged();
+  } catch (error) {
+    if (form.isConnected) say(RELEASE_SITE_ERRORS[error?.message] || 'Album Haven could not add the site.');
+  } finally {
+    submit.disabled = false;
+  }
+}
+
 function initReleaseSites() {
   document.addEventListener('click', (event) => {
+    const add = event.target.closest?.('[data-add-release-site]');
+    if (add) { openAddReleaseSiteWindow(add); return; }
+    const toggle = event.target.closest?.('[data-release-site-switch]');
+    if (toggle) { void switchReleaseSite(toggle); return; }
+    const remove = event.target.closest?.('[data-remove-release-site]');
+    if (remove) { void removeReleaseSite(remove.getAttribute('data-remove-release-site')); return; }
     const key = event.target.closest?.('[data-utility-release-sites-key]')?.getAttribute('data-utility-release-sites-key');
     if (!key || key === releaseSitesState.view) return;
     releaseSitesState.view = key;
     renderUtilityModalContent();
+  });
+  document.addEventListener('submit', (event) => {
+    const form = event.target.closest?.('[data-add-release-site-form]');
+    if (!form) return;
+    event.preventDefault();
+    void submitAddReleaseSite(form);
   });
 }
 
@@ -78180,6 +78602,8 @@ function syncMobileHome() {
       tabs = document.createElement('div');
       tabs.className = 'gallery-bar__home-tabs';
       tabs.innerHTML = buildInPageTabsHtml({ id: 'mobile-recents-navigation', label: 'Home sections', selectedKey: 'recent', tabs: homeSectionTabs() });
+
+      if (homeReleasesAllowed('read')) tabs.insertAdjacentHTML('beforeend', buildAddReleaseSiteButtonHtml('home-add-site'));
       bar.appendChild(tabs);
       mountInPageTabs(tabs.querySelector('[role="tablist"]'));
       host.setAttribute('aria-label', 'Home');

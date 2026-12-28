@@ -1877,9 +1877,10 @@
     },
     {
       "id": "js:runtime/release-sites.js#initReleaseSites",
-      "action": "click listeners installed by initReleaseSites",
+      "action": "click and submit listeners installed by initReleaseSites",
       "entrypoints": [
-        "js:music_app/static/js/runtime/release-sites.js#initReleaseSites:event:click"
+        "js:music_app/static/js/runtime/release-sites.js#initReleaseSites:event:click",
+        "js:music_app/static/js/runtime/release-sites.js#initReleaseSites:event:submit"
       ],
       "owners": [
         "music_app/static/js/runtime/release-sites.js"
@@ -5660,10 +5661,14 @@
       "requestOwnership": {
         "allowed": [
           "/home/recent-albums",
+          "/home/release-sites",
+          "/home/release-sites/*",
           "/home/release-sources",
+          "/home/release-sources/switch",
           "/home/releases",
           "/home/releases/*",
           "/home/releases/*/library",
+          "/home/reviews",
           "/home/shop-editions"
         ],
         "forbidden": [
@@ -23508,6 +23513,252 @@
       "command": "python -m pytest tests/py/test_background_worker_bounded_contracts.py::test_the_worker_supervisor_probes_its_worker_only_per_start_and_restart_however_many_checks_run",
       "testIdentity": "test_the_worker_supervisor_probes_its_worker_only_per_start_and_restart_however_many_checks_run",
       "rollback": "Identity probes run per worker start and per watchdog restart; probing on every check, or restarting without the backoff, would make open_calls grow with the checks and fail this contract. Reverting the watchdog leaves the plain restart loop."
+    },
+    {
+      "id": "js:runtime/floating-window.js#bindFloatingWindowDrag",
+      "action": "pointercancel/pointerdown/pointermove/pointerup listeners installed by bindFloatingWindowDrag",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointercancel",
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointerdown",
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointermove",
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointerup"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/floating-window.js#openFloatingWindow",
+      "action": "click/keydown/resize listeners installed by openFloatingWindow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:click",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:keydown",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:resize",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:timer:requestAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "domQueries": 10,
+        "domMutations": 0,
+        "renderCommits": 0,
+        "nodesCreated": 0,
+        "listeners": 0,
+        "observers": 0
+      },
+      "growth": {
+        "metric": "domQueries",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/floating-window.test.js",
+      "testIdentity": "bounded interaction: a resized page moves the open window back on screen, whatever the page holds",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; the window is unchanged. Reverting removes the test and returns this entry to static proof, which the guard rejects for its resize entrypoint."
+    },
+    {
+      "id": "js:runtime/release-sites.js#switchReleaseSite",
+      "action": "Switch one site on or off for this member",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/release-sites.js#switchReleaseSite:request:fetchHomeJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/release-sites.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home/release-sources/switch"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/release-sites.js#removeReleaseSite",
+      "action": "Remove one of the member's own sites",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/release-sites.js#removeReleaseSite:request:fetchHomeJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/release-sites.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home/release-sites/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/release-sites.js#submitAddReleaseSite",
+      "action": "Add a site by its address",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/release-sites.js#submitAddReleaseSite:request:fetchHomeJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/release-sites.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home/release-sites"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/home-releases.js#loadHomeReviews",
+      "action": "Open Home's Reviews section",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/home-releases.js#loadHomeReviews:request:fetchHomeJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/home-releases.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home/reviews"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "py:routes/home_releases_asgi.py#add_release_site",
+      "action": "Serve POST /home/release-sites",
+      "entrypoints": [
+        "py:music_app/routes/home_releases_asgi.py#add_release_site:route:POST /home/release-sites"
+      ],
+      "owners": [
+        "music_app/routes/home_releases_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/home_releases_asgi.py#remove_release_site",
+      "action": "Serve DELETE /home/release-sites/{site_id:int}",
+      "entrypoints": [
+        "py:music_app/routes/home_releases_asgi.py#remove_release_site:route:DELETE /home/release-sites/{site_id:int}"
+      ],
+      "owners": [
+        "music_app/routes/home_releases_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/home_releases_asgi.py#switch_release_source",
+      "action": "Serve PUT /home/release-sources/switch",
+      "entrypoints": [
+        "py:music_app/routes/home_releases_asgi.py#switch_release_source:route:PUT /home/release-sources/switch"
+      ],
+      "owners": [
+        "music_app/routes/home_releases_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/home_releases_asgi.py#home_reviews",
+      "action": "Serve GET /home/reviews",
+      "entrypoints": [
+        "py:music_app/routes/home_releases_asgi.py#home_reviews:route:GET /home/reviews"
+      ],
+      "owners": [
+        "music_app/routes/home_releases_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/home_releases_asgi.py#home_review_image",
+      "action": "Serve GET /home/reviews/{review_id:int}/image",
+      "entrypoints": [
+        "py:music_app/routes/home_releases_asgi.py#home_review_image:route:GET /home/reviews/{review_id:int}/image"
+      ],
+      "owners": [
+        "music_app/routes/home_releases_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/floating-window.js#openChoiceSelectMenu",
+      "action": "click/keydown/pointerdown/resize listeners installed by openChoiceSelectMenu",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/floating-window.js#openChoiceSelectMenu:event:click",
+        "js:music_app/static/js/runtime/floating-window.js#openChoiceSelectMenu:event:keydown",
+        "js:music_app/static/js/runtime/floating-window.js#openChoiceSelectMenu:event:pointerdown",
+        "js:music_app/static/js/runtime/floating-window.js#openChoiceSelectMenu:event:resize"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
     }
   ]
 }

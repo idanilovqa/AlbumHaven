@@ -60,7 +60,7 @@ def test_measure_what_the_marks_and_the_check_cost(edit_route, monkeypatch, song
             use(way)
             began = time.perf_counter()
             status, _headers, _body = run_asgi_request(
-                route.app, "GET", f"/album-details?album_id={route.album['id']}")
+                route.app, "GET", "/album-details", query={"album_id": route.album["id"]})
             elapsed = (time.perf_counter() - began) * 1000
             assert status == 200
             updates = {path: {"genre": f"Genre {turn} {way}"} for path in paths}

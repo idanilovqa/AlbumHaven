@@ -135,3 +135,33 @@ for (const host of HOSTS) {
     });
   }
 }
+
+// The gaps between a header's name, artist and year, top to bottom.
+const headerGaps = () => {
+  const [title, artist, year] = [...document.querySelectorAll('#utility-problematic-detail .utility-detail-summary > *')]
+    .map((node) => node.getBoundingClientRect());
+  return [artist.top - title.bottom, year.top - artist.bottom];
+};
+
+for (const host of HOSTS) {
+  test(`a detail header's name, artist and year stand at one gap in ${host.name}`, async ({ page }) => {
+    await mountDetail(page, host, GAPS, ['MBID: Missing tracks']);
+    const summary = page.locator('#utility-problematic-detail .utility-detail-summary');
+    await expect(summary.locator('.utility-detail-title .ui-text-link')).toHaveText('The Lanterns Followed Us');
+    const labelled = await page.evaluate(headerGaps);
+    expect(labelled[0]).toBeGreaterThan(0);
+    expect(Math.abs(labelled[0] - labelled[1])).toBeLessThanOrEqual(0.5);
+
+    // The header as an ordinary album's detail draws it, with its further lines and buttons.
+    await page.evaluate(() => {
+      document.getElementById('utility-problematic-detail').innerHTML = buildUtilityAlbumDetailHeaderHtml({
+        cover: '<span></span>', title: 'The Lanterns Followed Us', artist: 'Larkspur Profundo', year: 1995,
+        meta: '<div class="utility-detail-meta">Tracks: 9</div><div class="utility-detail-meta">File types: FLAC</div>',
+        actions: `<div class="utility-detail-service-actions">${buildDetailServiceLinksHtml({ name: 'Example' }, { search: true })}</div>`,
+      });
+    });
+    const ordinary = await page.evaluate(headerGaps);
+    expect(Math.abs(ordinary[0] - ordinary[1])).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(ordinary[0] - labelled[0])).toBeLessThanOrEqual(0.5);
+  });
+}

@@ -89,7 +89,7 @@ test('multiple matches render a three-column single-selection table with footer 
   assert.match(html, /Local evidence/);
   assert.equal((html.match(/data-musicbrainz-select-identity=/g) || []).length, 2);
   assert.match(html, /11 of 12 albums agree/);
-  assert.match(html, new RegExp(`data-open-musicbrainz-url="https://musicbrainz.org/artist/${GERMAN}"`));
+  assert.match(html, new RegExp(`ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/artist/${GERMAN}"`));
   assert.match(html, /Germany · Group/);
   const assign = html.match(/<button[^>]*data-musicbrainz-assign="1"[^>]*>/)[0];
   assert.match(assign, /ui-button--primary/);

@@ -115,7 +115,7 @@ test('S2b: stored candidates are a stacked identity table under a sub-heading, a
   assert.match(text(html), /Title and 8 tracks agree/);
   assert.match(text(html), /5 of 8 tracks agree/);
   assert.match(html, /aria-label="MusicBrainz release group candidates"/);
-  assert.match(html, new RegExp(`data-open-musicbrainz-url="https://musicbrainz.org/release-group/${GROUP}"`));
+  assert.match(html, new RegExp(`ui-external-link--icon-only" href="https://musicbrainz.org/release-group/${GROUP}"`));
 });
 
 test('S7: a stored Discogs release is shown read-only in its own section', () => {

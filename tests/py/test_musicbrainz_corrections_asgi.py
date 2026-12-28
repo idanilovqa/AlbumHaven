@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -263,6 +264,36 @@ def test_a_page_read_after_the_queue_marks_what_came_since(monkeypatch):
     assert body["albums"][0]["rows"][0]["late"] is True
     assert request(app(corrections=corrections), "GET",
                    "/api/musicbrainz/corrections/edits/case?section=review&seen=later")[0] == 400
+
+
+# What the page itself puts on a row it draws: its place in the list, its joined members and words, and what its
+# "Move to" box holds. Everything else it reads of a row is the server's.
+_PAGE_MADE_ROW_FIELDS = {"id", "section", "members", "changes", "save_id", "fieldLabel", "tracksLabel", "move_typed", "move_error"}
+
+
+def test_every_row_field_the_queues_page_reads_is_in_the_routes_answer():
+    """A field the page reads and the route leaves out shows nothing in the app, while the page's own tests, which
+    write their rows themselves, pass."""
+    from pathlib import Path
+
+    page_code = (Path(__file__).resolve().parents[2] / "music_app/static/js/runtime/musicbrainz-corrections.js").read_text("utf-8")
+    queue_code = page_code[page_code.index("const editsQueueRowId = "):]
+    read = set(re.findall(r"\b(?:row|member)\??\.([a-z_A-Z]+)\b(?!\()", queue_code)) - _PAGE_MADE_ROW_FIELDS - {"parentElement"}
+    corrections = Corrections()
+    page = corrections._page(None, 1)
+    album = page["albums"][0]
+    first = album["rows"][0]
+    # A row that has every field; the page takes the album's own facts from the album.
+    album["rows"] = [{**{field: "x" for field in read}, **first}]
+    album.setdefault("folder_name", "x")
+    corrections.edits_queue_page = lambda **asked: page
+
+    _status, body = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/edits/case?section=applied")
+
+    [answered] = body["albums"]
+    missing = read - set(answered["rows"][0]) - set(answered)
+    assert {"kind", "state", "reason", "artists_joined", "move_to"} <= read
+    assert not missing, f"read by the page, not sent by the route: {sorted(missing)}"
 
 
 def test_a_page_says_which_rows_are_one_change_of_the_artist_and_album_artist():

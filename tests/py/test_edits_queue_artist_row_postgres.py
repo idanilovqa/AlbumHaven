@@ -1,0 +1,91 @@
+"""One change of an album's artist and album artist, as the Edits Queue's routes answer it from real isolated PostgreSQL:
+the page shows one row for the rows the answer marks (artists_joined)."""
+from __future__ import annotations
+
+import pytest
+
+from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_musicbrainz_corrections_asgi import app
+from tests.py.test_musicbrainz_corrections_postgres import _credit, _decide, _medium, _store_release
+from tests.py.test_musicbrainz_lookup_asgi import request
+from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, RELEASE, _seed
+
+ROOT = "/api/musicbrainz/corrections"
+KEYS = ("field", "disc_number", "track_number", "current_value", "proposed_value")
+
+
+def _renamed_album(monkeypatch, *, certain):
+    """An album whose release names another artist for it and for every song. On a certain match with every song's length
+    the same the change applies by itself; held back on, it waits for approval."""
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', %s)", (GROUP, NOW))
+        connection.execute("update library.local_tracks set duration_seconds = 200 where album_id ="
+                           " (select id from library.local_albums where album_key = 'rel-cedar')")
+        titles = [row["title"] for row in connection.execute(
+            "select tracks.title from library.local_tracks tracks join library.local_albums albums"
+            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number")]
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        medium = _medium(1, *((title, "Robin Example") for title in titles))
+        for track in medium["tracks"]:
+            track["length"] = 200_000
+        if not certain:
+            medium["tracks"][-1]["length"] = 260_000
+        _store_release(connection, RELEASE, album["title"], _credit("Robin Example"), [medium])
+        _decide(connection, "rel-cedar", signals=("artist_differs",), **({} if certain else {"tier": "cautious"}))
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    repository.refresh(observed_at=NOW)
+    return app(corrections=MusicBrainzCorrectionService(repository, now=lambda: NOW)), len(titles)
+
+
+def _artists(built, path):
+    """The album's artist rows of an answer, wherever it lists them: (kind of its page, row)."""
+    status, body = request(built, "GET", ROOT + path)
+    assert status == 200, body
+    sections = body["sections"].values() if "sections" in body else [body]
+    pages = [page for section in sections for page in (section["pages"].values() if "pages" in section else [section])]
+    return [row for page in pages for album in page["albums"] if album["album_key"] == "rel-cedar"
+            for row in album["rows"] if row["field"] in ("artist", "album_artist")]
+
+
+def _decided(built, action, section, rows):
+    status, body = request(built, "POST", f"{ROOT}/rows/{action}", json_body={"section": section, "rows": [
+        {"album_key": "rel-cedar", **{key: row[key] for key in KEYS}} for row in rows]})
+    assert status == 200, body
+    return body["decided"]
+
+
+@pytest.mark.parametrize("certain", [True, False])
+def test_an_artist_and_album_artist_changing_alike_are_marked_one_change_in_every_answer(monkeypatch, certain):
+    built, songs = _renamed_album(monkeypatch, certain=certain)
+    section, state = ("applied", "applied") if certain else ("review", "pending")
+    whole = ["/edits?section=all", "/edits?section=all&query=robin%20example", "/flat"]
+
+    def assert_one_change(section, states):
+        for path in [*whole, f"/edits/album_artist_renamed?section={section}"]:
+            rows = _artists(built, path)
+            assert len(rows) == songs + 1, path
+            assert all(row.get("artists_joined") is True for row in rows), path
+            assert {row["state"] for row in rows} <= states, path
+        return rows
+
+    rows = assert_one_change(section, {state})
+    if not certain:
+        assert _decided(built, "approve", section, rows) == songs + 1
+        rows = assert_one_change(section, {"approved"})
+    assert _decided(built, "undo", section, rows) == songs + 1
+    # An undone change is listed with the applied ones; redone, it applies again, or waits again where it had waited.
+    rows = assert_one_change("applied", {"undone"})
+    assert _decided(built, "redo", "applied", rows) == songs + 1
+    rows = assert_one_change(section, {"applied", "approved", "pending"})
+    assert len({row["state"] for row in rows}) == 1
+
+    # Once one song is decided apart they are changes of their own.
+    assert _decided(built, "undo", section, [next(row for row in rows if row["track_number"] == 1)]) == 1
+    for path in whole:
+        apart = _artists(built, path)
+        assert len(apart) == songs + 1 and not any("artists_joined" in row for row in apart), path

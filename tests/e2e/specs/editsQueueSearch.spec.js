@@ -8,12 +8,15 @@ import {
 
 // The Edits Queue's search box, through the real UI: two albums with automatic title changes, one titled in Cyrillic.
 // A part of the Cyrillic title, typed in capitals the title does not have, lists that album's applied changes and
-// nothing else; the other album is found by its own title; clearing the box lists the whole queue again.
+// nothing else; the other album is found by its own title; clearing the box lists the whole queue again. A third album,
+// whose release credits another artist for it and both its songs, has one row for that change: found by the new name, in
+// Grouped and in Flat, and undone and redone as one.
 const CASE_FOLDER = 'edits-queue-search';
 const CYRILLIC_TITLE = 'Синие фонари и ветер';
 // A part of the second word, in the other case.
 const CYRILLIC_PART = 'ФОНАР';
 const LATIN_TITLE = 'Harbour Lanterns';
+const RENAMED_TITLE = 'Copper Bay';
 const FOUND_ONE_ALBUM = /\b1 album, 2 changes\b/u;
 let fixtures = [];
 
@@ -21,7 +24,7 @@ test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) =>
   if (!fixtures.length) return;
   try {
     await managedAppLifecycle.stop();
-    // Both albums stand in this case's one folder.
+    // The albums stand in this case's one folder.
     await removeWriteUndoFixture(fixtures[0]);
   } finally {
     fixtures = [];
@@ -47,16 +50,19 @@ test('FTC-MBID-036 the Edits Queue search finds an applied change by a part of i
   try {
     fixtures.push(await createWriteUndoFixture({ caseFolder: CASE_FOLDER, title: CYRILLIC_TITLE }));
     fixtures.push(await createWriteUndoFixture({ caseFolder: CASE_FOLDER, title: LATIN_TITLE }));
+    fixtures.push(await createWriteUndoFixture({ caseFolder: CASE_FOLDER, title: RENAMED_TITLE }));
   } finally {
     await managedAppLifecycle.restart();
   }
-  const [cyrillic, latin] = fixtures;
+  const [cyrillic, latin, renamed] = fixtures;
+  const releasedArtist = `Robin Vale E2E ${renamed.token}`;
   await galleryActions.goto();
   await galleryActions.waitForGalleryReady();
   await appBarActions.triggerFullRescanAndWait();
   await appBarActions.waitForScanAndCoverRefreshIdle();
   await matchWriteUndoFixture(cyrillic);
   await matchWriteUndoFixture(latin);
+  await matchWriteUndoFixture(renamed, { releasedArtist });
   const released = WRITE_UNDO_SONGS.map((song) => song.released);
   const rowsOf = (rows, album) => rows.filter((text) => text.includes(album));
 
@@ -89,5 +95,18 @@ test('FTC-MBID-036 the Edits Queue search finds an applied change by a part of i
     await expect.poll(() => utilityEditsQueueActions.readKindSummary('case'), { timeout: 30000 }).not.toMatch(FOUND_ONE_ALBUM);
     await utilityEditsQueueActions.search(cyrillic.token);
     expect(rowsOf(await utilityEditsQueueActions.readKindRows('case', { timeout: 120000 }), cyrillic.album)).toHaveLength(2);
+  });
+
+  await stepLogger.step('An artist and album artist changing alike are one row, found by the new name, in Grouped and Flat; Undo and Redo act on it as one', async () => {
+    const kind = 'album_artist_renamed';
+    await utilityEditsQueueActions.search(releasedArtist);
+    await utilityEditsQueueActions.expectOneArtistRow(renamed.album, { from: renamed.artist, to: releasedArtist });
+    await utilityEditsQueueActions.expectChangeState(kind, renamed.album, releasedArtist, 'Applied');
+    await utilityEditsQueueActions.undoChange(kind, renamed.album, releasedArtist);
+    await utilityEditsQueueActions.expectOneArtistRow(renamed.album, { from: renamed.artist, to: releasedArtist });
+    await utilityEditsQueueActions.redoChange(kind, renamed.album, releasedArtist);
+    await utilityEditsQueueActions.switchView('Flat');
+    await utilityEditsQueueActions.expectOneArtistRow(renamed.album, { from: renamed.artist, to: releasedArtist });
+    await utilityEditsQueueActions.switchView('Grouped');
   });
 });

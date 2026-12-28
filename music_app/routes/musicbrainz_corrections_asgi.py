@@ -48,8 +48,9 @@ _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value",
                "state", "source")
 # An Edits Queue row also names its track; a found track's folder row, its track and the folder the user named.
 _QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom")
-# Only on a row it holds for: stored after the queue was read; one change of the album artist and its tracks' artists.
-_MARKED_ROW_FIELDS = ("late", "artists_joined")
+# Only on a row it holds for: stored after the queue was read; one change of the album artist and its tracks' artists;
+# why its last write left it as it was.
+_MARKED_ROW_FIELDS = ("late", "artists_joined", "reason")
 # Only on a finished split or conversion: the format it made and what became of its old files.
 _FINISHED_ROW_FIELDS = ("made", "old_file")
 # Only on a row of an album in several folders: the folder its files leave and the one they go to.

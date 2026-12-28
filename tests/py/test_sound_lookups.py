@@ -37,8 +37,9 @@ class _Lane:
         self.found = {"title": "Unnamed", "release_group_mbid": None, "discogs_waits": False, "compared_title": "Track 01",
                       "compared_artist": "", "compared_album": "", "compared_year": "", **found}
         self.due, self.read = True, 0
+        self.approved, self.saves, self.held, self.outcome = None, [], [], "saved"
         self.processor = SoundLookupProcessor(store=self, client=_Client(self), ffmpeg_executable="ffmpeg", asks_discogs=True,
-                                              make=self._make, now=lambda: self.now)
+                                              save_release=self._save, make=self._make, now=lambda: self.now)
 
     def step(self):
         return self.processor.process_next(worker_id="sound-test").get("classification")
@@ -46,6 +47,16 @@ class _Lane:
     # The store.
     def claim(self, **_):
         return dict(self.lookup) if self.due else None
+
+    def claim_approved(self, **_):
+        return self.approved
+
+    def hold(self, _lookup, until):
+        self.held.append(until - self.now)
+
+    def _save(self, **named):
+        self.saves.append(named)
+        return self.outcome
 
     def find_due(self, **_):
         return self.read
@@ -172,6 +183,27 @@ def test_a_look_up_no_longer_open_is_dropped_and_an_album_waits_for_discogs(tmp_
     assert len(waits.asked) == 1 and closed.asked == []
 
 
+@pytest.mark.parametrize("outcome, dropped, held, told", [
+    ("saved", 1, [], []), ("later", 0, [timedelta(minutes=5)], []),
+    ("refused", 0, [], [("not_found", timedelta(days=30), [])])])
+def test_an_approved_release_is_saved_before_anything_is_asked(tmp_path, outcome, dropped, held, told):
+    lane = _Lane(tmp_path)
+    lane.outcome = outcome
+    lane.approved = {**lane.lookup, "release_group_mbid": "group-album", "decided_by_account_id": 7}
+    assert lane.step() == f"release_{outcome}"
+    assert lane.saves == [{"album_key": "a", "actor_account_id": 7, "release_group_mbid": "group-album", "now": NOW}]
+    assert (lane.dropped, lane.held, lane.told, lane.asked) == (dropped, held, told, [])
+
+
+def test_after_a_month_an_album_is_told_by_this_rounds_answers_alone(tmp_path):
+    lane = _Lane(tmp_path, 2)
+    lane.answers = [_named("Song 1"), _named("Song 2")]
+    assert [lane.step(), lane.step()] == ["asking", "suggested"]
+    lane.now += timedelta(days=31)
+    lane.answers = [{"classification": "complete", "recordings": []}] * 2
+    assert [lane.step(), lane.step()] == ["asking", "not_found"]
+
+
 def test_with_nothing_due_the_matches_are_read_on(tmp_path):
     lane = _Lane(tmp_path)
     lane.due, lane.read = False, 200
@@ -181,9 +213,19 @@ def test_with_nothing_due_the_matches_are_read_on(tmp_path):
 
 
 @pytest.mark.parametrize("missing", ["ACOUSTID_APP_KEY", "ACOUSTID_USER_KEY"])
-def test_without_both_keys_nothing_runs_and_nothing_is_said(missing, caplog):
-    config = {"ACOUSTID_APP_KEY": "made-up", "ACOUSTID_USER_KEY": "made-up", missing: " "}
-    assert build_sound_lookup_worker(config=config) is None and caplog.records == []
+def test_without_both_keys_nothing_is_looked_up_and_nothing_is_said(missing, caplog):
+    worker = build_sound_lookup_worker(config={
+        "ACOUSTID_APP_KEY": "made-up", "ACOUSTID_USER_KEY": "made-up", missing: " "})
+    assert worker.processor._client is None and caplog.records == []
+
+
+def test_a_lane_that_looks_nothing_up_still_saves_what_was_approved(tmp_path):
+    lane = _Lane(tmp_path)
+    lane.processor._client = None
+    assert lane.step() is None and lane.asked == []
+    lane.now += timedelta(seconds=10)
+    lane.approved = {**lane.lookup, "release_group_mbid": "group-album", "decided_by_account_id": 7}
+    assert lane.step() == "release_saved"
 
 
 def test_an_ffmpeg_without_fingerprints_is_said_once_without_its_path(monkeypatch, caplog):
@@ -192,6 +234,7 @@ def test_an_ffmpeg_without_fingerprints_is_said_once_without_its_path(monkeypatc
     monkeypatch.setattr(ffmpeg_runtime, "resolve_ffmpeg_executable", lambda: "C:/somewhere/ffmpeg.exe")
     monkeypatch.setattr(sound_fingerprint, "makes_fingerprints", lambda _ffmpeg: False)
     caplog.set_level("INFO")
-    assert build_sound_lookup_worker(config={"ACOUSTID_APP_KEY": "made-up", "ACOUSTID_USER_KEY": "made-up"}) is None
+    worker = build_sound_lookup_worker(config={"ACOUSTID_APP_KEY": "made-up", "ACOUSTID_USER_KEY": "made-up"})
+    assert worker.processor._client is None
     assert [record.getMessage() for record in caplog.records] == [
         "Songs are not looked up by sound: this FFmpeg makes no fingerprints."]

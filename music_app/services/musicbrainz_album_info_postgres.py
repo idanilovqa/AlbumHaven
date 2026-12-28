@@ -202,6 +202,8 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
                          "year": item["year"], "title_agrees": item["title_agrees"],
                          "tracks_agree": item["tracks_agree"], "track_count": item["track_count"]}
                         for item in suggestions],
+        # What the look-up by the songs' sound came to (0955); None where none was made or it is not finished.
+        "sound": row.get("sound_result") if row.get("sound_result") != "waiting" else None,
         "revision": _revision(row),
     }
 
@@ -242,6 +244,7 @@ _READ_SQL = _active_library_cte(owner=True) + """
                    where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key) as unlinked,
            discogs.discogs_release_id, discogs_release.title as discogs_title,
            discogs_release.release_year as discogs_year,
+           sound.result as sound_result,
 """ + _facts_sql(f"""(select {_RELEASE_FACTS} from library.local_album_musicbrainz_releases releases
        where releases.library_id = albums.library_id and releases.album_key = albums.album_key)""") + """
     from active_library
@@ -258,6 +261,8 @@ _READ_SQL = _active_library_cte(owner=True) + """
     left join integration.musicbrainz_releases editions on editions.mbid = releases.release_mbid
     -- The release whichever Discogs job found it, as Album Details shows it.
     cross join lateral (select """ + discogs_release_id_sql("albums") + """ as discogs_release_id) discogs
+    left join library.sound_lookups sound
+      on sound.library_id = albums.library_id and sound.album_key = albums.album_key
     left join integration.discogs_releases discogs_release on discogs_release.id = discogs.discogs_release_id
 """ + ALBUM_REVIEWER_SQL + ";"
 

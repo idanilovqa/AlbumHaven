@@ -143,6 +143,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   one_file_cue: 'Album in one file: CUE sheet', one_file_split: 'Album in one file: split suggested',
   // An album whose songs are separate files in a rare lossless format, approved from its Convert dialog.
   files_convert: 'Album in a rare lossless format: conversion suggested',
+  // The release an album's songs are on by their sound.
+  sound_release: soundLookupText('sound_release'),
   whole_album: 'Whole albums to review',
   // A loose track's own change, listed by the track: it has no album to hang on.
   loose_track: 'Loose Tracks',
@@ -267,7 +269,7 @@ const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
-  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc' };
+  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc', release: 'Release' };
 // A field's name as rows show it; a field without a name of its own reads as words, never as its key.
 const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
   || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
@@ -475,8 +477,11 @@ function buildEditsQueueRowActionsHtml(row) {
 // The release each row comes from, as its service's icon linking to it, with no service name.
 function buildEditsQueueSourceHtml(row) {
   const links = [
-    row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
-      href: `https://musicbrainz.org/release/${row.release_mbid}` }),
+    // A release found by sound links to itself, not to the one the album has.
+    row.sound ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+      href: `https://musicbrainz.org/release-group/${row.proposed_value}` })
+      : row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+        href: `https://musicbrainz.org/release/${row.release_mbid}` }),
     row.discogs_release_id && ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this release',
       href: `https://www.discogs.com/release/${row.discogs_release_id}` }),
   ].filter(Boolean);
@@ -640,11 +645,13 @@ function editsQueueTableRow(row, { moves = false } = {}) {
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
+              : row.kind === 'sound_release' ? escapeHtml(row.sound?.title || '')
               // A loose track's tag that holds nothing reads "none".
               : window.AlertComponent.buildAlertLabelChangeHtml({
                 from: row.kind === 'loose_track' ? row.current_value || 'none' : row.current_value, to: row.proposed_value });
-  // The user's own Edit Tags save says so after its change.
-  const mark = row.save_id ? 'Manual edit' : '';
+  // The user's own Edit Tags save says so after its change, and so does a change found by the songs' sound.
+  const mark = row.save_id ? 'Manual edit' : row.sound ? soundLookupText('suggested', row.sound)
+    : row.found_by === 'sound' ? soundLookupText('loose_track') : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);

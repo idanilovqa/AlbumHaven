@@ -50,6 +50,8 @@ _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value",
 _QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom")
 # Only on a finished split or conversion: the format it made and what became of its old files.
 _FINISHED_ROW_FIELDS = ("made", "old_file")
+# Only on a change found by sound: "sound" is an album's release and how many songs are on it, "found_by" a loose track's.
+_SOUND_ROW_FIELDS = ("sound", "found_by")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
@@ -668,7 +670,7 @@ def _rows(value: object, fields: tuple[str, ...] = _ROW_FIELDS) -> list[dict[str
 
 
 def _queue_rows(value: object) -> list[dict[str, object]]:
-    return [{**kept, **{field: row[field] for field in (*_FINISHED_ROW_FIELDS, "late") if row.get(field)}}
+    return [{**kept, **{field: row[field] for field in (*_FINISHED_ROW_FIELDS, *_SOUND_ROW_FIELDS, "late") if row.get(field)}}
             for row, kept in zip(value or (), _rows(value, _QUEUE_ROW_FIELDS))]
 
 

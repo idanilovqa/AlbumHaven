@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
+from music_app.services.musicbrainz_correction_kinds import SOUND_FIELD
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_tracks import LOOSE_TRACK_MATCHER_VERSION
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL
@@ -34,6 +35,12 @@ TRACK_OPEN_SQL = """(matches.state in ('none', 'review') and matches.matcher_ver
 ALBUM_OPEN_SQL = """(decision.decision_source = 'automatic'
       and (decision.state = 'unresolved' or decision.certainty_tier is not null)
       and decision.diagnostic is distinct from 'budget_exhausted' and decision.diagnostic is distinct from 'duplicate')"""
+# The release group suggested for ``albums`` (``sound``), while the album is still open.
+SOUND_RELEASE_JOIN_SQL = f"""left join library.sound_lookups sound
+      on sound.library_id = albums.library_id and sound.album_key = albums.album_key and sound.result = 'suggested'
+     and exists (select 1 from library.local_album_musicbrainz_releases decision
+                 where decision.library_id = albums.library_id and decision.album_key = albums.album_key
+                   and {ALBUM_OPEN_SQL})"""
 _DISCOGS_HAS_IT = """(exists (select 1 from library.local_album_discogs_lookups lookup
         where lookup.library_id = decision.library_id and lookup.album_key = decision.album_key and lookup.state = 'found')
       or exists (select 1 from library.local_album_discogs_releases kept
@@ -104,6 +111,25 @@ _CLAIM_SQL = _active_library_cte() + """
     update library.sound_lookups lookups set leased_until = %(leased_until)s from due where lookups.id = due.id
     returning lookups.id, lookups.library_id, lookups.track_id, lookups.album_key, lookups.created_at,
               lookups.result
+"""
+# The next approved release group, held, with who approved it. Read by the index of the suggestions alone.
+_CLAIM_APPROVED_SQL = _active_library_cte() + f"""
+    , approved as (
+      select lookups.id, decision.decided_by_account_id
+      from active_library
+      join library.sound_lookups lookups on lookups.library_id = active_library.library_id
+       and lookups.album_key is not null and lookups.result = 'suggested'
+      join library.local_album_musicbrainz_correction_decisions decision
+        on decision.library_id = lookups.library_id and decision.album_key = lookups.album_key
+       and decision.field = '{SOUND_FIELD}' and decision.disc_number = 0 and decision.track_number = 0
+       and decision.current_value = '' and decision.proposed_value = lookups.release_group_mbid::text
+      where decision.decision = 'approved' and (lookups.leased_until is null or lookups.leased_until <= %(now)s)
+      order by decision.decided_at, lookups.id limit 1
+      for update of lookups skip locked
+    )
+    update library.sound_lookups lookups set leased_until = %(leased_until)s from approved where lookups.id = approved.id
+    returning lookups.id, lookups.library_id, lookups.track_id, lookups.album_key,
+              lookups.release_group_mbid::text as release_group_mbid, approved.decided_by_account_id
 """
 # A song (``tracks``) with its live file, its place in it and what was stored of its sound. A song of a CUE sheet that
 # splits an image is the image's part.
@@ -203,6 +229,10 @@ class SoundLookups:
         """The look-up due longest, held for ``lease``."""
         return next(iter(self._rows(_CLAIM_SQL, {"now": now, "leased_until": now + lease})), None)
 
+    def claim_approved(self, *, now: datetime, lease: timedelta) -> dict[str, object] | None:
+        """The look-up whose release group was approved first and is not saved yet, held for ``lease``."""
+        return next(iter(self._rows(_CLAIM_APPROVED_SQL, {"now": now, "leased_until": now + lease})), None)
+
     def load(self, lookup: Mapping[str, object]) -> dict[str, object] | None:
         """The look-up's ``songs`` and what names them; None where it is no longer open."""
         params = {"library_id": lookup["library_id"], "track_id": lookup["track_id"], "album_key": lookup["album_key"],
@@ -228,6 +258,11 @@ class SoundLookups:
         with self._connect(self._database_url) as connection:
             connection.execute("update library.sound_lookups set due_at = %s, leased_until = null where id = %s",
                                (due_at, lookup["id"]))
+
+    def hold(self, lookup: Mapping[str, object], until: datetime) -> None:
+        """Leave the look-up as it is until then."""
+        with self._connect(self._database_url) as connection:
+            connection.execute("update library.sound_lookups set leased_until = %s where id = %s", (until, lookup["id"]))
 
     def finish(self, lookup: Mapping[str, object], found: Mapping[str, object], *, due_at: datetime, now: datetime,
                track: Mapping[str, object] | None = None, changes: list[Mapping[str, object]] = ()) -> None:

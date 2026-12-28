@@ -8,7 +8,10 @@
 -- tracks by 0939's index and the albums by the index below, which holds the albums without a certain match alone.
 -- library.track_sounds: one row per song asked: its fingerprint, for the file as it was, and the recordings named.
 -- A loose track's suggestion is a row of library.local_track_musicbrainz_corrections marked found_by 'sound'.
--- Rollback: drop the three tables, the index and the column.
+-- An album's is an Edits Queue row of kind 'sound_release', field 'release', whose value is the release group's id. The
+-- trigger on the look-ups marks the album for its comparison when its suggestion comes, changes or goes.
+-- Rollback: drop the three tables with their trigger function, the index and the column, delete the rows, decisions and
+-- exceptions of field 'release', and put back the constraints of 0488 with 'edition' (0760).
 
 create table if not exists library.track_sounds (
   library_id bigint not null references library.libraries(id) on delete cascade,
@@ -54,6 +57,32 @@ create table if not exists library.sound_lookups (
 );
 create unique index if not exists sound_lookups_track_idx on library.sound_lookups (track_id) where track_id is not null;
 create index if not exists sound_lookups_due_idx on library.sound_lookups (library_id, due_at, id);
+create index if not exists sound_lookups_suggested_idx on library.sound_lookups (library_id, album_key)
+  where album_key is not null and result = 'suggested';
+
+create or replace function library.mark_sound_lookup_album()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  changed library.sound_lookups := case when TG_OP = 'DELETE' then old else new end;
+begin
+  insert into library.musicbrainz_correction_refresh_marks (album_id)
+  select albums.id from library.local_albums albums
+  where albums.library_id = changed.library_id and albums.album_key = changed.album_key;
+  return null;
+end;
+$$;
+
+drop trigger if exists sound_lookup_suggestion_change on library.sound_lookups;
+create trigger sound_lookup_suggestion_change
+  after update on library.sound_lookups
+  for each row when (new.album_key is not null and 'suggested' in (old.result, new.result)
+                     and (old.result, old.release_group_mbid) is distinct from (new.result, new.release_group_mbid))
+  execute function library.mark_sound_lookup_album();
+drop trigger if exists sound_lookup_suggestion_delete on library.sound_lookups;
+create trigger sound_lookup_suggestion_delete
+  after delete on library.sound_lookups
+  for each row when (old.album_key is not null and old.result = 'suggested')
+  execute function library.mark_sound_lookup_album();
 
 create table if not exists library.sound_lookup_cursors (
   library_id bigint not null references library.libraries(id) on delete cascade,
@@ -73,6 +102,26 @@ create index if not exists local_album_musicbrainz_releases_not_certain_idx
 
 alter table library.local_track_musicbrainz_corrections
   add column if not exists found_by text not null default 'names' check (found_by in ('names', 'sound'));
+
+alter table library.local_album_musicbrainz_correction_rows
+  drop constraint if exists local_album_musicbrainz_correction_rows_kind_check,
+  add constraint local_album_musicbrainz_correction_rows_kind_check check (kind in (
+    'case', 'spacing', 'case_spacing', 'punctuation', 'accents', 'small_edit', 'edition_suffix',
+    'track_title', 'album_title', 'track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
+    'album_artist_joined', 'leading_the', 'placeholder', 'sequence_title', 'disc_split', 'bonus_disc',
+    'original_year', 'track_order', 'part_number', 'disc_track_number', 'broken_file', 'bonus_disc_of_album',
+    'suite_part', 'artist_rename', 'release_folder', 'album_folder', 'one_file_cue', 'one_file_split',
+    'files_convert', 'sound_release')),
+  drop constraint if exists local_album_musicbrainz_correction_rows_field_check,
+  add constraint local_album_musicbrainz_correction_rows_field_check check (field in (
+    'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'disc_subtitle',
+    'file', 'bonus_disc', 'folder', 'cue', 'cue_replace', 'split', 'convert', 'edition', 'release'));
+
+alter table library.local_album_tag_exceptions
+  drop constraint if exists local_album_tag_exceptions_field_check,
+  add constraint local_album_tag_exceptions_field_check check (field in (
+    'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'file',
+    'bonus_disc', 'folder', 'cue', 'cue_replace', 'split', 'convert', 'edition', 'release'));
 
 comment on table library.track_sounds is 'How a song without a certain match sounds, and which recordings that is.';
 comment on table library.sound_lookups is 'The loose tracks and albums looked up by sound, and what was found: suggestions only.';

@@ -57,6 +57,9 @@ _MAIN_ROOT = "main_library"
 # Another local album that is a later disc of this album's edition: one item adds it (album_bonus_discs),
 # always waiting for approval. Its row names the pair: the bonus album's key, and its release and disc position.
 BONUS_DISC_KIND = "bonus_disc_of_album"
+# The release group an album's songs are on by their sound (0955): always waits for approval and writes no file. Its
+# value is the group's id; the queue shows the title.
+SOUND_KIND, SOUND_FIELD = "sound_release", "release"
 
 
 def bonus_disc_value(release_mbid: object, disc_position: object) -> str:
@@ -1293,4 +1296,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                      "current_value": str(bonus["album_key"]),
                      "proposed_value": bonus_disc_value(bonus["release_mbid"], bonus["disc_position"]),
                      "kind": BONUS_DISC_KIND, "source": source, "extra": False, "mode": "review"})
+    if album.get("sound_release"):
+        change = (SOUND_FIELD, 0, 0, "", str(album["sound_release"]))
+        if exceptions.get(change) != "confirmed_edit":
+            rows.append({"field": SOUND_FIELD, "disc_number": 0, "track_number": 0, "current_value": "",
+                         "proposed_value": change[4], "kind": SOUND_KIND, "source": "musicbrainz", "extra": False,
+                         "mode": "review", "shown_only": True})
     return {"rows": rows, "review_whole": review_whole}

@@ -41764,6 +41764,12 @@ function syncProblemExclusionSelection() {
   if (action) ButtonComponent.setDisabled(action, !getIgnoredRepairRowKeys().length || !getSelectedProblematicAlbum()?.allowed_actions?.['library.rules.manage']);
 }
 
+
+function soundLookupText(kind, { agreeing = 0, songs = 0 } = {}) {
+  return { sound_release: 'Release found by sound', suggested: `Found by sound: ${agreeing} of ${songs} ${songs === 1 ? 'song is' : 'songs are'} on this release`,
+    loose_track: 'Found by sound', not_found: 'Not found by sound', several_releases: 'Several different songs found by sound' }[kind] || '';
+}
+
 // END js/runtime/utility-list-builders.js
 
 // BEGIN js/runtime/problem-exclusion-mutations.js
@@ -59909,6 +59915,7 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
       </div></div></div>
     <div class="musicbrainz-manual-helper" role="status" aria-live="polite" data-musicbrainz-info-helper></div>
     <div class="musicbrainz-info__result" data-musicbrainz-info-result>${musicBrainzInfoStoredHtml(info)}</div>
+    ${['not_found', 'several_releases'].includes(info.sound) ? musicBrainzInfoLineHtml([soundLookupText(info.sound)]) : ''}
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}
     ${discogs ? `${buildUtilitySectionHeading('Discogs')}${musicBrainzInfoLineHtml(['Release:',
     ['discogs', 'release', discogs.id, musicBrainzInfoTitle(discogs.title, discogs.year)]])}` : ''}
@@ -60184,6 +60191,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   one_file_cue: 'Album in one file: CUE sheet', one_file_split: 'Album in one file: split suggested',
 
   files_convert: 'Album in a rare lossless format: conversion suggested',
+
+  sound_release: soundLookupText('sound_release'),
   whole_album: 'Whole albums to review',
 
   loose_track: 'Loose Tracks',
@@ -60308,7 +60317,7 @@ const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
-  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc' };
+  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc', release: 'Release' };
 
 const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
   || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
@@ -60516,8 +60525,11 @@ function buildEditsQueueRowActionsHtml(row) {
 
 function buildEditsQueueSourceHtml(row) {
   const links = [
-    row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
-      href: `https://musicbrainz.org/release/${row.release_mbid}` }),
+
+    row.sound ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+      href: `https://musicbrainz.org/release-group/${row.proposed_value}` })
+      : row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+        href: `https://musicbrainz.org/release/${row.release_mbid}` }),
     row.discogs_release_id && ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this release',
       href: `https://www.discogs.com/release/${row.discogs_release_id}` }),
   ].filter(Boolean);
@@ -60681,11 +60693,13 @@ function editsQueueTableRow(row, { moves = false } = {}) {
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
+              : row.kind === 'sound_release' ? escapeHtml(row.sound?.title || '')
 
               : window.AlertComponent.buildAlertLabelChangeHtml({
                 from: row.kind === 'loose_track' ? row.current_value || 'none' : row.current_value, to: row.proposed_value });
 
-  const mark = row.save_id ? 'Manual edit' : '';
+  const mark = row.save_id ? 'Manual edit' : row.sound ? soundLookupText('suggested', row.sound)
+    : row.found_by === 'sound' ? soundLookupText('loose_track') : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);

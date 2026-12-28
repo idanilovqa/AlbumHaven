@@ -5500,3 +5500,9 @@ function syncProblemExclusionSelection() {
   const action = document.querySelector?.('[data-open-exclusion-confirm]');
   if (action) ButtonComponent.setDisabled(action, !getIgnoredRepairRowKeys().length || !getSelectedProblematicAlbum()?.allowed_actions?.['library.rules.manage']);
 }
+
+// Every text of the look-up by sound, for the Edits Queue and MusicBrainz Info.
+function soundLookupText(kind, { agreeing = 0, songs = 0 } = {}) {
+  return { sound_release: 'Release found by sound', suggested: `Found by sound: ${agreeing} of ${songs} ${songs === 1 ? 'song is' : 'songs are'} on this release`,
+    loose_track: 'Found by sound', not_found: 'Not found by sound', several_releases: 'Several different songs found by sound' }[kind] || '';
+}

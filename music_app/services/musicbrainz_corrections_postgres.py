@@ -34,7 +34,7 @@ from music_app.services.musicbrainz_corrections_search import (
     ARTIST_FIELDS, artists_joined_kind, fill_search_texts, row_search_text, unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
-    numbers_parts_bare)
+    SOUND_KIND, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
     SPLIT_FIELD, SPLIT_KIND, SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
@@ -53,6 +53,7 @@ from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
+from music_app.services.sound_lookups_postgres import SOUND_RELEASE_JOIN_SQL
 from music_app.services.runtime_shutdown import DaemonThreadPoolExecutor
 
 # The stored group of every album needing a correction, for Problematic Files.
@@ -237,7 +238,7 @@ _ARTIST_RENAME = """left join library.local_album_musicbrainz_artist_renames lis
 # An album is compared only while it holds a song: a bonus album whose songs a bonus-only join put on its main
 # album (album_bonus_joins) keeps its row and decision, and its corrections go until the songs are back.
 _COMPARED = ("(decision.album_key is not null or discogs.id is not null"
-             " or artist_rename.local_artist_id is not null)"
+             " or artist_rename.local_artist_id is not null or sound.album_key is not null)"
              " and exists (select 1 from library.local_tracks held where held.album_id = albums.id)")
 # Where an album is compared against its MusicBrainz release and a Discogs release also matched it (the artist
 # fallback's, else a per-album lookup's, as ``discogs_release_id_sql`` orders them): that release's tracks and how
@@ -544,6 +545,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              case when {_BESIDE_MAIN_ALBUM_SQL} then 'beside-main-album' end,
              -- Null without a rename, so other signatures hold.
              'rename:' || artist_rename.local_name, artist_rename.credit_name,
+             -- Null unless its songs' sound suggests a release group (0955).
+             'sound:' || sound.release_group_mbid,
              -- Null unless a person's choice files the album (its decision, saved with it, marks the album).
              case when filing.chosen then 'artist-chosen' end,
              -- Null unless a file sits in another album's folder, so other signatures hold.
@@ -570,6 +573,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
     {_DISCOGS_RELEASE}
     {_RICHER_DISCOGS}
     {_ARTIST_RENAME}
+    {SOUND_RELEASE_JOIN_SQL}
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join library.local_artists artists on artists.id = albums.artist_id
     left join library.local_album_musicbrainz_corrections stored
@@ -661,12 +665,14 @@ _COMPARE_SQL = f"""
               {_COMPARED_PROPOSALS}), '[]'::json) as proposals,
            {_BONUS_DISCS_SQL} as bonus_discs, coalesce({_BONUS_DISC_WAITING_SQL}, false) as bonus_disc_waiting,
            coalesce({_BESIDE_MAIN_ALBUM_SQL}, false) as beside_main_album,
-           artist_rename.local_name as rename_from, artist_rename.credit_name as rename_to
+           artist_rename.local_name as rename_from, artist_rename.credit_name as rename_to,
+           sound.release_group_mbid::text as sound_release
     from library.local_albums albums
     {_MUSICBRAINZ_DECISION}
     {_DISCOGS_RELEASE}
     {_RICHER_DISCOGS}
     {_ARTIST_RENAME}
+    {SOUND_RELEASE_JOIN_SQL}
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join library.local_artists artists on artists.id = albums.artist_id
     where albums.id = any(%(album_ids)s::bigint[]) and {_COMPARED};
@@ -721,6 +727,7 @@ _PRUNE_SQL = _active_library_cte() + f"""
                         {_MUSICBRAINZ_DECISION}
                         {_DISCOGS_RELEASE}
                         {_ARTIST_RENAME}
+                        {SOUND_RELEASE_JOIN_SQL}
                         where albums.library_id = stored.library_id and albums.album_key = stored.album_key
                           and {_COMPARED})
       returning stored.library_id, stored.album_key
@@ -839,7 +846,7 @@ _NAMED_KEYS_CTE = f"""keys as (
 _NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or exists (
       select 1 from library.local_album_musicbrainz_correction_rows correction
       where correction.library_id = stored.library_id and correction.album_key = stored.album_key
-        and ({_STATE_SQL}) = 'undone'))"""
+        and correction.kind <> '{SOUND_KIND}' and ({_STATE_SQL}) = 'undone'))"""
 # Problematic Files reads only these, for the albums it lists or one page of them, and the stored
 # total: no comparison runs when it opens, and the library is never counted or sorted.
 _KEYED_SUMMARIES_SQL = f"""
@@ -1344,7 +1351,11 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
                                       'reason', removal.reason, 'local_track_id', listed.local_track_id,
                                       'artists_joined', listed.artists_joined,
                                       'move_parent', target.parent_path, 'move_folder', target.folder_name,
-                                      'move_folder_custom', target.folder_name_custom)
+                                      'move_folder_custom', target.folder_name_custom,
+                                      -- What a release found by sound is, and how many of the album's songs are on it.
+                                      'sound', case when sound.id is not null then json_build_object(
+                                        'title', sound.release_group_title, 'agreeing', sound.agreeing,
+                                        'songs', sound.songs) end)
                     order by listed.grouping, listed.disc_number, listed.track_number, listed.field,
                              listed.current_value) as rows
     from listed
@@ -1367,6 +1378,9 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
     left join library.local_album_musicbrainz_move_targets target
       on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
      and target.local_track_id = listed.local_track_id
+    left join library.sound_lookups sound
+      on listed.kind = '{SOUND_KIND}' and sound.library_id = listed.library_id and sound.album_key = listed.album_key
+     and sound.release_group_mbid::text = listed.proposed_value
     where listed.section = any(%(sections)s::text[]) and not listed.cleared and listed.leaves_at > %(now)s
       -- A page is of its kinds; a search (0774) lists the changes it found, of every kind.
       and (%(kinds)s::text[] is null or listed.grouping = any(%(kinds)s::text[]))
@@ -2048,16 +2062,17 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     """Compare one album as the compare query returns it, with its Tag exceptions and approved
     changes: a release group match by its year alone, a Discogs release as a MusicBrainz one. Either
     release's credits are read collapsed. ``remote_update_reasons`` name what the source should fix: a credit
-    repeating an artist, and (MusicBrainz only) a suite's parts numbered bare. An album of a renamed artist with
-    no release is compared for that rename alone."""
+    repeating an artist, and (MusicBrainz only) a suite's parts numbered bare. An album with no release is compared for
+    its artist's rename and the release its songs' sound suggests alone."""
     rename = {"from": row["rename_from"], "to": row["rename_to"]} if row.get("rename_to") else None
+    sound = row.get("sound_release")
     if row.get("discogs_release_id") is None and (row.get("state") == "release_group"
-                                                  or (rename is not None and row.get("state") is None)):
+                                                  or ((rename or sound) and row.get("state") is None)):
         # Against no release, only the rename reads the tracks: each one still under the old name.
         return {**compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                                if proposal.get("field") == "year"], "exceptions": exceptions,
                                  "approved": approved, "artist_name": row.get("artist_name"),
-                                 "group_known": row.get("state") == "release_group",
+                                 "group_known": row.get("state") == "release_group", "sound_release": sound,
                                  "artist_rename": rename and {**rename, "tracks": _json(row.get("tracks")) or []}}),
                 "remote_update_reasons": []}
     if row.get("discogs_release_id") is not None:
@@ -2102,7 +2117,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         "artist_mbid": row.get("artist_mbid"),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
         "tracks": tracks, "exceptions": exceptions, "approved": approved,
-        "artist_rename": rename, "one_file": _json(row.get("one_file")),
+        "artist_rename": rename, "sound_release": sound, "one_file": _json(row.get("one_file")),
         "several_files": file_parts(_json(row.get("file_runs")), remote["media"]),
         "written_cues": _json(row.get("written_cues")) or []})
     reasons = ["credit_repeats_artist"] if release["credit_repeats_artist"] else []
@@ -2698,12 +2713,14 @@ class MusicBrainzCorrectionsPostgresRepository:
             wait_after_undo(result["rows"], decided)
             name_songs(result["rows"], _json(compared.get("tracks")) or ())
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")
+            # A release suggested by sound is decided in the Edits Queue alone: no tag of the album needs correcting.
+            corrections = sum(1 for row in result["rows"] if row["kind"] != SOUND_KIND)
             albums.append({"library_id": signed["library_id"], "album_key": signed["album_key"],
                            "signature": signed["signature"], "release_mbid": signed["release_mbid"],
                            "source": "musicbrainz" if signed.get("discogs_release_id") is None else DISCOGS,
                            "discogs_release_id": signed.get("discogs_release_id"),
-                           "correction_count": len(result["rows"]), "auto_count": auto,
-                           "review_count": len(result["rows"]) - auto, "review_whole": result["review_whole"],
+                           "correction_count": corrections, "auto_count": auto,
+                           "review_count": corrections - auto, "review_whole": result["review_whole"],
                            "remote_update_reasons": result["remote_update_reasons"]})
             joined = artists_joined_kind(result["rows"], len(compared.get("tracks") or ()))
             rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"],

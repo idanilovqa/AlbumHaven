@@ -7532,11 +7532,14 @@ def _inventory_rows_from_albums(
             file_entry = file_entries_by_path.get(track_key) or {}
             private_path = str(file_entry.get("path") or track_key).strip()
             represented_private_paths.add(private_path)
-            # A song without an artist tag is grouped by its album's artist, and stored under none of its own.
+            # A song without an artist tag is grouped by its album's artist, and stored under none of its own, or
+            # under the one its folder's album gives it.
+            shown_entry = in_its_folders_album(file_entry)
+            named_by_folder = shown_entry.get("artist") != file_entry.get("artist")
             track_artist_name = _text_or_none(
-                file_entry.get("artist") or "Unknown Artist" if track_key in without_artist
+                shown_entry.get("artist") or "Unknown Artist" if track_key in without_artist
                 else getattr(track, "artist", None) or getattr(album, "album_artist", None))
-            raw_track_artist_names = file_entry.get("artists")
+            raw_track_artist_names = shown_entry.get("artists")
             attached_track_artist_names = (
                 _deduped_artist_names(list(raw_track_artist_names))
                 if isinstance(raw_track_artist_names, (list, tuple))
@@ -7548,7 +7551,7 @@ def _inventory_rows_from_albums(
                 else track_artist_name
             )
             # A missing artist is nobody's guest part on the album.
-            guest_names = [] if track_key in without_artist else attached_track_artist_names
+            guest_names = [] if track_key in without_artist and not named_by_folder else attached_track_artist_names
             track_artist_names.extend(guest_names)
             for attached_artist_name in guest_names:
                 if owner_name and same_artist_credit_spelling(owner_name, attached_artist_name):

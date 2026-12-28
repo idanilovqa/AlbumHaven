@@ -33,6 +33,15 @@ def _tracks(library):
         " join library.local_tracks tracks on tracks.id = files.track_id where files.scan_cache_stale is false")}
 
 
+def _artists(library):
+    """The artists the songs are stored under."""
+    return {row["name"] for row in library.run(
+        "select distinct artists.name from library.local_tracks tracks"
+        " join library.local_artists artists on artists.id = tracks.artist_id"
+        " join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false"
+        " where tracks.album_id is not null")}
+
+
 def _once_each(library, count):
     assert len(library.grouped()) == count
     assert library.run("select count(*) as held from library.local_tracks tracks where exists (select 1 from"
@@ -43,12 +52,14 @@ def _once_each(library, count):
 def test_live_a_folder_with_an_artist_and_an_album_is_an_album_before_any_look_up(library):
     library.add("New/Amberline - Harbour (1998)", HARBOUR, track_number=None)
     for entry, title in zip(library.entries, HARBOUR):  # as a scan stores a file without a title tag
-        entry["title"] = entry["path"].replace("\\", "/").rsplit("/", 1)[1].removesuffix(".flac")
+        entry.update(title=entry["path"].replace("\\", "/").rsplit("/", 1)[1].removesuffix(".flac"),
+                     artists=["Unknown Artist"])
     library.add("New/Private tapes", ("Oak", "Elm", "Ash"), seconds=71, step=10)
     library.scan()
 
     assert library.albums_of("Amberline - Harbour (1998)") == {NAMED}
     assert library.albums_of("Private tapes") == {None}
+    assert _artists(library) == {"Amberline"}, "each song too, not only its album"
     assert [track[1:] for name, track in sorted(_tracks(library).items()) if track[1] in HARBOUR] == [
         (title, place) for place, title in enumerate(HARBOUR, start=1)]
     stored = library.run("select metadata #> '{scan_cache,file_entry}' as entry from library.local_track_files"
@@ -147,6 +158,7 @@ def test_live_folders_stored_as_loose_tracks_become_albums_one_job_each(library,
 
 def test_live_albums_of_placeholder_tags_are_regrouped_once(library, monkeypatch):
     placeholders = {"artist": "Artista desconocido", "album_artist": "Artista desconocido",
+                    "artists": ["Artista desconocido"],
                     "album": "Álbum desconocido (12/03/2009 10:15:22)"}
     library.add("New/Amberline - Harbour", HARBOUR, **placeholders)
     with monkeypatch.context() as earlier:
@@ -158,7 +170,7 @@ def test_live_albums_of_placeholder_tags_are_regrouped_once(library, monkeypatch
 
     library.match()
 
-    assert set(library.grouped().values()) == {NAMED}
+    assert set(library.grouped().values()) == {NAMED} and _artists(library) == {"Amberline"}
     assert library.run("select finished_at is not null as done from library.placeholder_album_passes")[0]["done"]
     assert not library.jobs().regroup_placeholder_albums(), "once"
 

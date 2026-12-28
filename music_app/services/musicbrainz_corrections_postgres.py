@@ -308,20 +308,27 @@ _TRACK_FOLDER_JOINS = """
     left join lateral (
       select library.local_file_folder_key(file.private_path) as folder_key,
              regexp_replace(file.private_path, '[\\\\/][^\\\\/]*$', '') as folder, file.library_root_id,
-             regexp_replace(file.private_path, '^.*[\\\\/]', '') as file_name
+             regexp_replace(file.private_path, '^.*[\\\\/]', '') as file_name,
+             -- What its folder's and file's names give a song without tags; none for a CUE sheet's track.
+             case when tracks.evidence_source is distinct from 'cue_program'
+                  then file.metadata #> '{scan_cache,file_entry,album_from_names}' end as from_names
       from library.local_track_files file where file.track_id = tracks.id and file.scan_cache_stale is false
       order by file.id limit 1
     ) track_file on true
     left join library.local_folder_file_counts folder_counts
       on folder_counts.library_id = albums.library_id and folder_counts.folder_key = track_file.folder_key"""
-# The folders where other files outnumber the album's own (mark_foreign_folders' rule), with both counts.
+# The folders where other files outnumber the album's own (mark_foreign_folders' rule), with both counts; and the names
+# its songs without tags have from their folder and files, whose tags are compared as the missing ones they are.
 _FOREIGN_FOLDERS_SQL = f"""(
-    select string_agg(concat_ws(':', own.folder_key, own.audio, own.files), E'\\x1e' order by own.folder_key)
-    from (select track_file.folder_key, max(folder_counts.audio_file_count) as audio, count(*) as files
+    select nullif(concat_ws(E'\\x1d',
+      string_agg(concat_ws(':', own.folder_key, own.audio, own.files), E'\\x1e' order by own.folder_key)
+        filter (where own.audio > 2 * own.files),
+      'from-names:' || string_agg(own.from_names, E'\\x1e' order by own.folder_key)), '')
+    from (select track_file.folder_key, max(folder_counts.audio_file_count) as audio, count(*) as files,
+                 string_agg(tracks.id || track_file.from_names::text, E'\\x1e' order by tracks.id) as from_names
           from library.local_tracks tracks {_TRACK_FOLDER_JOINS}
-          where tracks.album_id = albums.id and {COMPARED_TRACK_SQL} and folder_counts.audio_file_count is not null
-          group by track_file.folder_key) own
-    where own.audio > 2 * own.files)"""
+          where tracks.album_id = albums.id and {COMPARED_TRACK_SQL}
+          group by track_file.folder_key) own)"""
 
 # The album's file folders and their roots, when it has files in more than one (album_folder_rows' input).
 _ALBUM_FOLDERS_SQL = f"""(
@@ -546,7 +553,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              'rename:' || artist_rename.local_name, artist_rename.credit_name,
              -- Null unless a person's choice files the album (its decision, saved with it, marks the album).
              case when filing.chosen then 'artist-chosen' end,
-             -- Null unless a file sits in another album's folder, so other signatures hold.
+             -- Null unless a file sits in another album's folder or has no tags, so other signatures hold.
              {_FOREIGN_FOLDERS_SQL},
              -- Null unless the album's files are in more than one folder, so other signatures hold.
              {_ALBUM_FOLDERS_SQL},
@@ -647,7 +654,7 @@ _COMPARE_SQL = f"""
                        -- Its folder and that folder's root kind, for an album in more than one folder.
                        'folder', track_file.folder, 'root_kind', track_root.root_kind,
                        -- Its file's name: a rare lossless format is suggested for conversion.
-                       'file_name', track_file.file_name)
+                       'file_name', track_file.file_name, 'from_names', track_file.from_names)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
                      left join library.local_artists track_artists on track_artists.id = tracks.artist_id

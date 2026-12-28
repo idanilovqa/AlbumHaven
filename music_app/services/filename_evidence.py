@@ -185,6 +185,13 @@ def parse_album_folder(relative_folder: str) -> dict[str, object]:
     return {"artist_hint": artist or None, "album": album or None, "year": int(year) if year else None}
 
 
+def names_no_artist_folder(name: str) -> bool:
+    """Whether a folder's name says nothing of an artist: empty, a placeholder, a number, a collection, a disc or a
+    device's own name."""
+    return not _LETTER.search(name) or is_placeholder("artist", name) or name.casefold() in _GENERIC_FOLDERS \
+        or any(pattern.match(name) for pattern in (_COLLECTION_FOLDER, _DISC_FOLDER, _DEVICE_NAME))
+
+
 def overlay_filename_evidence(album: dict[str, object], evidence: dict[str, object] | None) -> dict[str, object]:
     """The album as the matcher reads it: placeholder tags filled from file-name evidence, each filled field
     listed in "derived". Real tags are never replaced, and the folder artist hint is never used in place of a

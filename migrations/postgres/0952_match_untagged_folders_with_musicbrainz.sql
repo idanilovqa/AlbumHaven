@@ -14,8 +14,13 @@
 -- that the folder changed while it was asked about.
 -- The first jobs come from the stored loose groups (0294), each asking the partial index of loose files once: no other
 -- song, album or decision is read, and none is changed. The jobs table's checks are replaced as in 0466.
--- Rollback: drop the four triggers, the four functions, the jobs of the kind, the added column of the jobs and of the
--- matches, and the table.
+-- A folder whose names give both an artist and an album is an album by them ("album_from_names" in its songs' stored
+-- scan entries): its job groups the songs so and drops its row. Those names are no tags, so an album is compared
+-- with its release once more when its songs get or lose them.
+-- library.placeholder_album_passes: where the one-time pass over the albums that only placeholder tags of other
+-- languages name stands; the worker takes it in steps by album id.
+-- Rollback: drop the five triggers, the five functions, the jobs of the kind, the added column of the jobs and of the
+-- matches, and the two tables.
 
 create table if not exists library.untagged_folder_matches (
   id bigint generated always as identity primary key,
@@ -171,10 +176,19 @@ begin
   end if;
   return null;
 end $$;
+-- A song's folder names came, went or changed: its album is compared again, also where the shown names stay the same.
+create or replace function library.mark_album_named_by_its_folder()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  insert into library.musicbrainz_correction_refresh_marks (album_id)
+  select tracks.album_id from library.local_tracks tracks where tracks.id = new.track_id and tracks.album_id is not null;
+  return null;
+end $$;
 revoke all on function library.ask_untagged_folder(bigint, text, integer) from public;
 revoke all on function library.take_untagged_folder_decision() from public;
 revoke all on function library.queue_untagged_folder(bigint, text, text, text, text, integer) from public;
 revoke all on function library.queue_changed_untagged_folder() from public;
+revoke all on function library.mark_album_named_by_its_folder() from public;
 
 drop trigger if exists local_track_files_untagged_folder_inserted on library.local_track_files;
 create trigger local_track_files_untagged_folder_inserted after insert on library.local_track_files
@@ -203,6 +217,13 @@ create trigger local_track_files_untagged_folder_deleted after delete on library
         or old.metadata #> '{scan_cache,file_entry,album_from_folder}' is not null)
   execute function library.queue_changed_untagged_folder();
 
+drop trigger if exists local_track_files_album_from_names_updated on library.local_track_files;
+create trigger local_track_files_album_from_names_updated after update of metadata on library.local_track_files
+  for each row
+  when (old.metadata #> '{scan_cache,file_entry,album_from_names}'
+        is distinct from new.metadata #> '{scan_cache,file_entry,album_from_names}')
+  execute function library.mark_album_named_by_its_folder();
+
 drop trigger if exists local_track_musicbrainz_corrections_untagged_folder on
   library.local_track_musicbrainz_corrections;
 create trigger local_track_musicbrainz_corrections_untagged_folder
@@ -211,17 +232,28 @@ create trigger local_track_musicbrainz_corrections_untagged_folder
   when (old.decision is distinct from new.decision and new.field in ('album', 'artist'))
   execute function library.take_untagged_folder_decision();
 
-revoke all on table library.untagged_folder_matches from public;
+create table if not exists library.placeholder_album_passes (
+  library_id bigint primary key references library.libraries(id) on delete cascade,
+  after_album_id bigint not null default 0,
+  finished_at timestamptz
+);
+comment on table library.placeholder_album_passes is
+  'How far the one-time regrouping of albums named by placeholder tags alone has come, one row a library.';
+insert into library.placeholder_album_passes (library_id)
+  select distinct library_id from library.library_roots on conflict do nothing;
+
+revoke all on table library.untagged_folder_matches, library.placeholder_album_passes from public;
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'album_haven_app') then
     grant select, update, delete on library.untagged_folder_matches to album_haven_app;
+    grant select, update on library.placeholder_album_passes to album_haven_app;
     grant execute on function library.ask_untagged_folder(bigint, text, integer) to album_haven_app;
   end if;
   if exists (select 1 from pg_roles where rolname = 'album_haven_readonly') then
-    grant select on library.untagged_folder_matches to album_haven_readonly;
+    grant select on library.untagged_folder_matches, library.placeholder_album_passes to album_haven_readonly;
   end if;
   if exists (select 1 from pg_roles where rolname = 'album_haven_migrator') then
-    grant all privileges on library.untagged_folder_matches to album_haven_migrator;
+    grant all privileges on library.untagged_folder_matches, library.placeholder_album_passes to album_haven_migrator;
   end if;
 end $$;
 

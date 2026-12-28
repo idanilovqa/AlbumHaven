@@ -727,6 +727,17 @@ def several_song_files(album: Mapping[str, object]) -> set[int]:
         track_id for track_id, entry in pairing_by_file(album).items() if entry.get("joined") == "split"}
 
 
+def _fields_without_tags(album: Mapping[str, object], untagged: int, own) -> set[tuple[str, int, int, object]]:
+    """(field, disc, track, track id where its place is shared) of each value the songs have from their folder's and
+    files' names alone (each track's ``from_names``). The album's own fields are such where every song's are."""
+    tracks = album.get("tracks") or ()
+    found = {(field, local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0),
+              own(local)) for local in tracks for field in ("title", "artist", "track_number", "disc_number")
+             if field in (local.get("from_names") or ())}
+    return found | {(field, 0, 0, None) for field in ("album", "album_artist")
+                    if tracks and all(field in (local.get("from_names") or ()) for local in tracks)}
+
+
 def shared_places(album: Mapping[str, object]) -> set[tuple[int, int]]:
     """The (disc, track) places two different local tracks hold, as paired_tracks addresses them."""
     disc_tags = [local.get("disc_number") for local in album.get("tracks") or ()]
@@ -982,12 +993,17 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         return plain_letters(comparable(current)) == plain_letters(comparable(title)) \
             == plain_letters(comparable(release_title)) != ""
 
+    # What only a folder's or file's name says (0952's folders) is no tag: the change is compared with the empty one.
+    unnamed = _fields_without_tags(album, untagged, own)
+
     # The titles the source writes substantially otherwise, whatever words of its own the tag keeps: the guard's count.
     rewritten = set()
 
     def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, track_id=None, suite=False,
             trusted=source != "discogs", read=None):
         # ``read``: the tag as it is compared, where that is not the whole of it (an album title without its edition).
+        if (field, disc, track, track_id) in unnamed:
+            current = read = ""
         read = current if read is None else read
         if kind is None and (field, disc, track) in proposed_places:
             return
@@ -1057,12 +1073,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         else:
             target = album_title_target(title, release_title, group_title)
         add("album", 0, 0, album.get("title"), target, read=title)
-        rows = edition_rows(rows, title=album.get("title"), proposed=named_title, edition=album.get("edition"),
+        rows = edition_rows(rows, title="" if ("album", 0, 0, None) in unnamed else album.get("title"),
+                            proposed=named_title, edition=album.get("edition"),
                             released_edition=added_edition, source=source, known=group_title, exceptions=exceptions,
                             # A CUE sheet has no field for an edition and is not rewritten for one.
                             shown_only=any(track.get("cue") for track in album.get("tracks") or ()))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
-    if not (_credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
+    if ("album_artist", 0, 0, None) in unnamed or not (
+            _credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
             or _other_name_of(album.get("artist_name"), album.get("release_credit_parts") or [],
                               album.get("artist_mbid"))
             or _names_every_track_artist(album)):
@@ -1125,9 +1143,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             if comparable(local.get("artist")) == comparable(album.get("artist_name")) else None
         # "Various Artists" names no one; a track takes only its own artist, and keeps its tag where the credit is
         # only another form of it ("LBN" for "Long Band Name") or another name of the same act.
-        if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit) \
-                and not _other_name_of(local.get("artist"), credit, own_mbid):
+        if not _various_artists_only(credit) and (("artist", disc, number, own(local)) in unnamed or not (
+                _credited_form_of(local.get("artist"), credit)
+                or _other_name_of(local.get("artist"), credit, own_mbid))):
             add("artist", disc, number, local.get("artist"), credit_text(credit), track_id=own(local))
+        if ("track_number", disc, number, own(local)) in unnamed and (
+                "track_number", disc, number) not in proposed_places:
+            add("track_number", disc, number, "", group_keys[id(remote)].split(":")[1], "disc_track_number",
+                track_id=own(local))
     # A bonus track found on another edition of the album (BONUS FROM ANOTHER EDITION, matcher 12) takes that
     # edition's title: "edition_titles" holds each one's local place and the edition track's title.
     # Each is addressed as the pairs are (``paired_tracks``).
@@ -1160,7 +1183,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             medium, position = group_keys[id(remote)].split(":")
             if names.get(medium):
                 add("disc_subtitle", disc, number, local.get("disc_subtitle") or "", names[medium], "disc_split", track_id=own(local))
-            if lone or ("disc_number", disc, number) in proposed_places or str(local.get("disc_number") or "") == medium:
+            if lone or ("disc_number", disc, number) in proposed_places or (
+                    str(local.get("disc_number") or "") == medium
+                    and ("disc_number", disc, number, own(local)) not in unnamed):
                 continue
             add("disc_number", disc, number, local.get("disc_number") or "", medium, "disc_split", track_id=own(local))
             if ("track_number", disc, number) not in proposed_places:

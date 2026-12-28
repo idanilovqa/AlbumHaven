@@ -225,6 +225,7 @@ MUSICBRAINZ_ARTIST_FIXTURES = {
     # The bands of MUSICBRAINZ_UNTAGGED_RELEASES.
     "0e2e0001-0000-4000-8000-000000000055": ("Ember Lighthouse", "NO"),
     "0e2e0001-0000-4000-8000-000000000056": ("Vesper Mill", "DK"),
+    "0e2e0001-0000-4000-8000-000000000057": ("Linden Quarry", "IS"),
 }
 MUSICBRAINZ_HYDRATION_MBID = "0e2e0001-0000-4000-8000-000000000013"
 MUSICBRAINZ_OUTAGE_MBID = "0e2e0001-0000-4000-8000-000000000014"
@@ -257,6 +258,8 @@ MUSICBRAINZ_UNTAGGED_RELEASES = {
     56: ("Vesper Mill", "Orchard Radio", (
         ("Signal Tree", 23), ("A Room of Bells", 29), ("Grain Elevator Hymn", 35), ("Late Frost", 41),
         ("Goodnight Static", 47))),
+    57: ("Linden Quarry", "Paper Atlas", (
+        ("Folded Coast", 22), ("Margin of Snow", 28), ("Compass Rose Waltz", 34), ("Uncharted Porch", 40))),
 }
 MUSICBRAINZ_HYDRATION_HEARTBEAT_SECONDS = 5.0
 

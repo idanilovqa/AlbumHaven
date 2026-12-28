@@ -20,7 +20,7 @@ from music_app.services.musicbrainz_loose_tracks_postgres import (
 )
 from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue
 from music_app.services.musicbrainz_untagged_folders import JOB_KIND, MAX_BOX_FOLDERS, UNTAGGED_FOLDER_MATCHER_VERSION
-from music_app.services.untagged_folder_albums import same_name
+from music_app.services.untagged_folder_albums import names_from_folders, same_name
 
 # When a folder is asked about again: MusicBrainz gains releases.
 _ASKED_AGAIN_AFTER = "interval '30 days'"
@@ -172,6 +172,32 @@ _QUEUE_DUE_SQL = _active_library_cte() + """
     select library.ask_untagged_folder(due.id, 'untagged_folder_asked_again', -10) from due
 """
 
+# One step of the one-time pass over the albums grouped before placeholder tags of other languages counted as missing
+# ones: the next albums by id, and where the pass stands (library.placeholder_album_passes).
+_PLACEHOLDER_STEP = 200
+_PLACEHOLDER_ALBUMS_SQL = _active_library_cte() + """
+    select active_library.library_id, albums.id, albums.title, artists.name as artist
+    from active_library
+    join library.placeholder_album_passes passes
+      on passes.library_id = active_library.library_id and passes.finished_at is null
+    left join lateral (
+      select albums.id, albums.title, albums.artist_id from library.local_albums albums
+      where albums.id > passes.after_album_id and albums.library_id = passes.library_id
+      order by albums.id limit %(limit)s) albums on true
+    left join library.local_artists artists on artists.id = albums.artist_id
+    order by albums.id
+"""
+_ALBUM_PATHS_SQL = """
+    select files.private_path from unnest(%(album_ids)s::bigint[]) as chosen(id)
+    join library.local_tracks tracks on tracks.album_id = chosen.id
+    join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+"""
+_PLACEHOLDER_PASSED_SQL = """
+    update library.placeholder_album_passes
+    set after_album_id = coalesce(%(after)s, after_album_id), finished_at = case when %(finished)s then now() end
+    where library_id = %(library_id)s
+"""
+
 _PROGRESS_SQL = _active_library_cte() + """
     select count(*) filter (where folders.state <> 'waiting')::integer as compared,
            count(*) filter (where folders.state = 'waiting')::integer as waiting
@@ -190,14 +216,17 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
 
     def load(self, folder_id: int) -> dict[str, object] | None:
         """The folder with its ``songs``, those without artist and album tags or with the ones it gave them, how many
-        ``others`` are in it, and whether it was ``compared`` as it is now."""
+        ``others`` are in it, whether its songs are still to be grouped by the names their folder and files give
+        (``named``), and whether it was ``compared`` as it is now."""
         with self._connect(self._database_url) as connection:
             rows = connection.execute(_FOLDER_SQL + " where folders.id = %(id)s", {"id": int(folder_id)}).fetchall()
             folder = self._with_songs(connection, dict(rows[0])) if rows else None
             if folder and folder["songs"] and folder["decision"] is None and self._take_moved_decision(
                     connection, folder):
-                return self._with_songs(connection, dict(connection.execute(
+                folder = self._with_songs(connection, dict(connection.execute(
                     _FOLDER_SQL + " where folders.id = %(id)s", {"id": int(folder_id)}).fetchone()))
+            if folder:
+                folder["named"] = bool(folder["songs"] and names_from_folders(connection, folder["entries"]))
             return folder
 
     @staticmethod
@@ -208,13 +237,14 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
 
     @staticmethod
     def _with_songs(connection, folder: dict[str, object]) -> dict[str, object]:
-        songs, others, directory = [], 0, ""
+        songs, entries, others, directory = [], {}, 0, ""
         for row in connection.execute(_FILES_SQL, {
                 "folder": folder["folder"], "root_id": folder["root_id"],
                 "places": sorted({folder["folder"], *folder["disc_folders"]})}).fetchall():
             entry = row["entry"] or {}
+            entries[str(row["path"])] = entry
             held = entry.get("album_from_folder")
-            if normalize_exception_value(entry.get("exception_type")) or not (
+            if normalize_exception_value(entry.get("exception_type")) or entry.get("album_from_names") or not (
                     untagged(entry) or held and same_name(entry.get("album"), held["album"])):
                 others += 1
                 continue
@@ -233,7 +263,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
             [song["name"], song["title"], str(song["track_number"]), str(song["disc_number"]), song["duration_seconds"]]
             for song in songs)]).encode()).hexdigest()
         return {**folder, "path": path, "parent": path.rpartition("/")[0], "match_songs": folder["songs"],
-                "songs": songs, "others": others, "signature": signature, "compared": bool(
+                "songs": songs, "entries": entries, "others": others, "signature": signature, "compared": bool(
                     folder["recent"] and folder["asked_signature"] == signature
                     and folder["matcher_version"] == UNTAGGED_FOLDER_MATCHER_VERSION)}
 
@@ -322,9 +352,36 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         placed = {song["track_file_id"]: song for song in folder["match_songs"]} if folder["applies"] else {}
         if all(_grouped(song["held"], placed.get(song["track_file_id"]), folder) for song in folder["songs"]):
             return True
+        return self.group_by_names(folder)
+
+    def group_by_names(self, folder: Mapping[str, object]) -> bool:
+        """The folder's songs published again, which groups them by its names where they give an album; False while a
+        scan runs."""
         if self._scan_running(self._config):
             return False
         self._regroup(self._config, {song["path"] for song in folder["songs"]})
+        return True
+
+    def regroup_placeholder_albums(self) -> bool:
+        """One step of the one-time pass: the next albums by id, the songs of those named by placeholders alone
+        published again. False with nothing left to do, or while a scan runs."""
+        with self._connect(self._database_url) as connection:
+            rows = [dict(row) for row in connection.execute(
+                _PLACEHOLDER_ALBUMS_SQL, {"limit": _PLACEHOLDER_STEP}).fetchall()]
+            if not rows:
+                return False
+            albums = [row for row in rows if row["id"] is not None]
+            unnamed = [row["id"] for row in albums
+                       if is_placeholder("album", row["title"]) and is_placeholder("artist", row["artist"])]
+            paths = {row["private_path"] for row in connection.execute(
+                _ALBUM_PATHS_SQL, {"album_ids": unnamed}).fetchall()} if unnamed else set()
+        if paths:
+            if self._scan_running(self._config):
+                return False
+            self._regroup(self._config, paths)
+        self._run_with(_PLACEHOLDER_PASSED_SQL, {
+            "library_id": rows[0]["library_id"], "after": albums[-1]["id"] if albums else None,
+            "finished": len(albums) < _PLACEHOLDER_STEP})
         return True
 
     def group_later(self, folder: Mapping[str, object]) -> None:
@@ -365,8 +422,11 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
                 "observed_at": observed_at, "limit": _ASK_AGAIN_BATCH}).fetchall())
 
     def _run(self, sql: str, folder: Mapping[str, object]) -> None:
+        self._run_with(sql, {key: folder.get(key) for key in ("id", "mark", "decision", "observed_at")})
+
+    def _run_with(self, sql: str, params: Mapping[str, object]) -> None:
         with self._connect(self._database_url) as connection:
-            connection.execute(sql, {key: folder.get(key) for key in ("id", "mark", "decision", "observed_at")})
+            connection.execute(sql, params)
 
 
 def _as_approved(folder: Mapping[str, object], decision: Mapping[str, object],

@@ -19,6 +19,7 @@ from pathlib import PurePosixPath
 from music_app.services.filename_evidence import (
     comparable_title,
     is_placeholder,
+    names_no_artist_folder,
     parse_album_folder,
     parse_file_name,
     title_missing,
@@ -34,11 +35,15 @@ UNTAGGED_FOLDER_MATCHER_VERSION = 1
 CERTAIN_SONGS = 4
 # The folders and songs one box may have.
 MAX_BOX_FOLDERS, MAX_BOX_SONGS = 40, 800
+# The folders above the songs whose names are asked with, and the most names one folder is asked about with.
+_FOLDERS_ABOVE, _MAX_READINGS = 3, 6
 _VARIOUS = "Various Artists"
 NOTHING = {"state": "none", "reason": "no_release", "release_group_mbid": None, "release_mbid": None, "album": None,
             "album_artist": None, "songs": []}
 _ANSWERED = "complete"
 _DISC_NAME = re.compile(r"^(?:cd|disc|disk)[\s_]*(\d{1,2})\b", re.IGNORECASE)
+# "01-Quiet Opera": its place among the works beside it.
+_WORK_NUMBER = re.compile(r"^\d{1,3}\s*[-–—._ ]\s*(?=[^\W\d])")
 _PARTS = re.compile(r"\s+[-–—]\s+")
 
 
@@ -54,7 +59,14 @@ def folder_album(folder: Mapping[str, object]) -> dict[str, object]:
     names = list(dict.fromkeys(name for name in (hints["album"], *reversed(shared)) if name))
     artist = shared[0] if len(shared) > 1 else hints["artist_hint"]
     return {"tracks": tracks, "names": names, "artist": artist, "artist_named": bool(named or len(shared) > 1),
-            "year": hints["year"]}
+            "year": hints["year"], "above": _names_above(str(folder["path"]))}
+
+
+def _names_above(path: str) -> list[str]:
+    """The names of the album's folder and those around it, the nearest first: a work, its cycle and its composer, in
+    whatever order they are there. Collections and folders that name nothing are left out."""
+    names = (_WORK_NUMBER.sub("", part.replace("_", " ")).strip() for part in reversed(PurePosixPath(path).parts))
+    return [name for name in names if not names_no_artist_folder(name)][:_FOLDERS_ABOVE]
 
 
 def _track(song: Mapping[str, object]) -> dict[str, object]:
@@ -114,12 +126,13 @@ def match_folder(folder: Mapping[str, object], client) -> tuple[str, dict[str, o
 
 
 def _readings(album: Mapping[str, object]) -> list[tuple[str, str]]:
-    """The album and artist names to ask with: the folder's own first, then those its songs repeat; any artist's
-    release of the first name last."""
+    """The album and artist names to ask with: the folder's own first, then those its songs repeat, then each folder
+    name as the album of one further out; any artist's release of the first name last."""
     names = album["names"] or [""]
     artist = album["artist"] or _VARIOUS
-    readings = [(names[0], artist), *((name, artist) for name in names[1:2]), (names[0], _VARIOUS)]
-    return list(dict.fromkeys(readings))
+    above = [(name, outer) for place, name in enumerate(album["above"]) for outer in album["above"][place + 1:]]
+    readings = list(dict.fromkeys([(names[0], artist), *((name, artist) for name in names[1:2]), *above]))
+    return list(dict.fromkeys([*readings[:_MAX_READINGS - 1], (names[0], _VARIOUS)]))
 
 
 def match_box(folders: Sequence[Mapping[str, object]], parent: str, client,
@@ -139,7 +152,11 @@ def match_box(folders: Sequence[Mapping[str, object]], parent: str, client,
         owner.update((track["id"], folder["id"]) for track in own)
     hints = parse_album_folder(parent)
     box = {"tracks": tracks, "artist": None, "artist_named": False, "year": hints["year"]}
-    classification, decision = _ask(box, hints["album"] or "", _VARIOUS, client)
+    name, *outer = _names_above(parent) or [""]
+    for artist in (*outer[:1], _VARIOUS):
+        classification, decision = _ask(box, hints["album"] or name, artist, client)
+        if classification != _ANSWERED or decision["state"] == "certain":
+            break
     if classification != _ANSWERED or decision["state"] != "certain":
         return classification, {}
     return _ANSWERED, {folder["id"]: {**decision, "reason": "box", "songs": [
@@ -246,6 +263,8 @@ class UntaggedFolderProcessor:
         if not job and min_priority is None and self._jobs.queue_due(observed_at=self._now()):
             job = claim()
         if not job:
+            if min_priority is None and self._jobs.regroup_placeholder_albums():
+                return {"processed": True, "state": "succeeded", "classification": "placeholder_albums"}
             return {"processed": False}
         job_id = int(job["id"])
 
@@ -260,6 +279,12 @@ class UntaggedFolderProcessor:
         if not folder["songs"]:
             finished = finish("succeeded", "no_untagged_song")
             self._jobs.forget(folder)
+            return finished
+        if folder["named"]:  # An album by its folder's and files' names: matched as every other album is.
+            if not self._jobs.group_by_names(folder):
+                return finish("retry_wait", "scan_running", retry_at=self._now() + _SCAN_WAIT, attempted=False)
+            finished = finish("succeeded", "named_by_folder")
+            self._jobs.ask_again_if_marked(folder)
             return finished
         if not folder["compared"]:
             classification = self._match(folder)

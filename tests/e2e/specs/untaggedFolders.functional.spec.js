@@ -1,5 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import {
+  KEPT,
+  NAMED,
   OWN,
   PART,
   WHOLE,
@@ -9,9 +11,10 @@ import {
   removeUntaggedFoldersFixture,
 } from '../helpers/untaggedFoldersFixture.js';
 
-// Folders of songs without artist and album tags, matched by the app itself from the files' names and lengths, through
-// the real UI: a folder that is a release as a whole is its album, one that is a release in part waits for approval as
-// loose tracks, and one that is no release stays as it is.
+// Folders of songs without artist and album tags, through the real UI. One whose name gives an artist and an album is
+// that album, and a release found for it corrects the name shown. The others are matched from the files' names and
+// lengths: a folder that is a release as a whole is its album, one that is a release in part waits for approval as loose
+// tracks, and one that is no release stays as it is.
 const MATCHED_WITHIN = 180000;
 let fixture = null;
 
@@ -30,7 +33,7 @@ test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) =>
   }
 });
 
-test('FTC-MBID-055 a folder of untagged songs that is a whole release becomes its album and Undo takes it apart, one that is a release in part becomes it once approved, and one that is no release stays loose', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
+test('FTC-MBID-055 a folder of untagged songs is an album by the artist and album it names, which a release corrects and Undo brings back, one without such names is an album once it is a certain or approved release, and one that is no release stays loose', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
   appBarActions,
   artistPageSettingsActions,
   galleryActions,
@@ -73,15 +76,33 @@ test('FTC-MBID-055 a folder of untagged songs that is a whole release becomes it
       title: `${artist} • ${album} • ${YEAR}`, trackTitles: songs.map(([title]) => title) });
     await trackModalActions.close();
   };
-  const openQueue = async () => {
+  const openQueue = async (kind = 'loose_track') => {
     await galleryActions.goto();
     await galleryActions.waitForGalleryReady();
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('edits-queue');
     await utilityEditsQueueActions.expectLoaded();
-    await utilityEditsQueueActions.waitForUsable('loose_track', { timeout: 120000 });
+    await utilityEditsQueueActions.waitForUsable(kind, { timeout: 120000 });
   };
   const artistRow = ({ artist, songs }) => ['loose_track', fileTitle(0, songs[0][0]), artist];
+
+  await stepLogger.step('A folder that names an artist and an album is that album, its songs named by their files', async () => {
+    await expectAlbum(KEPT);
+    await openLooseTracks();
+    for (const title of [...fileTitles(KEPT), ...fileTitles(NAMED)]) await expect(looseRow(title)).toHaveCount(0);
+    for (const { songs } of [KEPT, NAMED]) {
+      for (const [title] of songs) await expect(looseRow(title)).toHaveCount(0);
+    }
+  });
+
+  await stepLogger.step('The release found for such an album corrects its misspelled name, and Undo shows the folder\'s again', async () => {
+    await expect(() => expectAlbum(NAMED)).toPass({ timeout: MATCHED_WITHIN, intervals: [3000] });
+    await openQueue('placeholder');
+    await utilityEditsQueueActions.undoChange('placeholder', 'Album title', NAMED.album);
+    await settingsModalAppBarActions.closeSettings();
+    await expect(() => expectAlbum({ ...NAMED, album: NAMED.shown })).toPass({ timeout: 60000, intervals: [2000] });
+    await expectAlbum(KEPT);
+  });
 
   await stepLogger.step('The folder that is a whole release is its album, its songs under their own titles', async () => {
     await expectLoose(fileTitles(WHOLE), 0, 'a song of the whole release left Loose Tracks');

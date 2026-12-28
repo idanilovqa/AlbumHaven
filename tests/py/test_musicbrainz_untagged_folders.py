@@ -212,3 +212,26 @@ def test_a_box_with_a_work_missing_is_none():
     musicbrainz.add("Collected Works", "Ada North", *(_songs(songs) for _name, songs in works),
                     _songs(("Missing Overture", "Missing Finale")))
     assert match_box(_works(works), "New/Collected Works", musicbrainz.client()) == ("complete", {})
+
+
+def test_every_folder_name_above_a_work_is_asked_with_as_its_album_or_artist():
+    musicbrainz = MusicBrainz()
+    musicbrainz.add("Quiet Opera", "Ada North", _songs(HARBOUR))
+    folder = _harbour("Ada North/Stage Works/01-Quiet Opera")
+    decision = _answer(musicbrainz, folder)
+    assert (decision["state"], decision["album"], decision["album_artist"]) == ("certain", "Quiet Opera", "Ada North")
+
+    # File names that say nothing leave the folders alone to find it: by its lengths it only waits for approval.
+    nameless = _folder("Ada North/Stage Works/01-Quiet Opera", *(f"Track {place:02d}.flac" for place in range(1, 6)))
+    decision = _answer(musicbrainz, nameless)
+    assert decision["state"] != "certain"
+    asked = " ".join(urllib.parse.unquote_plus(url) for url in musicbrainz.asked)
+    assert "Quiet Opera" in asked and "Stage Works" in asked and "Ada North" in asked
+
+
+def test_a_folder_is_asked_about_with_few_names_however_deep_it_is():
+    from music_app.services.musicbrainz_untagged_folders import _readings
+
+    album = folder_album(_harbour("Shelf/Ada North/Stage Works/Early Years/02 - Quiet Opera"))
+    readings = _readings(album)
+    assert ("Quiet Opera", "Stage Works") in readings and len(readings) <= 6

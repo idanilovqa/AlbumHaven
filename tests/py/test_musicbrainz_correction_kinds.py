@@ -1847,3 +1847,35 @@ def test_any_source_moves_an_edition_through_the_same_row():
         [], title="Quiet Harbour", proposed="Quiet Harbour (Deluxe)", edition=None, source="discogs")] == ["Deluxe"]
     assert _edited("Quiet Harbour (Deluxe Edition)", source="discogs") == _moved(
         "Quiet Harbour (Deluxe Edition)", "Deluxe Edition"), "a Discogs album is compared the same way"
+
+
+def _named_by_its_folder(count, **extra):
+    """An album whose songs have no tags: what it is shown by comes from its folder's and files' names."""
+    titles = ["Copper Tide", "Lantern Street", "Salt and Timber", "Northern Ferry"][:count]
+    album = _perfect(_album(titles, titles, pairing=ORDER_EXACT, **extra))
+    names = {"album": "Harbour", "album_artist": "Amberline", "artist": "Amberline", "title": "", "track_number": 1}
+    for track in album["tracks"]:
+        track["from_names"] = names
+    return album
+
+
+def test_an_album_named_by_its_folder_is_compared_by_the_empty_tags_of_its_files():
+    album = _named_by_its_folder(3)
+    rows = compare_album(album)["rows"]
+    assert {row["current_value"] for row in rows} == {""}, "the shown names are no tags"
+    assert {(row["field"], row["track_number"]) for row in rows} >= {
+        ("album", 0), ("album_artist", 0), *((field, place) for field in ("title", "artist", "track_number")
+                                             for place in (1, 2, 3))}
+    assert {row["mode"] for row in rows} == {"auto"}, "a certain release fills empty tags by itself"
+
+    for track in album["tracks"]:
+        del track["from_names"]
+    assert not {row["field"] for row in compare_album(album)["rows"]} & {"title", "track_number"}
+
+
+def test_one_tagged_song_makes_the_albums_own_tags_real_ones():
+    album = _named_by_its_folder(3)
+    del album["tracks"][0]["from_names"]
+    rows = compare_album(album)["rows"]
+    assert not [row for row in rows if row["field"] in ("album", "album_artist") and row["current_value"] == ""]
+    assert {row["track_number"] for row in rows if row["field"] == "title"} == {2, 3}

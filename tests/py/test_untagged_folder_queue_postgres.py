@@ -129,9 +129,10 @@ def test_a_save_and_a_rescan_of_tagged_files_ask_the_folders_nothing(monkeypatch
     for name, count in (("save", 14 * songs), ("rescan", folders * songs)):
         for triggers in ("disable", "enable", "disable", "enable"):
             with isolatedPostgres._connect(setup_url) as connection:
-                for trigger in ("inserted", "updated", "deleted"):
+                for trigger in ("untagged_folder_inserted", "untagged_folder_updated", "untagged_folder_deleted",
+                                "album_from_names_updated"):
                     connection.execute(f"alter table library.local_track_files {triggers} trigger"
-                                       f" local_track_files_untagged_folder_{trigger}")
+                                       f" local_track_files_{trigger}")
                 started = perf_counter()
                 updated = connection.execute(update, (f"{name} {triggers}", root["id"], root["id"], count))
                 assert updated.rowcount == count

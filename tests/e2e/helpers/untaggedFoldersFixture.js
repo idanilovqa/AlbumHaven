@@ -14,14 +14,24 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 
 // Folders of songs without an artist, an album or a title tag, named as such files are. The songs of the first two are
 // those of a release the fixture MusicBrainz has (isolatedLibraryApp.py, MUSICBRAINZ_UNTAGGED_RELEASES), each file as
-// long as the release says. WHOLE holds all of its release, PART all but the last song, OWN songs of no release.
+// long as the release says. NAMED and KEPT are in folders that name an artist and an album: NAMED misspells its
+// release's title, KEPT is of no release. The other folders name none: WHOLE holds all of its release, PART all but the
+// last song, OWN songs of no release.
+export const NAMED = {
+  artist: 'Linden Quarry', album: 'Paper Atlas', shown: 'Paper Atlass', folder: 'Linden Quarry - Paper Atlass',
+  songs: [['Folded Coast', 22], ['Margin of Snow', 28], ['Compass Rose Waltz', 34], ['Uncharted Porch', 40]],
+};
+export const KEPT = {
+  artist: 'Kestrel Row', album: 'Attic Tapes', folder: 'Kestrel Row - Attic Tapes',
+  songs: [['Rafter Song', 18], ['Dust and Radio', 21], ['Trunk Lid', 25]],
+};
 export const WHOLE = {
-  artist: 'Ember Lighthouse', album: 'Glass Weather',
+  folder: 'Rip of Glass Weather', artist: 'Ember Lighthouse', album: 'Glass Weather',
   songs: [['Paper Lantern Sky', 20], ['Nine Cold Bridges', 26], ['The Copper Rain', 32], ['Winter Telegraph', 38],
     ['Slow Meridian', 44]],
 };
 export const PART = {
-  artist: 'Vesper Mill', album: 'Orchard Radio',
+  folder: 'Rip of Orchard Radio', artist: 'Vesper Mill', album: 'Orchard Radio',
   songs: [['Signal Tree', 23], ['A Room of Bells', 29], ['Grain Elevator Hymn', 35], ['Late Frost', 41]],
 };
 export const OWN = { folder: 'Kitchen recordings', songs: [['Kettle Sketch', 17], ['Stairwell Hum', 19]] };
@@ -44,8 +54,8 @@ for number, (path, seconds) in enumerate(json.loads(sys.argv[1])):
 // While the app is stopped, before the scan that indexes them.
 export async function createUntaggedFoldersFixture() {
   const owned = path.join(resolveWritableFixtureMediaRoot(), 'cases', 'untagged-folders');
-  const files = [WHOLE, PART, OWN].flatMap(({ folder, artist, album, songs }) => songs.map(([title, seconds], place) => [
-    path.join(owned, folder || `${artist} - ${album}`, `${fileTitle(place, title)}.mp3`), seconds]));
+  const files = [NAMED, KEPT, WHOLE, PART, OWN].flatMap(({ folder, songs }) => songs.map(([title, seconds], place) => [
+    path.join(owned, folder, `${fileTitle(place, title)}.mp3`), seconds]));
   await promisify(execFile)(resolvePlaywrightPython(process.env), ['-c', GENERATE, JSON.stringify(files), YEAR],
     { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
   return { owned };

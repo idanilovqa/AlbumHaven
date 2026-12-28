@@ -316,6 +316,13 @@ def persistence_stage(name: str) -> Iterator[None]:
             stages[_GC_PHASE_PREFIX + name] = pause["gen2"] + pause["gen0_1"]
 
 
+def record_persistence_stage(name: str, elapsed_ms: float) -> None:
+    """A step whose time is known only after it, such as the database's own; free when unobserved."""
+    stages = _PERSISTENCE_STAGES.get()
+    if stages is not None:
+        stages[name] = stages.get(name, 0.0) + elapsed_ms
+
+
 @contextmanager
 def file_write_step(name: str, *, file_unchanged: bool = True) -> Iterator[None]:
     """`persistence_stage` for a step of one file's tag write. An error carries the step and whether the file still

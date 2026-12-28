@@ -44,6 +44,7 @@ from music_app.services.cache import (
     schedule_cache_updates_save_for_config,
     validate_structural_tag_edit_for_config,
 )
+from music_app.services.edit_tag_timings import collect_persistence_stages
 from music_app.services.exception_overrides import (
     set_track_exception_override,
     set_track_exception_overrides,
@@ -1263,10 +1264,11 @@ async def _with_problematic_files_origin_album(
 
 
 def _with_response_step_timings(
-    value: ResponseValue, steps_ms: Mapping[str, float], *, total_ms: float, logger,
+    value: ResponseValue, steps_ms: Mapping[str, float], *, total_ms: float, logger, fold_steps_ms: Mapping[str, float],
 ) -> ResponseValue:
     """A completed save's steps after its save task, which has logged its own line by then: in the answer beside the
-    task's phases, and in one line with the whole request's time, so no server work hides between the two."""
+    task's phases, and in one line with the whole request's time, so no server work hides between the two. The
+    line also has the fold read's own steps; what they leave of its phase is the wait for a worker thread."""
     if isinstance(value, tuple) or value.get("save_task_status") != "completed":
         return value
     recorder = save_task_timing_recorder(str(value.get("save_task_id") or ""))
@@ -1274,8 +1276,10 @@ def _with_response_step_timings(
         return value
     for phase, elapsed_ms in steps_ms.items():
         recorder.record(phase, elapsed_ms)
-    logger.info("Edit Tags save response timings request_ms=%.2f phases=%s",
-                total_ms, {phase: round(elapsed_ms, 2) for phase, elapsed_ms in steps_ms.items()})
+    phases, fold_steps = ({name: round(elapsed_ms, 2) for name, elapsed_ms in steps.items()}
+                          for steps in (steps_ms, fold_steps_ms))
+    logger.info("Edit Tags save response timings request_ms=%.2f phases=%s committed_folds=%s",
+                total_ms, phases, fold_steps)
     return {**value, "phase_timings_ms": recorder.snapshot()["phase_timings_ms"]}
 
 
@@ -1283,10 +1287,11 @@ async def _with_committed_folds(
     request: Request,
     payload: Mapping[str, object],
     value: ResponseValue,
+    steps_ms: dict[str, float],
 ) -> ResponseValue:
     """A completed save answers with the folds of its committed albums, read by its files, so a page
     whose fold decision failed or was outdated folds the copy at once (owner, 2026-11-29, "Fold
-    immediately"). Read-only; never fails the save."""
+    immediately"). Read-only; never fails the save. ``steps_ms`` takes the read's own steps."""
     updates = payload.get("updates")
     if (
         isinstance(value, tuple)
@@ -1296,7 +1301,11 @@ async def _with_committed_folds(
     ):
         return value
     try:
-        folds = await run_in_threadpool(decide_committed_folds, _app_config(request), updates)
+        with collect_persistence_stages() as stages:
+            try:
+                folds = await run_in_threadpool(decide_committed_folds, _app_config(request), updates)
+            finally:
+                steps_ms.update(stages)
     except Exception as error:
         await log_caught_off_event_loop(
             _asgi_logger(request).warning, "The folds of a saved album could not be read.", error=error)
@@ -2864,6 +2873,7 @@ async def _run_edit_tags_payload(
         total_ms=(perf_counter() - request_started) * 1000.0,
     )
     response_steps_ms: dict[str, float] = {}
+    fold_steps_ms: dict[str, float] = {}
     if _is_selected_postgres_library_browse_request(request) and _has_edit_tags_media_write_fields(payload):
         step_started = perf_counter()
         result = await _with_problematic_files_origin_album(
@@ -2872,10 +2882,11 @@ async def _run_edit_tags_payload(
         response_steps_ms["problematic_origin_album"] = (perf_counter() - step_started) * 1000.0
     if _is_selected_postgres_library_browse_request(request):
         step_started = perf_counter()
-        result = await _with_committed_folds(request, payload, result)
+        result = await _with_committed_folds(request, payload, result, fold_steps_ms)
         response_steps_ms["committed_folds"] = (perf_counter() - step_started) * 1000.0
     result = _with_response_step_timings(
-        result, response_steps_ms, total_ms=(perf_counter() - request_started) * 1000.0, logger=logger)
+        result, response_steps_ms, total_ms=(perf_counter() - request_started) * 1000.0, logger=logger,
+        fold_steps_ms=fold_steps_ms)
     if isinstance(payload.get("proposal_ids"), list):
         result = _with_problem_suggestion_outcomes(result, payload["proposal_ids"])
     if moved_file_names and isinstance(result, dict):

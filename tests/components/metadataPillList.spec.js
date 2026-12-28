@@ -166,7 +166,7 @@ const readRow = (page) => page.locator('section.album-card').evaluateAll((cards)
   const pills = [...card.querySelectorAll('[data-metadata-pill-list] > .ui-metadata-pill')];
   const tops = [...new Set(pills.map((pill) => rect(pill).y))];
   return {
-    card: rect(card), stars: rect(card.querySelector('.gallery-card__status-group')), tracks: rect(card.querySelector('.track-count')),
+    card: rect(card), stars: rect(card.querySelector('.rating-row')), tracks: rect(card.querySelector('.track-count')),
     chips: rect(card.querySelector('.chip-row')), length: rect(card.querySelector('.album-length')),
     room: rect(info).bottom - parseFloat(getComputedStyle(info).paddingBottom),
     own: card.querySelector('.chip-row').hasAttribute('data-gallery-genre-line'),
@@ -364,6 +364,9 @@ test('a card\'s counted genre lists every genre on hover, focus and a press, ins
   await page.mouse.move(900, 800);
   await expect(popover).toHaveCount(0);
   await expect(label).toHaveAttribute('aria-expanded', 'false');
+  // The artwork is the card's first stop, its genre label the next.
+  await page.keyboard.press('Tab');
+  await expect(card.locator('.album-card__artbox-trigger')).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(label).toBeFocused();
   await expectOpen();
@@ -791,11 +794,12 @@ test('the last genre gives way to "…" only when the line is too narrow for it'
     const last = [...document.querySelectorAll('.album-details-header__genres > .ui-metadata-pill--genre')].at(-1);
     return document.querySelector('.album-details-header').getBoundingClientRect().right - last.getBoundingClientRect().right;
   });
-  // What stands right of the genres (the header's gap, and its buttons where it has any) keeps its place.
+  // What stands right of the genres (the header's buttons or its empty subtitle, and the gap before it) keeps its place.
   const beside = await page.evaluate(() => {
     const header = document.querySelector('.album-details-header');
-    const actions = header.querySelector('.album-details-header__actions');
-    return actions ? actions.getBoundingClientRect().width + parseFloat(getComputedStyle(header).columnGap) : 0;
+    const gap = parseFloat(getComputedStyle(header).columnGap);
+    return [...header.children].slice(1).filter((part) => part.getClientRects().length)
+      .reduce((total, part) => total + gap + part.getBoundingClientRect().width, 0);
   });
   const exact = 1100 - Math.floor(slack - beside);
   await page.evaluate((width) => { host.style.width = `${width}px`; }, exact - 3);

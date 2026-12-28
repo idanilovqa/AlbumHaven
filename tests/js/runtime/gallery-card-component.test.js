@@ -211,7 +211,7 @@ test('GalleryCardInfo shows the album\'s first genre and the number of the other
   assert.ok(phone.includes(counted('folk', 9)), 'a phone card\'s label is text: a tap opens the album');
   assert.doesNotMatch(phone, /data-metadata-pill-counted|data-metadata-pill-reveal/);
   delete context.usesMobilePageLayout;
-  assert.match(line, /<\/span><\/div><\/div><span class="album-length"><\/span><\/div><\/div>$/);
+  assert.match(line, /<\/button><\/div><\/div><span class="album-length"><\/span><\/div><\/div>$/);
   for (const card of [html, context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop'] })]) {
     assert.doesNotMatch(card, /data-metadata-pill-more|…/, 'no "…"');
   }

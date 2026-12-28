@@ -1294,10 +1294,11 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
     .filter(({ invocation, ownedCase }) => {
       const row = matrixByCase.get(ownedCase.case);
-      return row.setupScope === 'suite' && row.stateMode === 'read-only'
+      // One with an app process of its own never shares an invocation.
+      return row.setupScope === 'suite' && row.stateMode === 'read-only' && !row.appProcessScope
         && startsOnStartedImage(lane, invocation, ownedCase);
     });
-  const sourceShard = planLanes().find((lane) => startedReaders(lane).length);
+  const sourceShard = planLanes().find((lane) => startedReaders(lane).length > 1);
   const readOnlyCases = startedReaders(sourceShard)
     // Two readers that share one invocation: the same config, project and app environment.
     .filter(({ invocation, ownedCase }, _, readers) => (

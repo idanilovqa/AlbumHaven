@@ -5,7 +5,10 @@ const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 const origin = 'http://album-details-header-redraw.test';
-const GENRES = ['art rock', 'dream pop', 'electronic', 'folk', 'house', 'jazz', 'krautrock', 'noise pop'];
+// More than the header's line holds.
+const GENRES = ['art rock', 'dream pop', 'electronic', 'folk', 'house', 'jazz', 'krautrock', 'noise pop', 'alternative dance',
+  'progressive electronic', 'psychedelic rock', 'neoclassical darkwave', 'atmospheric black metal', 'experimental rock',
+  'symphonic metal', 'traditional folk', 'chamber pop', 'drum and bass'];
 const card = {
   key: 'sample artist::sample album',
   album_id: 41,
@@ -77,6 +80,14 @@ async function openFromCard(page, album = card) {
   };
 }
 
+// How many genres the header's line shows: at least one, and not all.
+async function shownGenres(details) {
+  const count = await details.list.locator(':scope > .ui-metadata-pill--genre:visible').count();
+  expect(count).toBeGreaterThan(0);
+  expect(count).toBeLessThan(GENRES.length);
+  return count;
+}
+
 const boxes = (details) => Promise.all([details.list.boundingBox(), details.popover.boundingBox()]);
 
 test('an unchanged header with genres keeps Close and an open genre list when the details answer', async ({ page }) => {
@@ -84,7 +95,7 @@ test('an unchanged header with genres keeps Close and an open genre list when th
   const close = await details.close.elementHandle();
   await details.more.click();
   const rest = await details.popover.locator('.ui-metadata-pill').allTextContents();
-  expect(rest).toEqual(GENRES.slice(4));
+  expect(rest).toEqual(GENRES.slice(await shownGenres(details)));
   const before = await boxes(details);
 
   await details.answer();
@@ -117,7 +128,7 @@ for (const [name, album, changes, title] of [
     await expect(details.title).toContainText(title);
     expect(await close.evaluate((element) => element.isConnected), 'the header was rebuilt').toBe(false);
     await expect(details.popover).toBeVisible();
-    expect(await details.popover.locator('.ui-metadata-pill').allTextContents()).toEqual(GENRES.slice(4));
+    expect(await details.popover.locator('.ui-metadata-pill').allTextContents()).toEqual(GENRES.slice(await shownGenres(details)));
     expect(await boxes(details)).toEqual(before);
     await expect(details.more).toBeFocused();
     await details.more.click();
@@ -176,7 +187,8 @@ test('details with other genres draw the list again, closed', async ({ page }) =
   await details.answer({ musicbrainz_genres: genres });
 
   await expect(details.popover).toHaveCount(0);
-  await expect(details.list.locator('.ui-metadata-pill--genre:visible')).toHaveText(genres.slice(0, 4));
+  const shown = await shownGenres(details);
+  await expect(details.list.locator('.ui-metadata-pill--genre:visible')).toHaveText(genres.slice(0, shown));
   await details.more.click();
-  await expect(details.popover.locator('.ui-metadata-pill')).toHaveText(genres.slice(4));
+  await expect(details.popover.locator('.ui-metadata-pill')).toHaveText(genres.slice(shown));
 });

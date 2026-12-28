@@ -2,8 +2,8 @@
 // - A card shows whole compact labels, the last with the number of the others ("art rock +7"), never a number alone
 //   and no "…" label. On a desktop its tracks line holds one; pointing at the counted label lists every genre inside
 //   the card. A phone card fills its line with the labels that fit, or shows none.
-// - The Album Details header and the phone block under the cover show at most four pills of their labels' size on one line, then a
-//   "…" pill. The "…" opens the rest as an overlay: nothing on the page moves.
+// - The Album Details header and the phone block under the cover show every genre their line holds, in pills of their
+//   labels' size, then a "…" pill for the others and none when all fit. The "…" opens the rest as an overlay: nothing on the page moves.
 // - On a desktop a card's genres sit on its tracks line, between the track count and the length, so a card with
 //   genres is as tall as one without.
 // - Genres are the release group's genres, then its tags that a stored, reviewed class calls a genre. Moods and tags
@@ -20,7 +20,6 @@ import {
 const tag = { tag: '@area:gallery' };
 const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(GENRE_PILLS_ARTIST)}`;
 const EVERY_GENRE = [...MANY_GENRES, GENRE_TAG];
-const MAX_PILLS = 4;
 
 // A card's line: the first genres in compact labels, whole and inside the line, the last with the number of the
 // others where it fits, and no "…".
@@ -39,11 +38,11 @@ function expectCardLine(read, genres) {
 // the line leaves out.
 function expectDetailsList(read, genres) {
   expect(read.pills.length).toBeGreaterThan(0);
-  expect(read.pills.length).toBeLessThanOrEqual(MAX_PILLS);
   expect(read.pills).toEqual(genres.slice(0, read.pills.length));
+  expect(read.whole, 'every pill is whole and inside the line').toBe(true);
   expect(read.label).toBe(true);
   expect(new Set(read.tops).size, 'the pills stay on one line').toBe(1);
-  expect(read.more).toBe('…');
+  expect(read.more).toBe(read.pills.length < genres.length ? '…' : null);
 }
 
 async function expectRestInPopover(pills, scope, genres) {
@@ -67,7 +66,7 @@ async function expectRestInPopover(pills, scope, genres) {
 }
 
 test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
-  test('FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then "…" opening the rest over the page', tag,
+  test('FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then "…" opening the rest over the page', tag,
     async ({ galleryActions, page, stepLogger, trackModalActions }) => {
       test.setTimeout(300000);
       const pills = new GenrePills(page);
@@ -121,12 +120,14 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
           expect(pill.right).toBeLessThan(length.left);
         });
 
-        await stepLogger.step('The Album Details header shows four, then "…" listing every genre', async () => {
+        await stepLogger.step('The Album Details header shows as many genres as it holds, then "…" listing every genre', async () => {
           await galleryActions.clickAlbumDetailsByAlbumName(many);
           await trackModalActions.waitForLoadedSummary();
           const header = pills.albumDetailsHeaderGenres;
           await expect(header).toBeVisible();
-          expectDetailsList(await pills.readList(header), EVERY_GENRE);
+          const line = await pills.readList(header);
+          expectDetailsList(line, EVERY_GENRE);
+          expect(line.pills.length, 'the width decides, not a fixed number').toBeGreaterThan(4);
           const open = await expectRestInPopover(pills, header, EVERY_GENRE);
           expect(open.popoverBox.top, 'the rest opens below the header').toBeGreaterThanOrEqual(open.box.bottom - 1);
         });

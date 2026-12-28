@@ -2,8 +2,8 @@
 // a number alone and with no "…" pill: one beside its tracks, or a genre line for its whole row of cards. A phone card
 // fills the one line it has, or shows none. On a desktop, hover, focus or a press on the counted label lists every
 // genre above it, inside the card.
-// The Album Details header shows at most four, then a "…" pill that opens the rest below without moving or growing
-// anything. Phone cards line their genres up.
+// The Album Details header shows every one that fits, then a "…" pill for the others, which opens them below without
+// moving or growing anything. Phone cards line their genres up.
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
@@ -408,18 +408,18 @@ test('the Album Details header keeps its genres on one line; "…" opens the res
     host.style.cssText = 'width:820px;background:var(--panel)';
     host.innerHTML = `${buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Avlen', album: 'Medulla', year: '2004', releaseType: 'Album', genres })}<p id="below">Tracks</p>`;
     fitMetadataPillLists(host);
-  }, GENRES.slice(0, 11));
+  }, GENRES);
   const header = page.locator('.album-details-header');
   const list = page.locator('.album-details-header__genres');
   const middles = await list.locator('> .ui-metadata-pill:visible').evaluateAll((pills) => pills.map((pill) => {
     const r = pill.getBoundingClientRect(); return r.top + r.height / 2; }));
   expect(middles.length).toBeGreaterThanOrEqual(4);
   expect(Math.max(...middles) - Math.min(...middles)).toBeLessThanOrEqual(1);
-  expect(await list.locator('.ui-metadata-pill--genre:visible').count()).toBe(4);
+  const shown = await list.locator('.ui-metadata-pill--genre:visible').count();
   const [headerBefore, belowBefore] = [await box(header), await box(page.locator('#below'))];
-  await page.getByRole('button', { name: 'Show all 11 genres' }).click();
+  await page.getByRole('button', { name: `Show all ${GENRES.length} genres` }).click();
   const popover = list.locator('.ui-metadata-pill-popover');
-  await expect(popover.locator('.ui-metadata-pill--genre')).toHaveCount(7);
+  await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(GENRES.slice(shown));
   expect((await box(popover)).y).toBeGreaterThan((await box(list)).bottom);
   expect(await box(header)).toEqual(headerBefore);
   expect(await box(page.locator('#below'))).toEqual(belowBefore);
@@ -591,7 +591,7 @@ const labelLook = (locator) => locator.evaluate((node) => {
 
 for (const width of [1440, 390]) {
   test(`at ${width} px every label in the Album Details header has the "Album" label's size, "…" included`, async ({ page }) => {
-    await mountHeader(page, { width, genres: GENRES.slice(0, 9), hostWidth: width < 600 ? 350 : 820 });
+    await mountHeader(page, { width, genres: GENRES, hostWidth: width < 600 ? 350 : 820 });
     const type = await labelLook(page.locator('.album-details-header__release-type'));
     const genre = page.locator('.album-details-header__genres > .ui-metadata-pill--genre:visible').first();
     await expect(genre).toBeVisible();
@@ -617,7 +617,7 @@ for (const width of [1440, 390]) {
   });
 
   test(`at ${width} px the rest opens under "…", as wide as its labels, inside its dialog`, async ({ page }) => {
-    await mountHeader(page, { width, genres: GENRES.slice(0, 6), hostWidth: width < 600 ? 350 : 820 });
+    await mountHeader(page, { width, genres: GENRES, hostWidth: width < 600 ? 350 : 820 });
     const list = page.locator('.album-details-header__genres');
     const more = list.locator('[data-metadata-pill-more]');
     await more.click();
@@ -645,6 +645,78 @@ for (const width of [1440, 390]) {
   });
 }
 
+// The genres' line as drawn: the names shown, whether "…" is, and whether each stands whole inside the header.
+const readGenreLine = (page) => page.locator('.album-details-header__genres, .album-details-genres > .ui-metadata-pill-list').evaluate((list) => {
+  const pills = [...list.children].filter((pill) => pill.matches('.ui-metadata-pill') && !pill.hidden);
+  const edge = list.closest('.album-details-header, .album-details-genres').getBoundingClientRect().right;
+  return { names: pills.filter((pill) => !pill.matches('[data-metadata-pill-more]')).map((pill) => pill.textContent),
+    more: pills.some((pill) => pill.matches('[data-metadata-pill-more]')),
+    whole: pills.every((pill) => pill.scrollWidth <= pill.clientWidth && pill.getBoundingClientRect().right <= edge + 0.5),
+    lines: new Set(pills.map((pill) => Math.round(pill.getBoundingClientRect().top))).size };
+});
+
+const SIX = ['experimental', 'electronic', 'art pop', 'beatboxing', 'ambient', 'indie rock'];
+
+test('a header wide enough shows all six genres and no "…"; narrower it shows whole ones and "…", and widening brings them back', async ({ page }) => {
+  await mountHeader(page, { width: 1440, hostWidth: 1100, genres: SIX });
+  const wide = { names: SIX, more: false, whole: true, lines: 1 };
+  expect(await readGenreLine(page)).toEqual(wide);
+  const resize = (width) => page.evaluate((next) => { host.style.width = `${next}px`; }, width);
+  await resize(440);
+  await expect.poll(async () => (await readGenreLine(page)).more).toBe(true);
+  const narrow = await readGenreLine(page);
+  expect(narrow.names.length).toBeGreaterThan(0);
+  expect(narrow.names).toEqual(SIX.slice(0, narrow.names.length));
+  expect(narrow).toMatchObject({ whole: true, lines: 1 });
+  // An open list of the rest stays as it is while the window widens, and the line is fitted when it closes.
+  const more = page.locator('[data-metadata-pill-more]');
+  const popover = page.locator('.ui-metadata-pill-popover');
+  await more.click();
+  await expect(popover.locator('.ui-metadata-pill')).toHaveText(SIX.slice(narrow.names.length));
+  await resize(1100);
+  await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+  await expect(popover.locator('.ui-metadata-pill')).toHaveText(SIX.slice(narrow.names.length));
+  expect((await readGenreLine(page)).names).toEqual(narrow.names);
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+  expect(await readGenreLine(page)).toEqual(wide);
+});
+
+// The width alone decides: the narrowest header that holds all six has no "…", one 2 px narrower has it.
+test('the last genre gives way to "…" only when the line is too narrow for it', async ({ page }) => {
+  await mountHeader(page, { width: 1440, hostWidth: 1100, genres: SIX });
+  const slack = await page.evaluate(() => {
+    const last = [...document.querySelectorAll('.album-details-header__genres > .ui-metadata-pill--genre')].at(-1);
+    return document.querySelector('.album-details-header').getBoundingClientRect().right - last.getBoundingClientRect().right;
+  });
+  // What stands right of the genres (the header's gap, and its buttons where it has any) keeps its place.
+  const beside = await page.evaluate(() => {
+    const header = document.querySelector('.album-details-header');
+    const actions = header.querySelector('.album-details-header__actions');
+    return actions ? actions.getBoundingClientRect().width + parseFloat(getComputedStyle(header).columnGap) : 0;
+  });
+  const exact = 1100 - Math.floor(slack - beside);
+  await page.evaluate((width) => { host.style.width = `${width}px`; }, exact - 3);
+  await expect.poll(async () => (await readGenreLine(page)).more).toBe(true);
+  expect(await readGenreLine(page)).toMatchObject({ whole: true, lines: 1 });
+  await page.evaluate((width) => { host.style.width = `${width}px`; }, exact + 1);
+  await expect.poll(() => readGenreLine(page)).toEqual({ names: SIX, more: false, whole: true, lines: 1 });
+});
+
+test('the phone\'s genre block shows every genre its line holds, and whole ones with "…" where it does not', async ({ page }) => {
+  await mountHeader(page, { width: 390, hostWidth: 350, genres: [] });
+  for (const [genres, all] of [[['folk', 'idm', 'pop', 'jazz', 'rock'], true], [GENRES, false]]) {
+    await page.evaluate((names) => {
+      host.innerHTML = buildAlbumDetailsGenresHtml({ musicbrainz_genres: names });
+      fitMetadataPillLists(host);
+    }, genres);
+    const line = await readGenreLine(page);
+    expect(line.names).toEqual(all ? genres : genres.slice(0, line.names.length));
+    expect(line.names.length).toBeGreaterThan(0);
+    expect(line).toMatchObject({ more: !all, whole: true, lines: 1 });
+  }
+});
+
 test('a list near the dialog\'s right edge opens its rest leftwards, right edges together', async ({ page }) => {
   await mount(page, { width: 1440 });
   await page.evaluate((genres) => {
@@ -669,7 +741,7 @@ async function lineStartClearOfTheRest(page) {
 }
 
 test('hover and keyboard focus reveal the rest; leaving closes it; a press keeps it open', async ({ page }) => {
-  await mountHeader(page, { width: 1440, genres: GENRES.slice(0, 7) });
+  await mountHeader(page, { width: 1440, genres: GENRES });
   const more = page.locator('[data-metadata-pill-more]');
   const popover = page.locator('.ui-metadata-pill-popover');
   await more.hover();
@@ -697,7 +769,7 @@ test('hover and keyboard focus reveal the rest; leaving closes it; a press keeps
 });
 
 test('a press outside and Escape close the open rest at once, and Escape leaves the dialog open', async ({ page }) => {
-  await mountHeader(page, { width: 1440, genres: GENRES.slice(0, 7) });
+  await mountHeader(page, { width: 1440, genres: GENRES });
   // The dialog's own Escape handler, as Album Details has one in the capture phase of the document.
   await page.evaluate(() => {
     window.dialogClosed = 0;
@@ -773,7 +845,7 @@ function expectOneCentrePerLine(items) {
 
 for (const width of [1440, 390]) {
   test(`at ${width} px the year and the type, edition, genre and "…" labels share one centre and one height`, async ({ page }) => {
-    await mountHeader(page, { width, genres: GENRES.slice(0, 7), hostWidth: width < 600 ? 350 : 820, layout: 'stacked_bar', tags: ['Boxed Anniversary Edition'] });
+    await mountHeader(page, { width, genres: GENRES, hostWidth: width < 600 ? 350 : 820, layout: 'stacked_bar', tags: ['Boxed Anniversary Edition'] });
     const items = await readHeaderLine(page);
     const kinds = items.map((item) => item.kind);
     expect(kinds.slice(0, 3)).toEqual(['year', 'type', 'edition']);
@@ -814,7 +886,7 @@ for (const width of [1440, 390]) {
 test('labels that wrap to a second line keep one height, and one centre on each line', async ({ page }) => {
   // The header's own line gives way before it wraps (the genres, then the edition, end in "…"), so the labels are
   // wrapped here by a line that lets none of them shrink.
-  await mountHeader(page, { width: 390, genres: GENRES.slice(0, 7), hostWidth: 350, layout: 'stacked_bar', tags: ['Boxed Anniversary Edition'] });
+  await mountHeader(page, { width: 390, genres: GENRES, hostWidth: 350, layout: 'stacked_bar', tags: ['Boxed Anniversary Edition'] });
   await page.addStyleTag({ content: `.album-details-header__secondary { flex-wrap: wrap; width: 230px; }
     .album-details-header__secondary > *, .album-details-header__secondary .ui-metadata-pill { flex: none; }
     .album-details-header__secondary .ui-metadata-pill-list { flex-wrap: wrap; row-gap: 8px; }` });

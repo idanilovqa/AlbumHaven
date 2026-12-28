@@ -4400,6 +4400,37 @@
       }
     },
     {
+      "id": "js:runtime/gallery-main-components.js#watchMetadataPillLine",
+      "action": "An Album Details header, or a phone's genre block, that becomes wider or narrower fits its own genre list again",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-main-components.js#watchMetadataPillLine:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-main-components.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 1000
+      },
+      "budgets": {
+        "itemsVisited": 14,
+        "observers": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-card-component.test.js",
+      "testIdentity": "bounded interaction: a header whose width changes fits its own genre list again, whatever else the page holds",
+      "performanceTargets": [],
+      "rollback": "Remove watchMetadataPillLine; a header made wider or narrower then keeps the genres it was opened with, with no data or API change."
+    },
+    {
       "id": "js:runtime/gallery-main-interactions.js#closeGalleryMainSurface",
       "action": "transitionend listeners, setTimeout timers installed by closeGalleryMainSurface",
       "entrypoints": [

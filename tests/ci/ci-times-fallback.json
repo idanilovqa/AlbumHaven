@@ -2081,7 +2081,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/galleryHeaderLayout.functional.spec.js|FTC-GALLERY-HDR-002 on a phone artist and series headers keep one name line, move the actions beside the count when long and show no Family button on a series": [
       16.6
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/genrePills.functional.spec.js|FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then \"\u2026\" opening the rest over the page": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/genrePills.functional.spec.js|FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then \"\u2026\" opening the rest over the page": [
       16.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/genrePills.functional.spec.js|FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover": [

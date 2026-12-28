@@ -3763,7 +3763,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/genrePills.functional.spec.js",
-      "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then \"\u2026\" opening the rest over the page",
+      "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then \"\u2026\" opening the rest over the page",
       "area": "gallery",
       "suite": "metadata-mutations"
     },

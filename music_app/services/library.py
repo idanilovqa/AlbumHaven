@@ -51,6 +51,7 @@ from music_app.services.track_rows import (
     build_track_rows,
 )
 from music_app.services.track_preferences import default_track_preference_overlay, strip_private_track_rows
+from music_app.services.shared_songs import duplicate_card_text as _normalized_duplicate_card_text, share_a_song
 from music_app.services.utils import DISC_PART_FOLDER_WORDS, safe_int, format_duration, repair_display_text
 from music_app.services.metadata import normalize_exception_value
 
@@ -1507,17 +1508,8 @@ def _duplicate_album_identity(tracks: list[Track]) -> tuple[str, str, int] | Non
 
 
 def _duplicate_track_groups_overlap(left: list[Track], right: list[Track]) -> bool:
-    """Containers are copies only when they share a titled track on the same disc.
-
-    Containers holding different discs are parts of one album, whatever their folders are called.
-    """
-    def disc_titles(tracks: list[Track]) -> set[tuple[int, str]]:
-        return {
-            (safe_int(track.disc_number) or 1, title) for track in tracks
-            if (title := _normalized_duplicate_card_text(track.title)) and title != "unknown track"
-        }
-
-    return not disc_titles(left).isdisjoint(disc_titles(right))
+    """Containers are copies only when they share a titled track on the same disc (shared_songs)."""
+    return share_a_song(*([(safe_int(track.disc_number), track.title) for track in tracks] for tracks in (left, right)))
 
 
 def _duplicate_track_artist_identity(tracks: list[Track]) -> str | None:
@@ -1607,13 +1599,6 @@ def _duplicate_track_coverage_identity(track: Track) -> tuple[object, ...]:
 
 
 _RELEASE_TYPE_EDITIONS = {"ep", "single", "maxi single"}
-
-
-def _normalized_duplicate_card_text(value: object) -> str:
-    text = unicodedata.normalize("NFKD", str(value or "").casefold())
-    text = "".join(character for character in text if not unicodedata.combining(character))
-    text = text.replace("'", "").replace("’", "")
-    return " ".join(re.sub(r"[\W_]+", " ", text, flags=re.UNICODE).split())
 
 
 def _duplicate_card_track_signature(tracks: list[Track]) -> tuple[tuple[object, ...], ...] | None:

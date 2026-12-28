@@ -10,6 +10,7 @@ from music_app.services.musicbrainz_correction_kinds import (
     compare_album,
     is_drastic,
     mark_foreign_folders,
+    mark_other_albums_folders,
 )
 
 
@@ -1624,7 +1625,7 @@ def _in_another_albums_folder(pairing=ORDER_EXACT):
     """Three release songs held in order; the second's file sits in another album's folder."""
     songs = ["Lantern Song", "Quay at Dusk", "Harbor Field"]
     album = _album(songs, songs, pairing=pairing)
-    album["tracks"][1]["foreign_folder"] = True
+    album["tracks"][1].update(foreign_folder=True, other_albums_folder=True)
     return album
 
 
@@ -1659,6 +1660,25 @@ def test_a_track_is_in_another_albums_folder_where_that_folders_other_files_outn
               track("x:/half/a", 2), track("x:/uncounted", None), track(None, None)]
     mark_foreign_folders(tracks)
     assert [bool(entry.get("foreign_folder")) for entry in tracks] == [True, False, False, False, False, False]
+
+
+@pytest.mark.parametrize(("folder", "audio", "owner", "leaves"), [
+    ("X:/Music/Ferrymen", 10, {"files": 8, "same_release": False}, True),
+    # The folder is named after the album, or after its release; "CD2" inside it says no album.
+    ("X:/Music/1984 - Quiet Harbour & Rare Songs", 10, {"files": 8, "same_release": False}, False),
+    ("X:/Music/1984 - Harbour Nights [2001]", 10, {"files": 8, "same_release": False}, False),
+    ("X:/Music/Quiet Harbour/CD2", 10, {"files": 8, "same_release": False}, False),
+    ("X:/Music/Ferrymen/CD2", 10, {"files": 8, "same_release": False}, True),
+    # Another disc or edition of its release is there; many albums' songs are there; nothing is known of them.
+    ("X:/Music/Ferrymen", 10, {"files": 8, "same_release": True}, False),
+    ("X:/Music/The Lamplighters", 40, {"files": 12, "same_release": False}, False),
+    ("X:/Music/Ferrymen", 10, None, False),
+])
+def test_a_song_leaves_a_shared_folder_only_where_it_is_another_albums(folder, audio, owner, leaves):
+    track = {"folder": folder, "folder_key": folder.casefold()}
+    mark_other_albums_folders([track], [{"folder_key": folder.casefold(), "audio": audio, "files": 2, "owner": owner}],
+                              ["Quiet Harbour (Live at the Mill)", "Harbour Nights (Deluxe Edition)", None])
+    assert track["other_albums_folder"] is leaves
 
 
 def test_a_renamed_track_sharing_its_place_with_a_guests_track_names_its_own():
@@ -1713,11 +1733,41 @@ def test_no_move_is_proposed_that_would_put_two_songs_at_one_place():
               if track["track_number"] > 3 else track for track in _spread()]
     tracks[-1]["title"] = "Song 3"  # One song on both keeps the two folders one album.
     assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
+    # Nor beside a song of another title, or one whose number is not known.
+    for number in (3, 0):
+        tracks = [{**track, "track_number": number} if track["track_id"] == 15 else track for track in _spread()]
+        assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
     # Of two outside folders that fit the album folder but not each other, only the first is proposed.
     second = [{**_spread()[3], "track_id": 40 + number, "track_number": number, "title": title,
                "folder": "X:/Later/Northern Tales (more)"} for number, title in ((4, "Else 4"), (9, "Song 4"))]
     assert [row["current_value"] for row in album_folder_rows(_spread() + second, source="musicbrainz", exceptions={})] == [
         "Northern Tales (extra)"]
+
+
+@pytest.mark.parametrize("extra", [0, 2])
+@pytest.mark.parametrize("root", ["main_library", "new_arrivals"])
+def test_a_folder_of_copies_is_never_proposed_also_with_songs_of_its_own(root, extra):
+    """Duplicate files' own rule: a song both folders hold on one disc, whatever its number or spelling."""
+    home = _spread()[:3]
+    copies = [{**track, "track_id": 30 + track["track_id"], "track_number": track["track_number"] + 10,
+               "title": track["title"].upper() + "!", "folder": "X:/Inbox/Northern Tales [FLAC]", "root_kind": root}
+              for track in home[:2]]
+    more = [{**copies[0], "track_id": 60 + n, "track_number": 20 + n, "title": f"Extra {n}"} for n in range(extra)]
+    assert album_folder_rows(home + copies + more, source="musicbrainz", exceptions={}) == []
+
+
+def test_another_disc_under_another_parent_is_never_moved_into_the_first_discs_folder():
+    tracks = [{**track, "disc_number": 2} if track["track_number"] > 3 else track for track in _spread()]
+    assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
+
+
+def test_one_albums_songs_spread_over_folders_named_after_its_guests_are_each_proposed():
+    tracks = [{**track, "folder": folder} for track, folder in zip(_spread(), (
+        *("X:/Music/Northern Tales",) * 3, "X:/Music/Northern Tales (feat. Ada Reed)", "X:/Music/Northern Tales (feat. Tom Vale)"))]
+    assert [(row["current_value"], row["proposed_value"], row["mode"])
+            for row in album_folder_rows(tracks, source="musicbrainz", exceptions={})] == [
+        ("Northern Tales (feat. Ada Reed)", "Northern Tales", "review"),
+        ("Northern Tales (feat. Tom Vale)", "Northern Tales", "review")]
 
 
 def test_two_discs_side_by_side_outside_the_album_folder_are_not_moved_as_one():

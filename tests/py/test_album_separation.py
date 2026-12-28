@@ -207,15 +207,17 @@ def test_sibling_folders_whose_songs_carry_different_discs_are_one_album_folder(
     assert len(album_folder_groups(ebb + _tracks("Band/2004 - Flow", ["Alpha"], disc=1) + flow)) == 2
 
 
-def test_folders_never_fit_together_where_a_place_would_hold_two_songs():
-    from music_app.services.album_separation import folders_fit_together
+def test_why_a_folder_outside_the_album_folder_stays_where_it_is():
+    from music_app.services.album_separation import (
+        FOLDER_HOLDS_COPIES, FOLDER_IS_A_DISC, FOLDER_PLACE_TAKEN, why_folder_stays)
 
-    home = _timed("Band/Ebb", [("Alpha", 200.0), ("Beta", 210.0)])
-    assert folders_fit_together(home, _timed("Other/Ebb", [("Alpha", 260.0)])), "the same title is the same song"
-    assert folders_fit_together(home, _timed("Other/Ebb", [("Alfa (take)", 201.0)])), "so is the same length"
-    assert not folders_fit_together(home, _timed("Other/Ebb", [("Gamma", 260.0)]))
-    assert not folders_fit_together(home, _tracks("Other/Ebb", ["Gamma"])), "without lengths the titles decide"
-    assert folders_fit_together(home, _tracks("Other/Ebb", ["Gamma"], disc=2))
+    home = _tracks("Ebb", ["Alpha", "Beta"])
+    rest = [{**track, "track_number": track["track_number"] + 2} for track in _tracks("Other/Ebb", ["Gamma", "Delta"])]
+    assert why_folder_stays(home, rest) is None
+    assert why_folder_stays(home, [*rest, {**rest[0], "track_number": 9, "title": "ALPHA"}]) == FOLDER_HOLDS_COPIES
+    assert why_folder_stays(home, _tracks("Other/Ebb", ["Gamma"], disc=2)) == FOLDER_IS_A_DISC
+    assert why_folder_stays(home, _tracks("Other/Ebb", ["Gamma"])) == FOLDER_PLACE_TAKEN
+    assert why_folder_stays(home, [rest[0], {**rest[1], "track_number": 3}]) == FOLDER_PLACE_TAKEN, "two at one place"
 
 
 def test_sibling_edition_folders_whose_numbers_hold_other_songs_separate_even_sharing_songs():

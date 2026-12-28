@@ -23,6 +23,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
 from music_app.services.folder_disc_names import name_different_discs
+from music_app.services.shared_songs import share_a_song
 
 _WORD = re.compile(r"[^\w]+", re.UNICODE)
 # Titles too common to show two folders hold the same song.
@@ -83,6 +84,11 @@ def _unmarked_name(name: str) -> str:
     while previous != name:
         previous, name = name, _FOLDER_MARKER.sub("", name)
     return " ".join(_WORD.sub(" ", name.casefold()).split())
+
+
+def is_disc_folder_name(name: str) -> bool:
+    """Whether a folder's name says a disc or part and nothing else ("CD2"): the folder above it names the album."""
+    return bool(name) and not _unmarked_name(name)
 
 
 def _nested(left: str, right: str) -> bool:
@@ -208,20 +214,32 @@ def album_folder_groups(tracks: Iterable[Mapping[str, object]]) -> list[list[str
     return sorted(groups, key=lambda group: group[0])
 
 
+# Why a folder's files stay where they are, as the queue and Log History say it.
+FOLDER_HOLDS_COPIES = "The album folder already has these songs, so nothing was moved. See Duplicate files."
+FOLDER_IS_A_DISC = "This folder holds another disc of the album, so nothing was moved."
+FOLDER_PLACE_TAKEN = "The album folder already has a song with the same disc and track number, so nothing was moved."
+
+
 def holding_folder(group: Iterable[str]) -> str | None:
     """The folder of an album folder's group that holds the others; none for discs that stand side by side."""
     top = min(group, key=len)
     return top if all(path == top or _nested(path, top) for path in group) else None
 
 
-def folders_fit_together(home: Iterable[Mapping[str, object]], outside: Iterable[Mapping[str, object]]) -> bool:
-    """Whether the outside tracks may be put into the home tracks' folder: no disc and track number would hold two
-    different songs. One title, or lengths that agree, is one song."""
-    ours, theirs = (list(_by_path(tracks).values()) for tracks in (home, outside))
-    return not any(
-        titles - folder.songs[position] and not any(
-            abs(a - b) <= _SAME_LENGTH_SECONDS for a in folder.lengths[position] for b in other.lengths[position])
-        for folder in ours for other in theirs for position, titles in other.songs.items() if position in folder.songs)
+def why_folder_stays(home: Iterable[Mapping[str, object]], outside: Iterable[Mapping[str, object]]) -> str | None:
+    """Why the files of a folder outside the album folder are not to move into it, or None when they are the rest of its
+    songs. A song both hold makes them copies, which are Duplicate files' (``shared_songs``); another disc, or two discs
+    side by side, stays in its own folder; and no disc and track number may be held twice, or be unknown."""
+    home, outside = list(home), list(outside)
+    if share_a_song(*([(track.get("disc_number"), track.get("title")) for track in tracks] for tracks in (home, outside))):
+        return FOLDER_HOLDS_COPIES
+    ours, theirs = ({_position(track) for track in tracks} for tracks in (home, outside))
+    if None in theirs:
+        return FOLDER_PLACE_TAKEN
+    if holding_folder({str(track["folder"]) for track in outside}) is None \
+            or not {disc for disc, _number in theirs} <= {place[0] for place in ours if place}:
+        return FOLDER_IS_A_DISC
+    return FOLDER_PLACE_TAKEN if len(theirs) < len(outside) or ours & theirs else None
 
 
 def album_in_multiple_folders(tracks: Iterable[Mapping[str, object]]) -> bool:

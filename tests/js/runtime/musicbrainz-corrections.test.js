@@ -582,6 +582,20 @@ test('a broken file that stayed shows why on its waiting row, as a warning', asy
   assert.match(row, /class="small-alert small-alert--warning[^"]*"[^>]*aria-label="08 - Prelude Fragment\.flac plays now/);
 });
 
+test('a folder whose files were not moved shows why on its row, as a warning', async () => {
+  const reason = 'This folder holds another disc of the album, so nothing was moved.';
+  const folder = { field: 'folder', disc_number: 0, track_number: 0, current_value: 'Harbour extra', proposed_value: 'Harbour',
+    kind: 'album_folder', mode: 'review', state: 'pending', local_track_id: 4 };
+  for (const [row, shown] of [[{ ...folder, reason }, true], [folder, false]]) {
+    const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+      ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
+      pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...ALBUM, rows: [row] }], next_after: null } } } } });
+    await context.loadUtilityEditsQueue(true);
+    assert.match(text(detail.innerHTML), /Harbour extra/);
+    assert.equal(detail.innerHTML.includes(`aria-label="${reason}`), shown);
+  }
+});
+
 test('an artist rename is one Artist renamed section: each album\'s album artist and its tracks under the old name', async () => {
   const rename = { field: 'album_artist', disc_number: 0, track_number: 0, current_value: 'LMN', proposed_value: 'Lund Moor Nash',
     kind: 'artist_rename', mode: 'review', state: 'pending' };

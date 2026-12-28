@@ -33,8 +33,8 @@ from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
     ARTIST_FIELDS, artists_joined_kind, fill_search_texts, row_search_text, unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
-    ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
-    numbers_parts_bare)
+    ALBUM_FOLDER_FILES, ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
+    mark_other_albums_folders, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
     SPLIT_FIELD, SPLIT_KIND, SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
@@ -315,9 +315,26 @@ _TRACK_FOLDER_JOINS = """
     ) track_file on true
     left join library.local_folder_file_counts folder_counts
       on folder_counts.library_id = albums.library_id and folder_counts.folder_key = track_file.folder_key"""
-# The folders where other files outnumber the album's own (mark_foreign_folders' rule), with both counts.
+# The folders where other files outnumber the album's own (mark_foreign_folders' rule), with both counts and the other
+# album with most files there (mark_other_albums_folders' input): of a folder small enough to be an album's, its files
+# by 0088's index. Null when there is none.
 _FOREIGN_FOLDERS_SQL = f"""(
-    select string_agg(concat_ws(':', own.folder_key, own.audio, own.files), E'\\x1e' order by own.folder_key)
+    select json_agg(json_build_object('folder_key', own.folder_key, 'audio', own.audio, 'files', own.files, 'owner',
+             case when own.audio <= {ALBUM_FOLDER_FILES} then (
+               select json_build_object('files', held.files, 'same_release',
+                                        coalesce(owner.release_group_mbid = decision.release_group_mbid, false))
+               from (select other.album_id, count(*) as files
+                     from library.library_roots roots
+                     join library.local_track_files files on files.library_root_id = roots.id
+                      and files.scan_cache_stale is false
+                      and library.local_file_folder_key(files.private_path) = own.folder_key
+                     join library.local_tracks other on other.id = files.track_id
+                     where roots.library_id = albums.library_id and other.album_id <> albums.id
+                     group by other.album_id order by count(*) desc, other.album_id limit 1) held
+               join library.local_albums holder on holder.id = held.album_id
+               left join library.local_album_musicbrainz_releases owner
+                 on owner.library_id = holder.library_id and owner.album_key = holder.album_key) end)
+             order by own.folder_key)
     from (select track_file.folder_key, max(folder_counts.audio_file_count) as audio, count(*) as files
           from library.local_tracks tracks {_TRACK_FOLDER_JOINS}
           where tracks.album_id = albums.id and {COMPARED_TRACK_SQL} and folder_counts.audio_file_count is not null
@@ -548,10 +565,10 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              -- Null unless a person's choice files the album (its decision, saved with it, marks the album).
              case when filing.chosen then 'artist-chosen' end,
              -- Null unless a file sits in another album's folder, so other signatures hold.
-             {_FOREIGN_FOLDERS_SQL},
+             {_FOREIGN_FOLDERS_SQL}::text,
              -- Null unless the album's files are in more than one folder, so other signatures hold. The words are part of
-             -- the rules: disc folders of one parent, and a folder whose songs' places are taken, are proposed no move.
-             'folders-of-discs:' || {_ALBUM_FOLDERS_SQL},
+             -- the rules: a folder of copies, of another disc, or whose songs' places are taken is proposed no move.
+             'folders-that-stay:' || {_ALBUM_FOLDERS_SQL},
              -- Both null unless the album is in one file or has a CUE sheet the app wrote, so other signatures hold.
              {_ONE_FILE_INPUT_SQL}::text, {_WRITTEN_CUE_INPUT_SQL}::text,
              -- Null unless a file holds several songs of the release, so other signatures hold. The words are part of
@@ -635,7 +652,7 @@ _COMPARE_SQL = f"""
            case when discogs.id is not null then {_DISCOGS_PAIRING_SQL} end as discogs_track_pairing,
            {_EDITION_TITLES_SQL} as edition_titles,
            {_ONE_FILE_INPUT_SQL} as one_file, {_WRITTEN_CUE_INPUT_SQL} as written_cues,
-           {_SEVERAL_FILES_INPUT_SQL} as file_runs,
+           {_SEVERAL_FILES_INPUT_SQL} as file_runs, {_FOREIGN_FOLDERS_SQL} as foreign_folders,
            coalesce((select json_agg(json_build_object(
                        'track_id', tracks.id,
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
@@ -1377,6 +1394,9 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
       where steps.library_id = listed.library_id and steps.album_key = listed.album_key
         and ((listed.kind = 'broken_file' and steps.kind = 'trash' and steps.moves @> jsonb_build_array(
                 jsonb_build_object('disc_number', listed.disc_number, 'track_number', listed.track_number)))
+             -- A folder's files that stayed: the last move of the track its row names.
+             or (listed.field = 'folder' and steps.kind = 'relocate' and steps.moves @> jsonb_build_array(
+                jsonb_build_object('track_id', listed.local_track_id)))
              or (listed.kind = '{CUE_KIND}' and listed.state <> 'written' and steps.kind = '{CUE_STEP}')
              or (listed.kind = '{SPLIT_KIND}' and steps.kind = '{SPLIT_STEP}')
              -- A conversion's files are each recorded as a split of that file into one new file.
@@ -2117,6 +2137,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     release = collapsed_release(remote["release_credit_parts"], remote["media"])
     tracks = _json(row.get("tracks")) or []
     mark_foreign_folders(tracks)
+    mark_other_albums_folders(tracks, _json(row.get("foreign_folders")) or [], (
+        row.get("title"), remote.get("release_title"), remote.get("release_group_title")))
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "edition": row.get("edition"), "artist_name": row.get("artist_name"),
         "artist_mbid": row.get("artist_mbid"),

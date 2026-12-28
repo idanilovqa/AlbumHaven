@@ -1278,9 +1278,9 @@ const DEFECTS = [
     id: 'BI-04 the keyed relation replay replacing the whole projection',
     language: 'py',
     file: 'music_app/services/scoped_relation_projection.py',
-    anchor: "            if not pending:\n                return {'initialized': True, 'updated': False}\n",
+    anchor: "            if not pending:\n                if context['marks_left']:\n",
     replacement: "            if not pending:\n                replace_scoped_relation_projection(connection, [], {}, metadata={})\n"
-      + "                return {'initialized': True, 'updated': False}\n",
+      + "                if context['marks_left']:\n",
     expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/scoped_relation_projection\.py#replace_scoped_relation_projection at .* from py:music_app\/services\/(relation_reconciliation\.py#RelationReconciliationOwner\._run:background:thread|state\.py#_run_scheduled_relation_projection_rebuild)/,
   },
   // Browser storage (U6.6): every name stored under on the device is declared once in

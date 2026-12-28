@@ -646,7 +646,7 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
     return currentAlbum;
   }
   // MusicBrainz artist rows load their own detail from the MusicBrainz API; an album row
-  // listed only because MusicBrainz has no info on it is its own detail, and so is a CUE sheet without album.
+  // listed only by its MusicBrainz labels is its own detail, and so is a CUE sheet without album.
   if ((typeof isMusicBrainzArtistProblem === 'function'
       && (isMusicBrainzArtistProblem(currentAlbum) || isMusicBrainzAlbumProblem(currentAlbum)))
     || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {

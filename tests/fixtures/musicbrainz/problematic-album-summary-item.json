@@ -7,6 +7,6 @@
   "album_artist": "K.L.(Кирилл Лунин)",
   "year": 2004,
   "cover_path": null,
-  "problem_reasons": ["MusicBrainz has no info"],
+  "problem_reasons": ["MBID: Album not found"],
   "detail_loaded": false
 }

@@ -1,4 +1,4 @@
-""""MusicBrainz: artist undecided" in Problematic Files."""
+""""MBID: Artist undecided" in Problematic Files."""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -11,8 +11,8 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
 from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
 from tests.py.test_musicbrainz_album_problems_projection import _request
 
-LABEL = "MusicBrainz: artist undecided"
-NO_INFO = "MusicBrainz has no info"
+LABEL = "MBID: Artist undecided"
+NO_INFO = "MBID: Album not found"
 NORWAY = "166ef05e-53f7-44b8-a5d5-3944c188e12d"
 UK = "3d77bd89-f6da-47f9-aecd-d092403d0986"
 CANDIDATES = [

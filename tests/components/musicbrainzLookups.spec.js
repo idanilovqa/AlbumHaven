@@ -128,19 +128,20 @@ test('G2: Problematic Files adds the lookups beside Assign MBID, and the pasted 
   await expect(detail.getByLabel('MusicBrainz artist URL or MBID', { exact: true })).toHaveAttribute('placeholder', 'Paste artist URL or MBID');
 });
 
-test('G1: an album MusicBrainz has no info on shows its label and the album lookups', async ({ page }) => {
+test('G1: an album MusicBrainz has no release of shows its label and the album lookups', async ({ page }) => {
   await mount(page, '<div id="utility-modal"><div id="utility-problematic-detail" style="width: 760px; padding: 16px;"></div></div>');
   await page.evaluate(() => {
     window.state.coverLookup.optimisticAlbumCovers = {};
     document.getElementById('utility-problematic-detail').innerHTML = buildMusicBrainzAlbumProblemDetail({
       key: 'musicbrainz-album:lanterns', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'lanterns',
       name: '...And the Lanterns Followed Us', album_artist: 'Larkspur Profundo', year: 1995,
-      problem_reasons: ['MusicBrainz has no info'], detail_loaded: false,
+      problem_reasons: ['MBID: Album not found'], detail_loaded: false,
     });
   });
   const detail = page.locator('#utility-problematic-detail');
   await expect(detail.locator('.utility-detail-title')).toHaveText('...And the Lanterns Followed Us');
-  await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MusicBrainz has no info');
+  await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MBID: Album not found');
+  await expect(detail.locator('.utility-detail-meta').filter({ hasText: 'MusicBrainz' })).toHaveText(['Not on MusicBrainz.']);
   await expect(detail.locator('.utility-detected-actions button'))
     .toHaveText(['Search MusicBrainz for the album']);
   await expect(detail.locator('[data-musicbrainz-lookup-album="lanterns"]')).toHaveCount(1);

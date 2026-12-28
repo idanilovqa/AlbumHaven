@@ -830,6 +830,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0947_read_an_album_once_when_its_release_is_saved.sql",
         "0949_keep_what_a_selection_or_an_undo_covers.sql",
         "0950_store_the_flat_order_of_the_edits_queue.sql",
+        "0958_mark_albums_whose_musicbrainz_label_was_renamed.sql",
     ]
 
 

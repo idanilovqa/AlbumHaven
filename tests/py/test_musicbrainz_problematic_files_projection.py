@@ -111,13 +111,13 @@ def test_preloaded_artist_rows_are_merged_without_another_query():
     ]
 
 
-def test_an_artist_musicbrainz_lacks_also_carries_the_has_no_info_label():
-    """C2: An automatic contribution flag reads "MusicBrainz has no info"."""
+def test_an_artist_musicbrainz_lacks_has_the_one_tag():
+    """The album tag stays the albums' own: an artist's automatic contribution flag adds none beside "MBID: Not found"."""
     flagged = [{**ROWS[0], "unresolved_reason": "MBID: Not found", "musicbrainz_has_no_info": True}]
 
     items = _page(_request(flagged))
 
-    assert items[0]["problem_reasons"] == ["MBID: Not found", "MusicBrainz has no info"]
+    assert items[0]["problem_reasons"] == ["MBID: Not found"]
     assert _page(_request(ROWS))[0]["problem_reasons"] == ["MBID: Multiple matches"]
 
 

@@ -922,14 +922,14 @@ class MusicBrainzEnrichmentPostgresRepository:
     ) -> list[dict[str, object]]:
         """Present albums MusicBrainz has no info on (an automatic contribution flag, S5), with
         a song set it has on no release (0288), or a split name's album left undecided with some
-        evidence ("MusicBrainz: artist undecided", 0259), all or one, each with its labels: the
+        evidence ("MBID: Artist undecided", 0259), all or one, each with its labels: the
         owner's Problematic Files album rows. A caller that knows the library names it (``library_id``) and the
         reads do not look the local library up."""
         library = _active_library_cte() if library_id is None else _SYNC_LIBRARY_CTE
         scope = {"album_key": album_key, "library_id": library_id}
         with self._connect(self._database_url) as connection:
             flagged = connection.execute(library + _ALBUM_ATTENTION_SQL, {
-                **scope, "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL}).fetchall()
+                **scope, "not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL}).fetchall()
             undecided = connection.execute(library + _ARTIST_UNDECIDED_SQL, scope).fetchall()
         albums = {row["album_key"]: row for row in map(_row_mapping, flagged)}
         for row in map(_row_mapping, undecided):
@@ -1528,9 +1528,8 @@ PROBLEM_LABELS = {
 }
 # Every other app surface, such as the Gallery, says only "Metadata pending".
 APP_PROBLEM_LABELS = {**PROBLEM_LABELS, **{reason: "Metadata pending" for reason in _PENDING_REASONS}}
-# C2: An artist MusicBrainz lacks (an automatic contribution flag).
-MUSICBRAINZ_HAS_NO_INFO_LABEL = "MusicBrainz has no info"
-MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = "MusicBrainz: artist undecided"
+MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL = "MBID: Album not found"
+MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = "MBID: Artist undecided"
 
 
 def _problem_label_sql(column: str = "problem.reason_code") -> str:
@@ -1776,8 +1775,8 @@ _ATTENTION_FIELDS = (
 # After a statement head defining ``active_library``.
 _ALBUM_ATTENTION_SQL = """
     , flagged as (
-      -- "MusicBrainz has no info": no release of the artist has the album's title (S5).
-      select flags.library_id, flags.album_key, %(no_info)s::text as label
+      -- "MBID: Album not found": no release of the artist has the album's title (S5).
+      select flags.library_id, flags.album_key, %(not_found)s::text as label
       from active_library
       join library.musicbrainz_contribution_flags flags
         on flags.library_id = active_library.library_id and flags.target_kind = 'album'
@@ -1791,7 +1790,7 @@ _ALBUM_ATTENTION_SQL = """
         on leftovers.library_id = active_library.library_id and leftovers.outcome = 'none'
        and (%(album_key)s::text is null or leftovers.album_key = %(album_key)s::text)
     ), labelled as (
-      select library_id, album_key, array_agg(label order by label = %(no_info)s::text desc, label) as labels
+      select library_id, album_key, array_agg(label order by label = %(not_found)s::text desc, label) as labels
       from flagged group by library_id, album_key
     )
     select albums.album_key, albums.title as album_title, albums.release_year as year, albums.cover_path,
@@ -1805,7 +1804,7 @@ _ALBUM_ATTENTION_SQL = """
 """
 
 
-# One album's candidate artists (``suggestions``), as "MusicBrainz: artist undecided" lists them, the favoured
+# One album's candidate artists (``suggestions``), as "MBID: Artist undecided" lists them, the favoured
 # first; each artist and its first country read by key. Shared with the Problematic Files index's label row.
 ARTIST_UNDECIDED_CANDIDATES_SQL = """
       jsonb_agg(jsonb_build_object(

@@ -3676,8 +3676,10 @@ function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {
 function normalizeProblemFilterReason(reason) {
   const normalized = String(reason || '').trim();
   if (normalized === 'Inconsistent year' || normalized.startsWith('Year mismatch')) return 'Year mismatch';
-  // The retired name of the one edition label (a filter saved under it still finds the label).
+  // Retired MusicBrainz names (a filter saved under one still finds the label that replaced it).
   if (normalized === 'MBID: No matching edition') return 'MBID: Edition missing on MusicBrainz';
+  if (normalized === 'MusicBrainz has no info') return 'MBID: Album not found';
+  if (normalized === 'MusicBrainz: artist undecided') return 'MBID: Artist undecided';
   // Retired: the app rating wins over a file's rating tag, so a filter for it is dropped.
   if (normalized === 'File rating mismatch') return '';
   return normalized.startsWith('Incomplete track order:')
@@ -4522,8 +4524,8 @@ function buildMusicBrainzProviderStatusHtml(detail, view) {
     <p class="utility-detail-meta">${escapeHtml(guidance)}</p>`;
 }
 
-// An artist MusicBrainz lacks (C2); the server adds it to problem_reasons.
-const MUSICBRAINZ_HAS_NO_INFO_LABEL = 'MusicBrainz has no info';
+const MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL = 'MBID: Album not found';
+const MUSICBRAINZ_EDITION_MISSING_LABEL = 'MBID: Edition missing on MusicBrainz';
 
 function buildMusicBrainzArtistProblemDetail(item) {
   const detail = item?.musicbrainz_detail;
@@ -4535,7 +4537,6 @@ function buildMusicBrainzArtistProblemDetail(item) {
   const actionsAvailable = detail.actions_available !== false;
   const view = getMusicBrainzArtistProblemView(detail);
   const label = String(detail.unresolved_reason || item.problem_reasons?.[0] || '');
-  const hasNoInfo = Boolean(item.problem_reasons?.includes(MUSICBRAINZ_HAS_NO_INFO_LABEL));
   const albumCount = Number(detail.local_album_count || item.local_album_count || 0);
   const lastChecked = formatMusicBrainzAttemptTime(detail.last_checked_at);
   const artwork = buildAlbumArtboxHtml({ state: 'missing', label: `Artist ${detail.local_artist_name || ''}` });
@@ -4566,7 +4567,7 @@ function buildMusicBrainzArtistProblemDetail(item) {
         <div class="utility-detail-meta">Artist</div>
         <div class="utility-detail-meta">${escapeHtml(`${albumCount} local album${albumCount === 1 ? '' : 's'}`)}</div>
         ${lastChecked ? `<div class="utility-detail-meta">Last checked: ${escapeHtml(lastChecked)}</div>` : ''}
-        <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: view === 'pending' ? 'info' : 'warning', message: label })}${pendingDots}${hasNoInfo ? buildAlertLabelHtml({ severity: musicBrainzLabelSeverity(MUSICBRAINZ_HAS_NO_INFO_LABEL), message: MUSICBRAINZ_HAS_NO_INFO_LABEL }) : ''}</div>
+        <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: view === 'pending' ? 'info' : 'warning', message: label })}${pendingDots}</div>
       </div>
     </div>
     ${body}
@@ -4602,14 +4603,14 @@ const MUSICBRAINZ_EDITION_WORDING = {
   combineSuggestion: 'Suggested: join these files into one track',
 };
 
-// An album MusicBrainz has no info on (S5): its label and lookup. A listed album shows
+// An album MusicBrainz has no release of (S5): its label and lookup. A listed album shows
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
-const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: Edition missing on MusicBrainz',
+const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
-  MUSICBRAINZ_EDITION_WORDING.missingCd, 'MBID: Album not found', 'File may be cut off'];
-const MUSICBRAINZ_SUGGESTION_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Remote info update needed',
+  MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off'];
+const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly'];
@@ -4643,7 +4644,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
   return [
     album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
     album?.musicbrainz_unlinked ? buildMusicBrainzUnlinkedBodyHtml(album.musicbrainz_unlinked) : '',
-    album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_HAS_NO_INFO_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
+    album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
     album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : '',
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
@@ -4651,7 +4652,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
-    album?.musicbrainz_edition_missing ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
+    album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
     album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
   ].join('');
@@ -4874,7 +4875,8 @@ function buildMusicBrainzRemoteLengthsHtml(remote) {
 }
 
 function buildMusicBrainzAlbumLookupHtml(album) {
-  return `<p class="utility-detail-meta">No release of this artist on MusicBrainz has this album's title. Search MusicBrainz again after fixing its tags.</p>
+  const discogs = album.musicbrainz_edition_missing?.source === 'discogs_edition' ? ' Discogs has it.' : '';
+  return `<p class="utility-detail-meta">Not on MusicBrainz.${discogs}</p>
     <div class="utility-detected-actions">${buildMusicBrainzLookupButtonHtml({
       subject: 'album', attributes: { 'data-musicbrainz-lookup-album': album.musicbrainz_album_key },
     })}</div>`;
@@ -4901,8 +4903,7 @@ function buildMusicBrainzAlbumProblemDetail(item) {
 
 // A split name's album the evidence could not decide (rows P1, P2): the favoured
 // artist is proposed, and only Assign artist files the album.
-const MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = 'MusicBrainz: artist undecided';
-const MUSICBRAINZ_ARTIST_COUNT_WORDS = ['', '', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+const MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = 'MBID: Artist undecided';
 
 function canReviewMusicBrainzMatches() {
   return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
@@ -4911,15 +4912,6 @@ function canReviewMusicBrainzMatches() {
 function getMusicBrainzArtistUndecidedSelection(item) {
   const chosen = item.musicbrainz_undecided_ui?.selectedMbid;
   return chosen || item.musicbrainz_artist_undecided.candidates.find((artist) => artist.favoured)?.artist_mbid || null;
-}
-
-function describeMusicBrainzArtistUndecided({ artist_name: name, candidates }) {
-  const count = MUSICBRAINZ_ARTIST_COUNT_WORDS[candidates.length] || String(candidates.length);
-  const onEvery = candidates.every((artist) => Number(artist.found) > 0);
-  const why = onEvery
-    ? `this album’s recordings appear on releases of ${candidates.length === 2 ? 'both' : 'each'}`
-    : 'no release proves which one made this album';
-  return `${count} MusicBrainz artists are named ${name}, and ${why}. Choose the artist to file it under; nothing changes until you do.`;
 }
 
 function buildMusicBrainzArtistUndecidedBodyHtml(item) {
@@ -4945,7 +4937,7 @@ function buildMusicBrainzArtistUndecidedBodyHtml(item) {
     disabled: !selectedMbid || ui.busy || !canReviewMusicBrainzMatches(),
     attributes: { 'data-musicbrainz-assign-album-artist': '1' },
   });
-  return `<p class="utility-detail-meta">${escapeHtml(describeMusicBrainzArtistUndecided(undecided))}</p>
+  return `<p class="utility-detail-meta">${undecided.candidates.length} artists have this name. Choose one:</p>
     <h4 class="utility-detail-section-title">Candidate artists</h4>
     <div class="utility-detected-table">${table}</div>
     ${ui.error ? buildOnPageAlertHtml({ severity: 'error', title: 'MusicBrainz action failed', message: ui.error }) : ''}

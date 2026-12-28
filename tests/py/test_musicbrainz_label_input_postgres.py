@@ -56,3 +56,12 @@ def test_live_every_value_a_label_reads_changes_the_label_input(labelled_library
               if _input(labelled_library, table, {**row, value: "before"})
               == _input(labelled_library, table, {**row, value: "after"})]
     assert not unread, f"a change of these no longer changes the label input: {unread}"
+
+
+def test_live_a_decided_release_group_is_a_label_input_and_an_open_decision_is_none(labelled_library):
+    """"MBID: Album not found" and "MBID: Edition missing on MusicBrainz" differ by it."""
+    table = "local_album_musicbrainz_releases"
+    decided = {"state": "release_group", "release_group_mbid": "a"}
+    assert _input(labelled_library, table, decided) != _input(labelled_library, table, {
+        **decided, "release_group_mbid": "b"})
+    assert _input(labelled_library, table, {"state": "unresolved"}) is None

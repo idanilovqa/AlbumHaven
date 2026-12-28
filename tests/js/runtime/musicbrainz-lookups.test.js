@@ -280,7 +280,7 @@ test('Problematic Files offers one lookup for an artist, also when it has an MBI
 
 const ALBUM_ROW = JSON.parse(read('tests/fixtures/musicbrainz/problematic-album-summary-item.json'));
 
-test('an album MusicBrainz has no info on is a valid summary row that never requests an album detail', async () => {
+test('an album MusicBrainz has no release of is a valid summary row that never requests an album detail', async () => {
   const { context, requests } = loadContext();
   vm.runInContext(read('music_app/static/js/runtime/utility-loaders-and-cover-lookup.js'), context);
   const album = { key: 'zed', name: 'Zed', problem_reasons: ['Missing year'], detail_loaded: false };
@@ -298,7 +298,7 @@ test('the album entry shows its label and the album lookup for its own album key
   context.buildUtilityAlbumArtbox = (_album, { label }) => `<span class="album-artbox" aria-label="${label}"></span>`;
   const html = context.buildMusicBrainzAlbumProblemDetail(ALBUM_ROW);
   assert.match(html, /utility-detail-title">…Фонарь Ветров…</);
-  assert.match(html, /MusicBrainz has no info/);
+  assert.match(html, /MBID: Album not found/);
   assert.match(html, /data-musicbrainz-lookup-album="lantern"[^>]*data-musicbrainz-lookup="album"[^>]*>.*Search MusicBrainz for the album/s);
   assert.doesNotMatch(html, /Queue MusicBrainz|next MusicBrainz sync/);
 

@@ -1,4 +1,4 @@
-"""Albums MusicBrainz has no info on, in the library owner's Problematic Files (Delivery 2, S5)."""
+"""Albums MusicBrainz has no release of, in the library owner's Problematic Files (Delivery 2, S5)."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     project_album_problems_into_problematic_files,
 )
 
-LABEL = "MusicBrainz has no info"
+LABEL = "MBID: Album not found"
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "musicbrainz" / "problematic-album-summary-item.json"
 CAROUSEL = {"album_key": "lantern", "album_title": "…Фонарь Ветров…", "year": 2004, "cover_path": None,
             "local_artist_id": 9, "artist_name": "K.L.(Кирилл Лунин)"}

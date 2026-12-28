@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from music_app.services import musicbrainz_problem_labels as labels
 
-NO_INFO, EXTRA, CORRECTION = "MusicBrainz has no info", "MBID: Extra local tracks", "Data Correction Needed"
+NO_INFO, EXTRA, CORRECTION = "MBID: Album not found", "MBID: Extra local tracks", "Data Correction Needed"
 
 
 def _album(album_id, *flags, needs_correction=False, has_tracks=True):
@@ -120,6 +120,28 @@ def test_the_old_label_name_filters_as_the_one_label():
 
     assert _problematic_filter_reason("MBID: No matching edition") == "MBID: Edition missing on MusicBrainz"
     assert _problematic_filter_reason("MBID: Edition missing on MusicBrainz") == "MBID: Edition missing on MusicBrainz"
+
+
+def test_the_names_the_short_tags_replaced_still_filter_as_them():
+    from music_app.services.library_browse_postgres import _problematic_filter_reason
+
+    assert _problematic_filter_reason("MusicBrainz has no info") == NO_INFO
+    assert _problematic_filter_reason("MusicBrainz: artist undecided") == "MBID: Artist undecided"
+    assert not set(labels.RETIRED_LABELS) & labels.LABELS
+    assert labels.stored_names([NO_INFO, "Missing year"]) == [NO_INFO, "Missing year", "MusicBrainz has no info"]
+    # The "is this item labelled" read of an item stored under an old name (the detail's label gate).
+    assert set(labels.RETIRED_LABELS) <= set(labels.ITEM_LABELLED_PARAMETERS["musicbrainz_labels"])
+
+
+def test_an_item_stored_under_the_old_names_reads_as_one_tag_and_shows_no_one_else():
+    stored = {"key": "k", "problem_reasons": ["Missing year", "MusicBrainz has no info",
+                                              "MBID: Edition missing on MusicBrainz"]}
+    named = labels.current_names(stored)
+    assert named["problem_reasons"] == ["Missing year", NO_INFO]
+    assert labels.owner_view(named, False)["problem_reasons"] == ["Missing year"]
+    assert stored["problem_reasons"][1] == "MusicBrainz has no info", "the stored item itself is not changed"
+    current = {"key": "k", "problem_reasons": ["Missing year"]}
+    assert labels.current_names(current) is current
 
 
 def test_the_index_is_filled_again_for_the_one_label():

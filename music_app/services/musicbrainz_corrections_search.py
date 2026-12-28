@@ -6,16 +6,19 @@ a query is compared by the stored text's trigram index alone and finds what ``se
 """
 from __future__ import annotations
 
+import json
 import re
-from typing import Callable, Iterable
+from typing import Callable, Iterable, NamedTuple
 
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL
 
 QUERY_MAX_LENGTH = 200
 QUERY_MAX_WORDS = 8
-# A search needs one word this long: a trigram index answers nothing shorter, so shorter words alone would read every
-# change. Beside a longer word they narrow what it found.
+# A search for parts of names needs one word this long: a trigram index answers nothing shorter, so shorter words alone
+# would read every change. Beside a longer word they narrow what it found; alone, they are one whole name together.
 QUERY_WORD_MIN = 3
+# The shortest whole name a search finds ("k9"), its letters and digits counted.
+QUERY_NAME_MIN = 2
 # The changes a search reads at most, of the queue and of the finished file changes each; with more, the page says
 # the search found more than it shows. A search lists everything it read at once.
 SEARCH_ROW_LIMIT = 200
@@ -48,6 +51,8 @@ def search_text(names: Iterable[object]) -> str:
 
 
 ARTIST_FIELDS = ("album_artist", "artist")
+# An album's title and its edition, one change where both change: they are decided together.
+TITLE_FIELDS = ("album", "edition")
 
 
 def artists_joined_kind(rows: Iterable[dict], tracks: int) -> str | None:
@@ -59,8 +64,29 @@ def artists_joined_kind(rows: Iterable[dict], tracks: int) -> str | None:
     return str(albums[0]["kind"]) if tracks and alike and len(albums) == 1 and len(named) == 1 + tracks else None
 
 
-def row_search_text(album: dict, row: dict) -> str:
-    """A compared album's row: the album's artist and title, the row's song and its two values."""
+def _titles(rows: Iterable[dict]) -> list[dict]:
+    """The album's title row and its edition row where both change, else none."""
+    named = {row["field"]: row for row in rows if row["field"] in TITLE_FIELDS}
+    return [named[field] for field in TITLE_FIELDS] if len(named) == len(TITLE_FIELDS) else []
+
+
+def joined_kinds(rows: list[dict], tracks: int) -> dict[str, str]:
+    """By field, the kind under which an album's changes that are one change of the Edits Queue are listed: its artists'
+    (:func:`artists_joined_kind`), and its title's for the edition changing with it. A pair of one kind needs none."""
+    artist, titles = artists_joined_kind(rows, tracks), _titles(rows)
+    apart = len({row["kind"] for row in titles}) > 1 and len({row["mode"] for row in titles}) == 1
+    return {**(dict.fromkeys(ARTIST_FIELDS, artist) if artist else {}),
+            **(dict.fromkeys(TITLE_FIELDS, str(titles[0]["kind"])) if apart else {})}
+
+
+def shared_values(rows: Iterable[dict]) -> list[object]:
+    """What a search finds a title and its edition by alike, where they are one change: each other's values."""
+    return [row[value] for row in _titles(rows) for value in ("current_value", "proposed_value")]
+
+
+def row_search_text(album: dict, row: dict, shared: Iterable[object] = ()) -> str:
+    """A compared album's row: the album's artist and title, the row's song and its two values; a title's or an
+    edition's also the ``shared`` ones."""
     song = ""
     if int(row.get("track_number") or 0) > 0:
         disc = int(row.get("disc_number") or 0)
@@ -68,7 +94,7 @@ def row_search_text(album: dict, row: dict) -> str:
                      if int(track.get("track_number") or 0) == int(row["track_number"])
                      and int(track.get("disc_number") or 0) in (disc, 0 if disc == 1 else disc)), "")
     return search_text((album.get("artist_name"), album.get("title"), song, row.get("current_value"),
-                        row.get("proposed_value")))
+                        row.get("proposed_value"), *(shared if row["field"] in TITLE_FIELDS else ())))
 
 
 def contains_pattern(text: str) -> str:
@@ -92,10 +118,17 @@ def contains_indexed(text: str) -> bool:
     return bool(re.search(r"[A-Za-z0-9]{3}", text)) and not re.fullmatch(r"[0-9]{1,4}", text)
 
 
-def search_patterns(query: object) -> list[str]:
-    """The LIKE patterns of a typed query, one per word, every one of which a change's text must hold; none for an
-    empty query. Raises ValueError for a query longer than the box allows, or with no word of QUERY_WORD_MIN
-    characters."""
+class SearchPatterns(NamedTuple):
+    """What a change's text must match, every one, by ``operator``."""
+
+    patterns: list[str]
+    operator: str = "like"
+
+
+def search_patterns(query: object) -> SearchPatterns:
+    """The patterns of a typed query, none for an empty one: one per word, held anywhere in the text. With no word of
+    QUERY_WORD_MIN characters, the query is one whole name: a line of the text, which the same trigram index answers.
+    Raises ValueError for a query longer than the box allows, or for a name shorter than QUERY_NAME_MIN."""
     text = str(query or "")
     if len(text) > QUERY_MAX_LENGTH:
         raise ValueError("The search is too long.")
@@ -107,8 +140,11 @@ def search_patterns(query: object) -> list[str]:
     if len(words) > QUERY_MAX_WORDS:
         raise ValueError("The search has too many words.")
     if words and max(map(len, words)) < QUERY_WORD_MIN:
-        raise ValueError("The search needs a longer word.")
-    return [contains_pattern(_indexed(key)) for key in words]
+        name = _key(text)
+        if len(name) < QUERY_NAME_MIN:
+            raise ValueError("The search needs a longer word.")
+        return SearchPatterns([rf"(^|\n){re.escape(_indexed(name))}(\n|$)"], "~")
+    return SearchPatterns([contains_pattern(_indexed(key)) for key in words])
 
 
 # The one-time fill of the changes stored before they kept a search text (0774). It reads only what is stored: a
@@ -213,28 +249,24 @@ _FILL_FILE_CHANGES_SQL = """
 """
 
 
-def _stored_text(row: dict) -> str:
+def _stored_text(row: dict, shared: Iterable[object] = ()) -> str:
     return search_text((row.get("artist_name"), row.get("album_title"), row.get("song"), row.get("current_value"),
-                        row.get("proposed_value")))
+                        row.get("proposed_value"), *shared))
 
 
-def _filled(rows: list[dict], joined: dict[str, str] | None = None) -> str:
-    """The rows' texts; with ``joined``, the kinds :func:`_joined_artists` told, also their joined kind."""
-    import json
+def _filled_albums(albums: dict[str, list[dict]], joined: dict[str, dict[str, str]]) -> str:
+    """The albums' rows with their texts and the kinds :func:`_joined` told."""
+    return json.dumps([{"id": row["id"], "joined_kind": joined.get(key, {}).get(row["field"]),
+                        "search_text": _stored_text(row, shared if row["field"] in TITLE_FIELDS else ())}
+                       for key, rows in albums.items() for shared in [shared_values(rows)] for row in rows])
 
-    return json.dumps([{"id": row["id"], "search_text": _stored_text(row), **({} if joined is None else {
-        "joined_kind": joined.get(row["album_key"]) if row["field"] in ARTIST_FIELDS else None})} for row in rows])
 
-
-def _joined_artists(connection: object, library_id: object, rows: list[dict]) -> dict[str, str]:
-    """The batch's albums whose artist changes are one (0936), told as the comparison does: their kinds by key."""
-    named = {field: {row["album_key"] for row in rows if row["field"] == field} for field in ARTIST_FIELDS}
-    keys = sorted(set.intersection(*named.values()))
-    if not keys:
-        return {}
+def _joined(connection: object, library_id: object, albums: dict[str, list[dict]]) -> dict[str, dict[str, str]]:
+    """The batch's albums with changes that are one (0936), told as the comparison does: their kinds by key."""
+    keys = sorted(key for key, rows in albums.items() if {row["field"] for row in rows} >= set(ARTIST_FIELDS))
     tracks = {row["album_key"]: row["tracks"] for row in map(dict, connection.execute(
-        _ALBUM_TRACKS_SQL, {"library_id": library_id, "album_keys": keys}).fetchall())}
-    kinds = {key: artists_joined_kind([row for row in rows if row["album_key"] == key], tracks.get(key, 0)) for key in keys}
+        _ALBUM_TRACKS_SQL, {"library_id": library_id, "album_keys": keys}).fetchall())} if keys else {}
+    kinds = {key: joined_kinds(rows, tracks.get(key, 0)) for key, rows in albums.items()}
     return {key: kind for key, kind in kinds.items() if kind}
 
 
@@ -261,7 +293,8 @@ def fill_search_texts(connection: object, *, unopened: list[dict] | None = None,
     changes = [dict(row) for row in connection.execute(
         _UNFILLED_FILE_CHANGES_SQL, {"library_id": run["library_id"], "limit": FILL_FILE_CHANGES}).fetchall()]
     if changes:
-        connection.execute(_FILL_FILE_CHANGES_SQL, {"rows": _filled(changes)})
+        connection.execute(_FILL_FILE_CHANGES_SQL, {"rows": json.dumps([
+            {"id": change["id"], "search_text": _stored_text(change)} for change in changes])})
         return True
     # A library with nothing to fill (every new one) has no album to walk.
     keys = [] if not run["total_albums"] else [str(dict(row)["album_key"]) for row in connection.execute(
@@ -272,8 +305,11 @@ def fill_search_texts(connection: object, *, unopened: list[dict] | None = None,
     rows = [dict(row) for row in connection.execute(
         _UNFILLED_ROWS_SQL, {"library_id": run["library_id"], "album_keys": keys}).fetchall()]
     if rows:
-        joined = _joined_artists(connection, run["library_id"], rows)
-        connection.execute(_FILL_ROWS_SQL, {"rows": _filled(rows, joined)})
+        albums: dict[str, list[dict]] = {}
+        for row in rows:
+            albums.setdefault(row["album_key"], []).append(row)
+        joined = _joined(connection, run["library_id"], albums)
+        connection.execute(_FILL_ROWS_SQL, {"rows": _filled_albums(albums, joined)})
         if joined:
             regroup(sorted(joined))
     connection.execute(_MOVE_FILL_SQL, {"run_id": run["id"], "cursor": keys[-1],

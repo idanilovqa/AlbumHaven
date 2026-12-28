@@ -527,6 +527,39 @@ for (const [name, viewport] of VIEWPORTS) {
   });
 }
 
+for (const [name, viewport] of VIEWPORTS) {
+  test(`P1-02: on ${name} an album title and its edition are one row in Solid Black, the edition on its own line, and one Undo takes back both`, async ({ page }) => {
+    await mount(page, viewport);
+    await require('./appearanceFixture').applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
+    const own = { disc_number: 0, track_number: 0, mode: 'auto', state: 'applied' };
+    const edition = (current, proposed) => ({ ...own, field: 'edition', current_value: current, proposed_value: proposed });
+    await readQueueFrom(page, { applied: [['edition_suffix', [
+      { album_key: 'night ferry', album_title: 'Night Ferry (Live)', artist_name: 'Harbor Lights', track_count: 9,
+        rows: [{ ...own, field: 'album', current_value: 'Night Ferry (Live)', proposed_value: 'Night Ferry' }, edition('', 'Live')] },
+      { album_key: 'amber field', album_title: 'Amber Field', artist_name: 'Glass Orchard', track_count: 9,
+        rows: [edition('', 'Remastered')] }]]] });
+    await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'black');
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.locator('[data-edits-queue-row]')).toHaveCount(2);
+    const both = queueRow(detail, 'Night Ferry');
+    await expect(both).toContainText('Album title and edition');
+    const [title, below] = [0, 1].map((at) => both.locator('.edits-queue-change').filter({ visible: true }).nth(at));
+    await expect(title).toHaveText(/Night Ferry \(Live\)\s*→?\s*Night Ferry/);
+    await expect(below).toHaveText(/Edition: none\s*→?\s*Live/);
+    const [first, second, row] = await Promise.all([title.boundingBox(), below.boundingBox(), both.boundingBox()]);
+    expect(second.y).toBeGreaterThanOrEqual(first.y + first.height - 1);
+    expect(second.y + second.height).toBeLessThanOrEqual(row.y + row.height + 1);
+    const alone = queueRow(detail, 'Amber Field');
+    await expect(alone).toContainText(/none\s*→?\s*Remastered/);
+    await expect(alone).not.toContainText('Album title and edition');
+    if (viewport.phone) await insideScreen(page, detail);
+
+    await both.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.sentChanges.map(([url, body]) => [url, body.rows.map((entry) => [entry.album_key, entry.field])])))
+      .toEqual([['/api/musicbrainz/corrections/rows/undo', [['night ferry', 'album'], ['night ferry', 'edition']]]]);
+  });
+}
+
 // Longer than two lines of the widest change column.
 const LONG_TITLE = 'Lantern Song for the Lighthouse Keepers of the Northern Breakwater, Sung at Low Water in the Early Morning Fog, '
   + 'with the Harbor Choir Answering from the Far Pier and the Ferry Bell Counting Every Verse until the Tide Turns Again, '

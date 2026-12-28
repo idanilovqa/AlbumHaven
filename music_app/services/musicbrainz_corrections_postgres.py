@@ -32,7 +32,7 @@ from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY
 from music_app.services.edits_queue_states import QueueFilter
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
-    ARTIST_FIELDS, artists_joined_kind, contains_indexed, contains_patterns, fill_search_texts, row_search_text,
+    TITLE_FIELDS, contains_indexed, contains_patterns, fill_search_texts, joined_kinds, row_search_text, shared_values,
     unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_FOLDER_FILES, ALBUM_OWN_FIELDS, DISC_MISSING_GROUP, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist,
@@ -65,6 +65,7 @@ NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
 WRITE_SECTION, WRITE_GROUP, WRITE_CHOSEN_GROUP = "write", "rows", "chosen"
 # An album's own fields, as SQL literals.
 _ALBUM_OWN_FIELDS_SQL = ", ".join(f"'{field}'" for field in sorted(ALBUM_OWN_FIELDS))
+_TITLE_ROW_SQL = "field in (" + ", ".join(f"'{field}'" for field in TITLE_FIELDS) + ")"
 # The library's Data Corrections setting, read in the statement that needs it: "Write in tags" (true) writes the
 # automatic changes too; Display only (false, also when nothing is stored) writes the approved ones alone. A process
 # that only browses a shared library never writes (%(may_write)s).
@@ -1129,15 +1130,16 @@ def _listed_sql(*, named: bool = False, states: bool = False) -> str:
     ), paired as (
       -- An album's album artist and every one of its tracks' artists changing alike (0936, told by the comparison) are
       -- one change of the queue, listed, counted and searched under the album artist's kind while they all stand
-      -- alike; as soon as one of them differs, each stands under its own kind again.
-      select rows.*, case when joined_kind is null then false else (library_id, album_key) not in (
-               select library_id, album_key from rows where joined_kind is not null
-               group by library_id, album_key having count(distinct (state, cleared)) > 1) end as artists_joined
+      -- alike; as soon as one of them differs, each stands under its own kind again. So do an album's title and the
+      -- edition changing with it, under the title's kind.
+      select rows.*, case when joined_kind is null then false else (library_id, album_key, {_TITLE_ROW_SQL}) not in (
+               select library_id, album_key, {_TITLE_ROW_SQL} from rows where joined_kind is not null
+               group by library_id, album_key, {_TITLE_ROW_SQL} having count(distinct (state, cleared)) > 1) end as joined
       from rows
     ), {"queued" if states else "listed"} as (
       select case when state in ('pending', 'approved') then 'review' else 'applied' end as section,
              case when state in ('pending', 'approved') and review_whole then '{WHOLE_ALBUM_GROUP}'
-                  when artists_joined then joined_kind
+                  when joined then joined_kind
                   when kind = 'disc_split' and {_DISC_MISSING_SQL} then '{DISC_MISSING_GROUP}' else kind end as grouping,
              {_leaves_at_sql("correction.state", "correction.decided_at")} as leaves_at,
              correction.*
@@ -1743,7 +1745,7 @@ def _kind_page_sql(*, filtered: bool = False) -> str:
                                                 then coalesce(removal.reason, {_failure_sql("listed")})
                                                 else removal.reason end,
                                       'local_track_id', listed.local_track_id,
-                                      'artists_joined', listed.artists_joined,
+                                      'artists_joined', listed.joined and listed.field in ('album_artist', 'artist'),
                                       'move_parent', target.parent_path, 'move_folder', target.folder_name,
                                       'move_folder_custom', target.folder_name_custom)
                     order by listed.grouping, listed.disc_number, listed.track_number, listed.field,
@@ -1823,11 +1825,11 @@ def _kind_albums(album: Mapping[str, object]) -> list[dict[str, object]]:
 
 # A search (0774): the albums of the changes whose stored text holds every typed word, by the text's trigram index, at
 # most %(limit)s changes of each table. Their rows are then listed by key (_KIND_PAGE_SQL), whatever the queue holds.
-def _search_albums_sql(words: int) -> str:
+def _search_albums_sql(words: int, operator: str = "like") -> str:
     """The statement for ``words`` typed words (%(word0)s …): one condition a word, which the index answers; it does
     not answer ``like all(array)``."""
     def holds(table: str) -> str:
-        return " and ".join(f"{table}.search_text like %(word{number})s" for number in range(words))
+        return " and ".join(f"{table}.search_text {operator} %(word{number})s" for number in range(words))
 
     return _active_library_cte() + f"""
     (select 'rows' as origin, correction.album_key
@@ -2693,6 +2695,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 run_id, album_keys = batch
                 if album_keys:
                     connection.execute(_KEEP_STEP_FAILURES_SQL, {"album_keys": album_keys})
+                    edits_queue_states.join_titles(connection, album_keys)
                     recount_albums(connection, album_keys)
                 edits_queue_states.move_fill_on(connection, run_id, album_keys)
 
@@ -2818,19 +2821,23 @@ class MusicBrainzCorrectionsPostgresRepository:
                                   queue_filter=queue_filter)
 
     def search(self, *, sections: Iterable[str], patterns: list[str], limit: int,
+               operator: str = "like",
                queue_filter: QueueFilter | None = None) -> tuple[list[dict[str, object]], bool]:
-        """The changes of the active library that hold every pattern, as albums by ``section`` and ``kind`` with only
-        those rows (each with the ``sort_title`` its page sorts by); and whether more than ``limit`` changes hold
-        them, so that this is only a part. Two statements, each by index. With ``queue_filter``, of those only its own."""
+        """The changes of the active library that match every pattern by ``operator`` (search_patterns), as albums by
+        ``section`` and ``kind`` with only those rows (each with the ``sort_title`` its page sorts by); and whether
+        more than ``limit`` changes match, so that this is only a part. Two statements, each by index. With
+        ``queue_filter``, of those only its own."""
         with self._connect_for_page(self._database_url) as connection:
             words = {f"word{number}": pattern for number, pattern in enumerate(patterns)}
             found = [_row_mapping(row) for row in connection.execute(
-                _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}).fetchall()]
+                _search_albums_sql(len(patterns), operator), {**words, "limit": int(limit) + 1}).fetchall()]
             keys = sorted({str(row["album_key"]) for row in found})
             statement, wanted = _page_statement(queue_filter)
-            albums = [_page_album(album, None) for row in (connection.execute(statement, {
-                "sections": list(sections), "kinds": wanted.get("state_kinds"), "now": _utc_now(),
-                "patterns": list(patterns), "album_keys": keys, **wanted}).fetchall() if keys else ()) for album in _kind_albums(_row_mapping(row))]
+            albums = [_page_album(album, None) for row in (connection.execute(
+                statement.replace("search_text like all(", f"search_text {operator} all("), {
+                    "sections": list(sections), "kinds": wanted.get("state_kinds"), "now": _utc_now(),
+                    "patterns": list(patterns), "album_keys": keys, **wanted}).fetchall() if keys else ())
+                      for album in _kind_albums(_row_mapping(row))]
             self._add_move_homes(connection, albums)
         partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
         return albums, partial
@@ -3279,10 +3286,11 @@ class MusicBrainzCorrectionsPostgresRepository:
                            "correction_count": len(result["rows"]), "auto_count": auto,
                            "review_count": len(result["rows"]) - auto, "review_whole": result["review_whole"],
                            "remote_update_reasons": result["remote_update_reasons"]})
-            joined = artists_joined_kind(result["rows"], len(compared.get("tracks") or ()))
+            joined = joined_kinds(result["rows"], len(compared.get("tracks") or ()))
+            shared = shared_values(result["rows"])
             rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"],
-                         "search_text": row_search_text(compared, row),
-                         "joined_kind": joined if row["field"] in ARTIST_FIELDS else None} for row in result["rows"])
+                         "search_text": row_search_text(compared, row, shared),
+                         "joined_kind": joined.get(row["field"])} for row in result["rows"])
         for take, put in _MOVED if moved else ():
             stored = [_json(_row_mapping(row)["stored"]) for row in connection.execute(take, {
                 "moved": json.dumps(moved), "library_id": library_id,

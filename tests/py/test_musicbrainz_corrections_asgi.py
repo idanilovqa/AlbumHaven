@@ -284,7 +284,8 @@ def test_a_page_read_after_the_queue_marks_what_came_since(monkeypatch):
 
 # What the page itself puts on a row it draws: its place in the list, its joined members and words, and what its
 # "Move to" box holds. Everything else it reads of a row is the server's.
-_PAGE_MADE_ROW_FIELDS = {"id", "section", "members", "changes", "save_id", "fieldLabel", "tracksLabel", "move_typed", "move_error"}
+_PAGE_MADE_ROW_FIELDS = {"id", "section", "members", "changes", "save_id", "fieldLabel", "tracksLabel", "move_typed", "move_error",
+                         "edition_change"}
 
 
 def test_every_row_field_the_queues_page_reads_is_in_the_routes_answer():
@@ -579,7 +580,7 @@ def test_a_filter_the_menu_cannot_send_is_refused_and_nothing_is_read(path):
     f"/api/musicbrainz/corrections/edits?section=all&query={'%20'.join(f'word{number}' for number in range(9))}",
     "/api/musicbrainz/corrections/edits?section=all&query=a%00b",
     # No word long enough for the index: such a search would read every change.
-    "/api/musicbrainz/corrections/edits?section=all&query=k9%20a",
+    "/api/musicbrainz/corrections/edits?section=all&query=k",
     f"/api/musicbrainz/corrections/edits?section=review&query={'x' * 201}",
 ])
 def test_a_query_the_search_box_cannot_send_is_refused_and_nothing_is_read(path):

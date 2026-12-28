@@ -67,7 +67,7 @@ export async function setCoverLookupProviderMode(testInfo, mode) {
 export async function setOwnedLegacyCoverRepairProvider(testInfo, target) {
   const response = await fetch(coverLookupFixtureEndpoint(testInfo, '/cover-lookup-fixture/control'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'set-owned-legacy-repair', artist: target.artist, album: target.album }),
+    body: JSON.stringify({ action: 'set-owned-legacy-repair', artist: target.artist, album: target.album, albums: target.albums }),
   });
   return readJsonResponse(response, 'Owned legacy cover repair provider');
 }

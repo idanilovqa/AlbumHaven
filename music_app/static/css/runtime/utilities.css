@@ -2236,6 +2236,8 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .musicbrainz-info__result > * {
   margin: 0;
   min-width: 0;
+  /* A long name or ID breaks inside its line; the window never scrolls sideways. */
+  overflow-wrap: anywhere;
 }
 
 .musicbrainz-info > .utility-section-heading:not(:first-child) {

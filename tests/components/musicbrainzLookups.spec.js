@@ -128,6 +128,68 @@ test('the album menu holds MusicBrainz Info from its first frame, asks nothing a
   expect(requests).toEqual([]);
 });
 
+// MusicBrainz Info in the shared form dialog: wide where its content needs the room, never scrolling sideways.
+const LONG = 'The Unfinished Correspondence of Evening Lanterns and Other Harbour Songs (Deluxe Anniversary Edition)';
+async function openInfoWindow(page, width, options = null) {
+  const modal = read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, '');
+  await mount(page, modal, { width, height: 844 });
+  await page.addStyleTag({ path: path.join(root, 'music_app/static/css/dialog-component.css') });
+  for (const file of ['runtime/browser-dialog-helpers.js', 'runtime/musicbrainz-album-info.js']) {
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
+  }
+  await page.evaluate(({ long, plain }) => {
+    if (plain) { void showAppFormDialog(plain); return; }
+    const mbid = (n) => `0e2e0001-0000-4000-8000-0000000001${n}`;
+    const info = { album: { album_key: 'k1', title: long, artist: 'Harbourline' }, revision: 'r1', unlinked: false,
+      identity: { artist_mbid: mbid(10), name: `Harbourline and ${long}`, disambiguation: 'Swedish trio' },
+      release: { state: 'release', release_group_mbid: mbid(11), release_mbid: mbid(12), title: long, year: 1998 },
+      discogs_release: { id: 9100901, title: `${long}_${'Unbroken'.repeat(12)}`, year: 1998 }, suggestions: [], sound: null };
+    window.fetch = async () => ({ ok: true, status: 200, json: async () => info });
+    void openMusicBrainzAlbumInfo('k1');
+  }, { long: LONG, plain: options });
+  const dialog = page.locator('#app-form-modal .confirm-modal-dialog');
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+const sideways = (page) => page.evaluate(() => [...document.querySelectorAll('#app-form-modal, #app-form-modal *')]
+  .filter((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX !== 'visible')
+  .map((node) => node.id || node.className));
+
+for (const width of [1440, 390]) {
+  test(`MusicBrainz Info at ${width} px gives wide content its room and never scrolls sideways`, async ({ page }) => {
+    const dialog = await openInfoWindow(page, width);
+    // A stand-in for a later delivery's block: the shared table with two wide columns, as a table of resources is.
+    await page.evaluate((long) => {
+      document.querySelector('.musicbrainz-info').insertAdjacentHTML('beforeend', buildMusicBrainzIdentityTableHtml({
+        rows: [1, 2, 3].map((n) => ({ mbid: `0e2e0001-0000-4000-8000-00000000020${n}`, name: `${long} ${n}`, facts: '1998',
+          evidence: 'Title and 18 tracks agree', url: `https://musicbrainz.org/release-group/0e2e0001-0000-4000-8000-00000000020${n}` })),
+        selectedMbid: null, ariaLabel: 'Stand-in resources', targetLabel: 'Resource / MBID', mobile: 'stack',
+        inputName: 'stand-in', id: 'stand-in-resources', linkTitle: 'Open page' }));
+    }, LONG);
+    const box = await dialog.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    if (width === 1440) expect(box.width).toBe(1000);
+    else expect(box.width).toBe(390);
+    expect(await sideways(page)).toEqual([]);
+    // Nothing inside reaches past the window's content.
+    const past = await page.evaluate(() => {
+      const edge = document.getElementById('app-form-content').getBoundingClientRect().right;
+      return [...document.querySelectorAll('#app-form-content *')].filter((node) => node.getBoundingClientRect().right > edge + 1)
+        .map((node) => node.className || node.tagName);
+    });
+    expect(past).toEqual([]);
+    await expect(page.locator('#stand-in-resources')).toBeVisible();
+    await expect(page.locator('#app-form-submit')).toBeVisible();
+    await expect(page.locator('#app-form-cancel')).toBeVisible();
+  });
+}
+
+test('an ordinary form keeps the dialog\'s own width', async ({ page }) => {
+  const dialog = await openInfoWindow(page, 1440, { title: 'Ordinary', contentHtml: '<p>One line.</p>' });
+  expect((await dialog.boundingBox()).width).toBe(440);
+});
+
 test('G2: Problematic Files adds the lookups beside Assign MBID, and the pasted MBID uses the app field', async ({ page }) => {
   await mount(page, '<div id="utility-modal"><div id="utility-problematic-detail" style="width: 760px; padding: 16px;"></div></div>');
   await page.evaluate(() => {

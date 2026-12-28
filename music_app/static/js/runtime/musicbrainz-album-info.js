@@ -225,7 +225,7 @@ async function openMusicBrainzAlbumInfo(albumKey, album = null) {
   let readChange = () => null;
   let change = null;
   const saved = await showAppFormDialog({
-    title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true,
+    title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true, width: 'wide',
     contentHtml: buildMusicBrainzAlbumInfoHtml(info),
     onMount: (content, dialog) => { readChange = wireMusicBrainzAlbumInfo(content, dialog, info, albumKey); },
     onSubmit: async () => {

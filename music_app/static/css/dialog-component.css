@@ -34,7 +34,8 @@
   gap: 10px;
   margin-top: 18px;
 }
-#app-form-modal.app-form-reading .confirm-modal-dialog { width: min(1000px, calc(100vw - 32px)); }
+/* The wide size: a reading form, and a form whose content needs the room (options.width 'wide'). */
+#app-form-modal:is(.app-form-reading, .app-form-wide) .confirm-modal-dialog { width: min(1000px, calc(100vw - 32px)); }
 #app-form-modal.app-form-reading [hidden] { display: none !important; }
 .app-form-anchored { background: transparent; pointer-events: none; }
 .app-form-anchored .confirm-modal-dialog { pointer-events: auto; }

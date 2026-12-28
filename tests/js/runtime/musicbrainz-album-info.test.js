@@ -203,6 +203,14 @@ test('a verified reference names what saving changes for this album', () => {
   assert.match(differs, /This album has 7 tracks; the release lists 9/);
 });
 
+test('the window opens as a wide form', async () => {
+  const { context, dialogs } = loadContext({ responses: {
+    'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info() } } });
+  await context.openMusicBrainzAlbumInfo('k1');
+  assert.equal(dialogs[0].width, 'wide');
+  assert.equal(dialogs[0].mode, undefined, 'a form with Save, not a reading form');
+});
+
 test('opening reads once into a phone-sheet dialog, and Cancel writes nothing', async () => {
   const { context, requests, dialogs } = loadContext({ responses: {
     'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info({ identity: IDENTITY, release: RELEASE_ROW }) },

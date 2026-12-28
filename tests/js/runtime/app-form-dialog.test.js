@@ -81,6 +81,21 @@ test('query controls shrink to the form body without a horizontal scrollbar', ()
 });
 
 
+test('a wide form keeps its actions at the reading form\'s width, and the next form is ordinary again', async () => {
+  const h = setup(); const modes = new Set();
+  h.nodes.get('app-form-modal').classList = { add: value => modes.add(value), remove: (...values) => values.forEach(value => modes.delete(value)), toggle: () => {} };
+  const wide = h.context.showAppFormDialog({ title: 'Wide', width: 'wide' });
+  assert.ok(modes.has('app-form-wide'));
+  assert.equal(h.nodes.get('app-form-submit').hidden, false); assert.equal(h.nodes.get('app-form-cancel').hidden, false);
+  h.fire('app-form-cancel', 'click'); await wide;
+  assert.ok(!modes.has('app-form-wide'));
+  const ordinary = h.context.showAppFormDialog({ title: 'Normal' });
+  assert.ok(!modes.has('app-form-wide')); h.fire('app-form-cancel', 'click'); await ordinary;
+  const css = fs.readFileSync(path.resolve(__dirname, '../../../music_app/static/css/dialog-component.css'), 'utf8');
+  assert.match(css, /#app-form-modal:is\(\.app-form-reading, \.app-form-wide\) \.confirm-modal-dialog \{ width: min\(1000px, calc\(100vw - 32px\)\); \}/);
+  assert.match(css, /\.confirm-modal-dialog \{\s*width: min\(440px, calc\(100vw - 32px\)\)/);
+});
+
 test('reading form has one Close action and restores normal form controls afterward', async () => {
  const h=setup();const modes=new Set();h.nodes.get('app-form-modal').classList={add:value=>modes.add(value),remove:value=>modes.delete(value)};
  const pending=h.context.showAppFormDialog({mode:'reading',title:'Guide',contentHtml:'<article>Instructions</article>'});

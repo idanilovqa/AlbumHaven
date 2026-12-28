@@ -1199,6 +1199,25 @@ test('FTC-MBID-069 the open artist panel stays open at its "i", unscrolled and u
     expectUntouched(opened, 'opened');
   });
 
+  await stepLogger.step('The wheel over the panel stops at the ends of its text; the gallery scrolls only with the pointer over the gallery', async () => {
+    const place = () => galleryActions.readArtistInfoPlace();
+    await galleryActions.wheelArtistInfoText(4000);
+    await expect.poll(async () => (await place()).read, 'the text is at its end').toBe(opened.readable);
+    await galleryActions.wheelArtistInfoText(400);
+    await galleryActions.wheelArtistInfoText(-4000);
+    await expect.poll(async () => (await place()).read, 'the text is at its start').toBe(0);
+    await galleryActions.wheelArtistInfoText(-400);
+    await galleryActions.wheelOverArtistInfoHeading(400);
+    if (opened.read > 0) await galleryActions.wheelArtistInfoText(opened.read);
+    await expect.poll(async () => (await place()).read, 'the text is where it was read').toBe(opened.read);
+    expect((await place()).gallery, 'the gallery behind the panel has not moved').toBe(0);
+    await galleryActions.wheelOverGalleryBesideArtistInfo(240);
+    await expect.poll(async () => (await place()).gallery, 'over the gallery, the wheel scrolls the gallery').toBeGreaterThan(0);
+    await galleryActions.wheelOverGalleryBesideArtistInfo(-4000);
+    await expect.poll(async () => (await place()).gallery, 'and back to its start').toBe(0);
+    expectUntouched((await galleryActions.watchArtistInfoWhile(async () => {}, heading)).place, 'after the wheel');
+  });
+
   // The side bar moves the page under the open panel when its view buttons hide after 30 s without use and when the
   // pointer at the screen's edge brings them back; a click on its fold button would close the panel like any click
   // beside it. The wait is real: the page clock would replace the animation frames this case is about.

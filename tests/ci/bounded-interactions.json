@@ -10933,6 +10933,21 @@
       "rollback": "Revert the shared follower: each panel would again listen for resize and scroll itself and stay behind while the side bar folds."
     },
     {
+      "id": "js:runtime/trigger-anchor.js#activateTriggerSurface",
+      "action": "wheel listeners installed by activateTriggerSurface",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/trigger-anchor.js#activateTriggerSurface:event:wheel"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/trigger-anchor.js"
+      ],
+      "rules": [
+        "BI-01"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/trigger-anchor.js#followFrames",
       "action": "Start following an open panel's trigger frame by frame once it moves",
       "entrypoints": [

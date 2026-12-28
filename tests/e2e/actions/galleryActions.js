@@ -426,6 +426,19 @@ export class GalleryActions {
     await this.galleryPage.page.mouse.wheel(0, deltaY);
   }
 
+  // Turns the wheel over the open artist panel's heading, a part of the panel that does not scroll.
+  async wheelOverArtistInfoHeading(deltaY) {
+    await this.galleryPage.artistInfoHeading.hover();
+    await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
+  // Turns the wheel over the gallery, at a point right of the open artist panel.
+  async wheelOverGalleryBesideArtistInfo(deltaY) {
+    const { panel, window: view } = await this.galleryPage.readArtistInfoPlace();
+    await this.galleryPage.page.mouse.move(Math.round((panel.right + view.width) / 2), Math.round((panel.top + panel.bottom) / 2));
+    await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
   // Runs `movement` with the artist panel open and waits until the panel stands still. Returns the frames painted
   // meanwhile and where the panel is then; the panel is still open and names the same artist.
   async watchArtistInfoWhile(movement, heading) {

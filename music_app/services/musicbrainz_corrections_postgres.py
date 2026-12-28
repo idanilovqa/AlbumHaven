@@ -215,14 +215,17 @@ _MUSICBRAINZ_DECISION = f"""left join library.local_album_musicbrainz_releases d
 # Where MusicBrainz has no release for ``albums``, its Discogs release: the artist fallback's, else a
 # per-album lookup's. MusicBrainz wins wherever it has a release, except one with a malformed tracklist;
 # a release group alone has no tracks to compare, so its album takes the Discogs release and keeps the
-# group's original year (matcher 12). 0404's triggers mark these inputs.
+# group's original year (matcher 12). 0404's triggers mark these inputs. The release is read by its key, one for each
+# album ("offset 0"): joined as a table, the planner may read every stored release once instead.
 _DISCOGS_RELEASE = f"""left join lateral (
-      select discogs.id, discogs.title, discogs.tracks, discogs.artists
-      from integration.discogs_releases discogs
-      where discogs.id = {discogs_release_id_sql("albums")}
-        -- The album's one decision by its key, as a value: as an EXISTS test the planner may instead read every
-        -- decision of the table once and look the album up in that.
-        and not coalesce((select true from library.local_album_musicbrainz_releases musicbrainz
+      select stored_release.id, stored_release.title, stored_release.tracks, stored_release.artists
+      from (select {discogs_release_id_sql("albums")} as id offset 0) matched_id
+      cross join lateral (select release.id, release.title, release.tracks, release.artists
+                          from integration.discogs_releases release
+                          where release.id = matched_id.id offset 0) stored_release
+      -- The album's one decision by its key, as a value: as an EXISTS test the planner may instead read every
+      -- decision of the table once and look the album up in that.
+      where not coalesce((select true from library.local_album_musicbrainz_releases musicbrainz
                           where musicbrainz.library_id = albums.library_id
                             and musicbrainz.album_key = albums.album_key and musicbrainz.state = 'release'
                             and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals)), false)
@@ -475,15 +478,17 @@ _OTHER_DISCS_LOCAL_SQL = """exists (select 1 from library.local_album_musicbrain
                      and sibling.album_key <> decision.album_key and sibling.state = 'release'
                      and sibling.disc_position <> decision.disc_position)"""
 # The same of the Discogs release an album is compared with (0404's two release indexes). An album that is the whole
-# release has no disc position.
+# release has no disc position. The library is compared after the release's albums are found: before the tables have
+# statistics, their key by library looks as good and reads every match.
 _DISCOGS_DISC_SQL = discogs_edition_sql("albums", "disc_position")
 _OTHER_DISCOGS_DISCS_LOCAL_SQL = "(" + " or ".join(
-    f"""exists (select 1 from library.{table} sibling
-                   where sibling.discogs_release_id = discogs.id and sibling.library_id = albums.library_id
-                     and sibling.album_key <> albums.album_key{found}
+    f"""exists (select 1 from (select held.library_id, held.album_key, held.disc_position
+                                  from library.{table} held
+                                  where held.discogs_release_id = discogs.id{found} offset 0) sibling
+                   where sibling.library_id = albums.library_id and sibling.album_key <> albums.album_key
                      and sibling.disc_position is distinct from {_DISCOGS_DISC_SQL})"""
     for table, found in (("local_album_discogs_releases", ""),
-                         ("local_album_discogs_lookups", " and sibling.state = 'found'"))) + ")"
+                         ("local_album_discogs_lookups", " and held.state = 'found'"))) + ")"
 # How the files of an album matched to one disc of that release pair with it, as its lookup stored it.
 _DISCOGS_PAIRING_SQL = discogs_edition_sql("albums", "track_pairing")
 _DISCOGS_QUALITY_SQL = discogs_edition_sql("albums", "match_quality")

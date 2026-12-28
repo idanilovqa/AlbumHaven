@@ -434,6 +434,8 @@ def test_configure_environment_uses_explicit_runner_owned_temp_root(tmp_path, mo
         'SPOTIFY_CLIENT_SECRET',
         'LASTFM_API_KEY',
         'LASTFM_API_SECRET',
+        'ACOUSTID_APP_KEY',
+        'ACOUSTID_USER_KEY',
         'TMP',
         'TEMP',
         'TMPDIR',

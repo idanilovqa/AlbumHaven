@@ -308,6 +308,8 @@ class Config:
     DISCOGS_CONSUMER_KEY = os.environ.get("DISCOGS_CONSUMER_KEY", "").strip()
     DISCOGS_CONSUMER_SECRET = os.environ.get("DISCOGS_CONSUMER_SECRET", "").strip()
     DISCOGS_AUTH_ENABLED = bool(DISCOGS_CONSUMER_KEY and DISCOGS_CONSUMER_SECRET)
+    ACOUSTID_APP_KEY = os.environ.get("ACOUSTID_APP_KEY", "").strip()
+    ACOUSTID_USER_KEY = os.environ.get("ACOUSTID_USER_KEY", "").strip()
     SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "").strip()
     SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "").strip()
     SPOTIFY_MARKET = os.environ.get("SPOTIFY_MARKET", "US").strip().upper() or "US"

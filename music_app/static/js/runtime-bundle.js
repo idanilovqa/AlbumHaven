@@ -3398,7 +3398,6 @@ function showAppFormDialog(options = {}) {
   const anchor = options.anchor;
   const anchoredPanel = anchor ? modal.querySelector('.confirm-modal-dialog') : null;
   const listeners = [];
-  let positionObserver = null;
 
   const sizeActions = small => [cancel, submit, get('alternate')].forEach(button => {
     button?.classList?.toggle?.('ui-button--small', small); button?.classList?.toggle?.('ui-button--medium', !small);
@@ -3418,7 +3417,6 @@ function showAppFormDialog(options = {}) {
   const finish = value => {
     if (activeAppFormDialog !== owner) return;
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
-    positionObserver?.disconnect();
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
     modal.classList?.remove('app-form-reading', 'app-form-sheet'); submit.hidden = false;
@@ -3462,8 +3460,7 @@ function showAppFormDialog(options = {}) {
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
   if (anchoredPanel) {
     const boundaryElement = anchor.closest?.('.utility-modal-dialog');
-    const position = () => {
-      if (activeAppFormDialog !== owner || modal.hidden) return;
+    const place = () => {
       const rect = anchor.getBoundingClientRect();
       const searchField = boundaryElement && anchor.closest?.('.search-field-control');
       const searchRect = searchField?.getBoundingClientRect();
@@ -3485,21 +3482,13 @@ function showAppFormDialog(options = {}) {
         : Math.max(left, Math.min(rect.right - width, right - width));
       anchoredPanel.style.position = 'fixed'; anchoredPanel.style.left = `${panelLeft}px`; anchoredPanel.style.top = `${top}px`;
       anchoredPanel.style.width = `${width}px`; anchoredPanel.style.maxHeight = `${bottom - top}px`;
-      syncTriggerAnchor(anchoredPanel, anchor);
     };
     modal.classList.add('app-form-anchored'); anchoredPanel.setAttribute('aria-modal', 'false');
     if (typeof activateTriggerSurface === 'function') activateTriggerSurface(anchoredPanel, () => finish(null));
-    position();
+    syncTriggerAnchor(anchoredPanel, anchor, { place });
     listen(document, 'pointerdown', event => {
       if (!anchoredPanel.contains(event.target) && !anchor.contains(event.target)) finish(null);
     });
-    if (typeof window.addEventListener === 'function') listen(window, 'resize', position);
-    if (window.visualViewport?.addEventListener) listen(window.visualViewport, 'resize', position);
-    if (typeof ResizeObserver === 'function') {
-      positionObserver = new ResizeObserver(position);
-      positionObserver.observe(anchor);
-      if (boundaryElement) positionObserver.observe(boundaryElement);
-    }
   }
   if (typeof bindOverlayPointerOrigin === 'function') bindOverlayPointerOrigin(modal);
   listen(cancel, 'click', () => close(null)); listen(submit, 'click', apply);
@@ -5860,8 +5849,18 @@ function hoverLabelClipped(anchor) {
 }
 
 function hideHoverLabel() {
-  if (hoverLabelElement) hoverLabelElement.hidden = true;
+  if (hoverLabelElement) {
+    hoverLabelElement.hidden = true;
+    if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(hoverLabelElement);
+  }
   hoverLabelAnchor = null;
+}
+
+function placeHoverLabel(anchor) {
+  const box = anchor.getBoundingClientRect();
+  const room = document.documentElement.clientWidth - hoverLabelElement.offsetWidth - 8;
+  hoverLabelElement.style.left = `${Math.max(8, Math.min(Math.round(box.left), room))}px`;
+  hoverLabelElement.style.top = `${Math.round(box.bottom + 4)}px`;
 }
 
 function showHoverLabel(event) {
@@ -5880,10 +5879,8 @@ function showHoverLabel(event) {
   }
   hoverLabelElement.textContent = text;
   hoverLabelElement.hidden = false;
-  const box = anchor.getBoundingClientRect();
-  const room = document.documentElement.clientWidth - hoverLabelElement.offsetWidth - 8;
-  hoverLabelElement.style.left = `${Math.max(8, Math.min(Math.round(box.left), room))}px`;
-  hoverLabelElement.style.top = `${Math.round(box.bottom + 4)}px`;
+  if (typeof followTrigger === 'function') followTrigger(hoverLabelElement, anchor, () => placeHoverLabel(anchor));
+  else placeHoverLabel(anchor);
   hoverLabelAnchor = anchor;
 }
 
@@ -6903,10 +6900,12 @@ function openMetadataPillPopover(button, how) {
   popover.innerHTML = values.slice(shown)
     .map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold', list.dataset.metadataPillSize)).join('');
   list.append(popover);
-  fitMetadataPillPopover(list, popover, button);
   list.dataset.metadataPillOpen = how;
   button.setAttribute('aria-expanded', 'true');
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
+  const place = () => fitMetadataPillPopover(list, popover, button);
+  if (typeof followTrigger === 'function') followTrigger(popover, button, place);
+  else place();
   if (metadataPillDismissal) closeMetadataPillPopover(metadataPillDismissal.list);
   metadataPillDismissal = {
     list,
@@ -10357,8 +10356,148 @@ function activateTriggerSurface(surface, close, options = {}) {
   if (typeof CustomEvent === 'function') surface.ownerDocument?.dispatchEvent?.(new CustomEvent('album-haven:surface-opening', { detail: { surface } }));
 }
 
+
+
+
+
+
+
+
+
+const followedPanels = new Map();
+const MAX_WATCHED_NEIGHBOURS = 64;
+const STILL_FRAMES = 2;
+const PAINT_ONLY_PROPERTY = /color|background|shadow|opacity|visibility|filter|fill|stroke|outline|decoration/;
+const OWN_BOX_PROPERTY = /^(transform|translate|scale|rotate|offset)/;
+const followedMovements = new Set();
+let followFrame = 0;
+let stillFrames = 0;
+
+
+
+function getTriggerVisualAnchor(anchor) {
+  return anchor.matches?.('input, select, textarea') ? anchor.closest?.('.ui-dropdown-control') || anchor : anchor;
+}
+
+function getTriggerNeighbours(trigger, surface) {
+  const ancestors = [];
+  for (let node = trigger; node && ancestors.length < MAX_WATCHED_NEIGHBOURS; node = node.parentElement) ancestors.push(node);
+  const watched = new Set(ancestors);
+  for (const node of ancestors) {
+    for (let next = node.parentElement?.firstElementChild; next; next = next.nextElementSibling) {
+      if (watched.size >= MAX_WATCHED_NEIGHBOURS) return watched;
+      if (next !== surface) watched.add(next);
+    }
+  }
+  return watched;
+}
+
+function triggerHasMoved(from, to) {
+  return ['left', 'top', 'right', 'bottom'].some(side => Math.abs(from[side] - to[side]) > 0.01);
+}
+
+
+
+function keepPanelAtTrigger(surface, panel, force, rejoin) {
+  if (surface.hidden || surface.isConnected === false) { stopFollowingTrigger(surface); return false; }
+  if (panel.anchor.isConnected === false) return false;
+  const bounds = panel.trigger.getBoundingClientRect();
+  if (bounds.width === 0 && bounds.height === 0) return false;
+  const moved = triggerHasMoved(panel.bounds, bounds);
+  if (moved || force) {
+    panel.bounds = bounds;
+    panel.place?.();
+  } else if (!rejoin) return false;
+  if (triggerAnchorBindings.has(surface)) syncTriggerAnchor(surface, panel.anchor);
+  return moved;
+}
+
+
+function keepPanelsAtTriggers(force = false, rejoin = false) {
+  let moved = false;
+  for (const [surface, panel] of followedPanels) moved = keepPanelAtTrigger(surface, panel, force, rejoin) || moved;
+  if (moved) followFrames();
+  return moved;
+}
+
+function followFrames() {
+  stillFrames = 0;
+  if (!followFrame && followedPanels.size && typeof requestAnimationFrame === 'function') {
+    followFrame = requestAnimationFrame(followNextFrame);
+  }
+}
+
+function followNextFrame() {
+  followFrame = 0;
+  const animated = followedMovements.size > 0;
+  for (const movement of followedMovements) if (movement.playState !== 'running') followedMovements.delete(movement);
+  if (!keepPanelsAtTriggers() && !animated) stillFrames += 1;
+  if (!followedPanels.size) followedMovements.clear();
+  else if (stillFrames < STILL_FRAMES) followFrame ||= requestAnimationFrame(followNextFrame);
+  else for (const panel of followedPanels.values()) watchTriggerBox(panel);
+}
+
+
+function followStartedMovement(event) {
+  if (!followedPanels.size || event.pseudoElement) return;
+  const property = event.propertyName || '';
+  if (PAINT_ONLY_PROPERTY.test(property)) return;
+  if (OWN_BOX_PROPERTY.test(property)
+      && ![...followedPanels.values()].some(({ trigger }) => event.target.contains?.(trigger))) return;
+  for (const movement of event.target.getAnimations?.() || []) {
+    if ((property ? movement.transitionProperty === property : movement.animationName === event.animationName)
+        && Number.isFinite(Number(movement.effect?.getComputedTiming?.().endTime))) followedMovements.add(movement);
+  }
+  if (followedMovements.size) followFrames();
+}
+
+function watchTriggerBox(panel) {
+  panel.boxObserver?.disconnect();
+  if (typeof IntersectionObserver !== 'function' || panel.anchor.isConnected === false) return;
+  const { left, top, right, bottom } = panel.bounds;
+  const { clientWidth, clientHeight } = document.documentElement;
+  const margin = [top, clientWidth - right, clientHeight - bottom, left].map(side => `${-Math.floor(side)}px`).join(' ');
+  panel.boxObserver = new IntersectionObserver((entries) => {
+    if (triggerHasMoved(panel.bounds, entries[entries.length - 1].boundingClientRect)) followFrames();
+  }, { rootMargin: margin, threshold: [0, 0.25, 0.5, 0.75, 0.99, 1] });
+  panel.boxObserver.observe(panel.trigger);
+}
+
+
+function followTrigger(surface, anchor, place = null) {
+  const known = followedPanels.get(surface);
+  const trigger = getTriggerVisualAnchor(anchor);
+  const bounds = trigger.getBoundingClientRect();
+  if (known?.anchor === anchor) Object.assign(known, { bounds, place: place || known.place });
+  place?.();
+  if (known?.anchor === anchor) return;
+  stopFollowingTrigger(surface);
+  const panel = { anchor, trigger, place, bounds };
+  followedPanels.set(surface, panel);
+  if (typeof ResizeObserver !== 'function') return;
+  let watching = false;
+  panel.resizeObserver = new ResizeObserver((entries = []) => {
+    if (surface.hidden) { clearTriggerAnchor(surface); return; }
+
+    const force = watching && !followFrame && entries.some(entry => entry.target !== surface);
+    if (!watching) watchTriggerBox(panel);
+    watching = true;
+    keepPanelsAtTriggers(force, true);
+  });
+  for (const node of getTriggerNeighbours(trigger, surface)) panel.resizeObserver.observe(node);
+  panel.resizeObserver.observe(surface);
+}
+
+function stopFollowingTrigger(surface) {
+  const panel = followedPanels.get(surface);
+  panel?.resizeObserver?.disconnect();
+  panel?.boxObserver?.disconnect();
+  followedPanels.delete(surface);
+}
+
 const triggerAnchorBindings = new WeakMap();
 function clearTriggerAnchor(surface) {
+  stopFollowingTrigger(surface);
   let owner = activeTriggerSurface;
   while (owner && owner.surface !== surface) owner = owner.parent;
   if (owner) {
@@ -10372,7 +10511,6 @@ function clearTriggerAnchor(surface) {
   const binding = triggerAnchorBindings.get(surface);
   if (!binding) return;
   binding.observer?.disconnect();
- binding.resizeObserver?.disconnect();
  binding.anchor.classList.remove('trigger-anchor-open');
  binding.visualAnchor?.classList.remove('trigger-anchor-open');
  surface.classList.remove('trigger-anchor-surface');
@@ -10393,12 +10531,10 @@ function clearTriggerAnchor(surface) {
  triggerAnchorBindings.delete(surface);
 }
 
-function syncTriggerAnchor(surface, anchor) {
+
+function syncTriggerAnchor(surface, anchor, { place } = {}) {
   if (!surface?.getBoundingClientRect || !anchor?.getBoundingClientRect || surface.hidden) return;
-
-
-  const visualAnchor = anchor.matches?.('input, select, textarea')
-    ? anchor.closest?.('.ui-dropdown-control') || anchor : anchor;
+  const visualAnchor = getTriggerVisualAnchor(anchor);
   const previous = triggerAnchorBindings.get(surface);
   if (previous && previous.anchor !== anchor) clearTriggerAnchor(surface);
   const contextOwner = anchor.closest?.('.trigger-anchor-surface, .shell-main-surface, .settings-outlet');
@@ -10418,6 +10554,7 @@ function syncTriggerAnchor(surface, anchor) {
   if (!previous || previous.anchor !== anchor || contextChanged) {
     surface.style.removeProperty?.('--trigger-anchor-background');
   }
+  if (place || followedPanels.get(surface)?.anchor !== anchor) followTrigger(surface, anchor, place);
   const surfaceStyle = globalThis.getComputedStyle?.(surface);
   let bounds = surface.getBoundingClientRect();
 
@@ -10491,32 +10628,19 @@ function syncTriggerAnchor(surface, anchor) {
     if (surface.hidden || surface.getAttribute('aria-hidden') === 'true') clearTriggerAnchor(surface);
   }) : null;
   observer?.observe(surface, { attributes: true, attributeFilter: ['hidden', 'aria-hidden'] });
-
-
-  const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
-    if (surface.hidden) { clearTriggerAnchor(surface); return; }
-    syncTriggerAnchor(surface, anchor);
-  }) : null;
-  triggerAnchorBindings.set(surface, { anchor, visualAnchor, observer, resizeObserver });
-  if (resizeObserver) {
-    resizeObserver.observe(anchor);
-    if (visualAnchor !== anchor) resizeObserver.observe(visualAnchor);
-    resizeObserver.observe(surface);
-    if (anchor.parentElement) resizeObserver.observe(anchor.parentElement);
-  }
+  triggerAnchorBindings.set(surface, { anchor, visualAnchor, observer });
 }
 
-function syncActiveTriggerSurfaces() {
-  const owners = [];
-  for (let owner = activeTriggerSurface; owner; owner = owner.parent) owners.push(owner);
-  owners.reverse().forEach(({ surface }) => {
-    const binding = triggerAnchorBindings.get(surface);
-    if (binding && !surface.hidden) syncTriggerAnchor(surface, binding.anchor);
-  });
+
+function syncActiveTriggerSurfaces(event) {
+  if (followedPanels.size) keepPanelsAtTriggers(event?.type === 'resize', true);
 }
 
 globalThis.addEventListener?.('resize', syncActiveTriggerSurfaces);
 globalThis.addEventListener?.('scroll', syncActiveTriggerSurfaces, true);
+globalThis.visualViewport?.addEventListener?.('resize', syncActiveTriggerSurfaces);
+globalThis.document?.addEventListener?.('transitionrun', followStartedMovement, true);
+globalThis.document?.addEventListener?.('animationstart', followStartedMovement, true);
 
 
 globalThis.addEventListener?.('album-haven-appearance-change', () => {
@@ -10747,6 +10871,17 @@ function observeArtistFamilyPanelBounds({ panel, player } = {}) {
 
 function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
   if (!surface || !anchor?.getBoundingClientRect) return;
+
+  if (surface.matches?.('.artist-info-overlay') && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
+    placeGalleryAnchoredSurface(surface, anchor, align);
+    return;
+  }
+  const place = () => placeGalleryAnchoredSurface(surface, anchor, align);
+  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor, { place });
+  else place();
+}
+
+function placeGalleryAnchoredSurface(surface, anchor, align) {
   if (surface.matches?.('.artist-info-overlay') && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
     ['top', 'left', 'right', 'max-width', '--artist-info-panel-max-height', '--artist-info-body-max-height']
       .forEach(name => surface.style.removeProperty(name));
@@ -10765,7 +10900,6 @@ function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
     surface.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
     surface.style.left = 'auto';
   }
-  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor);
 }
 
 function resolveCurrentGalleryAnchor(anchor, sectionKey = '') {
@@ -10918,14 +11052,19 @@ function revealGalleryArtistInfoSurface(surface, anchor) {
 
 function positionArtistFamilyPanelEnvelope(panel, anchor) {
   if (!panel || !anchor?.getBoundingClientRect) return;
+  const place = () => placeArtistFamilyPanelEnvelope(panel, anchor);
+  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(panel, anchor, { place });
+  else place();
+  galleryFamilyPanelObserver?.refresh?.();
+}
+
+function placeArtistFamilyPanelEnvelope(panel, anchor) {
   const rect = anchor.getBoundingClientRect();
   const bar = anchor.closest?.('.gallery-bar');
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   const panelTop = mobile ? rect.bottom - 1 : bar?.getBoundingClientRect?.().bottom;
   if (Number.isFinite(panelTop)) panel.style.top = `${Math.round(panelTop)}px`;
   panel.dataset.anchorEnvelope = 'right';
-  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(panel, anchor);
-  galleryFamilyPanelObserver?.refresh?.();
 }
 
 function positionSearchSuggestionsSurface(surface) {
@@ -10933,13 +11072,19 @@ function positionSearchSuggestionsSurface(surface) {
   const input = document.getElementById('search-input');
   if (!input?.getBoundingClientRect) return;
   const control = input.closest?.('.search-field-control') || input;
+  if (surface.parentElement !== document.body) document.body.appendChild(surface);
+  const place = () => placeSearchSuggestionsSurface(surface, control);
+  if (typeof followTrigger === 'function') followTrigger(surface, control, place);
+  else place();
+}
+
+function placeSearchSuggestionsSurface(surface, control) {
   const rect = control.getBoundingClientRect();
   if (typeof getComputedStyle === 'function') {
     const style = getComputedStyle(control);
     surface.style.setProperty('--search-joined-focus', style.getPropertyValue('--search-field-focus').trim() || style.borderColor);
     surface.style.setProperty('--search-joined-background', style.backgroundColor);
   }
-  if (surface.parentElement !== document.body) document.body.appendChild(surface);
   surface.style.position = 'fixed';
   surface.style.top = `${Math.round(rect.bottom - 1)}px`;
   surface.style.left = `${Math.round(rect.left)}px`;
@@ -12472,10 +12617,10 @@ function initGalleryMain() {
       }
       moveGalleryArtistInfoAnchor(active, anchor);
     }
-    if (active?.surface?.matches?.('.gallery-anchored-menu, .artist-info-overlay')) positionGalleryAnchoredSurface(active.surface, active.anchor, active.key.startsWith('artist:') ? 'left' : 'right');
-    if (active?.surface?.matches?.('.artist-info-overlay')) revealGalleryArtistInfoSurface(active.surface, active.anchor);
-    if (active?.surface?.matches?.('.artist-family-panel')) positionArtistFamilyPanelEnvelope(active.surface, active.anchor);
-    if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);
+    if (active?.surface?.matches?.('.artist-info-overlay')) {
+      positionGalleryAnchoredSurface(active.surface, active.anchor, 'left');
+      revealGalleryArtistInfoSurface(active.surface, active.anchor);
+    }
   });
   if (!galleryFamilyDragHandlersBound) {
     galleryFamilyDragHandlersBound = true;
@@ -19711,8 +19856,9 @@ function attachAccountMenu(component, options = {}) {
     if (restoreFocus) trigger.focus();
   };
   const position = () => {
-    if (typeof options?.position === 'function') options.position(trigger, menu);
-    if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger);
+    const place = typeof options?.position === 'function' ? () => options.position(trigger, menu) : undefined;
+    if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger, { place });
+    else place?.();
   };
   const open = (last = false, focusItem = true) => {
     if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, () => close(false));
@@ -19723,9 +19869,6 @@ function attachAccountMenu(component, options = {}) {
     if (focusItem) (last ? items[items.length - 1] : items[0])?.focus({ preventScroll: true });
     options?.onOpen?.(menu);
   };
-  on(globalThis, 'resize', () => {
-    if (!menu.hidden) position();
-  });
   const reject = (event) => {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -34622,18 +34765,16 @@ function mountDateRangePicker(container) {
     if (restore) trigger.focus();
   };
   const limits = () => ({ min: input.name === 'toDate' ? root.querySelector('[name="fromDate"]').value : '', max: input.name === 'fromDate' ? root.querySelector('[name="toDate"]').value : '' });
-  const position = () => {
-    if (!popup) return;
+  const place = () => {
     const rect = trigger.getBoundingClientRect(), width = Math.min(292, window.innerWidth - 32);
     popup.style.width = `${width}px`;
     popup.style.left = `${Math.max(16, Math.min(rect.left, window.innerWidth - width - 16))}px`;
     const height = popup.getBoundingClientRect().height;
     popup.style.top = `${Math.max(16, rect.bottom + height + 20 <= window.innerHeight ? rect.bottom + 4 : rect.top - height - 4)}px`;
-    syncTriggerAnchor(popup, trigger);
   };
   const render = (key = input.value) => {
     popup.innerHTML = `<div class="calendar-picker__content ui-scrollbar">${buildCalendarMonth({ year: month.getFullYear(), month: month.getMonth(), selected: input.value, ...limits() })}</div>`;
-    position();
+    syncTriggerAnchor(popup, trigger, { place });
     (popup.querySelector(`[data-calendar-date="${key}"]:not(:disabled)`) || popup.querySelector('[data-calendar-date]:not(:disabled)') || popup.querySelector('button')).focus();
   };
   const click = event => {
@@ -34669,10 +34810,8 @@ function mountDateRangePicker(container) {
   const outside = e => { if (popup && !popup.contains(e.target) && !trigger.contains(e.target)) close(); };
   root.addEventListener('click', click);
   document.addEventListener('pointerdown', outside, true);
-  window.addEventListener('resize', position); window.addEventListener('scroll', position, true);
   return () => {
     close(); root.removeEventListener('click', click); document.removeEventListener('pointerdown', outside, true);
-    window.removeEventListener('resize', position); window.removeEventListener('scroll', position, true);
   };
 }
 
@@ -43157,11 +43296,10 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
   const close = () => {
     if (closed) return; closed = true;
     clearTriggerAnchor(menu); menu.remove(); trigger.setAttribute('aria-expanded', 'false');
-    document.removeEventListener('pointerdown', outside, true); window.removeEventListener('resize', position);
+    document.removeEventListener('pointerdown', outside, true);
     observer?.disconnect(); utilityFoobarFormatCleanup = null; utilityChoiceTrigger = null;
   };
-  const position = () => {
-    if (!trigger.isConnected) { close(); return; }
+  const place = () => {
     const rect = trigger.getBoundingClientRect(); menu.style.position = 'fixed'; menu.style.zIndex = '130';
     const maxWidth = window.innerWidth - 16;
     let menuWidth = Math.min(280, maxWidth);
@@ -43175,13 +43313,13 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
       : window.innerHeight;
     const vertical = resolveUtilityChoiceDropdownVerticalPlacement(rect, menu.scrollHeight, viewportBottom);
     menu.style.top = `${vertical.top}px`; menu.style.maxHeight = `${vertical.maxHeight}px`;
-    syncTriggerAnchor(menu, trigger);
   };
   const outside = event => { if (!menu.contains(event.target) && !trigger.contains(event.target)) close(); };
   const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => { if (menu.hidden || !trigger.isConnected) close(); }) : null;
   observer?.observe(document.body, {childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
-  utilityFoobarFormatCleanup = close; utilityChoiceTrigger = trigger; trigger.setAttribute('aria-expanded', 'true'); position();
-  document.addEventListener('pointerdown', outside, true); window.addEventListener('resize', position);
+  utilityFoobarFormatCleanup = close; utilityChoiceTrigger = trigger; trigger.setAttribute('aria-expanded', 'true');
+  syncTriggerAnchor(menu, trigger, { place });
+  document.addEventListener('pointerdown', outside, true);
   menu.addEventListener('click', event => {
     const choice = event.target.closest('[data-foobar-format]'); if (!choice) return;
     const value = choice.getAttribute('data-foobar-format');
@@ -45775,13 +45913,22 @@ function resolveUtilityLoopMenuPlacement(anchor, menu, bounds) {
   };
 }
 
+
 function positionUtilityLoopSpeedMenu(loopId, setting = 'speed') {
   const trigger = document.querySelector(`[data-loop-${setting}-value-button="${cssEscape(loopId || '')}"]`);
   const menu = document.querySelector(`[data-loop-${setting}-menu="${cssEscape(loopId || '')}"]`);
   if (!trigger || !menu || menu.hidden) return;
   const activeOption = menu.querySelector('[aria-checked="true"], .is-active') || menu.querySelector('button');
   if (!activeOption) return;
+  let opening = true;
+  const place = () => { placeUtilityLoopSpeedMenu(trigger, menu, activeOption, opening); opening = false; };
+  if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger, { place });
+  else place();
+}
 
+function placeUtilityLoopSpeedMenu(trigger, menu, activeOption, opening) {
+  const list = menu.querySelector?.('.utility-loop-menu-options') || menu;
+  const scrolledTo = list.scrollTop;
   menu.style.visibility = 'hidden';
   menu.style.maxHeight = '';
   menu.style.left = '0px';
@@ -45805,10 +45952,8 @@ function positionUtilityLoopSpeedMenu(loopId, setting = 'speed') {
     menu.style.maxHeight = `${placement.height}px`;
     menu.style.left = `${placement.left}px`;
     menu.style.top = `${placement.top}px`;
-    const list = menu.querySelector('.utility-loop-menu-options') || menu;
-    list.scrollTop = Math.max(0, activeOption.offsetTop - (list.clientHeight - activeOption.getBoundingClientRect().height) / 2);
+    list.scrollTop = !opening ? scrolledTo : Math.max(0, activeOption.offsetTop - (list.clientHeight - activeOption.getBoundingClientRect().height) / 2);
     menu.style.visibility = '';
-    if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger);
     return;
   }
 
@@ -45824,9 +45969,8 @@ function positionUtilityLoopSpeedMenu(loopId, setting = 'speed') {
   const left = Math.max(padding, Math.min(triggerRect.right - menuRect.width, window.innerWidth - padding - menuRect.width));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
-  menu.scrollTop = Math.max(0, selectedCenter - (triggerCenter - top));
+  menu.scrollTop = !opening ? scrolledTo : Math.max(0, selectedCenter - (triggerCenter - top));
   menu.style.visibility = '';
-  if (!menu.classList.contains('is-mobile-loop-menu') && typeof syncTriggerAnchor === 'function') syncTriggerAnchor(menu, trigger);
 }
 
 
@@ -45900,7 +46044,6 @@ function toggleUtilityLoopSettingMenu(loopId, setting, keyboard = false) {
   document.addEventListener('scroll', event => {
     if (!menu.contains(event.target)) closeUtilityLoopSettingMenu(false);
   }, { capture: true, passive: true, signal: events.signal });
-  window.addEventListener('resize', () => closeUtilityLoopSettingMenu(false), { signal: events.signal });
 }
 
 function updateUtilityLoopPlayerUi(loopId) {
@@ -50060,17 +50203,10 @@ function openTagEditorExceptionMenu() {
   menu.innerHTML = buildTagEditorExceptionOptionsHtml(getLibraryExceptionTypeChoices(), input.value);
   menu.hidden = false;
   input.setAttribute('aria-expanded', 'true');
-  positionTagEditorExceptionMenu(input, menu);
+  followTrigger(menu, input, () => positionTagEditorExceptionMenu(input, menu));
   const closeOnScroll = () => closeTagEditorExceptionMenu();
-  const reposition = () => positionTagEditorExceptionMenu(input, menu);
   form.addEventListener('scroll', closeOnScroll, { once: true });
-  window.addEventListener('resize', reposition);
-  window.visualViewport?.addEventListener('resize', reposition);
-  tagEditorExceptionMenuCleanup = () => {
-    form.removeEventListener('scroll', closeOnScroll);
-    window.removeEventListener('resize', reposition);
-    window.visualViewport?.removeEventListener('resize', reposition);
-  };
+  tagEditorExceptionMenuCleanup = () => form.removeEventListener('scroll', closeOnScroll);
   return true;
 }
 
@@ -60669,7 +60805,12 @@ function editsQueueSelectedRests() {
 }
 
 
-const editsQueueApprovable = (row) => row.section === 'review'
+
+const editsQueueMoveFolder = (row) => row.move_parent || row.move_home || '';
+const editsQueueLacksFolder = (row) => row.field === 'folder' && row.state === 'pending' && !editsQueueMoveFolder(row);
+
+
+const editsQueueApprovable = (row) => row.section === 'review' && !editsQueueLacksFolder(row)
   && !(row.changes !== undefined && ['one_file_cue', 'one_file_split', 'files_convert'].includes(row.kind));
 
 const editsQueueRestChanges = (rests) => rests.reduce((sum, rest) => sum + rest.changes, 0);
@@ -60685,13 +60826,20 @@ function editsQueueAllApproved() {
   const pages = (editsQueue.sections.review || []).map((group) => [group, editsQueue.pages[`review:${group.kind}`]]);
   if (!pages.every(([group, page]) => page && !page.outdated && page.nextAfter === null && page.rows.length === group.rows)) return false;
 
-  const approvable = pages.flatMap(([, page]) => page.rows).filter((row) => !isOwnDialogRow(row));
+
+  const approvable = pages.flatMap(([, page]) => page.rows)
+    .filter((row) => !isOwnDialogRow(row) && !editsQueueLacksFolder(row));
   return approvable.length > 0 && approvable.every((row) => row.state === 'approved');
 }
 
 
+
 function editsQueueHasApprovable() {
-  return (editsQueue.sections.review || []).some((group) => !isOwnDialogRow(group));
+  return (editsQueue.sections.review || []).some((group) => {
+    const page = editsQueue.pages[`review:${group.kind}`];
+    const read = page && !page.outdated && page.nextAfter === null && page.rows.length > 0;
+    return !isOwnDialogRow(group) && !(read && page.rows.every(editsQueueLacksFolder));
+  });
 }
 
 
@@ -60761,7 +60909,8 @@ function buildEditsQueueRowActionsHtml(row) {
   const needed = row.kind === 'one_file_split' || converts ? EDITS_QUEUE_MOVE_ACTION : 'library.files.edit_tags';
   const decide = (oneFile || converts) && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
     : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
-      { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id });
+      { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id },
+      { disabled: editsQueueLacksFolder(row) });
   const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
   const removesFile = row.state === 'written' && !filesAllowed;
   return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
@@ -60838,8 +60987,12 @@ function buildConvertChangeHtml(row) {
 
 
 
-function buildFolderChangeHtml(from) {
-  return window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
+
+function buildFolderChangeHtml(row, from) {
+  const change = window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
+  return withStayedReasonHtml(row, editsQueueLacksFolder(row)
+    ? `<span class="edits-queue-change">${change}${buildStatusBadgeHtml({ label: 'Choose a folder first', size: 'small' })}</span>`
+    : change);
 }
 
 
@@ -60847,12 +61000,14 @@ const EDITS_QUEUE_MOVE_ACTION = 'library.files.move';
 
 
 
+
 function editsQueueMoveLine(row) {
   if (row.field !== 'folder' || window.AlbumHavenCapabilities?.allows?.(EDITS_QUEUE_MOVE_ACTION) !== true) return null;
-  const input = window.AlbumHavenPathInput.render({ value: row.move_parent || '', placeholder: 'Folder to hold the album folder',
-    ariaLabel: 'Folder to hold the album folder', browseLabel: 'Choose folder',
-    canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
-    suffix: { text: `/${row.move_folder || row.folder_name || ''}`, editable: true } });
+  const whole = row.kind === 'album_folder';
+  const named = whole ? 'Folder to move the files to' : 'Folder to hold the album folder';
+  const input = window.AlbumHavenPathInput.render({ value: editsQueueMoveFolder(row), placeholder: named, ariaLabel: named,
+    browseLabel: 'Choose folder', canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
+    ...(whole ? {} : { suffix: { text: `/${row.move_folder || row.folder_name || ''}`, editable: true } }) });
   return { key: `${row.id}:move`, attached: true, dataAttributes: { 'edits-queue-move': row.id },
     fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">Move to</span><span class="edits-queue-move__field">${input}</span></div>` };
 }
@@ -60912,12 +61067,14 @@ async function chooseEditsQueueMoveFolder(button) {
 
 
 
+
 async function handleEditsQueueMoveChange(event) {
   const line = event.target?.closest?.('[data-edits-queue-move]');
   const row = line && editsQueueShownListedRows().find((entry) => entry.id === line.getAttribute('data-edits-queue-move'));
   if (!row) return false;
   const text = String(event.target.value || '').trim();
-  let parentPath = text, folderName = row.move_folder || row.folder_name || '', custom = row.move_folder_custom === true;
+  const lacked = editsQueueLacksFolder(row);
+  let parentPath = text === row.move_home ? '' : text, folderName = row.move_folder || row.folder_name || '', custom = row.move_folder_custom === true;
   if (line.getAttribute('data-edits-queue-move-adopted') === '1' && text) {
     const cut = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
     [parentPath, folderName, custom] = [text.slice(0, Math.max(cut, 0)), text.slice(cut + 1), true];
@@ -60927,14 +61084,15 @@ async function handleEditsQueueMoveChange(event) {
 
   if (saved) [row, ...(row.members || [])].forEach((target) => Object.assign(target,
     { move_parent: parentPath, move_folder: folderName, move_folder_custom: custom }));
+  if (saved && (editsQueueLacksFolder(row) !== lacked || (row.move_home && !text))) renderUtilityEditsQueue();
   return saved;
 }
 
 function editsQueueTableRow(row, { moves = false } = {}) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
     : row.kind === 'broken_file' ? withStayedReasonHtml(row, escapeHtml('track will be deleted'))
-      : row.kind === 'release_folder' ? withStayedReasonHtml(row, buildFolderChangeHtml('In a shared folder'))
-        : row.kind === 'album_folder' ? withStayedReasonHtml(row, buildFolderChangeHtml(row.current_value))
+      : row.kind === 'release_folder' ? buildFolderChangeHtml(row, 'In a shared folder')
+        : row.kind === 'album_folder' ? buildFolderChangeHtml(row, row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
 
@@ -66380,8 +66538,11 @@ function nameReleaseDiscs(groups, trackRowByPath) {
   const discName = (track) => String(rowOf(track)?.disc_name || '').trim();
 
   const placedApart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
-  return groups.flatMap((group) => {
-    const own = group.tracks.filter((track) => !placedApart(track));
+  return groups.flatMap((found) => {
+    const own = found.tracks.filter((track) => !placedApart(track));
+
+    const group = own.length && own.length < found.tracks.length ? { ...found,
+      discSubtitle: own.map((track) => String(track.disc_subtitle || '').trim()).find(Boolean) || '' } : found;
     const discs = [...new Set(own.map(releaseDisc))].sort((left, right) => left - right);
     if (!own.length || discs.includes(0) || (discs.length > 1 && groups.length > 1)) return [group];
     if (discs.length === 1) return [{ ...group, discSubtitle: group.discSubtitle || discName(own[0]) }];
@@ -82957,11 +83118,6 @@ function initMobileNavigation() {
   syncLayout();
   initMobileGalleryPinch();
   if (typeof initAlbumTrackTableScale === 'function') initAlbumTrackTableScale();
-  const searchResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
-    const active = galleryMainSurfaceController?.current?.();
-    if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);
-  }) : null;
-  if (form) searchResize?.observe(form);
 
 
   const searchInput = document.getElementById('search-input');

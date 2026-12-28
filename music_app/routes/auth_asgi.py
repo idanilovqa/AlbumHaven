@@ -1242,14 +1242,23 @@ def _request_source(request: Request, config: Mapping[str, object]) -> tuple[str
             request.headers.get("x-forwarded-for", ""), config
         )
         return (
-            str(forwarded_ip) if forwarded_ip is not None else str(peer),
+            _attempt_source(forwarded_ip if forwarded_ip is not None else peer),
             "trusted_proxy",
         )
     if peer is not None and peer.is_loopback:
         return peer_text, "loopback"
     if peer is not None and peer.is_private:
         return peer_text, "private"
-    return peer_text, "public"
+    return _attempt_source(peer) if peer is not None else peer_text, "public"
+
+
+def _attempt_source(address) -> str:
+    """Whose attempts are counted together. One IPv6 connection holds a whole /64, so its addresses are one source."""
+    if address.version == 4 or address.is_loopback:
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.ip_network((address, 64), strict=False))
 
 
 def _ip_address(value: object):

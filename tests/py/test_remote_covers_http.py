@@ -29,7 +29,7 @@ def test_automatic_apple_api_client_errors_are_failures(monkeypatch, context, st
     def fail(*_args, **_kwargs):
         raise urllib.error.HTTPError("https://apple-api.test/search", status, "error", {}, None)
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fail)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", fail)
     monkeypatch.setattr(cover_provider_http, "_http_ssl_context", lambda: None)
     with automatic_cover_budget(2.0), pytest.raises(AutomaticCoverSearchFailed):
         cover_provider_http._http_get_json(
@@ -43,7 +43,7 @@ def test_automatic_denied_cover_requests_are_failures(monkeypatch, service, cont
     def fail(*_args, **_kwargs):
         raise urllib.error.HTTPError("https://provider.test/cover", status, "denied", {}, None)
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fail)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", fail)
     monkeypatch.setattr(cover_provider_http, "_http_ssl_context", lambda: None)
     with automatic_cover_budget(2.0), pytest.raises(AutomaticCoverSearchFailed):
         cover_provider_http._http_get_bytes(
@@ -63,7 +63,7 @@ def test_automatic_discovery_and_artwork_misses_stay_empty(monkeypatch, service,
     def fail(*_args, **_kwargs):
         raise urllib.error.HTTPError("https://provider.test/missing", status, "missing", {}, None)
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fail)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", fail)
     monkeypatch.setattr(cover_provider_http, "_http_ssl_context", lambda: None)
     with automatic_cover_budget(2.0):
         assert cover_provider_http._http_get_bytes(
@@ -77,7 +77,7 @@ def test_manual_client_errors_keep_existing_empty_result(monkeypatch, service, c
     def fail(*_args, **_kwargs):
         raise urllib.error.HTTPError("https://provider.test/missing", status, "error", {}, None)
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fail)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", fail)
     monkeypatch.setattr(cover_provider_http, "_http_ssl_context", lambda: None)
     assert cover_provider_http._http_get_bytes(
         "https://provider.test/missing", "Tests/1.0", service=service, context=context,
@@ -97,7 +97,7 @@ def test_http_get_bytes_uses_ssl_context(monkeypatch):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self):
+        def read(self, *_args):
             return b"payload"
 
     def fake_urlopen(request, timeout, context):
@@ -106,7 +106,7 @@ def test_http_get_bytes_uses_ssl_context(monkeypatch):
         captured["context"] = context
         return FakeResponse()
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", fake_urlopen)
     monkeypatch.setattr(cover_provider_http, "_http_ssl_context", lambda: "ssl-context")
 
     payload = cover_provider_http._http_get_bytes(
@@ -135,7 +135,7 @@ def test_http_get_bytes_sends_user_agent_accept_extra_headers_and_timeout(monkey
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self):
+        def read(self, *_args):
             return b"cover-bytes"
 
     def fake_urlopen(request, timeout, context):
@@ -144,7 +144,7 @@ def test_http_get_bytes_sends_user_agent_accept_extra_headers_and_timeout(monkey
         captured["context"] = context
         return FakeResponse()
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", fake_urlopen)
     monkeypatch.setattr(cover_provider_http, "_http_ssl_context", lambda: "ssl-context")
 
     payload = cover_provider_http._http_get_bytes(
@@ -188,7 +188,7 @@ def test_http_get_bytes_marks_and_logs_discogs_429(monkeypatch):
     def fake_urlopen_with_body(request, timeout, context):
         raise error
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fake_urlopen_with_body)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", fake_urlopen_with_body)
     monkeypatch.setattr(cover_provider_http, "_http_ssl_context", lambda: "ssl-context")
 
     payload = cover_provider_http._http_get_bytes(
@@ -223,7 +223,7 @@ def test_http_get_bytes_logs_discogs_url_timeout(monkeypatch):
     def fake_urlopen(request, timeout, context):
         raise urllib.error.URLError(socket.timeout("timed out"))
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", fake_urlopen)
     monkeypatch.setattr(cover_provider_http, "_http_ssl_context", lambda: "ssl-context")
 
     payload = cover_provider_http._http_get_bytes(
@@ -441,10 +441,10 @@ def test_http_get_text_with_url_returns_final_redirected_url(monkeypatch):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self):
+        def read(self, *_args):
             return b"<html>ok</html>"
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", lambda request, timeout, context: FakeResponse())
+    monkeypatch.setattr(cover_provider_http, "open_public_url", lambda request, timeout, context: FakeResponse())
     monkeypatch.setattr(cover_provider_http, "_http_ssl_context", lambda: "ssl-context")
 
     text, final_url = cover_provider_http._http_get_text_with_url(

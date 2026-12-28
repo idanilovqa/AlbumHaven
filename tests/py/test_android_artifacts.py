@@ -95,7 +95,8 @@ def _request(app, method, path, *, session=None, headers=None, body=b"", receive
     async def receive_body():
         nonlocal sent
         if sent:
-            return {"type": "http.disconnect"}
+            # The client waits for the whole answer: a file stops being sent once its client has left.
+            await asyncio.Event().wait()
         sent = True
         return {"type": "http.request", "body": body, "more_body": False}
 

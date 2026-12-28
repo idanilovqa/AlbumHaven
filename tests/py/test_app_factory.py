@@ -6,6 +6,7 @@ import importlib.util
 import json
 import logging
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -245,7 +246,7 @@ def migrated_empty_library(monkeypatch):
 
 
 def _run_asgi_http_get(app, path: str) -> tuple[int, dict[str, str], bytes]:
-    return run_asgi_request(app, "GET", path)
+    return run_asgi_request(app, "GET", path, stays_connected=True)
 
 
 def _hold_the_warm_up_thread_at_its_start(monkeypatch):
@@ -2119,7 +2120,7 @@ def test_preload_tag_formats_imports_the_formats_mutagen_file_loads_lazily():
     assert result.returncode == 0, result.stderr
 
 
-def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(monkeypatch):
+def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(monkeypatch, caplog):
     import music_app
     from music_app import _start_library_warmup
 
@@ -2146,8 +2147,12 @@ def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(m
         lambda _database_url: None,
         freeze_startup_objects=freeze_startup_objects,
     )
-    handle._worker.join(timeout=5)
+    with caplog.at_level(logging.INFO, logger=runtime.logger.name):
+        handle._worker.join(timeout=5)
 
     assert not handle._worker.is_alive()
     assert seen_during == [("relations", None), ("freeze", None)]
     assert runtime.library_state["startup_warmup_complete"] is True
+    frozen_lines = [record.getMessage() for record in caplog.records if "Start-up objects frozen" in record.getMessage()]
+    assert len(frozen_lines) == 1
+    assert re.fullmatch(r"Start-up objects frozen for garbage collection: 0 elapsed_ms=\d+", frozen_lines[0])

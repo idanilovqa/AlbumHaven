@@ -1,7 +1,8 @@
-"""What the user gave a song or its album follows the file when it moves: one check per kind of data.
+"""A moved song and its album stay the same database records with a new path, so what the user gave them stays.
 
-Three ways a file gets a new path: the app's own move out of New Arrivals (the real route), a watcher's move
-event of a renamed album folder, and a check of the whole root that finds the renamed folder without an event.
+One check of the records per way, and one check per kind of the user's data. The ways: the app's move out of New
+Arrivals to the library and to the hoard (the real route), a folder renamed or moved to another library folder
+while the watcher runs, and a rename no event reported, found by a catch-up or by a Full Rescan.
 Real tagged FLAC files, the app's own writes and reads, a throwaway database. A failure says what is lost and
 whether its rows are still stored under the old path.
 """
@@ -17,6 +18,7 @@ from tests.e2e.support import isolatedPostgres
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.live_route_scans import live_asgi_app
 from tests.py.test_isolated_postgres_live import _finish_live_reconciliation, watcher_repair_inventory  # noqa: F401
+from tests.py.test_missing_album_reachability_postgres import _scan
 from tests.py.test_moved_album_cover_path_postgres import _choose_with_the_local_select_route
 from tests.py.test_shared_folder_cover_choice_postgres import _jpeg
 
@@ -182,18 +184,22 @@ KINDS = {
 
 # --- The three ways.
 
-def _seed(library, root, relative):
+def _entries(root, folder):
     from music_app.services.metadata import read_metadata_for_file
 
+    category = {"new_arrivals_roots": "new_arrivals", "main_library_roots": "main_library"}.get(root["category"], "hoard")
+    return [{**read_metadata_for_file(path), "path": str(path), "library_root_id": root["id"],
+             "library_root_category": category, "cover_path": str(folder / "cover.jpg")}
+            for path in sorted(folder.glob("*.flac"))]
+
+
+def _seed(library, root, relative):
     folder = Path(root["path"]) / relative
     _write_song(folder / SONG, "First", 1)
     _write_song(folder / "02 Second.flac", "Second", 2)
     (folder / "cover.jpg").write_bytes(_jpeg("newer", 1200))
     (folder / "chosen.jpg").write_bytes(_jpeg("chosen", 600))
-    category = "new_arrivals" if root["category"] == "new_arrivals_roots" else "main_library"
-    library.seed(*({**read_metadata_for_file(path), "path": str(path), "library_root_id": root["id"],
-                    "library_root_category": category, "cover_path": str(folder / "cover.jpg")}
-                   for path in sorted(folder.glob("*.flac"))))
+    library.seed(*_entries(root, folder))
     return folder
 
 
@@ -209,32 +215,38 @@ def _reconcile(library, request):
     assert result.health == "healthy", result.health
 
 
-def _move_by_route(library, folder, monkeypatch):
-    album_key = _song_row(library, folder / SONG)["album_key"]
-    app = live_asgi_app(library, library.scratch, monkeypatch)
-    status, _headers, body = run_asgi_request(app, "POST", "/utilities/move-album", json_body={
-        "confirmed": True, "action": "move_to_library", "album_key": album_key})
-    assert status == 200, decode_json(body)
-    return next(Path(library.roots[0]["path"]).rglob(SONG)).parent
+def _move_by_app(action, root_index):
+    def move(library, folder, monkeypatch):
+        album_key = _song_row(library, folder / SONG)["album_key"]
+        app = live_asgi_app(library, library.scratch, monkeypatch)
+        status, _headers, body = run_asgi_request(app, "POST", "/utilities/move-album", json_body={
+            "confirmed": True, "action": action, "album_key": album_key})
+        assert status == 200, decode_json(body)
+        return next(Path(library.roots[root_index]["path"]).rglob(SONG)).parent
+    return move
 
 
-def _rename(folder):
-    renamed = folder.with_name("Renamed Folder")
-    shutil.move(folder, renamed)
-    return renamed
+def _rename(folder, target=None):
+    target = target or folder.with_name("Renamed Folder")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(folder, target)
+    return target
 
 
-def _move_by_event(library, folder, _monkeypatch):
-    from music_app.services.library_event_coordinator import TargetedMove, TargetedReconciliationRequest
+def _move_seen_by_the_watcher(root_index):
+    def move(library, folder, _monkeypatch):
+        from music_app.services.library_event_coordinator import TargetedMove, TargetedReconciliationRequest
 
-    renamed, root_id = _rename(folder), library.roots[0]["id"]
-    _reconcile(library, TargetedReconciliationRequest(root_id=root_id, moves=(TargetedMove(
-        source=folder, destination=renamed, source_root_id=root_id, destination_root_id=root_id,
-        is_directory=True),)))
-    return renamed
+        source, destination = library.roots[0], library.roots[root_index]
+        moved = _rename(folder, Path(destination["path"]) / "Owner" / "Renamed Folder")
+        _reconcile(library, TargetedReconciliationRequest(root_id=destination["id"], moves=(TargetedMove(
+            source=folder, destination=moved, source_root_id=source["id"], destination_root_id=destination["id"],
+            is_directory=True),)))
+        return moved
+    return move
 
 
-def _move_found_by_a_root_check(library, folder, _monkeypatch):
+def _rename_found_by_a_catch_up(library, folder, _monkeypatch):
     from music_app.services.library_event_coordinator import TargetedReconciliationRequest
 
     renamed, root = _rename(folder), Path(library.roots[0]["path"])
@@ -243,8 +255,21 @@ def _move_found_by_a_root_check(library, folder, _monkeypatch):
     return renamed
 
 
-WAYS = {"move_out_of_new_arrivals": _move_by_route, "watcher_move_event": _move_by_event,
-        "root_check": _move_found_by_a_root_check}
+def _rename_found_by_a_full_rescan(library, folder, _monkeypatch):
+    renamed = _rename(folder)
+    _scan(library, _entries(library.roots[0], renamed))
+    return renamed
+
+
+# Each way, and the root its album starts in: 0 the main library, 1 the hoard, 2 New Arrivals.
+WAYS = {
+    "app_move_to_library": (_move_by_app("move_to_library", 0), 2),
+    "app_move_to_hoard": (_move_by_app("move_to_hoard", 1), 2),
+    "watched_rename": (_move_seen_by_the_watcher(0), 0),
+    "watched_move_to_another_root": (_move_seen_by_the_watcher(1), 0),
+    "unseen_rename_catch_up": (_rename_found_by_a_catch_up, 0),
+    "unseen_rename_full_rescan": (_rename_found_by_a_full_rescan, 0),
+}
 
 
 @pytest.fixture
@@ -260,7 +285,8 @@ def library(watcher_repair_inventory, tmp_path, monkeypatch):  # noqa: F811
     for root in (main, hoard, arrivals):
         Path(root["path"]).mkdir(parents=True, exist_ok=True)
     PostgresLibraryRootSettingsStore(fixture.config).save_settings({
-        "main_library_roots": [main], "hoarding_library_roots": [hoard], "new_arrivals_roots": [arrivals]})
+        "main_library_roots": [main], "hoarding_library_roots": [hoard], "new_arrivals_roots": [arrivals],
+        "move_policy": {"move_new_arrivals_to": hoard["id"]}})
     fixture.roots.append(arrivals)
     # The journal is drained in the test, not by a background thread that outlives it.
     monkeypatch.setattr(state, "queue_journaled_relation_drain", lambda *_args, **_kwargs: None)
@@ -281,18 +307,41 @@ def library(watcher_repair_inventory, tmp_path, monkeypatch):  # noqa: F811
                            library_id=owner["library_id"], loops=tmp_path / "Loops", scratch=tmp_path)
 
 
+@pytest.mark.parametrize("way", WAYS)
+def test_live_a_moved_song_and_its_album_stay_the_same_records(library, monkeypatch, way):
+    move, root_index = WAYS[way]
+    folder = _seed(library, library.roots[root_index], "Owner/Old Folder")
+
+    def records(path):
+        with _connect(library) as connection:
+            return connection.execute(
+                """select f.id as file, t.id as song, a.id as album from library.local_track_files f
+                   join library.local_tracks t on t.id = f.track_id join library.local_albums a on a.id = t.album_id
+                   where f.private_path = %s""", (str(path),)).fetchone()
+
+    before = records(folder / SONG)
+    new_folder = move(library, folder, monkeypatch)
+    _finish_live_reconciliation(library.config)
+
+    after, left = records(new_folder / SONG), records(folder / SONG)
+    assert after is not None, "the moved song is not in the library"
+    kept = {name: after[name] == before[name] for name in ("album", "song", "file")}
+    assert kept == {"album": True, "song": True, "file": True} and left is None, (
+        f"{way}: same record {kept}; a record left under the old path: {left is not None}")
+
+
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("way", WAYS)
 def test_live_the_users_data_follows_a_moved_song(library, monkeypatch, way, kind):
     save, read, expected, stored_rows = KINDS[kind]
-    root = library.roots[2 if way == "move_out_of_new_arrivals" else 0]
-    folder = _seed(library, root, "Owner/Old Folder")
+    move, root_index = WAYS[way]
+    folder = _seed(library, library.roots[root_index], "Owner/Old Folder")
     old_path = str(folder / SONG)
     before = _song_row(library, old_path)
     save(library, old_path)
     assert read(library, old_path) == expected, "the test did not store what it checks"
 
-    new_folder = WAYS[way](library, folder, monkeypatch)
+    new_folder = move(library, folder, monkeypatch)
     _finish_live_reconciliation(library.config)
 
     new_path = str(new_folder / SONG)

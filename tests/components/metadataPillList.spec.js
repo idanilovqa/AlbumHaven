@@ -166,7 +166,7 @@ const readRow = (page) => page.locator('section.album-card').evaluateAll((cards)
   const pills = [...card.querySelectorAll('[data-metadata-pill-list] > .ui-metadata-pill')];
   const tops = [...new Set(pills.map((pill) => rect(pill).y))];
   return {
-    card: rect(card), stars: rect(card.querySelector('.rating-row')), tracks: rect(card.querySelector('.track-count')),
+    card: rect(card), stars: card.querySelector('.rating-row') && rect(card.querySelector('.rating-row')), tracks: rect(card.querySelector('.track-count')),
     chips: rect(card.querySelector('.chip-row')), length: rect(card.querySelector('.album-length')),
     room: rect(info).bottom - parseFloat(getComputedStyle(info).paddingBottom),
     own: card.querySelector('.chip-row').hasAttribute('data-gallery-genre-line'),
@@ -178,7 +178,7 @@ const readRow = (page) => page.locator('section.album-card').evaluateAll((cards)
 
 // What holds in every row: the tracks line right under the stars, pills inside the card, all but the last whole names.
 function expectRowRules(row) {
-  const gaps = row.map(({ stars, chips }) => chips.y - stars.bottom);
+  const gaps = row.filter(({ stars }) => stars).map(({ stars, chips }) => chips.y - stars.bottom);
   gaps.forEach((gap) => expect(gap, 'the tracks line follows the stars, free space is below').toBeCloseTo(6, 0));
   expect(new Set(row.map(({ card }) => card.height)).size, 'one height for the row').toBe(1);
   for (const { chips, room, pills, lines, own, tracks } of row) {
@@ -243,10 +243,11 @@ test('a tracks line with room for the name but not for its number takes the genr
 
 test('a card shorter than its row fills it with further lines of genres and never makes the row higher', async ({ page }) => {
   await mount(page, { width: 1440 });
-  await mountCards(page, [ROW.long, ROW.tall, ROW.plain], { columns: 3, cardWidth: 240 });
+  // Without stars and with a one-line title a card has room for another line; a title one line shorter alone has not.
+  await mountCards(page, [{ ...ROW.long, rating: 0 }, ROW.tall, ROW.long], { columns: 3, cardWidth: 240 });
   const row = await readRow(page);
   expectRowRules(row);
-  expect(row.map(({ lines }) => lines.length)).toEqual([2, 1, 0]);
+  expect(row.map(({ lines }) => lines.length)).toEqual([2, 1, 1]);
   expect(row[0].lines.flat().length).toBeGreaterThan(2);
   // The row is as high as its two-line card with one genre line: the same card alone is no shorter.
   await mountCards(page, [ROW.tall, ROW.long], { columns: 2, cardWidth: 240, align: 'start' });

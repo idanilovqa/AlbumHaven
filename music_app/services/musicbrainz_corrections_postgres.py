@@ -27,7 +27,7 @@ from music_app.services import edits_queue_flat_order, foreground_requests, musi
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
-from music_app.services.album_bonus_joins import JOINED_DISC_TITLES_SQL
+from music_app.services.album_bonus_joins import joined_disc_titles_sql
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY_SQL
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
@@ -522,7 +522,7 @@ _JOINED_DISCS_SQL = f"""(select json_agg(json_build_object(
               'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
               order by joins.id)
             from library.album_bonus_joins joins
-            {JOINED_DISC_TITLES_SQL}
+            {joined_disc_titles_sql()}
             left join library.local_albums bonus
               on bonus.library_id = joins.library_id and bonus.album_key = joins.bonus_album_key
             where joins.library_id = albums.library_id and joins.main_album_key = albums.album_key

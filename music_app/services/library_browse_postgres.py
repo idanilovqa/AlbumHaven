@@ -28,7 +28,7 @@ from music_app.routes.api_rules_helpers import (
     text_problem_reason,
     year_problem_reason,
 )
-from music_app.services.album_bonus_joins import JOINED_DISC_TITLES_SQL
+from music_app.services.album_bonus_joins import joined_disc_titles_sql
 from music_app.services.album_local_extras import BONUS_FROM_ANOTHER_EDITION_SECTION, LOCAL_EXTRAS_SECTION
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.artist_family_links import (
@@ -11699,12 +11699,25 @@ def _album_discogs_release_id_sql(album: str, *,
 # (``_album_musicbrainz_detail``): the album's artist, its release decision, its release pages, its series
 # and its shown corrections. A column is null when the album has none, and an album with none of them
 # returns no row, so an album without MusicBrainz data costs one statement and no row. The columns share one read of
-# the album's release decision, with whether it is out of scope.
+# the album's release decision, with whether it is out of scope; the decisions of the bonus albums joined to it, which
+# may name their discs, are in the same read.
 _ALBUM_DECISION_CTE = f"""
-        album_decision as materialized (
+        read_decisions as materialized (
+          select decision.*
+          from library.local_album_musicbrainz_releases decision
+          where decision.library_id = (select library_id from library.local_albums where id = %(album_id)s)
+            and decision.album_key = any (array(
+              select album_key from library.local_albums where id = %(album_id)s
+              union all
+              select joins.bonus_album_key
+              from library.local_albums main
+              join library.album_bonus_joins joins
+                on joins.library_id = main.library_id and joins.main_album_key = main.album_key
+              where main.id = %(album_id)s and joins.state = 'joined' and joins.applied_at is not null))
+        ), album_decision as materialized (
           select decision.*, {out_of_scope_decision_sql("decision", "album")} as out_of_scope
           from library.local_albums album
-          join library.local_album_musicbrainz_releases decision
+          join read_decisions decision
             on decision.library_id = album.library_id and decision.album_key = album.album_key
           where album.id = %(album_id)s
         )"""
@@ -11867,7 +11880,7 @@ _ALBUM_PAGES_COLUMN = f"""(
                  'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
                  order by files.private_path), '[]'::jsonb) as rows
         from library.album_bonus_joins joins
-        {JOINED_DISC_TITLES_SQL}
+        {joined_disc_titles_sql("read_decisions")}
         cross join lateral unnest(joins.bonus_track_ids) as song(track_id)
         join library.local_tracks joined_track on joined_track.id = song.track_id and joined_track.album_id = album.id
         join library.local_track_files files

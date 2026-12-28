@@ -1963,7 +1963,8 @@ test('an album\'s files outside its folder are listed as moving from that folder
   assert.match(text(html), /Album in multiple folders 1 album, 1 change/);
   const shown = shownRow(html, 'Inbox/Ember');
   assert.match(shown, /data-cdt-column="field"[^>]*>Folder</);
-  assert.match(text(shown), /Inbox\/Ember → New folder/);
+  assert.match(text(shown), /Inbox\/Ember/);
+  assert.doesNotMatch(text(shown), /→|New folder/, 'the folder they go to exists: Move to names it, no chip does');
   assert.match(shownRow(html, 'Move to'), /value="X:\/Music\/Ember"/, 'the folder they go to');
 });
 

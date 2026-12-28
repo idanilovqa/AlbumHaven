@@ -2596,7 +2596,7 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
     # The first song's file sits among ten files of another album: its folder row waits for approval. The
     # folder's stored count and the file's path mark the album, so the row goes once the file is in a folder of
     # its own, and once the other files leave the shared folder.
-    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    setup_url, _repository, ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         tracks = connection.execute(
             "select tracks.id, tracks.title, tracks.library_id, albums.title as album"
@@ -2665,6 +2665,18 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
             " where album_key = 'rel-cedar' and field = 'folder'").fetchone()
     assert named["local_track_id"] == tracks[0]["id"], "the row names its track, for the folder the user names"
 
+    # The other album in the shared folder is the artist's own, so the folder above it is proposed.
+    def proposed():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [row["parent_path"] for row in connection.execute(
+                "select parent_path from library.local_album_musicbrainz_move_targets where album_key = 'rel-cedar'")]
+
+    assert proposed() == ["C:\\fixture\\Harbor"]
+    # Another artist's album there tells nothing.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set artist_id = %s where album_key = 'rel-harbor'", (ids["other"],))
+        connection.execute("delete from library.local_album_musicbrainz_move_targets where album_key = 'rel-cedar'")
+    assert compared_with("select 1") == ["release_folder"]
     # No other album of the artist tells where to put it: nothing is proposed, and the row cannot be approved.
     def approve():
         [album] = repository.kind_pages(section="review", kinds=["release_folder"], after=None, limit=10,

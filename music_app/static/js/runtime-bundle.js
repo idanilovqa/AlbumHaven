@@ -60742,7 +60742,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
+  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', approved: 'Approved',
+  pending: 'Waiting for approval' });
 
 
 function musicBrainzCorrectionSource(rows) {
@@ -60752,6 +60753,7 @@ function musicBrainzCorrectionSource(rows) {
 function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
   const auto = Number(correction.auto_count || 0);
   const review = Number(correction.review_count || 0);
+  const approved = Number(correction.approved_count || 0);
   if (correction.review_whole) {
     return `Many titles differ from ${source}, so nothing was applied automatically: review the whole album in Settings → Edits Queue.`;
   }
@@ -60760,6 +60762,7 @@ function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
       ? `and wait${auto === 1 ? 's' : ''} to be written to your files (Write in tags).`
       : '(display only; your files are unchanged).'}` : '',
     review ? `${review} change${review === 1 ? ' waits' : 's wait'} for your approval in Settings → Edits Queue.` : '',
+    approved ? `${approved} approved change${approved === 1 ? ' waits' : 's wait'} to be written to your files.` : '',
   ].filter(Boolean).join(' ');
 }
 
@@ -60793,8 +60796,11 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   if (!rows.length) return '';
 
   const shown = rows.filter((row) => row.state !== 'undone');
+
+  const approved = (row) => row.mode === 'review' && (row.state === 'approved' || row.state === 'applied');
   const summary = { ...correction, auto_count: shown.filter((row) => row.mode === 'auto').length,
-    review_count: shown.filter((row) => row.mode === 'review').length };
+    review_count: shown.filter((row) => row.mode === 'review' && !approved(row)).length,
+    approved_count: shown.filter(approved).length };
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary, musicBrainzCorrectionSource(rows)))}</p>

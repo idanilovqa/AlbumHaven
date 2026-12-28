@@ -22,6 +22,8 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
+from music_app.services.folder_disc_names import name_different_discs
+
 _WORD = re.compile(r"[^\w]+", re.UNICODE)
 # Titles too common to show two folders hold the same song.
 _GENERIC_TITLE = re.compile(
@@ -154,6 +156,17 @@ def _clash(left: list[_Folder], right: list[_Folder]) -> bool:
                for folder in right for position, titles in folder.songs.items())
 
 
+def _discs_of_one_folder(left: _Folder, right: _Folder) -> bool:
+    """Two folders of one parent that are different discs of the one album they hold: by their names, or by the disc
+    numbers of their songs. It says where that album's files are, never which albums there are (``_kept_together``)."""
+    (left_parent, left_name), (right_parent, right_name) = _parent_and_name(left.path), _parent_and_name(right.path)
+    if left_parent != right_parent:
+        return False
+    left_discs, right_discs = ({disc for disc, _number in folder.songs} for folder in (left, right))
+    return (name_different_discs(left_name, right_name)
+            or bool(left_discs and right_discs) and left_discs.isdisjoint(right_discs))
+
+
 def _kept_together(left: list[_Folder], right: list[_Folder]) -> bool:
     return any(_nested(a.path, b.path) or _parts_of_one_folder(a.path, b.path) for a in left for b in right)
 
@@ -162,13 +175,10 @@ def folder_separation_parts(tracks: Iterable[Mapping[str, object]]) -> list[list
     """The given tag album's folders grouped into the albums they make, each part's folders sorted, parts in
     order of their first folder. Folders are taken in path order; each joins the first part it is kept with,
     else the first part it doesn't clash with, else starts a new part."""
-    by_folder: dict[str, list[Mapping[str, object]]] = defaultdict(list)
-    for track in tracks:
-        if path := str(track.get("folder") or "").strip():
-            by_folder[path].append(track)
+    folders = _by_path(tracks)
     parts: list[list[_Folder]] = []
-    for path in sorted(by_folder):
-        candidate = _folders_of([path], by_folder)
+    for path in sorted(folders):
+        candidate = [folders[path]]
         home = next((part for part in parts if _kept_together(part, candidate)), None)
         home = home or next((part for part in parts if not _clash(part, candidate)), None)
         if home is None:
@@ -180,19 +190,38 @@ def folder_separation_parts(tracks: Iterable[Mapping[str, object]]) -> list[list
 
 def album_folder_groups(tracks: Iterable[Mapping[str, object]]) -> list[list[str]]:
     """The album folders of a tag album the folder rule keeps one album: its folders grouped where one nests in
-    another or they are the disc, part or bonus folders of one album folder, groups in path order. An album the
+    another or they are the disc, part, act or bonus folders of one album folder, groups in path order. An album the
     rule separates has none (it is several albums, not one in several folders)."""
+    tracks = list(tracks)
     parts = folder_separation_parts(tracks)
     if len(parts) != 1:
         return []
+    folders = _by_path(tracks)
     groups: list[list[str]] = []
     for path in parts[0]:
         joined = [group for group in groups
-                  if any(_nested(path, other) or _parts_of_one_folder(path, other) for other in group)]
+                  if any(_nested(path, other) or _parts_of_one_folder(path, other)
+                         or _discs_of_one_folder(folders[path], folders[other]) for other in group)]
         for group in joined:
             groups.remove(group)
         groups.append(sorted([path, *(other for group in joined for other in group)]))
     return sorted(groups, key=lambda group: group[0])
+
+
+def holding_folder(group: Iterable[str]) -> str | None:
+    """The folder of an album folder's group that holds the others; none for discs that stand side by side."""
+    top = min(group, key=len)
+    return top if all(path == top or _nested(path, top) for path in group) else None
+
+
+def folders_fit_together(home: Iterable[Mapping[str, object]], outside: Iterable[Mapping[str, object]]) -> bool:
+    """Whether the outside tracks may be put into the home tracks' folder: no disc and track number would hold two
+    different songs. One title, or lengths that agree, is one song."""
+    ours, theirs = (list(_by_path(tracks).values()) for tracks in (home, outside))
+    return not any(
+        titles - folder.songs[position] and not any(
+            abs(a - b) <= _SAME_LENGTH_SECONDS for a in folder.lengths[position] for b in other.lengths[position])
+        for folder in ours for other in theirs for position, titles in other.songs.items() if position in folder.songs)
 
 
 def album_in_multiple_folders(tracks: Iterable[Mapping[str, object]]) -> bool:
@@ -200,6 +229,14 @@ def album_in_multiple_folders(tracks: Iterable[Mapping[str, object]]) -> bool:
     (Problematic Files' "Album in multiple folders", which Combine joins). Copies of one album are the caller's
     to tell apart: they are "Duplicate files", not this."""
     return len(album_folder_groups(tracks)) > 1
+
+
+def _by_path(tracks: Iterable[Mapping[str, object]]) -> dict[str, _Folder]:
+    by_folder: dict[str, list[Mapping[str, object]]] = defaultdict(list)
+    for track in tracks:
+        if path := str(track.get("folder") or "").strip():
+            by_folder[path].append(track)
+    return {folder.path: folder for folder in _folders_of(by_folder, by_folder)}
 
 
 def _folders_of(paths: Iterable[str], by_folder: Mapping[str, list[Mapping[str, object]]]) -> list[_Folder]:

@@ -822,9 +822,10 @@ def album_folder_rows(tracks: list[Mapping[str, object]], *, source: str,
                       exceptions: Mapping[tuple, str]) -> list[dict[str, object]]:
     """One row per folder of the album outside its own album folder: the album folders the folder rule keeps one
     album (album_separation; disc and part folders belong to theirs), the one holding most of its tracks its own (of two holding as many, the one in the main library).
-    The row names both folders by name and its outside folder's first track. A folder of found tracks (another
+    The row names both folders by name and its outside folder's first track. A folder whose songs would stand at a place
+    another song has there, or in a folder proposed before it, is never proposed. A folder of found tracks (another
     album's folder) is the found tracks' own rows' to move; one the user removed from the queue stays."""
-    from music_app.services.album_separation import album_folder_groups
+    from music_app.services.album_separation import album_folder_groups, folders_fit_together, holding_folder
 
     groups = album_folder_groups(tracks)
     if len(groups) < 2:
@@ -834,14 +835,16 @@ def album_folder_rows(tracks: list[Mapping[str, object]], *, source: str,
         len(members[index]), all(track.get("root_kind") == _MAIN_ROOT for track in members[index]), -index))
     home_name = folder_base_name(min(groups[home], key=len))
     home_roots = {track.get("root_kind") for track in members[home]}
-    rows = []
+    rows, together = [], members[home]
     for index, group in enumerate(groups):
         outside = members[index]
-        if index == home or not outside or all(track.get("foreign_folder") for track in outside):
+        # Discs side by side have no folder that could move as one.
+        if index == home or not outside or holding_folder(group) is None or all(track.get("foreign_folder") for track in outside):
             continue
         change = ("folder", 0, 0, folder_base_name(min(group, key=len)), home_name)
-        if change in exceptions:
+        if change in exceptions or not folders_fit_together(together, outside):
             continue
+        together = [*together, *outside]
         automatic = home_roots == {_MAIN_ROOT} and all(track.get("root_kind") not in (None, _MAIN_ROOT)
                                                        for track in outside)
         rows.append({"field": "folder", "disc_number": 0, "track_number": 0, "current_value": change[3],

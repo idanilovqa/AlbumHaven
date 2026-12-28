@@ -178,8 +178,8 @@ def album_folder_moves(album: Mapping[str, object],
     """The files the album's approved outside-folder rows (the picked ones, when given) move: each outside
     folder's files into the album folder, or the folder the user named, keeping their names and any disc folder
     inside it. The folders are found again from the files as they are now; a row whose folders no longer hold the
-    album apart moves nothing."""
-    from music_app.services.album_separation import album_folder_groups
+    album apart moves nothing, nor does one that would put two songs at one place (``album_folder_rows``' rules)."""
+    from music_app.services.album_separation import album_folder_groups, folders_fit_together, holding_folder
     from music_app.services.musicbrainz_correction_kinds import ALBUM_FOLDER_KIND, folder_base_name
 
     wanted = None if picked is None else {row_identity(row) for row in picked}
@@ -191,17 +191,19 @@ def album_folder_moves(album: Mapping[str, object],
         return []
     groups = album_folder_groups(tracks)
     tops = {folder_base_name(min(group, key=len)): min(group, key=len) for group in groups}
-    sizes = {min(group, key=len): sum(1 for track in tracks if track["folder"] in group) for group in groups}
-    moves = []
+    members = {min(group, key=len): [track for track in tracks if track["folder"] in group] for group in groups}
+    moves, together = [], {}
     for row in rows:
         outside, home = tops.get(str(row["current_value"])), tops.get(str(row["proposed_value"]))
-        if outside is None or home is None or outside == home or sizes[home] < sizes[outside]:
+        if outside is None or home is None or outside == home or len(members[home]) < len(members[outside]):
             continue
+        there = together.setdefault(home, list(members[home]))
+        if holding_folder({track["folder"] for track in members[outside]}) != outside \
+                or not folders_fit_together(there, members[outside]):
+            continue
+        there.extend(members[outside])
         target = str(row.get("move_parent") or home)
-        group = next(group for group in groups if outside in group)
-        for track in tracks:
-            if track["folder"] not in group:
-                continue
+        for track in members[outside]:
             source = str(track["path"])
             paths = _paths(source)
             inside = paths.relpath(track["folder"], outside)

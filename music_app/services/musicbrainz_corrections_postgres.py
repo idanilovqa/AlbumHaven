@@ -547,8 +547,9 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              case when filing.chosen then 'artist-chosen' end,
              -- Null unless a file sits in another album's folder, so other signatures hold.
              {_FOREIGN_FOLDERS_SQL},
-             -- Null unless the album's files are in more than one folder, so other signatures hold.
-             {_ALBUM_FOLDERS_SQL},
+             -- Null unless the album's files are in more than one folder, so other signatures hold. The words are part of
+             -- the rules: disc folders of one parent, and a folder whose songs' places are taken, are proposed no move.
+             'folders-of-discs:' || {_ALBUM_FOLDERS_SQL},
              -- Both null unless the album is in one file or has a CUE sheet the app wrote, so other signatures hold.
              {_ONE_FILE_INPUT_SQL}::text, {_WRITTEN_CUE_INPUT_SQL}::text,
              -- Null unless a file holds several songs of the release, so other signatures hold. The words are part of

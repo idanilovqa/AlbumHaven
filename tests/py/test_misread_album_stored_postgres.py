@@ -95,19 +95,31 @@ def test_the_chosen_cover_and_rating_follow_to_the_right_name(watcher_repair_inv
 
 
 @pytest.mark.parametrize("save", ["scan", "one changed file"])
-def test_a_misread_album_artist_is_renamed_with_the_album(watcher_repair_inventory, monkeypatch, save):
+def test_an_album_with_a_misread_album_artist_stays_one_album_with_its_choices(
+        watcher_repair_inventory, monkeypatch, save):
+    """The artist's row is named by the tag's text at every save, so it never splits the album; the readable name is
+    what the album is shown under."""
     fixture = watcher_repair_inventory
     entries = _entries(fixture, "Misread Artist", album_artist=ARTIST, artist=ARTIST)
     _seed_as_earlier(fixture, monkeypatch, entries)
     (before,) = _album_rows(fixture)
-    assert before["artist"] != "Группа"
+    assert before["artist"] == ARTIST
+    _rate_live_album(fixture, before["album_key"])
     cover = _choose_cover(fixture, entries)
 
     _save(fixture, save, entries)
 
     (after,) = _album_rows(fixture)
-    assert (after["id"], after["artist"], after["title"], after["tracks"]) == (before["id"], "Группа", "Клин", 2)
-    assert (after["cover_path"], after["cover_origin"]) == (cover, "user")
+    assert (after["id"], after["artist"], after["title"], after["tracks"]) == (before["id"], ARTIST, "Клин", 2)
+    assert (after["cover_path"], after["cover_origin"], after["rating"]) == (cover, "user", 5)
+    cache = {entry["path"]: entry for entry in entries}
+    assert [album.album_artist for album in fixture.adapter._build_albums(cache, set())] == ["Группа"]
+
+    # The defect this cures: a later save must not make a second album or move a choice.
+    _save(fixture, save, entries)
+
+    (again,) = _album_rows(fixture)
+    assert again == after
 
 
 def test_an_album_of_another_name_is_not_renamed(watcher_repair_inventory):

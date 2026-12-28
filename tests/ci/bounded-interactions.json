@@ -7402,28 +7402,6 @@
       "rollback": "Remove the progress poll (scheduleEditsQueueWritePoll and pollEditsQueueWriteRun) and this entry; the button and card then update when the Edits Queue or the notification panel reloads. No server data change."
     },
     {
-      "id": "js:runtime/musicbrainz-corrections.js#searchEditsQueueName",
-      "action": "Ask once whether a typed name of one or two letters a word is a whole name; its answer is the list then drawn",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#searchEditsQueueName:request:readEditsQueueJson"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-corrections.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/corrections/edits"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/musicbrainz-corrections.js#sendEditsQueueChange",
       "action": "Send one Edits Queue change: auto submit, or a row decision (picked rows or all of a section)",
       "entrypoints": [

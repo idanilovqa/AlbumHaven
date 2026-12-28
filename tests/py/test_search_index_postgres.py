@@ -1,0 +1,284 @@
+"""The stored search rows (migration 0902) answer a search exactly as the live statement does.
+
+Search decided on every search which tracks of every candidate album count and read every title and file name
+of the library. The rows keep that per album. These live cases hold the rows to the live statement's answer,
+row for row and field for field, after the backfill and after each kind of change, and count that a search
+answered from the rows reads no track and no file, however many albums it matches."""
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
+    _dedicated_database_urls_or_skip,
+    watcher_repair_inventory,
+)
+from tests.py.test_search_alias_maps_postgres import _nodes, _rows_read
+from tests.py.test_search_file_name_match_postgres import _seed as _seed_calibration_library
+
+# Found by: an album title, an artist, a credit only, a track title, a file name with and without its
+# extension, a compilation's track artist, a hidden track's title (found by neither), one and two letters,
+# nothing at all.
+QUERIES = [
+    "first record", "amberline", "guest", "zebra", "quagga", "01 quagga", "quagga.flac", "alpha tune", "alpha",
+    "gathering", "hiddenword", "onlyhidden", "staleword", "stalefile", "q", "z", "zz", "e", "re", "nothing here",
+]
+
+
+@pytest.fixture
+def library(watcher_repair_inventory):
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services import search_index
+
+    fixture = watcher_repair_inventory
+    entries = []
+    for path, album_artist, artist, album, title, exception in (
+        ("Amberline/First/01 quagga.flac", "Amberline", "Amberline", "First Record", "Zebra Song", None),
+        ("Amberline/First/02 plain.flac", "Amberline", "Amberline feat. Guest", "First Record", "Second Song", None),
+        ("Amberline/First/03 talk.flac", "Amberline", "Amberline", "First Record", "Hiddenword Talk", "interview"),
+        ("Amberline/Second/01 other.flac", "Amberline", "Amberline", "Second Record", "Other Song", None),
+        ("Amberline/Talks/01 only.flac", "Amberline", "Amberline", "Talks", "Onlyhidden Speech", "interview"),
+        ("Various/Gathering/01 a.flac", "Various Artists", "Alpha", "Gathering", "Alpha Tune", None),
+        ("Various/Gathering/02 b.flac", "Various Artists", "Beta", "Gathering", "Beta Tune", None),
+        ("Alpha/Alone/01 solo.flac", "Alpha", "Alpha", "Alpha Alone", "Solo Tune", None),
+        ("Gone/Left/01 stalefile.flac", "Gone", "Gone", "Left Behind", "Staleword Song", None),
+    ):
+        entry = fixture.entry(path, artist=artist, album=album, exception=exception)
+        entry["album_artist"] = album_artist
+        entry["title"] = title
+        entries.append(entry)
+    fixture.seed(*entries)
+    assert relations.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect).get("ready")
+    # The album whose files are only stale: a missing album.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "update library.local_track_files set scan_cache_stale = true where private_path like %s",
+            ("%stalefile%",),
+        ).rowcount == 1
+    fixture.repository = browse.PostgresLibraryBrowseRepository({**fixture.config, search_index.ENABLED_KEY: "1"})
+    search_index._maintain(fixture.repository)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        state = connection.execute("select status, done_albums from library.search_index_state").fetchone()
+        assert state["status"] == "ready" and state["done_albums"] >= 6, state
+        assert connection.execute("select count(*) as marks from library.search_index_dirty_albums").fetchone()["marks"] == 0
+    return fixture
+
+
+def _search_rows(fixture, query, *, from_rows):
+    """A search's rows as the statement returns them, in its order, from the stored rows or the live tables."""
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services import search_index
+
+    built = []
+    original = browse._search_preview_sql
+
+    def recording(*args, **kwargs):
+        built.append(bool(kwargs.get("use_search_index")))
+        return original(*args, **kwargs)
+
+    browse._search_preview_sql = recording
+    try:
+        with isolatedPostgres._connect(fixture.runtime_url) as connection, search_index.answering(from_rows):
+            rows = fixture.repository._load_search_rows(query, browse._root_sidebar_view_state({}), connection=connection)
+    finally:
+        browse._search_preview_sql = original
+    assert built == [from_rows], (query, built)
+    return json.dumps(
+        {"rows": [dict(row) for row in rows], "missing": [dict(row) for row in rows.missing_album_rows]},
+        sort_keys=True, default=str,
+    )
+
+
+def _assert_same_answers(fixture, queries=QUERIES):
+    different = [
+        query for query in queries
+        if _search_rows(fixture, query, from_rows=True) != _search_rows(fixture, query, from_rows=False)
+    ]
+    assert not different, f"the stored rows answer these searches differently from the live tables: {different}"
+
+
+def test_live_the_stored_rows_answer_each_search_as_the_live_tables_do(library):
+    _assert_same_answers(library)
+    # The cases above are worth something only if the searches find what they are meant to.
+    assert '"album_title": "First Record"' in _search_rows(library, "quagga", from_rows=True)
+    assert '"album_title"' not in _search_rows(library, "hiddenword", from_rows=True)
+    assert '"album_title"' not in _search_rows(library, "onlyhidden", from_rows=True)
+    assert "Left Behind" in _search_rows(library, "stalefile", from_rows=True)
+
+
+def test_live_a_whole_search_answer_is_the_same_from_the_stored_rows(library, monkeypatch):
+    from music_app.services import search_index
+
+    repository = library.repository
+    for query in QUERIES:
+        for params in ({"q": query, "surface": "albums"}, {"q": query, "surface": "albums", "all_artists": "1"}):
+            answered = []
+            with monkeypatch.context() as watched:
+                original = search_index.usable
+                watched.setattr(search_index, "usable", lambda connection: answered.append(original(connection)) or answered[-1])
+                from_rows = repository.build_search_payload(query_params=params)
+            assert answered == [True], (query, answered)
+            with monkeypatch.context() as live:
+                live.setattr(search_index, "usable", lambda _connection: False)
+                expected = repository.build_search_payload(query_params=params)
+            assert json.dumps(from_rows, sort_keys=True, default=str) == json.dumps(expected, sort_keys=True, default=str), (
+                query, params,
+            )
+
+
+@pytest.mark.parametrize("change, statement, params", [
+    ("a renamed track", "update library.local_tracks set title = 'Quokka Song' where title = 'Zebra Song'", ()),
+    ("a removed track", "delete from library.local_tracks where title = 'Second Song'", ()),
+    ("a file gone stale",
+     "update library.local_track_files set scan_cache_stale = true where private_path like %s", ("%01 other%",)),
+    ("a stale file back",
+     "update library.local_track_files set scan_cache_stale = false where private_path like %s", ("%stalefile%",)),
+    ("a renamed album", "update library.local_albums set title = 'Renamed Record' where title = 'Second Record'", ()),
+    ("a removed root",
+     "update library.library_roots set is_active = false where id in (select library_root_id from library.local_track_files)",
+     ()),
+])
+def test_live_a_change_is_in_the_stored_rows_before_the_next_search_reads_them(library, change, statement, params):
+    from music_app.services import search_index
+
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        assert connection.execute(statement, params).rowcount >= 1, change
+        marks = connection.execute("select count(*) as marks from library.search_index_dirty_albums").fetchone()["marks"]
+    assert marks >= 1, f"{change} marks its album"
+    # A marked album keeps the live statement answering, inside the search's own snapshot.
+    with isolatedPostgres._connect(library.runtime_url) as connection:
+        assert search_index.usable(connection) is False
+    # The next search evaluates the few marked albums before it takes its snapshot.
+    assert search_index.refresh(library.repository) is True
+    with isolatedPostgres._connect(library.runtime_url) as connection:
+        assert search_index.usable(connection) is True, f"{change}: the marks are evaluated"
+    _assert_same_answers(library, [*QUERIES, "quokka", "renamed record", "other"])
+
+
+def test_live_an_album_change_makes_the_gallery_the_problematic_files_and_the_search_mark(library):
+    """Three lists follow one journal function, and later migrations replace it: none may drop another's mark.
+    The search mark follows the Problematic Files mark, so the function must keep making that one."""
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        body = connection.execute(
+            "select pg_get_functiondef('library.mark_relation_album_dirty(bigint, bigint, text)'::regprocedure) as body"
+        ).fetchone()["body"]
+        assert "library.mark_problematic_album_dirty(" in body, "the journal no longer marks Problematic Files"
+        assert "library.local_relation_dirty_albums" in body, "the journal no longer marks the gallery"
+        assert connection.execute(
+            """select count(*) as triggers from pg_trigger
+               where tgrelid = 'library.problematic_index_dirty_albums'::regclass and not tgisinternal
+                 and tgname = 'problematic_index_dirty_albums_search_dirty' and tgenabled <> 'D'"""
+        ).fetchone()["triggers"] == 1, "the search mark no longer follows the Problematic Files mark"
+        for table in ("local_relation_dirty_albums", "problematic_index_dirty_albums", "search_index_dirty_albums"):
+            connection.execute(f"delete from library.{table}")
+        album_id = connection.execute(
+            "update library.local_tracks set title = 'Quokka Song' where title = 'Zebra Song' returning album_id"
+        ).fetchone()["album_id"]
+        marked = {
+            table: connection.execute(
+                f"select count(*) as marks from library.{table} where album_id = %s", (album_id,),
+            ).fetchone()["marks"]
+            for table in ("local_relation_dirty_albums", "problematic_index_dirty_albums", "search_index_dirty_albums")
+        }
+    assert marked == {
+        "local_relation_dirty_albums": 1, "problematic_index_dirty_albums": 1, "search_index_dirty_albums": 1,
+    }, marked
+
+
+def test_live_a_search_never_waits_for_another_evaluator(library):
+    """A scan's or a save's pass holds the evaluation lock: the search leaves its marks and reads the live tables."""
+    from music_app.services import search_index
+
+    with isolatedPostgres._connect(library.setup_url) as holder:
+        library_id = holder.execute("select id from library.libraries where name = 'Local Library'").fetchone()["id"]
+        holder.execute("update library.local_tracks set title = 'Quokka Song' where title = 'Zebra Song'")
+        holder.commit()
+        holder.execute("select pg_advisory_lock(%s, %s::integer)", (search_index._LOCK_NAMESPACE, library_id))
+        started = time.monotonic()
+        assert search_index.refresh(library.repository) is True
+        assert time.monotonic() - started < 5
+        with isolatedPostgres._connect(library.runtime_url) as connection:
+            assert search_index.usable(connection) is False
+        payload = library.repository.build_search_payload(query_params={"q": "quokka", "surface": "albums"})
+        assert "First Record" in json.dumps(payload, default=str), "the live tables answer with the change"
+        holder.execute("select pg_advisory_unlock(%s, %s::integer)", (search_index._LOCK_NAMESPACE, library_id))
+
+
+def _detail_rows_read(plan):
+    return {table: _rows_read(plan, table) for table in ("local_tracks", "local_track_files")}
+
+
+def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_library_scale(monkeypatch):
+    """163,000 files in about 10,900 albums: a search matching one album and a search matching every album both
+    read no track and no file from the stored rows. The live statement's reads are printed beside them."""
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services import search_index
+
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+    try:
+        with isolatedPostgres._connect(setup_url) as connection:
+            _seed_calibration_library(connection)
+            albums = connection.execute("select count(*) as albums from library.local_albums").fetchone()["albums"]
+        repository = browse.PostgresLibraryBrowseRepository(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, search_index.ENABLED_KEY: "1"}, connect=isolatedPostgres._connect,
+        )
+        started = time.monotonic()
+        search_index._maintain(repository)
+        backfill_seconds = time.monotonic() - started
+        with isolatedPostgres._connect(setup_url) as connection:
+            state = connection.execute("select status, done_albums from library.search_index_state").fetchone()
+            assert state["status"] == "ready" and state["done_albums"] == albums, (state, albums)
+            connection.execute("analyze library.search_index_albums")
+            connection.execute("analyze library.search_index_track_texts")
+            sizes = connection.execute(
+                """select (select count(*) from library.search_index_albums) as album_rows,
+                          (select count(*) from library.search_index_track_texts) as text_rows,
+                          pg_table_size('library.search_index_track_texts') as text_bytes,
+                          pg_relation_size('library.search_index_track_texts_utf8_hex_trgm_idx') as index_bytes,
+                          (select max(length(track_text)) from library.search_index_track_texts) as widest_text"""
+            ).fetchone()
+        print(f"search rows backfill: {albums} albums in {backfill_seconds:.1f} s; {dict(sizes)}")
+
+        def run(query, from_rows):
+            executed = []
+
+            class Recording:
+                def __init__(self, connection):
+                    self._connection = connection
+
+                def execute(self, sql, params=None):
+                    executed.append((sql, params))
+                    return self._connection.execute(sql, params)
+
+                def __getattr__(self, name):
+                    return getattr(self._connection, name)
+
+            with isolatedPostgres._connect(runtime_url) as connection, search_index.answering(from_rows):
+                rows = repository._load_search_rows(
+                    query, browse._root_sidebar_view_state({}), connection=Recording(connection),
+                )
+                sql, params = executed[-1]
+                plan = connection.execute("explain (analyze, format json) " + sql, params).fetchone()["QUERY PLAN"][0]
+            answer = json.dumps([dict(row) for row in rows], sort_keys=True, default=str)
+            return answer, len(rows), plan
+
+        # One album, a few hundred, every album, one letter with matches, one letter without.
+        for query in ("song 123456", "neal morse", "song", "s", "q"):
+            answer, matched, plan = run(query, True)
+            live_answer, live_matched, live_plan = run(query, False)
+            read = _detail_rows_read(plan)
+            print(
+                f"search {query!r}: {matched} rows; stored rows {plan['Execution Time']:.0f} ms reading {read}; "
+                f"live tables {live_plan['Execution Time']:.0f} ms reading {_detail_rows_read(live_plan)}"
+            )
+            assert answer == live_answer, f"{query!r}: {matched} rows from the stored rows, {live_matched} live"
+            assert read == {"local_tracks": 0, "local_track_files": 0}, (
+                f"{query!r} read tracks or files:\n" + "\n".join(map(str, _nodes(plan)))
+            )
+    finally:
+        isolatedPostgres.reset_application_tables(setup_url)

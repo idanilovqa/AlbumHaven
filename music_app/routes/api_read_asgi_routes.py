@@ -606,6 +606,10 @@ async def status(request: Request) -> JSONResponse:
     from music_app.services.folder_file_counts import backfill_progress
 
     payload["folder_file_counts_backfill"] = await run_in_threadpool(backfill_progress, _app_config(request))
+    # The one-time fill of the stored search rows (migration 0902): this process's memory, no database read.
+    from music_app.services import search_index
+
+    payload["search_index_backfill"] = search_index.backfill_progress(_app_config(request))
     # An open Problematic Files list reads again when this moves (one keyed read, FTC-UTIL-PROBLEMS-014).
     try:
         payload["problematic_index_revision"] = (

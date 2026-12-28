@@ -92,6 +92,7 @@ from music_app.services.non_album_view_payloads import (
     is_loose_track_album_value,
 )
 from music_app.services import problematic_index
+from music_app.services import search_index
 from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.utility_rule_fallbacks import fallback_version_album_payload
 from music_app.services.utils import (
@@ -263,7 +264,9 @@ def refresh_postgres_utility_projections_after_edit(
     """
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     if database_url:
-        problematic_index.queue_maintenance(PostgresLibraryBrowseRepository(dict(config)))
+        repository = PostgresLibraryBrowseRepository(dict(config))
+        problematic_index.queue_maintenance(repository)
+        search_index.queue_maintenance(repository)
     if previous_entries is None or not database_url:
         invalidate_postgres_utility_projection_cache(database_url=database_url or None)
         return
@@ -2974,15 +2977,18 @@ class PostgresLibraryBrowseRepository:
         query_params: Mapping[str, object] | None = None,
         library_state: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
+        # Before the snapshot: a few marked albums are evaluated here, so this search sees its own save.
+        search_rows_ready = search_index.refresh(self)
         with self._search_connection_context() as connection:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
-            payload = self._build_search_payload_from_snapshot(
-                query_params=query_params,
-                library_state=library_state,
-                connection=connection,
-            )
+            with search_index.answering(search_rows_ready and search_index.usable(connection)):
+                payload = self._build_search_payload_from_snapshot(
+                    query_params=query_params,
+                    library_state=library_state,
+                    connection=connection,
+                )
             payload["library_non_album_search_match"] = self._library_loose_tracks_search_match(
                 connection, query_params,
             )
@@ -4699,6 +4705,10 @@ class PostgresLibraryBrowseRepository:
         # serve the query. The hex prefilter over the whole path matched every file under a matching folder through
         # hex trigrams common to almost every path, posting lists as long as the library (owner, 2026-12-09).
         file_names_indexed = _LOCALE_INDEPENDENT_TRIGRAM.search(query) is not None
+        # The stored rows hold their text in lines, so a search text with a line break keeps the live statement.
+        use_search_index = (
+            include_missing and search_index.answers_this_search() and "\n" not in query and "\r" not in query
+        )
         def load_rows(active_connection: Any) -> _SearchPreviewRows:
             with _UTILITY_PROJECTION_CACHE_LOCK:
                 use_utf8_prefilter = (
@@ -4711,6 +4721,7 @@ class PostgresLibraryBrowseRepository:
                         _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
                         use_utf8_prefilter=use_utf8_prefilter,
                         use_path_utf8_prefilter=use_utf8_prefilter and not file_names_indexed,
+                        use_search_index=use_search_index,
                     ),
                     params,
                 )
@@ -4728,6 +4739,7 @@ class PostgresLibraryBrowseRepository:
                     _search_preview_sql(
                         _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
                         use_utf8_prefilter=False,
+                        use_search_index=use_search_index,
                     ),
                     params,
                 )
@@ -13128,10 +13140,13 @@ def _search_preview_sql(
     *,
     use_utf8_prefilter: bool = False,
     use_path_utf8_prefilter: bool | None = None,
+    use_search_index: bool = False,
 ) -> str:
     if use_path_utf8_prefilter is None:
         use_path_utf8_prefilter = use_utf8_prefilter
     normalized_limit = max(int(album_limit or 0), 0)
+    if use_search_index and normalized_limit:
+        raise ValueError("The stored search rows answer the whole search, never a preview's first albums.")
     candidate_limit_sql = (
         f"limit {normalized_limit}"
         if normalized_limit
@@ -13222,6 +13237,260 @@ def _search_preview_sql(
         if normalized_limit
         else ""
     )
+    if use_search_index:
+        # The stored rows (music_app/services/search_index.py, migration 0902) answer what is costly to read live:
+        # which tracks count and what their titles and file names are, per album and track artist, and each
+        # album's count and duration. Everything else in the statement is as without them.
+        index_prefilter_sql = (
+            "library.search_utf8_hex(library.search_index_track_texts.track_text) like '%%' || "
+            "library.search_utf8_hex(lower(%(query_utf8_prefilter)s)) || '%%' and "
+            if use_utf8_prefilter
+            else ""
+        )
+        track_match_ctes_sql = f"""        index_text_matches as materialized (
+          select
+            library.search_index_track_texts.library_id,
+            library.search_index_track_texts.album_id,
+            library.search_index_track_texts.kind,
+            library.search_index_track_texts.artist_id
+          from library.search_index_track_texts
+          join bootstrap_context
+            on bootstrap_context.library_id = library.search_index_track_texts.library_id
+          where {index_prefilter_sql}library.search_index_track_texts.track_text
+            like lower(%(query_like)s) escape ''
+        ),
+        -- An album with tracks that count is named once, without a track. A missing album's rows name each
+        -- matched track, so its tracks are read here: missing albums are few.
+        matched_track_album_ids as materialized (
+          select distinct
+            index_text_matches.library_id,
+            index_text_matches.album_id,
+            null::bigint as track_id,
+            null::bigint as artist_id
+          from index_text_matches
+          where index_text_matches.kind = 'track'
+          union all
+          select
+            library.local_tracks.library_id,
+            library.local_tracks.album_id,
+            library.local_tracks.id,
+            library.local_tracks.artist_id
+          from (
+            select distinct index_text_matches.library_id, index_text_matches.album_id
+            from index_text_matches
+            where index_text_matches.kind = 'missing_title'
+          ) as missing_title_albums
+          join library.local_tracks
+            on library.local_tracks.library_id = missing_title_albums.library_id
+           and library.local_tracks.album_id = missing_title_albums.album_id
+          where lower(btrim(coalesce(library.local_tracks.title, '')))
+            like lower(%(query_like)s) escape ''
+        ),
+"""
+        eligibility_ctes_sql = """        visible_album_ids as materialized (
+          select
+            search_candidate_album_ids.library_id,
+            search_candidate_album_ids.album_id
+          from search_candidate_album_ids
+          join library.search_index_albums
+            on library.search_index_albums.library_id = search_candidate_album_ids.library_id
+           and library.search_index_albums.album_id = search_candidate_album_ids.album_id
+           and library.search_index_albums.is_active
+        ),
+        eligible_matched_track_album_ids as materialized (
+          select
+            index_text_matches.library_id,
+            index_text_matches.album_id,
+            array_agg(distinct index_text_matches.artist_id)
+              filter (where index_text_matches.artist_id <> 0) as matched_artist_ids
+          from index_text_matches
+          join visible_album_ids
+            on visible_album_ids.library_id = index_text_matches.library_id
+           and visible_album_ids.album_id = index_text_matches.album_id
+          where index_text_matches.kind = 'track'
+          group by index_text_matches.library_id, index_text_matches.album_id
+        ),
+"""
+        track_rollups_sql = """        track_rollups as (
+          select
+            library.search_index_albums.album_id,
+            library.search_index_albums.track_count,
+            library.search_index_albums.total_duration_seconds
+          from library.search_index_albums
+          join matched_album_identities
+            on matched_album_identities.library_id = library.search_index_albums.library_id
+           and matched_album_identities.album_id = library.search_index_albums.album_id
+          where library.search_index_albums.is_active
+          ),
+"""
+        missing_album_ids_sql = """          missing_album_ids as materialized (
+            select
+              search_candidate_album_ids.library_id,
+              search_candidate_album_ids.album_id
+            from search_candidate_album_ids
+            join library.search_index_albums
+              on library.search_index_albums.library_id = search_candidate_album_ids.library_id
+             and library.search_index_albums.album_id = search_candidate_album_ids.album_id
+             and library.search_index_albums.is_missing
+            union
+            select
+              index_text_matches.library_id,
+              index_text_matches.album_id
+            from index_text_matches
+            where index_text_matches.kind = 'missing_file'
+          ),
+"""
+    else:
+        track_match_ctes_sql = f"""        track_title_matches as materialized (
+          select
+            library.local_tracks.library_id,
+            library.local_tracks.album_id,
+            library.local_tracks.id as track_id,
+            library.local_tracks.artist_id
+          from library.local_tracks
+          where {track_title_prefilter_sql}lower(btrim(coalesce(library.local_tracks.title, '')))
+            like lower(%(query_like)s) escape ''
+        ),
+        file_name_matches as materialized (
+            select
+              library.local_track_files.track_id,
+              library.local_track_files.library_root_id,
+              library.local_track_files.scan_cache_stale
+            from library.local_track_files
+            where ({file_path_prefilter_sql}(
+                lower(btrim(regexp_replace(coalesce(library.local_track_files.private_path, ''), '^.*[\\\\/]', ''))) like lower(%(query_like)s)
+                  escape ''
+                or lower(btrim(
+                  regexp_replace(
+                    regexp_replace(coalesce(library.local_track_files.private_path, ''), '^.*[\\\\/]', ''),
+                    '\\.[^.]*$',
+                    ''
+                  )
+                )) like lower(%(query_like)s) escape ''
+              ))
+            union
+            -- A CD name match uses its own partial index (migration 0118).
+            select
+              library.local_track_files.track_id,
+              library.local_track_files.library_root_id,
+              library.local_track_files.scan_cache_stale
+            from library.local_track_files
+            where btrim(library.local_track_files.metadata #>> '{{scan_cache,file_entry,disc_subtitle}}') <> ''
+              and {disc_subtitle_prefilter_sql}lower(btrim(
+                library.local_track_files.metadata #>> '{{scan_cache,file_entry,disc_subtitle}}'
+              )) like lower(%(query_like)s) escape ''
+        ),
+        matched_track_album_ids as materialized (
+          select
+            track_title_matches.library_id,
+            track_title_matches.album_id,
+            track_title_matches.track_id,
+            track_title_matches.artist_id
+          from track_title_matches
+          union
+          select
+            library.local_tracks.library_id,
+            library.local_tracks.album_id,
+            file_name_matches.track_id,
+            library.local_tracks.artist_id
+          from file_name_matches
+          join library.local_tracks
+            on library.local_tracks.id = file_name_matches.track_id
+          where file_name_matches.scan_cache_stale is false
+        ),
+"""
+        eligibility_ctes_sql = f"""        {_eligible_album_tracks_cte_sql(
+            candidate_albums_only=True,
+            include_track_override_defaults=not normalized_limit,
+        )},
+        -- Eligible tracks only come from visible search candidates of this library, so their
+        -- albums need no second visibility check (one album lookup per track before).
+        visible_album_ids as materialized (
+          select distinct
+            eligible_album_tracks.library_id,
+            eligible_album_tracks.album_id
+          from eligible_album_tracks
+        ),
+        eligible_matched_track_album_ids as materialized (
+          select
+            matched_track_album_ids.library_id,
+            matched_track_album_ids.album_id,
+            array_agg(distinct library.local_tracks.artist_id)
+              filter (where library.local_tracks.artist_id is not null) as matched_artist_ids
+          from matched_track_album_ids
+          join eligible_album_tracks
+            on eligible_album_tracks.library_id = matched_track_album_ids.library_id
+           and eligible_album_tracks.album_id = matched_track_album_ids.album_id
+           and eligible_album_tracks.track_id = matched_track_album_ids.track_id
+          join library.local_tracks
+            on library.local_tracks.library_id = matched_track_album_ids.library_id
+           and library.local_tracks.id = matched_track_album_ids.track_id
+          group by matched_track_album_ids.library_id, matched_track_album_ids.album_id
+        ),
+"""
+        track_rollups_sql = f"""        track_rollups as (
+          select
+            eligible_album_tracks.album_id,
+            count(distinct eligible_album_tracks.track_id)::integer as track_count,
+            coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds
+          from eligible_album_tracks
+          join matched_album_identities
+              on matched_album_identities.library_id = eligible_album_tracks.library_id
+             and matched_album_identities.album_id = eligible_album_tracks.album_id
+            group by eligible_album_tracks.album_id
+          ),
+"""
+        missing_album_ids_sql = f"""          missing_album_ids as materialized (
+            select
+              search_candidate_album_ids.library_id,
+              search_candidate_album_ids.album_id
+            from search_candidate_album_ids
+            join bootstrap_context
+              on bootstrap_context.library_id = search_candidate_album_ids.library_id
+            join library.local_tracks
+              on library.local_tracks.library_id = search_candidate_album_ids.library_id
+             and library.local_tracks.album_id = search_candidate_album_ids.album_id
+            join library.local_track_files
+              on library.local_track_files.track_id = library.local_tracks.id
+             and library.local_track_files.scan_cache_stale is true
+            where {_file_root_active_sql("library.local_track_files")}
+              and not exists (
+              select 1
+              from library.local_tracks as active_tracks
+              join library.local_track_files as active_files
+                on active_files.track_id = active_tracks.id
+               and active_files.scan_cache_stale is false
+              where active_tracks.library_id = search_candidate_album_ids.library_id
+                and active_tracks.album_id = search_candidate_album_ids.album_id
+            )
+            group by
+              search_candidate_album_ids.library_id,
+              search_candidate_album_ids.album_id
+            union
+            select
+              library.local_tracks.library_id,
+              library.local_tracks.album_id
+            from file_name_matches
+            join library.local_tracks
+              on library.local_tracks.id = file_name_matches.track_id
+            join bootstrap_context
+              on bootstrap_context.library_id = library.local_tracks.library_id
+            where file_name_matches.scan_cache_stale is true
+              and {_file_root_active_sql("file_name_matches")}
+              and not exists (
+                select 1
+                from library.local_tracks as active_tracks
+                join library.local_track_files as active_files
+                  on active_files.track_id = active_tracks.id
+                 and active_files.scan_cache_stale is false
+                where active_tracks.library_id = library.local_tracks.library_id
+                  and active_tracks.album_id = library.local_tracks.album_id
+              )
+            group by
+              library.local_tracks.library_id,
+              library.local_tracks.album_id
+          ),
+"""
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -13279,64 +13548,7 @@ def _search_preview_sql(
                     like library.fold_search_accents(%(query_like)s) escape ''
                 )
         ),
-        track_title_matches as materialized (
-          select
-            library.local_tracks.library_id,
-            library.local_tracks.album_id,
-            library.local_tracks.id as track_id,
-            library.local_tracks.artist_id
-          from library.local_tracks
-          where {track_title_prefilter_sql}lower(btrim(coalesce(library.local_tracks.title, '')))
-            like lower(%(query_like)s) escape ''
-        ),
-        file_name_matches as materialized (
-            select
-              library.local_track_files.track_id,
-              library.local_track_files.library_root_id,
-              library.local_track_files.scan_cache_stale
-            from library.local_track_files
-            where ({file_path_prefilter_sql}(
-                lower(btrim(regexp_replace(coalesce(library.local_track_files.private_path, ''), '^.*[\\\\/]', ''))) like lower(%(query_like)s)
-                  escape ''
-                or lower(btrim(
-                  regexp_replace(
-                    regexp_replace(coalesce(library.local_track_files.private_path, ''), '^.*[\\\\/]', ''),
-                    '\\.[^.]*$',
-                    ''
-                  )
-                )) like lower(%(query_like)s) escape ''
-              ))
-            union
-            -- A CD name match uses its own partial index (migration 0118).
-            select
-              library.local_track_files.track_id,
-              library.local_track_files.library_root_id,
-              library.local_track_files.scan_cache_stale
-            from library.local_track_files
-            where btrim(library.local_track_files.metadata #>> '{{scan_cache,file_entry,disc_subtitle}}') <> ''
-              and {disc_subtitle_prefilter_sql}lower(btrim(
-                library.local_track_files.metadata #>> '{{scan_cache,file_entry,disc_subtitle}}'
-              )) like lower(%(query_like)s) escape ''
-        ),
-        matched_track_album_ids as materialized (
-          select
-            track_title_matches.library_id,
-            track_title_matches.album_id,
-            track_title_matches.track_id,
-            track_title_matches.artist_id
-          from track_title_matches
-          union
-          select
-            library.local_tracks.library_id,
-            library.local_tracks.album_id,
-            file_name_matches.track_id,
-            library.local_tracks.artist_id
-          from file_name_matches
-          join library.local_tracks
-            on library.local_tracks.id = file_name_matches.track_id
-          where file_name_matches.scan_cache_stale is false
-        ),
-        preview_candidate_album_ids as materialized (
+{track_match_ctes_sql}        preview_candidate_album_ids as materialized (
           select
             album_title_matches.library_id,
             album_title_matches.album_id
@@ -13392,35 +13604,7 @@ def _search_preview_sql(
             library.local_albums.album_key
           {candidate_limit_sql}
         ),
-        {_eligible_album_tracks_cte_sql(
-            candidate_albums_only=True,
-            include_track_override_defaults=not normalized_limit,
-        )},
-        -- Eligible tracks only come from visible search candidates of this library, so their
-        -- albums need no second visibility check (one album lookup per track before).
-        visible_album_ids as materialized (
-          select distinct
-            eligible_album_tracks.library_id,
-            eligible_album_tracks.album_id
-          from eligible_album_tracks
-        ),
-        eligible_matched_track_album_ids as materialized (
-          select
-            matched_track_album_ids.library_id,
-            matched_track_album_ids.album_id,
-            array_agg(distinct library.local_tracks.artist_id)
-              filter (where library.local_tracks.artist_id is not null) as matched_artist_ids
-          from matched_track_album_ids
-          join eligible_album_tracks
-            on eligible_album_tracks.library_id = matched_track_album_ids.library_id
-           and eligible_album_tracks.album_id = matched_track_album_ids.album_id
-           and eligible_album_tracks.track_id = matched_track_album_ids.track_id
-          join library.local_tracks
-            on library.local_tracks.library_id = matched_track_album_ids.library_id
-           and library.local_tracks.id = matched_track_album_ids.track_id
-          group by matched_track_album_ids.library_id, matched_track_album_ids.album_id
-        ),
-        matched_album_ids as materialized (
+{eligibility_ctes_sql}        matched_album_ids as materialized (
           select album_title_matches.album_id
           from album_title_matches
           join visible_album_ids
@@ -13590,68 +13774,7 @@ def _search_preview_sql(
             matched_album_rows.album_id
           from matched_album_rows
         ),
-        track_rollups as (
-          select
-            eligible_album_tracks.album_id,
-            count(distinct eligible_album_tracks.track_id)::integer as track_count,
-            coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds
-          from eligible_album_tracks
-          join matched_album_identities
-              on matched_album_identities.library_id = eligible_album_tracks.library_id
-             and matched_album_identities.album_id = eligible_album_tracks.album_id
-            group by eligible_album_tracks.album_id
-          ),
-          missing_album_ids as materialized (
-            select
-              search_candidate_album_ids.library_id,
-              search_candidate_album_ids.album_id
-            from search_candidate_album_ids
-            join bootstrap_context
-              on bootstrap_context.library_id = search_candidate_album_ids.library_id
-            join library.local_tracks
-              on library.local_tracks.library_id = search_candidate_album_ids.library_id
-             and library.local_tracks.album_id = search_candidate_album_ids.album_id
-            join library.local_track_files
-              on library.local_track_files.track_id = library.local_tracks.id
-             and library.local_track_files.scan_cache_stale is true
-            where {_file_root_active_sql("library.local_track_files")}
-              and not exists (
-              select 1
-              from library.local_tracks as active_tracks
-              join library.local_track_files as active_files
-                on active_files.track_id = active_tracks.id
-               and active_files.scan_cache_stale is false
-              where active_tracks.library_id = search_candidate_album_ids.library_id
-                and active_tracks.album_id = search_candidate_album_ids.album_id
-            )
-            group by
-              search_candidate_album_ids.library_id,
-              search_candidate_album_ids.album_id
-            union
-            select
-              library.local_tracks.library_id,
-              library.local_tracks.album_id
-            from file_name_matches
-            join library.local_tracks
-              on library.local_tracks.id = file_name_matches.track_id
-            join bootstrap_context
-              on bootstrap_context.library_id = library.local_tracks.library_id
-            where file_name_matches.scan_cache_stale is true
-              and {_file_root_active_sql("file_name_matches")}
-              and not exists (
-                select 1
-                from library.local_tracks as active_tracks
-                join library.local_track_files as active_files
-                  on active_files.track_id = active_tracks.id
-                 and active_files.scan_cache_stale is false
-                where active_tracks.library_id = library.local_tracks.library_id
-                  and active_tracks.album_id = library.local_tracks.album_id
-              )
-            group by
-              library.local_tracks.library_id,
-              library.local_tracks.album_id
-          ),
-          missing_album_featured_artists as (
+{track_rollups_sql}{missing_album_ids_sql}          missing_album_featured_artists as (
             select
               missing_album_ids.library_id,
               missing_album_ids.album_id,

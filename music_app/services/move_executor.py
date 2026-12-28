@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Set
 import logging
 import os
 from pathlib import Path
@@ -124,16 +124,18 @@ def execute_album_move(
     album_track_paths = set(track_path_map.values())
     # The folder's other songs, such as one kept out of the album, moved with it: their records take the new paths
     # here. On another drive no later scan could tell that they are the same files.
-    track_path_map.update(_other_moved_songs(
+    other_songs = _other_moved_songs(
         source_folder, destination_folder, album_track_paths,
         {str(extension).lower() for extension in config.get("SUPPORTED_EXTENSIONS") or ()},
-    ))
+    )
+    track_path_map.update(other_songs)
 
     try:
         updated_file_cache, new_track_paths = _refresh_cache_after_move(
             config=config,
             previous_file_cache=source_entries,
             track_path_map=track_path_map,
+            optional_paths=set(other_songs.values()),
         )
     except Exception as exc:
         raise AlbumMoveError(
@@ -351,7 +353,10 @@ def _refresh_cache_after_move(
     config: dict[str, object],
     previous_file_cache: dict[str, JsonDict],
     track_path_map: dict[str, str],
+    optional_paths: Set[str] = frozenset(),
 ) -> tuple[dict[str, JsonDict], set[str]]:
+    """The moved files as read at their new paths. One of `optional_paths` that cannot be read is left out: the
+    album has moved already, and the watcher or a scan reads that file later."""
     updated_file_cache = dict(previous_file_cache)  # the moved album's entries only
     roots = get_library_roots(config)
     exception_overrides = load_exception_overrides(config)
@@ -368,6 +373,8 @@ def _refresh_cache_after_move(
 
         new_track = Path(new_path)
         if not new_track.exists():
+            if new_path in optional_paths:
+                continue
             raise AlbumMoveError(f"Moved track is missing from the destination: {new_path}", status_code=500)
 
         folder_key = str(new_track.parent)
@@ -376,8 +383,13 @@ def _refresh_cache_after_move(
                 listings[folder_key] = tuple(new_track.parent.iterdir())
             except OSError:
                 listings[folder_key] = ()
-        with known_cue_sheets(listings):
-            refreshed_entry = read_metadata_for_file(new_track)
+        try:
+            with known_cue_sheets(listings):
+                refreshed_entry = read_metadata_for_file(new_track)
+        except Exception:
+            if new_path in optional_paths:
+                continue
+            raise
         if isinstance(previous_entry, dict):
             for key in _REMOTE_COVER_KEYS:
                 if refreshed_entry.get(key) in (None, ""):

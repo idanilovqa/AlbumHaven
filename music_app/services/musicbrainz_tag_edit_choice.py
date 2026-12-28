@@ -67,13 +67,16 @@ _CHOICE_SQL = """
     where choice.intent_id = %(intent_id)s::uuid
 """
 
+# Every confirmed value of one album in one statement, however many songs the save names.
 _CONFIRM_SQL = """
     insert into library.local_album_tag_exceptions (
       library_id, album_key, field, local_track_id, user_value, musicbrainz_value, release_mbid, origin,
       created_by_account_id, created_at)
-    select %(library_id)s, %(album_key)s, %(field)s, %(track_id)s, %(user_value)s, %(musicbrainz_value)s,
+    select %(library_id)s, %(album_key)s, kept.field, kept.track_id, kept.user_value, kept.musicbrainz_value,
            decision.release_mbid, 'confirmed_edit', %(account_id)s, %(now)s
     from library.local_album_musicbrainz_releases decision
+    cross join unnest(%(fields)s::text[], %(track_ids)s::bigint[], %(user_values)s::text[],
+                      %(musicbrainz_values)s::text[]) as kept(field, track_id, user_value, musicbrainz_value)
     where decision.library_id = %(library_id)s and decision.album_key = %(album_key)s
     on conflict (library_id, album_key, field, coalesce(local_track_id, 0)) do update
     set user_value = excluded.user_value, musicbrainz_value = excluded.musicbrainz_value,
@@ -123,9 +126,12 @@ def apply_tag_edit_match_choice(connection: Any, intent_id: str, now: datetime) 
         kept = [(field, None, value, expected.get(field)) for field, value in _whole_album_values(changes).items()]
         kept += [("artist", song["track_id"], song_artists[song["path"]], expected["track_artists"].get(song["path"]))
                  for song in songs if song["path"] in song_artists and expected]
-        for field, track_id, value, musicbrainz in kept:
-            if asks_first(field, value, musicbrainz):
-                connection.execute(_CONFIRM_SQL, {
-                    **key, "field": field, "track_id": track_id, "user_value": value, "musicbrainz_value": musicbrainz,
-                    "account_id": account_id, "now": _aware_utc(now)})
+        # One row a place: a song held as two files is confirmed once.
+        confirmed = list({(field, track_id): (field, track_id, value, musicbrainz)
+                          for field, track_id, value, musicbrainz in kept if asks_first(field, value, musicbrainz)}.values())
+        if confirmed:
+            fields, track_ids, user_values, musicbrainz_values = (list(column) for column in zip(*confirmed))
+            connection.execute(_CONFIRM_SQL, {
+                **key, "fields": fields, "track_ids": track_ids, "user_values": user_values,
+                "musicbrainz_values": musicbrainz_values, "account_id": account_id, "now": _aware_utc(now)})
     return choice

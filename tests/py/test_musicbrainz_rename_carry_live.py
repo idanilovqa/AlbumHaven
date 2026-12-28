@@ -195,6 +195,38 @@ def test_live_a_save_without_an_answer_changes_no_exception(watcher_repair_inven
     assert _match_by_album(fixture) == {"Northern Rooms": ("automatic", RELEASE, 1)}
 
 
+def test_live_a_new_artist_on_every_song_is_kept_in_as_many_statements_as_on_one(watcher_repair_inventory):
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_tag_edit_choice import apply_tag_edit_match_choice
+
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    _credit_the_songs(fixture)
+
+    class Counting:
+        def __init__(self, connection):
+            self.connection, self.statements = connection, 0
+
+        def execute(self, *args, **more):
+            self.statements += 1
+            return self.connection.execute(*args, **more)
+
+    def kept(paths):
+        intent_id = _prepared_intent(fixture, entries, paths, "continue", artist="Lumo Duo")
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            counting = Counting(connection)
+            apply_tag_edit_match_choice(counting, intent_id, datetime.now(timezone.utc))
+            rows = connection.execute("select count(*) as rows from library.local_album_tag_exceptions"
+                                      " where field = 'artist'").fetchone()["rows"]
+            connection.rollback()
+        return counting.statements, rows
+
+    one, every = kept(sorted(entries)[:1]), kept(sorted(entries))
+    assert (one[1], every[1]) == (1, 3)
+    assert every[0] == one[0]
+
+
 def _credit_the_songs(fixture):
     import json
 

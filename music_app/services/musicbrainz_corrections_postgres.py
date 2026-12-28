@@ -52,6 +52,7 @@ from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
+from music_app.services.postgres_connections import pooled_connection
 from music_app.services.runtime_shutdown import DaemonThreadPoolExecutor
 
 # The stored group of every album needing a correction, for Problematic Files.
@@ -2284,6 +2285,12 @@ def _page_album(album: dict[str, object], sort_title: str | None) -> dict[str, o
             **({"folder_name": named} if any(row["field"] == "folder" for row in rows) else {})}
 
 
+def _connect_for_page(database_url: str) -> Any:
+    """A connection for what a page shows. Decisions, comparisons and writes stay in the background pool (_connect),
+    where they share four connections with matching: a page read there failed with all four in use."""
+    return pooled_connection(database_url)
+
+
 class MusicBrainzCorrectionsPostgresRepository:
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None,
                  on_change: Callable[[tuple[str, ...]], None] | None = None) -> None:
@@ -2291,6 +2298,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         if not self._database_url:
             raise RuntimeError("Database configuration is required for MusicBrainz corrections.")
         self._connect = connect or _connect
+        self._connect_for_page = connect or _connect_for_page
         self._on_change = on_change
         self._may_write = config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
 
@@ -2345,7 +2353,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         """The stored albums needing a correction (those of ``album_keys``, or a page in title
         order, after ``after``, the previous page's ``last``, else at ``offset``), with their counts, and how many
         albums need one in all."""
-        with self._connect(self._database_url) as connection:
+        with self._connect_for_page(self._database_url) as connection:
             if album_keys is None:
                 after_title, after_key = after or ("", "")
                 rows = [_row_mapping(row) for row in connection.execute(_SUMMARY_PAGE_SQL, {
@@ -2364,7 +2372,7 @@ class MusicBrainzCorrectionsPostgresRepository:
     def matcher_notice(self) -> dict[str, object] | None:
         """The notification for changes waiting for approval: when it was raised and how many albums need a
         correction, or None once dismissed or when none does."""
-        with self._connect(self._database_url) as connection:
+        with self._connect_for_page(self._database_url) as connection:
             return _row_mapping(connection.execute(_NOTICE_SQL).fetchone()) or None
 
     def dismiss_matcher_notice(self, *, observed_at: datetime) -> bool:
@@ -2373,7 +2381,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 return connection.execute(_DISMISS_NOTICE_SQL, {"now": _aware_utc(observed_at)}).fetchone() is not None
 
     def album_rows(self, *, album_key: str) -> list[dict[str, object]]:
-        with self._connect(self._database_url) as connection:
+        with self._connect_for_page(self._database_url) as connection:
             return [_row_mapping(row) for row in connection.execute(
                 _ALBUM_ROWS_SQL, {"album_key": str(album_key), "may_write": self._may_write}).fetchall()]
 
@@ -2390,7 +2398,7 @@ class MusicBrainzCorrectionsPostgresRepository:
     def kinds(self, *, section: str) -> tuple[list[dict[str, object]], int]:
         """One section's groups with their album and row counts, and how many rows Write to files writes: the
         approved ones, and with "Write in tags" those applied automatically."""
-        with self._connect(self._database_url) as connection:
+        with self._connect_for_page(self._database_url) as connection:
             counted = [_row_mapping(row) for row in connection.execute(
                 _KIND_COUNTS_SQL, {"section": section, "may_write": self._may_write, "now": _utc_now()}).fetchall()]
         return ([{field: row[field] for field in ("kind", "albums", "rows")} for row in counted
@@ -2406,7 +2414,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         limit = max(1, int(limit))
         params = {"section": section, "kinds": list(kinds), "after_title": after_title, "after_key": after_key,
                   "limit": limit + 1, "rows": max(1, int(rows)), "through": through, "now": _utc_now()}
-        with self._connect(self._database_url) as connection:
+        with self._connect_for_page(self._database_url) as connection:
             listed = [_row_mapping(row) for row in connection.execute(_KIND_PAGE_ALBUMS_SQL, params).fetchall()]
             return self._pages_of(connection, listed, section=section, kinds=kinds, limit=limit, now=params["now"])
 
@@ -2415,7 +2423,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         """The changes of the active library that hold every pattern, as albums by ``section`` and ``kind`` with only
         those rows (each with the ``sort_title`` its page sorts by); and whether more than ``limit`` changes hold
         them, so that this is only a part. Two statements, each by index."""
-        with self._connect(self._database_url) as connection:
+        with self._connect_for_page(self._database_url) as connection:
             words = {f"word{number}": pattern for number, pattern in enumerate(patterns)}
             found = [_row_mapping(row) for row in connection.execute(
                 _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}).fetchall()]
@@ -2834,7 +2842,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         return len(changed), tuple(sorted(editions.union(self._store_derived(connection, keys))))
 
     def settings(self) -> dict[str, object]:
-        with self._connect(self._database_url) as connection:
+        with self._connect_for_page(self._database_url) as connection:
             return _row_mapping(connection.execute(_SETTINGS_SQL).fetchone()) or {
                 "auto_submit_bulks": False, "changed_at": None}
 

@@ -1,13 +1,16 @@
-"""One change of an album's artist and album artist, as the Edits Queue's routes answer it from real isolated PostgreSQL:
-the page shows one row for the rows the answer marks (artists_joined)."""
+"""The Edits Queue's routes on real isolated PostgreSQL: one change of an album's artist and album artist, which the page
+shows as one row where the answer marks it (artists_joined); what a slow opening logs; and reads beside busy background
+work."""
 from __future__ import annotations
 
 import ast
+import threading
+from contextlib import contextmanager
 
 import pytest
 
-from music_app.services import foreground_requests
-from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+from music_app.services import foreground_requests, postgres_connections
+from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService, build_musicbrainz_correction_service
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_corrections_asgi import app
@@ -42,7 +45,7 @@ def _renamed_album(monkeypatch, *, certain):
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
     repository.refresh(observed_at=NOW)
-    return app(corrections=MusicBrainzCorrectionService(repository, now=lambda: NOW)), len(titles)
+    return app(corrections=MusicBrainzCorrectionService(repository, now=lambda: NOW)), len(titles), setup_url
 
 
 def _artists(built, path):
@@ -62,8 +65,53 @@ def _decided(built, action, section, rows):
     return body["decided"]
 
 
+@contextmanager
+def _busy_background_pool(database_url):
+    """Every connection of the background pool lent out, each to a thread of its own, as while albums are matched."""
+    lent, done = threading.Barrier(postgres_connections._MAX_SIZE + 1), threading.Event()
+
+    def hold():
+        with postgres_connections.pooled_connection(database_url, workload="background"):
+            lent.wait(30)
+            done.wait(60)
+
+    holders = [threading.Thread(target=hold, daemon=True) for _ in range(postgres_connections._MAX_SIZE)]
+    for holder in holders:
+        holder.start()
+    try:
+        lent.wait(30)
+        yield
+    finally:
+        done.set()
+        for holder in holders:
+            holder.join(30)
+
+
+def test_the_queue_opens_while_background_work_holds_every_connection_of_its_pool(monkeypatch):
+    _built, songs, database_url = _renamed_album(monkeypatch, certain=False)
+    built = app(corrections=build_musicbrainz_correction_service({"ALBUM_HAVEN_APP_DATABASE_URL": database_url}))
+    leased = []
+    real = postgres_connections._lease_connection
+
+    def lease(*args, **kwargs):
+        leased.append(kwargs["workload"])
+        return real(*args, **kwargs)
+
+    with _busy_background_pool(database_url):
+        monkeypatch.setattr(postgres_connections, "_lease_connection", lease)
+        for path in ("/edits?section=all", "/edits?section=all&query=robin%20example",
+                     "/edits/album_artist_renamed?section=review", "/flat"):
+            rows = _artists(built, path)
+            assert len(rows) == songs + 1, path
+        assert leased and "background" not in leased, "a page's read never waits behind background work"
+    # What changes the queue is work of its own and stays in that pool.
+    leased.clear()
+    assert _decided(built, "approve", "review", rows) == songs + 1
+    assert "background" in leased
+
+
 def test_a_slow_opening_of_the_queue_is_logged_with_the_time_of_each_of_its_reads(monkeypatch, caplog):
-    built, _songs = _renamed_album(monkeypatch, certain=False)
+    built, _songs, _url = _renamed_album(monkeypatch, certain=False)
     monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", -1)
 
     with caplog.at_level("WARNING", logger=foreground_requests.__name__):
@@ -79,7 +127,7 @@ def test_a_slow_opening_of_the_queue_is_logged_with_the_time_of_each_of_its_read
 
 @pytest.mark.parametrize("certain", [True, False])
 def test_an_artist_and_album_artist_changing_alike_are_marked_one_change_in_every_answer(monkeypatch, certain):
-    built, songs = _renamed_album(monkeypatch, certain=certain)
+    built, songs, _url = _renamed_album(monkeypatch, certain=certain)
     section, state = ("applied", "applied") if certain else ("review", "pending")
     whole = ["/edits?section=all", "/edits?section=all&query=robin%20example", "/flat"]
 

@@ -98,7 +98,7 @@ class EditsQueueFlatPages(MusicBrainzCorrectionsPostgresRepository):
         params = {"after_artist": place[0], "after_title": place[1], "after_key": place[2], "now": now,
                   "moved_at": after["moved_at"] if after else None, "moved_key": after["moved_key"] if after else "",
                   "limit": int(limit) + 1}
-        with self._connect(self._database_url) as connection:
+        with self._connect_for_page(self._database_url) as connection:
             read = [_row_mapping(row) for row in connection.execute(_ALBUMS_SQL, params).fetchall()]
             loose = [_row_mapping(row) for row in connection.execute(_LOOSE_SQL, params).fetchall()]
             following = {_place(row, row["album_key"]): row["row_count"] for row in read if row["origin"] == "next"}

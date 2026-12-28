@@ -769,7 +769,7 @@ def test_a_found_tracks_folder_row_carries_its_track_and_saved_folder_and_its_al
                   "proposed_value": "1:7", "kind": "release_folder", "mode": "review", "state": "pending",
                   "source": "musicbrainz", "track_title": "Lantern Song", "local_track_id": 41,
                   "move_parent": "X:\\Library\\Soundtracks", "move_folder": "2019 - Various Artists - Northern Tales",
-                  "move_folder_custom": False, "private": "x"}
+                  "move_folder_custom": False, "move_home": "X:\\Library\\Northern Tales", "private": "x"}
 
     class Found(Corrections):
         @staticmethod

@@ -2643,6 +2643,12 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
             " where album_key = 'rel-cedar' and field = 'folder'").fetchone()
     assert named["local_track_id"] == tracks[0]["id"], "the row names its track, for the folder the user names"
 
+    # Without a folder to move to the row is not approved: picked, or with Approve all.
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    assert decide_album(service, "approve", "rel-cedar", "review") == 0
+    decide_all(service, action="approve", section="review")
+    assert [row[5] for row in folder_rows()] == ["pending"]
+
     # The user names the folder to hold the album folder: saved by key, listed on the row, cleared again.
     saved = {"album_key": "rel-cedar", "local_track_id": tracks[0]["id"], "parent_path": "X:\\Library\\Scores",
              "folder_name": "Amber Cedar", "folder_name_custom": True, "actor_account_id": None, "observed_at": NOW}
@@ -2661,6 +2667,9 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
     assert album["folder_name"] == f"1993 - Robin Example - {tracks[0]['album']}", "year - artist - album"
     assert [(row["local_track_id"], row["move_parent"], row["move_folder"], row["move_folder_custom"])
             for row in album["rows"]] == [(tracks[0]["id"], "X:\\Library\\Scores", "Amber Cedar", True)]
+    assert decide_album(service, "approve", "rel-cedar", "review") == 1, "named: it can be approved"
+    decide_all(service, action="unapprove", section="review")
+    assert [row[5] for row in folder_rows()] == ["pending"]
     assert repository.save_move_target(**{**saved, "parent_path": "", "folder_name": ""}) is True
     album = repository.kind_pages(section="review", kinds=["release_folder"], after=None, limit=10,
                                   rows=50)["release_folder"]["albums"][0]
@@ -2725,12 +2734,19 @@ def test_an_albums_files_outside_its_folder_move_in_on_their_own_only_from_a_sec
         return [row for row in _rows(repository, "rel-cedar") if row[0] == "folder"]
 
     assert folder_rows() == [("folder", "Amber Cedar extra", "Amber Cedar", "album_folder", "auto", "applied")]
+
+    def listed_home(section):
+        page = repository.kind_pages(section=section, kinds=["album_folder"], after=None, limit=10, rows=50)["album_folder"]
+        return [row["move_home"] for album in page["albums"] for row in album["rows"]]
+
+    assert listed_home("applied") == ["C:\\fixture\\Music\\Amber Cedar"], "the whole path of the album folder"
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_track_files set library_root_id = %s, private_path ="
                            " replace(private_path, 'C:\\fixture\\Music', 'C:\\fixture\\Inbox')"
                            " where private_path like 'C:\\\\fixture\\\\Music%%'", (roots["new_arrivals"],))
     repository.refresh(observed_at=NOW)
     assert [row[4] for row in folder_rows()] == ["review"], "both in New Arrivals: it waits"
+    assert listed_home("review") == ["C:\\fixture\\Inbox\\Amber Cedar"], "where the files are now"
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_track_files set private_path ="
                            " replace(private_path, 'Amber Cedar extra', 'Amber Cedar')")

@@ -417,8 +417,13 @@ function editsQueueSelectedRests() {
     editsQueue.selected.has(editsQueueRestKey(section, group.kind)) ? editsQueueRest(section, group.kind) : null))).filter(Boolean);
 }
 
+// The folder a folder row's files go to or, for a found track, the one to hold its album folder: the one the user
+// named, else the album's own. Without one nothing would move, so the row is not approved until a folder is named.
+const editsQueueMoveFolder = (row) => row.move_parent || row.move_home || '';
+const editsQueueLacksFolder = (row) => row.field === 'folder' && row.state === 'pending' && !editsQueueMoveFolder(row);
+
 // An unread album in one file is approved alone, from its own dialog.
-const editsQueueApprovable = (row) => row.section === 'review'
+const editsQueueApprovable = (row) => row.section === 'review' && !editsQueueLacksFolder(row)
   && !(row.changes !== undefined && ['one_file_cue', 'one_file_split', 'files_convert'].includes(row.kind));
 
 const editsQueueRestChanges = (rests) => rests.reduce((sum, rest) => sum + rest.changes, 0);
@@ -433,14 +438,21 @@ function editsQueueAllApproved() {
   }
   const pages = (editsQueue.sections.review || []).map((group) => [group, editsQueue.pages[`review:${group.kind}`]]);
   if (!pages.every(([group, page]) => page && !page.outdated && page.nextAfter === null && page.rows.length === group.rows)) return false;
-  // A row with a dialog of its own (a split, a conversion) is approved there, never by Approve all.
-  const approvable = pages.flatMap(([, page]) => page.rows).filter((row) => !isOwnDialogRow(row));
+  // A row with a dialog of its own (a split, a conversion) is approved there, never by Approve all; nor is one
+  // without a folder to move to.
+  const approvable = pages.flatMap(([, page]) => page.rows)
+    .filter((row) => !isOwnDialogRow(row) && !editsQueueLacksFolder(row));
   return approvable.length > 0 && approvable.every((row) => row.state === 'approved');
 }
 
-// Whether Approve all has a row to approve: a waiting kind other than one approved from its own dialog.
+// Whether Approve all has a row to approve: a waiting kind other than one approved from its own dialog, or one whose
+// every row lacks a folder to move to.
 function editsQueueHasApprovable() {
-  return (editsQueue.sections.review || []).some((group) => !isOwnDialogRow(group));
+  return (editsQueue.sections.review || []).some((group) => {
+    const page = editsQueue.pages[`review:${group.kind}`];
+    const read = page && !page.outdated && page.nextAfter === null && page.rows.length > 0;
+    return !isOwnDialogRow(group) && !(read && page.rows.every(editsQueueLacksFolder));
+  });
 }
 
 // An album held as one file: split into files, or (a file the app does not cut) given a CUE sheet.
@@ -510,7 +522,8 @@ function buildEditsQueueRowActionsHtml(row) {
   const needed = row.kind === 'one_file_split' || converts ? EDITS_QUEUE_MOVE_ACTION : 'library.files.edit_tags';
   const decide = (oneFile || converts) && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
     : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
-      { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id });
+      { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id },
+      { disabled: editsQueueLacksFolder(row) });
   const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
   const removesFile = row.state === 'written' && !filesAllowed;
   return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
@@ -587,21 +600,27 @@ function buildConvertChangeHtml(row) {
 
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
 // An album's files outside its folder: from that folder to "New folder" (the row's Move to line holds the folder).
-function buildFolderChangeHtml(from) {
-  return window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
+// A row that cannot be approved yet, for want of a folder, says so.
+function buildFolderChangeHtml(row, from) {
+  const change = window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
+  return withStayedReasonHtml(row, editsQueueLacksFolder(row)
+    ? `<span class="edits-queue-change">${change}${buildStatusBadgeHtml({ label: 'Choose a folder first', size: 'small' })}</span>`
+    : change);
 }
 
 // Who may name the folder a found track moves to.
 const EDITS_QUEUE_MOVE_ACTION = 'library.files.move';
 
-// A found track's "Move to" line, attached under its row: the folder to hold the album folder, and dim after it
-// the album folder's name (the app's, or the user's own once changed).
+// A folder row's "Move to" line, attached under it. A found track's: the folder to hold the album folder, and dim
+// after it the album folder's name (the app's, or the user's own once changed). An album's files outside its folder:
+// the whole path they move to, the album's own folder until the user names another.
 function editsQueueMoveLine(row) {
   if (row.field !== 'folder' || window.AlbumHavenCapabilities?.allows?.(EDITS_QUEUE_MOVE_ACTION) !== true) return null;
-  const input = window.AlbumHavenPathInput.render({ value: row.move_parent || '', placeholder: 'Folder to hold the album folder',
-    ariaLabel: 'Folder to hold the album folder', browseLabel: 'Choose folder',
-    canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
-    suffix: { text: `/${row.move_folder || row.folder_name || ''}`, editable: true } });
+  const whole = row.kind === 'album_folder';
+  const named = whole ? 'Folder to move the files to' : 'Folder to hold the album folder';
+  const input = window.AlbumHavenPathInput.render({ value: editsQueueMoveFolder(row), placeholder: named, ariaLabel: named,
+    browseLabel: 'Choose folder', canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
+    ...(whole ? {} : { suffix: { text: `/${row.move_folder || row.folder_name || ''}`, editable: true } }) });
   return { key: `${row.id}:move`, attached: true, dataAttributes: { 'edits-queue-move': row.id },
     fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">Move to</span><span class="edits-queue-move__field">${input}</span></div>` };
 }
@@ -660,13 +679,15 @@ async function chooseEditsQueueMoveFolder(button) {
 
 // A "Move to" box changed (on leaving it, or Enter): saved by its track. Until the user takes the dim album folder
 // name (a click on it), the box holds the parent alone and the name stays the app's or the one saved; once taken, the
-// box's last part is the name. What was saved stays on the row for the next render.
+// box's last part is the name. What was saved stays on the row for the next render; the queue is drawn again where it
+// changes what the row offers (its Approve, or an emptied box that is the album's own folder again).
 async function handleEditsQueueMoveChange(event) {
   const line = event.target?.closest?.('[data-edits-queue-move]');
   const row = line && editsQueueShownListedRows().find((entry) => entry.id === line.getAttribute('data-edits-queue-move'));
   if (!row) return false;
   const text = String(event.target.value || '').trim();
-  let parentPath = text, folderName = row.move_folder || row.folder_name || '', custom = row.move_folder_custom === true;
+  const lacked = editsQueueLacksFolder(row);
+  let parentPath = text === row.move_home ? '' : text, folderName = row.move_folder || row.folder_name || '', custom = row.move_folder_custom === true;
   if (line.getAttribute('data-edits-queue-move-adopted') === '1' && text) {
     const cut = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
     [parentPath, folderName, custom] = [text.slice(0, Math.max(cut, 0)), text.slice(cut + 1), true];
@@ -676,14 +697,15 @@ async function handleEditsQueueMoveChange(event) {
   // The shown row is built per render from its stored members: those keep it.
   if (saved) [row, ...(row.members || [])].forEach((target) => Object.assign(target,
     { move_parent: parentPath, move_folder: folderName, move_folder_custom: custom }));
+  if (saved && (editsQueueLacksFolder(row) !== lacked || (row.move_home && !text))) renderUtilityEditsQueue();
   return saved;
 }
 
 function editsQueueTableRow(row, { moves = false } = {}) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
     : row.kind === 'broken_file' ? withStayedReasonHtml(row, escapeHtml('track will be deleted'))
-      : row.kind === 'release_folder' ? withStayedReasonHtml(row, buildFolderChangeHtml('In a shared folder'))
-        : row.kind === 'album_folder' ? withStayedReasonHtml(row, buildFolderChangeHtml(row.current_value))
+      : row.kind === 'release_folder' ? buildFolderChangeHtml(row, 'In a shared folder')
+        : row.kind === 'album_folder' ? buildFolderChangeHtml(row, row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
               // A loose track's tag that holds nothing reads "none".

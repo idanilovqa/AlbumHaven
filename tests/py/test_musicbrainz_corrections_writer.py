@@ -1112,6 +1112,15 @@ def test_an_outside_folders_files_move_into_the_album_folder_keeping_their_names
     assert album_folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
 
 
+def test_an_outside_folder_named_as_the_album_folder_moves_into_it():
+    album = _spread_album()
+    for track in album["tracks"][3:]:
+        track.update(folder=track["folder"].replace("Ember extra", "Ember"), path=track["path"].replace("Ember extra", "Ember"))
+    album["rows"][0]["current_value"] = "Ember"
+    assert [(move["source"], move["parent_path"]) for move in album_folder_moves(album)] == [
+        ("X:/Inbox/Ember/04 - Song 4.flac", "X:/Music/Ember"), ("X:/Inbox/Ember/CD2/05 - Song 5.flac", "X:/Music/Ember")]
+
+
 def test_an_outside_folder_already_moved_or_renamed_moves_nothing():
     album = _spread_album()
     for track in album["tracks"]:

@@ -1268,6 +1268,22 @@ _ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
     left join disc_songs on disc_songs.track_id = tracks.id
     where local.album_key = %(album_key)s and {COMPARED_TRACK_SQL};
 """
+# The compared tracks with a live file of the given albums, by the albums' keys, with what the folder rule reads.
+_ALBUM_FOLDER_FILES_SQL = _active_library_cte() + f"""
+    select local.album_key, tracks.id as track_id, tracks.track_number, tracks.duration_seconds,
+           coalesce(tracks.corrected_title, tracks.title) as title, files.private_path as path,
+           case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
+                when bool_or(coalesce(tracks.disc_number, 0) > 0) over (partition by local.id) then 0
+                else 1 end as disc_number
+    from library.local_albums local
+    join library.local_tracks tracks on tracks.album_id = local.id
+    left join lateral (
+      select private_path from library.local_track_files
+      where track_id = tracks.id and scan_cache_stale is false order by id limit 1
+    ) files on true
+    where local.library_id = (select library_id from active_library)
+      and local.album_key = any(%(album_keys)s::text[]) and {COMPARED_TRACK_SQL};
+"""
 # One album's compared tracks with their live files (a CUE track has none), for the bonus-disc item.
 # Whether another album already is what a write makes of this one (its artist, title, edition and year), matched to
 # another release: the write would join two editions into one album. Read by local_albums_semantic_identity_key.
@@ -1595,6 +1611,12 @@ _DECIDED_SQL = """
     select count(*)::integer as decided, coalesce(array_agg(distinct album_key), '{}'::text[]) as album_keys
     from decided;
 """
+# Whether a row (``correction``) may be decided so: a found track's file moves only into a folder the user named
+# (its move target, by key), so its row is not approved without one.
+_MAY_BE_DECIDED_SQL = """case when %(decision)s::text = 'approved' and correction.kind = 'release_folder' then coalesce((
+               select true from library.local_album_musicbrainz_move_targets target
+               where target.library_id = correction.library_id and target.album_key = correction.album_key
+                 and target.local_track_id = correction.local_track_id limit 1), false) else true end"""
 _CHOSEN_COLUMNS_SQL = """
       select correction.library_id, correction.album_key, correction.field, correction.disc_number,
              correction.track_number, correction.current_value, correction.proposed_value, correction.id, correction.mode,
@@ -1798,7 +1820,7 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
                  and correction.field in ({_ALBUM_OWN_FIELDS_SQL})
                  and (correction.library_id, correction.album_key) in (
                    select library_id, album_key from named where album_set)))
-        and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[])
+        and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[]) and {_MAY_BE_DECIDED_SQL}
         -- An album in one file is approved alone, from its Split dialog: never with other rows.
         and not (%(approving)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}', '{CONVERT_KIND}')
                  and jsonb_array_length(%(rows)s::jsonb) > 1)
@@ -2364,8 +2386,28 @@ class MusicBrainzCorrectionsPostgresRepository:
             albums = [_page_album(album, None) for row in (connection.execute(_KIND_PAGE_SQL, {
                 "sections": list(sections), "kinds": None, "now": _utc_now(), "patterns": list(patterns),
                 "album_keys": keys}).fetchall() if keys else ()) for album in _kind_albums(_row_mapping(row))]
+            self._add_move_homes(connection, albums)
         partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
         return albums, partial
+
+    def _add_move_homes(self, connection: Any, albums: Iterable[Mapping[str, object]]) -> None:
+        """Each listed row of files outside their album folder names that folder's path (``move_home``), found from the
+        files as Write to files finds it: one read of those albums' files by key, none for other rows."""
+        from music_app.services.musicbrainz_correction_kinds import ALBUM_FOLDER_KIND
+        from music_app.services.musicbrainz_corrections_write import (
+            album_folder_members, folder_row_ends, with_folders)
+
+        rows = [(str(album["album_key"]), row) for album in albums for row in album["rows"]
+                if row["kind"] == ALBUM_FOLDER_KIND]
+        if not rows:
+            return
+        files: dict[str, list[dict[str, object]]] = {}
+        for track in connection.execute(_ALBUM_FOLDER_FILES_SQL, {"album_keys": sorted({key for key, _row in rows})}).fetchall():
+            track = _row_mapping(track)
+            files.setdefault(str(track["album_key"]), []).append(track)
+        members = {key: album_folder_members(with_folders(tracks)) for key, tracks in files.items()}
+        for key, row in rows:
+            row["move_home"] = folder_row_ends(row, members.get(key, {}))[1]
 
     def _pages_of(self, connection: Any, listed: list[Mapping[str, object]], *, section: str, kinds: list[str],
                   limit: int, now: datetime) -> dict[str, dict[str, object]]:
@@ -2375,6 +2417,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             _KIND_PAGE_SQL, {"sections": [section], "kinds": list(kinds), "now": now, "patterns": None,
                              "album_keys": sorted({entry["album_key"] for entry in kept})}).fetchall() if kept else ())
                   for album in _kind_albums(_row_mapping(row))}
+        self._add_move_homes(connection, albums.values())
         pages = {kind: {"albums": [], "more": False, "reached": True} for kind in kinds}
         for entry in listed:
             page = pages[entry["kind"]]

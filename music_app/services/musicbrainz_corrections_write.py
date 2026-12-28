@@ -175,6 +175,35 @@ def _paths(path: str):
     return ntpath if "\\" in path else posixpath
 
 
+def album_folder_members(tracks: list[Mapping[str, object]]) -> dict[str, list[Mapping[str, object]]]:
+    """The tracks (each with its ``folder``) of each album folder they are in (album_folder_groups), by its path."""
+    from music_app.services.album_separation import album_folder_groups
+
+    return {min(group, key=len): [track for track in tracks if track["folder"] in group]
+            for group in album_folder_groups(tracks)}
+
+
+def folder_row_ends(row: Mapping[str, object],
+                    members: Mapping[str, list[Mapping[str, object]]]) -> tuple[str | None, str | None]:
+    """The paths of the outside folder and the album folder an outside-folder row names, of ``album_folder_members``.
+    Both may have one name: the outside one holds the row's track, the album folder is the largest of the others."""
+    from music_app.services.musicbrainz_correction_kinds import folder_base_name
+
+    def named(name: object) -> list[str]:
+        return sorted((path for path in members if folder_base_name(path) == str(name)), key=lambda path: len(members[path]))
+
+    first = int(row.get("local_track_id") or 0)
+    outside = min(named(row["current_value"]), default=None, key=lambda path: all(
+        int(track["track_id"]) != first for track in members[path]))
+    return outside, next((path for path in reversed(named(row["proposed_value"])) if path != outside), None)
+
+
+def with_folders(tracks: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """The tracks that have a file, each with its ``folder``."""
+    return [{**track, "folder": track.get("folder") or _paths(str(track["path"])).dirname(str(track["path"]))}
+            for track in tracks if track.get("path")]
+
+
 def album_folder_moves(album: Mapping[str, object],
                        picked: Iterable[Mapping[str, object]] | None = None, *,
                        stays: list[tuple[Mapping[str, object], str]] | None = None) -> list[dict[str, object]]:
@@ -183,29 +212,25 @@ def album_folder_moves(album: Mapping[str, object],
     inside it. The folders are found again from the files as they are now; a row whose folders no longer hold the
     album apart moves nothing, nor does one of copies, of another disc or with a song at a taken place
     (``album_folder_rows``' rules): its outside folder's first track and why are added to ``stays``."""
-    from music_app.services.album_separation import (
-        FOLDER_IS_A_DISC, FOLDER_PLACE_TAKEN, album_folder_groups, why_folder_stays)
+    from music_app.services.album_separation import FOLDER_IS_A_DISC, FOLDER_PLACE_TAKEN, why_folder_stays
     from music_app.services.musicbrainz_correction_kinds import ALBUM_FOLDER_KIND, folder_base_name
 
     wanted = None if picked is None else {row_identity(row) for row in picked}
     rows = [row for row in album.get("rows") or () if row.get("kind") == ALBUM_FOLDER_KIND
             and (wanted is None or row_identity(row) in wanted)]
-    tracks = [{**track, "folder": track.get("folder") or _paths(str(track["path"])).dirname(str(track["path"]))}
-              for track in album.get("tracks") or () if track.get("path")]
+    tracks = with_folders(album.get("tracks") or ())
     if not rows or not tracks:
         return []
-    groups = album_folder_groups(tracks)
-    tops = {folder_base_name(min(group, key=len)): min(group, key=len) for group in groups}
-    members = {min(group, key=len): [track for track in tracks if track["folder"] in group] for group in groups}
+    members = album_folder_members(tracks)
     moves, together = [], {}
     for row in rows:
-        outside, home = tops.get(str(row["current_value"])), tops.get(str(row["proposed_value"]))
-        if outside is None or home is None or outside == home:
+        outside, home = folder_row_ends(row, members)
+        if outside is None or home is None:
             # Two folders the rule now takes for one album folder are its discs; two it takes for two albums clash.
             held = [track for track in tracks if folder_base_name(track["folder"]) == row["current_value"]]
             if stays is not None and held and str(row["proposed_value"]) in {
                     folder_base_name(track["folder"]) for track in tracks} - {row["current_value"]}:
-                stays.append((held[0], FOLDER_IS_A_DISC if groups else FOLDER_PLACE_TAKEN))
+                stays.append((held[0], FOLDER_IS_A_DISC if members else FOLDER_PLACE_TAKEN))
             continue
         if len(members[home]) < len(members[outside]):
             continue

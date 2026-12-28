@@ -832,6 +832,50 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
   expect(field.top).toBeGreaterThanOrEqual(moveBox.top - 0.5);
 });
 
+// A folder row's Move to box: the whole path where it is known; else empty, with no Approve to press and why.
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844, phone: true }]) {
+  test(`a folder row shows its whole target path; one without a folder cannot be approved and says why (${viewport.width} px)`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
+    await page.evaluate(() => {
+      window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move'].includes(action) };
+      const base = { section: 'review', artist_name: 'Fixture Avenue', field: 'folder', state: 'pending', mode: 'review',
+        move_parent: null, move_folder: null, release_mbid: '00000000-0000-4000-8000-0000000000c3' };
+      const rows = [
+        { ...base, album_key: 'ember season', album_title: 'Ember Season', folder_name: '2018 - Fixture Avenue - Ember Season',
+          kind: 'album_folder', disc_number: 0, track_number: 0, current_value: 'Ember Season (bonus tracks)',
+          proposed_value: 'Ember Season', local_track_id: 7, move_home: 'X:/Fixture Library/Fixture Avenue/Ember Season' },
+        { ...base, album_key: 'quiet harbor', album_title: 'Quiet Harbor', folder_name: '2020 - Fixture Avenue - Quiet Harbor',
+          kind: 'release_folder', disc_number: 1, track_number: 3, current_value: 'shared', proposed_value: '1:3',
+          track_title: 'Lantern Song', local_track_id: 9 },
+      ].map((row) => ({ ...row, id: editsQueueRowId(row) }));
+      const groups = rows.map((row) => ({ kind: row.kind, albums: 1, rows: 1 }));
+      Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 0, selected: new Set(),
+        sections: { review: groups }, kinds: groups.map((group) => ({ ...group, sections: ['review'] })),
+        pages: Object.fromEntries(rows.map((row) => [`review:${row.kind}`, { rows: [row], nextAfter: null }])) });
+      renderUtilityEditsQueue();
+    });
+    const detail = page.locator('#utility-problematic-detail');
+    const rowOf = (title) => detail.locator('[data-edits-queue-row]').filter({ hasText: title });
+    const boxes = detail.locator('[data-edits-queue-move] input');
+
+    await expect(boxes).toHaveCount(2);
+    await expect(detail.getByRole('textbox', { name: 'Folder to move the files to' })).toHaveValue('X:/Fixture Library/Fixture Avenue/Ember Season');
+    await expect(detail.getByRole('textbox', { name: 'Folder to hold the album folder' })).toHaveValue('');
+    await expect(rowOf('Ember Season').getByRole('button', { name: 'Approve' })).toBeEnabled();
+    await expect(rowOf('Ember Season')).not.toContainText('Choose a folder first');
+    await expect(rowOf('Quiet Harbor').getByRole('button', { name: 'Approve' })).toBeDisabled();
+    await expect(rowOf('Quiet Harbor').getByText('Choose a folder first')).toBeVisible();
+    // The reason stays inside its row and the screen.
+    const [row, reason] = await Promise.all([rowOf('Quiet Harbor'), rowOf('Quiet Harbor').getByText('Choose a folder first')]
+      .map((part) => part.evaluate((node) => node.getBoundingClientRect().toJSON())));
+    expect(reason.top).toBeGreaterThanOrEqual(row.top);
+    expect(reason.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+    expect(reason.right).toBeLessThanOrEqual(viewport.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
 // At 390 px every table of the queue fits the screen, and every row's actions are inside it.
 const insideScreen = async (page, scope) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 'no sideways page scroll').toBeLessThanOrEqual(0);

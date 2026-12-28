@@ -1673,6 +1673,57 @@ test('its "Move to" line sits under its row: the folder to hold the album folder
   assert.ok(detail.innerHTML.indexOf('Lantern Song') < detail.innerHTML.indexOf('Move to'), 'right under its row');
 });
 
+const approveButton = (html) => html.match(/<button[^>]*data-edits-queue-row-action="approve"[^>]*>/)[0];
+
+test('a found track\'s row has no Approve to press, and says why, until its folder is named', async () => {
+  const { context, detail } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const rowId = context.editsQueueShownListedRows().find((row) => row.field === 'folder').id;
+
+  assert.match(approveButton(shownRow(detail.innerHTML, 'Lantern Song')), /\sdisabled/);
+  assert.match(text(shownRow(detail.innerHTML, 'Lantern Song')), /New folder Choose a folder first/);
+
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Library/Scores'));
+  assert.doesNotMatch(approveButton(shownRow(detail.innerHTML, 'Lantern Song')), /\sdisabled/, 'named: it can be approved');
+  assert.doesNotMatch(detail.innerHTML, /Choose a folder first/);
+  assert.match(shownRow(detail.innerHTML, 'Move to'), /value="X:\/Library\/Scores"/);
+
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, ''));
+  assert.match(approveButton(shownRow(detail.innerHTML, 'Lantern Song')), /\sdisabled/, 'emptied: not any more');
+});
+
+test('Approve selected passes by a row without a folder', async () => {
+  const { context } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder');
+
+  assert.equal(vm.runInContext('editsQueueApprovable', context)(row), false);
+  assert.equal(vm.runInContext('editsQueueApprovable', context)({ ...row, move_parent: 'X:/Library/Scores' }), true);
+});
+
+test('an album\'s files outside its folder show the whole path they move to, and an emptied box shows it again', async () => {
+  const row = { ...FOLDER_ROW, disc_number: 0, track_number: 0, current_value: 'Ember extra', proposed_value: 'Ember',
+    kind: 'album_folder', local_track_id: 44, move_home: 'X:/Library/Fixture Avenue/Ember' };
+  const { context, detail, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...FOUND_ALBUM, rows: [row] }], next_after: null } } } },
+  'PUT /api/musicbrainz/corrections/move-target': { status: 200, body: { saved: true, folder_name: 'Ember' } } },
+  { allowed: [MOVE_ACTION] });
+  await context.loadUtilityEditsQueue(true);
+  const line = () => shownRow(detail.innerHTML, 'Move to');
+
+  assert.match(line(), /value="X:\/Library\/Fixture Avenue\/Ember"/);
+  assert.doesNotMatch(line(), /data-path-input-suffix/, 'nothing is added to the path');
+  assert.doesNotMatch(approveButton(shownRow(detail.innerHTML, 'Ember extra')), /\sdisabled/);
+  assert.doesNotMatch(detail.innerHTML, /Choose a folder first/);
+
+  const rowId = context.editsQueueShownListedRows().find((entry) => entry.field === 'folder').id;
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Library/Elsewhere'));
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, ''));
+  assert.match(line(), /value="X:\/Library\/Fixture Avenue\/Ember"/, 'the album\'s own folder again');
+  assert.deepEqual(requests.filter(([method]) => method === 'PUT').map(([, , body]) => body.parent_path), ['X:/Library/Elsewhere', '']);
+});
+
 test('a saved folder shows as typed, with the user\'s own album folder name', async () => {
   const { context, detail } = foundTrackQueue({ ...FOLDER_ROW, move_parent: 'X:/Library/Soundtracks',
     move_folder: 'Northern Tales (Score)', move_folder_custom: true });

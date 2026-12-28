@@ -10,7 +10,7 @@ import time
 
 from music_app.routes.musicbrainz_corrections_asgi import _problematic_correction_item
 from music_app.services.library_browse_postgres import _problematic_summary_search_text
-from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from music_app.services.musicbrainz_corrections_postgres import REFRESH_BATCH_MARKS, MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decision_runs
 from tests.py.test_musicbrainz_corrections_postgres import _kind_page, _touched_albums, library_writes_tags
@@ -307,38 +307,43 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
     assert ([album["album_key"] for album in last["case"]["albums"]], last["case"]["more"]) == (["scale::9"], False)
 
 
-def test_the_shown_values_of_a_large_library_are_refreshed_in_small_batches(monkeypatch):
-    """The one-time refresh after the rule changed, on 15,000 albums of which 3,000 wait: its batches and their time."""
+def test_new_compare_rules_reach_a_large_librarys_waiting_albums_once_in_small_batches(monkeypatch):
+    """The one-time comparison under new rules, on 15,000 albums of which 1,000 wait: what it takes and its batches."""
     from time import perf_counter
 
-    from music_app.services import musicbrainz_shown_values_fill as shown_fill
+    from music_app.services import musicbrainz_rules_refresh as rules
 
     setup_url, repository, _ids, _albums = _seed(monkeypatch)
-    _add_albums(setup_url, 1, 15000, waiting=3000)
+    _add_albums(setup_url, 1, 15000, waiting=1000)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_album_musicbrainz_releases set certainty_tier = null,"
-                           " uncertain_evidence = null where album_key like 'scale::%'")
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
-        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = %s",
-                           (shown_fill.FILL_REASON,))
-    batches, started = [], perf_counter()
-    counted = None
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = %s", (rules.REASON,))
+        # As stored under older rules.
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
+    marking, batches = [], []
+    mark, refresh_marked = rules.mark_albums, repository._refresh_marked
+
+    def timed_mark(connection):
+        began = perf_counter()
+        marked = mark(connection)
+        marking.append((perf_counter() - began, marked))
+        return marked
+
+    def timed_batch(connection, marks, now):
+        began = perf_counter()
+        done = refresh_marked(connection, marks, now)
+        batches.append((perf_counter() - began, len(marks)))
+        return done
+
+    monkeypatch.setattr(rules, "mark_albums", timed_mark)
+    monkeypatch.setattr(repository, "_refresh_marked", timed_batch)
+    assert repository.refresh(observed_at=NOW) == 1000, "the waiting albums alone are compared again"
+    assert repository.refresh(observed_at=NOW) == 0
+    [(seconds, marked)] = marking
+    print(f"[rules-refresh] marking {seconds * 1000:.1f} ms; {len(batches)} batches of {REFRESH_BATCH_MARKS},"
+          f" longest {max(batches)[0] * 1000:.1f} ms, all {sum(batch[0] for batch in batches):.2f} s")
+    assert marked == 1000 and max(batch[1] for batch in batches) <= REFRESH_BATCH_MARKS
     with isolatedPostgres._connect(setup_url) as connection:
-        more = True
-        while more:
-            began = perf_counter()
-            unopened = shown_fill.unopened_fills(connection)
-            counted = counted or (perf_counter() - began) * 1000
-            began = perf_counter()
-            more, changed = shown_fill.fill_shown_values(
-                connection, unopened=unopened, store=lambda keys: repository._store_shown(connection, keys))
-            connection.commit()
-            batches.append(((perf_counter() - began) * 1000, len(changed)))
-        waiting = connection.execute("select count(*) as n from library.local_albums"
-                                     " where album_key like 'scale::%' and corrected_title is null"
-                                     " and corrected_edition is null").fetchone()["n"]
-    print(f"[shown-values] count {counted:.1f} ms; {len(batches)} batches of {shown_fill.FILL_ALBUMS}, longest"
-          f" {max(batches)[0]:.1f} ms, all {perf_counter() - started:.2f} s; {sum(b[1] for b in batches)} albums changed")
-    assert waiting == 0, "every waiting change of a certain match is shown"
-    assert max(b[1] for b in batches) <= shown_fill.FILL_ALBUMS
-    assert sum(b[1] for b in batches) >= 3000
+        run = connection.execute("select total_albums, checked_albums, completed_at"
+                                 " from library.musicbrainz_correction_refresh_runs where reason = %s", (rules.REASON,)).fetchone()
+    assert run["total_albums"] == run["checked_albums"] == 1000 and run["completed_at"] is not None

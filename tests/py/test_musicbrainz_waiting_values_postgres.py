@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from music_app.services import musicbrainz_shown_values_fill as shown_fill
+from music_app.services import musicbrainz_rules_refresh as rules
 from music_app.services.library_browse_postgres import _album_musicbrainz_detail, _album_musicbrainz_release
 from music_app.services.musicbrainz_correction_display import apply_correction_display, project_correction_display
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
@@ -60,16 +60,16 @@ def test_an_albums_waiting_title_and_year_are_shown_at_once_on_a_certain_match_a
     def assert_new_values():
         card, details, heard = _shown(setup_url, "rel-harbor")
         for shown in (card, details):
-            assert (shown["display_title"], shown["display_year"]) == ("Harbour Field", "1977")
-        assert heard["album"] == "Harbour Field"
-        assert _search(setup_url, "Harbour Field"), "search finds the title the app shows"
+            assert (shown["display_title"], shown["display_year"]) == ("Harbour Meadow", "1977")
+        assert heard["album"] == "Harbour Meadow"
+        assert _search(setup_url, "Harbour Meadow"), "search finds the title the app shows"
 
     def assert_own_values():
         card, details, heard = _shown(setup_url, "rel-harbor")
         for shown in (card, details):
             assert not {"display_title", "display_year"} & set(shown)
         assert heard["album"] == "Harbor Field"
-        assert not _search(setup_url, "Harbour Field"), "nor does search find the title that waits"
+        assert not _search(setup_url, "Harbour Meadow"), "nor does search find the title that waits"
 
     assert_new_values() if certain else assert_own_values()
     assert _own_fields(repository, "rel-harbor") == {"album": ("review", "pending"), "year": ("review", "pending")}, \
@@ -168,7 +168,7 @@ def test_0764_marks_only_the_albums_that_show_a_waiting_value_and_the_refresh_cl
     repository.refresh(observed_at=NOW)
     with isolatedPostgres._connect(setup_url) as connection:
         # As stored before: rel-harbor shows the title that waits; rel-cedar's certain match keeps its songs.
-        connection.execute("update library.local_albums set corrected_title = 'Harbour Field'"
+        connection.execute("update library.local_albums set corrected_title = 'Harbour Meadow'"
                            " where album_key = 'rel-harbor'")
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
         connection.execute(MIGRATION.read_text(encoding="utf-8"))
@@ -257,31 +257,50 @@ def test_a_change_that_names_its_track_shows_there_over_one_that_names_only_the_
     assert details["tracks"][0]["display_artist"] == "Amberline & Guest Singer"
 
 
-def test_values_stored_before_the_rule_are_refreshed_once_in_batches_with_progress(monkeypatch):
+def test_values_stored_before_the_rules_are_compared_once_with_progress(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)
     runs = "library.musicbrainz_correction_refresh_runs"
     with isolatedPostgres._connect(setup_url) as connection:
-        # As stored before: the waiting title of a certain match is not shown, and the refresh has not run.
-        connection.execute("update library.local_album_musicbrainz_releases set certainty_tier = null,"
-                           " uncertain_evidence = null where album_key = 'rel-harbor'")
+        # As stored under older rules: the title of an uncertain match waits, although only its case differs.
+        connection.execute("update library.local_albums set title = 'harbour meadow' where album_key = 'rel-harbor'")
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_correction_rows set mode = 'review'"
+                           " where album_key = 'rel-harbor'")
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
-        connection.execute("update library.local_albums set corrected_title = null where album_key = 'rel-harbor'")
-        connection.execute(f"delete from {runs} where reason = %s", (shown_fill.FILL_REASON,))
+        connection.execute(f"delete from {runs} where reason = %s", (rules.REASON,))
         decided = connection.execute("select count(*) as n from library.local_album_musicbrainz_correction_decisions"
                                      ).fetchone()["n"]
+    assert _own_fields(repository, "rel-harbor") == {"album": ("review", "pending")}
 
-    assert repository.refresh(observed_at=NOW) == 0, "nothing is compared again"
+    assert repository.refresh(observed_at=NOW) == 2, "the albums with a waiting change"
 
+    assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "applied")}
     with isolatedPostgres._connect(setup_url) as connection:
-        assert connection.execute("select corrected_title from library.local_albums where album_key = 'rel-harbor'"
-                                  ).fetchone()["corrected_title"] == "Harbour Field"
-        run = connection.execute(f"select total_albums, checked_albums, completed_at from {runs} where reason = %s",
-                                 (shown_fill.FILL_REASON,)).fetchall()
-        assert len(run) == 1 and run[0]["completed_at"] is not None
-        assert run[0]["checked_albums"] == run[0]["total_albums"] > 0
+        [run] = connection.execute(f"select total_albums, checked_albums, completed_at from {runs} where reason = %s",
+                                   (rules.REASON,)).fetchall()
+        assert run["completed_at"] is not None and run["checked_albums"] == run["total_albums"] == 2
         assert connection.execute("select count(*) as n from library.local_album_musicbrainz_correction_decisions"
                                   ).fetchone()["n"] == decided
-        # Once complete, a refresh finds no open run and changes nothing.
-        assert shown_fill.fill_shown_values(connection, unopened=shown_fill.unopened_fills(connection),
-                                            store=lambda keys: pytest.fail("refreshed again")) == (False, ())
+        assert rules.libraries_due(connection) is False
+    assert repository.refresh(observed_at=NOW) == 0, "once per library"
+
+
+def test_a_small_fix_undone_on_an_uncertain_match_stays_undone(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set title = 'harbour meadow' where album_key = 'rel-harbor'")
+    repository.refresh(observed_at=NOW)
+    assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "applied")}
+    assert _shown(setup_url, "rel-harbor", title="harbour meadow")[0]["display_title"] == "Harbour Meadow"
+    assert decide_album(service, "undo", "rel-harbor", "applied") == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                           " select id from library.local_albums where album_key = 'rel-harbor'")
+    assert repository.refresh(observed_at=NOW) == 1
+    assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "undone")}
+    assert "display_title" not in _shown(setup_url, "rel-harbor", title="harbour meadow")[0]

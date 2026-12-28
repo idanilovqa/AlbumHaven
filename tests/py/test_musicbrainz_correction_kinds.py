@@ -116,15 +116,15 @@ def test_trivial_rows_apply_automatically_on_an_ordinary_album():
     assert [(row["kind"], row["mode"]) for row in result["rows"]] == [("case", "auto")]
 
 
-def test_a_half_changed_album_goes_to_review_whole_even_its_trivial_rows():
+def test_a_half_changed_album_goes_to_review_whole_but_for_its_small_fixes():
     local = ["the painted ones", "The Window", "Lanterns Of The River", "Book Of Paper Boats", "Row Row Row"]
     remote = ["The Painted Ones", "Only at First Light", "Book of Paper Boats", "The Sailor", "Row Row Row"]
 
     result = compare_album(_album(local, remote, pairing=ORDER_EXACT))
 
     assert result["review_whole"] is True
-    assert {row["mode"] for row in result["rows"]} == {"review"}
-    assert ("case", "review") in {(row["kind"], row["mode"]) for row in result["rows"]}
+    assert {(row["kind"], row["mode"]) for row in result["rows"]} >= {("case", "auto"), ("track_title", "review")}
+    assert {row["mode"] for row in result["rows"] if row["kind"] != "case"} == {"review"}
 
 
 def test_one_substantial_title_in_ten_stays_below_the_guard():
@@ -138,7 +138,7 @@ def test_one_substantial_title_in_ten_stays_below_the_guard():
 
 
 def test_an_ambiguous_pairing_compares_no_tracks_and_goes_to_review_whole():
-    result = compare_album(_album(["a"], ["A"], title="album", pairing={"match_quality": "ambiguous", "pairing": {}}))
+    result = compare_album(_album(["a"], ["A"], title="Older Name", pairing={"match_quality": "ambiguous", "pairing": {}}))
 
     assert result["review_whole"] is True
     assert [(row["field"], row["mode"]) for row in result["rows"]] == [("album", "review")]

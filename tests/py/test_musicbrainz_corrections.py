@@ -919,8 +919,8 @@ def test_the_original_year_applies_when_only_the_release_group_is_known():
     modes = lambda state, **more: [(item["field"], item["mode"]) for item in compare_stored_album(
         {**row, "state": state, **more})["rows"]]
     assert modes("release_group") == [("year", "auto")]
-    # A Discogs release found for it, uncertain itself, changes nothing about the group's year.
-    found = {"discogs_release_id": 7, "discogs_title": "Embers", "discogs_artists": [], "discogs_tracks": []}
+    # A Discogs release found for it, uncertain itself, changes nothing about the group's year. Its other name waits.
+    found = {"discogs_release_id": 7, "discogs_title": "Lantern Gate", "discogs_artists": [], "discogs_tracks": []}
     assert dict(modes("release_group", **found)) == {"year": "auto", "album": "review"}
     assert dict(modes(None, **found))["year"] == "review"
 

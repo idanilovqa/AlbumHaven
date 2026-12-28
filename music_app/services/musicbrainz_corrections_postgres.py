@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from time import sleep
 from typing import Any
 
-from music_app.services import edits_queue_flat_order, foreground_requests, musicbrainz_shown_values_fill
+from music_app.services import edits_queue_flat_order, foreground_requests, musicbrainz_rules_refresh
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
@@ -109,7 +109,9 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # takes no disc number, while a disc that takes one takes it whole; and an album matched to one disc of a Discogs
 # release is compared with that disc.
 # 20: an edition named for its new mix ("20th Anniversary Edition Remix") goes to the edition tag whole.
-COMPARE_RULES_VERSION = 20
+# 21: a small fix (SMALL_FIX_KINDS) applies on every match, and a mark of another script that only looks like the tag's
+# is no change (musicbrainz_rules_refresh marks the albums with a waiting name, once per library).
+COMPARE_RULES_VERSION = 21
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a
@@ -2316,19 +2318,14 @@ class MusicBrainzCorrectionsPostgresRepository:
                 if not edits_queue_flat_order.fill_flat_order(connection, unopened=unopened):
                     return
 
-    def _fill_shown_values(self, connection: Any, changed: list[str]) -> None:
-        """The one-time refresh of the shown values, a batch per transaction; ``changed`` takes each committed
-        batch's albums. No read waits for it."""
-        more = True
-        while more:
-            foreground_requests.step_aside()
-            with _transaction(connection):
-                # Counted before the lock: a user's change never waits for it.
-                unopened = musicbrainz_shown_values_fill.unopened_fills(connection)
-                connection.execute(_LOCK_SQL)
-                more, stored = musicbrainz_shown_values_fill.fill_shown_values(
-                    connection, unopened=unopened, store=lambda keys: self._store_shown(connection, keys))
-            changed.extend(stored)
+    @staticmethod
+    def _mark_for_new_rules(connection: Any) -> bool:
+        """Mark, once per library, the albums the newest compare rules may change. Whether any album was marked."""
+        with _transaction(connection):
+            if not musicbrainz_rules_refresh.libraries_due(connection):
+                return False
+            connection.execute(_LOCK_SQL)
+            return musicbrainz_rules_refresh.mark_albums(connection) > 0
 
     def _changed(self, album_keys: tuple[str, ...]) -> None:
         """Search, gallery and Problematic Files caches follow the changed corrected values."""
@@ -2720,14 +2717,15 @@ class MusicBrainzCorrectionsPostgresRepository:
                         compared, changed = self._refresh_marked(connection, marks + later, now)
                         total += compared
                         synced.extend(changed)
+                        # Past this batch even where an album failed: it never holds back the albums after it.
+                        after = marks[-1]["id"]
                     if len(marks) < REFRESH_BATCH_MARKS:
+                        if self._mark_for_new_rules(connection):
+                            continue  # Its marks come after those read so far.
                         self._remove_left_groups(connection)
-                        self._fill_shown_values(connection, synced)
                         self._fill_search_texts(connection)
                         self._fill_flat_order(connection)
                         return total
-                    # Past this batch even where an album failed: it never holds back the albums after it.
-                    after = marks[-1]["id"]
         finally:
             # Batches committed before a failure changed values too.
             self._changed(tuple(synced))

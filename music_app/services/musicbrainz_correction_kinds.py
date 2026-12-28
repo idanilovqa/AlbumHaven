@@ -20,7 +20,8 @@ from music_app.services.edition_title_normalization import split_added_edition, 
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
-from music_app.services.musicbrainz_evidence import collaboration_participants, mojibake_repair, name_keys, part_numbers
+from music_app.services.musicbrainz_evidence import (
+    collaboration_participants, mojibake_repair, name_keys, near_title, part_numbers)
 from music_app.services.musicbrainz_file_conversion import conversion_rows
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
@@ -67,11 +68,15 @@ def bonus_disc_value(release_mbid: object, disc_position: object) -> str:
 PERFECT_MATCH_AUTO_KINDS = frozenset({"track_artist_joined", "track_artist_renamed", "album_artist_joined",
                                       "album_artist_renamed"})
 # An album's own fields are corrected together: every one applies, with Undo, on a certain match (the matcher's
-# stored certainty, ``certain_match``), and every one waits on any other match, whatever its kind. A song's fields
-# keep their own rule.
+# stored certainty, ``certain_match``), and every one waits on any other match but for a small fix (SMALL_FIX_KINDS).
+# A song's fields keep their own rule.
 ALBUM_OWN_FIELDS = frozenset({"album", "edition", "year", "album_artist"})
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
+# The same name written otherwise: applied, with Undo, on every match, certain or not, whichever provider it is from and
+# also on an album whose other changes wait whole.
+SMALL_FIX_KINDS = _SPELLING_KINDS | {"leading_the"}
+_TRACK_NUMBER = re.compile(r"\s*(\d{1,3})\s*[.\-_)]\s*")
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
 # placeholder filled from a certain match. The matcher's own kinds (a title from a numbered
 # sequence, a disc of a split release or a bonus disc of the edition) never come from classify();
@@ -129,6 +134,23 @@ def is_proposable(field: str, current: object, proposed: object) -> bool:
 def _placeholder(field: str, value: str) -> bool:
     """An empty tag, or the placeholders the matcher reads past ("[unknown]", "Unknown Album", "Track 01")."""
     return is_placeholder("artist" if field in ("artist", "album_artist") else field, value)
+
+
+# Marks of another script drawn like a Latin one, by the Latin mark each looks like.
+_LOOKALIKE_MARKS = {"\u05be": "-", "\u058a": "-", "\u1400": "-", "\u05f3": "'", "\u055a": "'", "\u05f4": '"',
+                    "\u05c3": ":", "\u0589": ":", "\u060c": ",", "\u061b": ";", "\u061f": "?", "\u066a": "%"}
+LOOKALIKE_MARKS = "".join(_LOOKALIKE_MARKS)
+
+
+def _own_marks(current: object, proposed: str) -> str:
+    """``proposed`` with the marks of a script it has no letter of ("Lantern\u05beGate", its hyphen Hebrew) as the Latin
+    ones they look like, so that such a mark alone is no change. One the tag itself has stays."""
+    def plain(match: re.Match[str]) -> str:
+        script = unicodedata.name(match[0]).split()[0]
+        return match[0] if match[0] in str(current or "") or any(
+            char.isalpha() and unicodedata.name(char, "").startswith(script) for char in proposed
+        ) else _LOOKALIKE_MARKS[match[0]]
+    return re.sub(f"[{LOOKALIKE_MARKS}]", plain, proposed)
 
 
 def comparable(value: object) -> str:
@@ -220,6 +242,20 @@ def classify(field: str, current: object, proposed: object) -> str:
 def _components(text: str) -> set[str]:
     """The artists a credit names, split on its join words and folded."""
     return {plain_letters(part) for part in _JOINED.split(text) if part and plain_letters(part)}
+
+
+def _is_small_fix(row: Mapping[str, object]) -> bool:
+    """Whether a changed name is the same one written otherwise, so it applies whatever the match. A letter or two off
+    is that only in a title long enough to tell ("No Day" is not "No Way") and never in a part number, which a song's
+    own track number before its title ("05. Sail Out") is not; a title that names an edition moves with it
+    (edition_rows). Writing in another script is no spelling."""
+    current, proposed = row["current_value"], row["proposed_value"]
+    if (row["kind"] not in SMALL_FIX_KINDS or row["field"] == "album" and split_edition(current)[1]
+            or _latin_only(current) and not _latin_only(proposed)):
+        return False
+    if row["field"] == "title" and (own := _TRACK_NUMBER.match(current)) and int(own[1]) == row["track_number"]:
+        current = current[own.end():]
+    return row["kind"] != "small_edit" or bool(near_title(current, proposed))
 
 
 def _joined_credit(current: str, proposed: str) -> bool:
@@ -508,7 +544,7 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
                     suite: bool = False) -> str | None:
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
     is no change outside a suite (whose bare number reads Roman, ``suite_title``), nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it. An album title is proposed as the release has it, series words or not."""
-    proposed = str(proposed or "").strip()
+    proposed = _own_marks(current, str(proposed or "").strip())
     if field in ("album", "title") and (repaired := mojibake_repair(current, proposed)):
         # Letters misread in another code page ("Prelśdio"): repaired, a richer local title kept whole
         # ("Prelúdio - Vidro" for the release's "Prelúdio", matcher 12).
@@ -1222,16 +1258,19 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     for row in rows:
         kept, marker = row.pop("kept"), row.pop("marker")
         if row["field"] in ALBUM_OWN_FIELDS:
-            # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier.
+            # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier. A small
+            # fix is the same name on any of them.
             # The original year is the release group's: known, it needs no certain release.
             # A person who saved the release already chose its artist (``artist_chosen``): that never waits again.
             chosen = row["field"] == "album_artist" and album.get("artist_chosen")
             row["mode"] = "auto" if not kept and (chosen or not review_whole and (
-                certain or row["field"] == "year" and album.get("group_known"))) else "review"
+                certain or row["field"] == "year" and album.get("group_known")) or _is_small_fix(row)) else "review"
         elif marker and certain and not review_whole and not kept:
             row.update(kind="edition_suffix", mode="auto")
         else:
-            row["mode"] = "auto" if row["kind"] in automatic and not review_whole and not kept else "review"
+            # An ambiguous pairing does not tell which song a song's change is for.
+            row["mode"] = "auto" if not kept and (row["kind"] in automatic and not review_whole or _is_small_fix(row)
+                                                  and quality != "ambiguous") else "review"
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
     # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.
     review_whole = review_whole and any(row["mode"] == "review" and row["kind"] != "original_year" for row in rows)

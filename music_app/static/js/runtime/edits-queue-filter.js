@@ -68,7 +68,8 @@ function editsQueueFilterCounts() {
     const held = new Set(picked.flatMap((choice) => choice.states));
     const left = new Set(picked.flatMap((choice) => choice.left));
     return (editsQueue.filterCounts || []).reduce((sum, row) => (
-      (wanted.length && !wanted.includes(row.kind)) || (chosen.length && !held.has(row.state)) ? sum
+      // A change undone while it waited left the queue: only "Undone" shows it.
+      (wanted.length && !wanted.includes(row.kind)) || (chosen.length ? !held.has(row.state) : row.state === 'state_undone_waited') ? sum
         : sum + row.rows + (left.has(row.state) ? row.left_rows : 0)), 0)
       + unsaved.filter((row) => editsQueueFilterTakesUnsaved(row, { states: chosen, kinds: wanted })).length;
   };

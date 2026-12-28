@@ -2757,6 +2757,29 @@ test('a filter reads only its changes, says so over the list, and its two button
   assert.equal(JSON.stringify(body), JSON.stringify({ all: true, filter: { states: ['state_applied'], left: [], kinds: [] } }));
 });
 
+test('a waiting change undone while the filter shows Undone too is read again, as an undone one with Redo', async () => {
+  const url = '/api/musicbrainz/corrections/edits?section=all&states=state_pending,state_undone';
+  const page = (section, state) => ({ sections: { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} },
+    [section]: { kinds: [{ kind: 'case', albums: null, rows: 1 }],
+      pages: { case: { albums: [{ ...ALBUM, rows: [{ ...CASE_ROW, state }] }], next_after: null } } } } });
+  let stored = filteredQueue(1, page('review', 'pending'));
+  const { context, requests } = await openedWithFilter({
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1 } } });
+  context.fetch = ((ask) => (asked, options = {}) => {
+    if (options.method === 'POST') stored = filteredQueue(1, page('applied', 'undone'));
+    const name = decodeURIComponent(String(asked));
+    if (name !== url) return ask(asked, options);
+    requests.push(['GET', name]);
+    return Promise.resolve({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(stored.body)) });
+  })(context.fetch);
+  await context.setEditsQueueFilter({ states: ['pending', 'undone'] });
+  const listed = () => vm.runInContext('editsQueueListedRows().map((row) => [row.section, row.state])', context);
+  assert.equal(JSON.stringify(listed()), JSON.stringify([['review', 'pending']]));
+  await context.decideEditsQueueRows('undo', vm.runInContext('editsQueueListedRows()', context));
+  assert.equal(JSON.stringify(listed()), JSON.stringify([['applied', 'undone']]));
+  assert.equal(requests.filter(([, name]) => name === url).length, 2);
+});
+
 test('Write to files writes with no selection only where the filter shows all there is to write; its short cut shows that', async () => {
   const { context, detail } = await openedWithFilter();
   vm.runInContext('editsQueueWrite.enabled = true', context);

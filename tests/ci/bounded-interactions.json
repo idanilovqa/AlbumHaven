@@ -4216,6 +4216,28 @@
       "alreadyShown": true
     },
     {
+      "id": "js:runtime/edits-queue-filter.js#openEditsQueueFilter",
+      "action": "Opening the Edits Queue's filter menu reads its counts",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/edits-queue-filter.js#openEditsQueueFilter:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/edits-queue-filter.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/edits/filter"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/gallery-card-component.js#schedule",
       "action": "requestAnimationFrame timers installed by schedule",
       "entrypoints": [

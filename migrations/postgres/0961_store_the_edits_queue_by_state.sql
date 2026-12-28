@@ -12,7 +12,8 @@
 --   state_chosen           applied by itself and approved, Write to files writes it
 --   state_applied_shown    applied, shown in the app only
 --   state_written          written
---   state_undone           undone
+--   state_undone           undone, listed with the applied ones
+--   state_undone_waited    undone while it waited for approval: only the filter lists it
 --   state_held             its write was taken back, waits again (stored by a later version)
 --   state_failed_approved, state_failed_applied, state_failed_chosen
 --                          as the ones above, but the last write left the file as it was
@@ -26,7 +27,7 @@ alter table library.local_album_musicbrainz_correction_groups
   add constraint local_album_musicbrainz_correction_groups_section_check
     check (section in ('applied', 'review', 'needed', 'write',
       'state_pending', 'state_approved', 'state_approved_shown', 'state_applied', 'state_chosen', 'state_applied_shown',
-      'state_written', 'state_undone', 'state_held',
+      'state_written', 'state_undone', 'state_undone_waited', 'state_held',
       'state_failed_approved', 'state_failed_applied', 'state_failed_chosen')) not valid;
 
 -- The states' totals, apart from the sections': a read of the queue, or a decision, meets no total that only the filter

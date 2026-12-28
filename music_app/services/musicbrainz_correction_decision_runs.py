@@ -14,7 +14,7 @@ import json
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from music_app.services.edits_queue_states import SECTION_OF, QueueFilter, in_queue_sql
+from music_app.services.edits_queue_states import SECTION_OF, UNDONE_WAITED, QueueFilter, in_queue_sql
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
@@ -122,7 +122,8 @@ _CHOSEN_ALBUMS_SQL = _active_library_cte() + f"""
 _CHOSEN_LISTED_SQL = _listed_sql(states=True) + f"""
     , named as (
       select listed.* from listed
-      where listed.state <> 'finished' and (not listed.cleared and listed.leaves_at > %(now)s
+      where listed.state <> 'finished' and (%(states)s::text[] is not null or listed.stored_state <> '{UNDONE_WAITED}')
+        and (not listed.cleared and listed.leaves_at > %(now)s
                                             or listed.stored_state = any(%(states_left)s::text[])) and exists (
         select 1 from library.local_album_musicbrainz_correction_groups groups
         where groups.library_id = listed.library_id and groups.album_key = listed.album_key

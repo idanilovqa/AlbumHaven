@@ -2520,7 +2520,9 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   chosen.forEach((id) => editsQueue.selected.delete(id));
   if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
   // A redone change that needed approval waits, approved, in the other section: the list is read again.
-  const moved = action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto'));
+  // So is one undone while the filter shows "Undone", which lists it among the applied ones.
+  const moved = (action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto')))
+    || (action === 'undo' && editsQueue.filter.states.includes('undone') && rows.some((row) => row.section === 'review'));
   if (moved || editsQueueRegroups(rows, ids)) {
     await readEditsQueueAgain();
     return;

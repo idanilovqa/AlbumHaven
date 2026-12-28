@@ -128,6 +128,52 @@ def test_grouped_flat_and_the_search_list_the_same_changes_under_every_choice(mo
         key: state for key, state in case.items() if state == "pending"}
 
 
+def test_a_change_undone_while_it_waited_is_listed_under_undone_alone_and_redone_from_there(monkeypatch):
+    _url, service = _queue(monkeypatch)
+    before = _grouped(service, None)
+    waited = min(key for key, state in before.items() if state == "pending")
+    applied = min(key for key, state in before.items() if state == "applied")
+
+    def decide(action, section, key):
+        assert service.decide_rows(action=action, section=section, rows=[_named(key)], actor_account_id=None) == 1
+
+    decide("undo", "review", waited)
+    decide("undo", "applied", applied)
+    undone = _choice(service, "undone")
+    both = {waited: "undone", applied: "undone"}
+    assert _grouped(service, undone) == _flat(service, undone) == _grouped(service, undone, "amberline") == both
+    counts = {row["state"]: row["rows"] for row in service.queue_filter_counts()["counts"] if "undone" in row["state"]}
+    assert counts == {"state_undone": 1, "state_undone_waited": 1}, "each counted under Undone"
+    # The queue itself, and a filter of its sections alone, list only the one that had applied.
+    kinds = sorted({kind["kind"] for part in service.edits_queue_sections(wanted=undone)["sections"].values()
+                    for kind in part["kinds"]})
+    for listed in (_grouped(service, None), _flat(service, None), _grouped(service, _choice(service, kinds=kinds))):
+        assert waited not in listed and listed[applied] == "undone"
+
+    decide("redo", "applied", waited)
+    assert _grouped(service, undone) == {applied: "undone"}
+    assert _grouped(service, _choice(service, "to_write")) == {waited: "approved"}
+
+    # Cleared, or its days over, it leaves this list too; Problematic Files keeps it.
+    decide("undo", "review", waited)
+    assert service.clear_applied(actor_account_id=None) > 0
+    assert _grouped(service, undone) == _flat(service, undone) == {}
+
+
+def test_clear_applied_also_takes_an_album_whose_only_undone_change_had_waited(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    waited = min(_grouped(service, _choice(service, "pending")))
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows"
+                           " where album_key = %s and mode = 'auto'", (waited[0],))
+        recount_albums(connection, [waited[0]])
+    _decide(service, "undone", waited, from_states=("pending",))
+    undone = _choice(service, "undone")
+    assert _grouped(service, undone) == {waited: "undone"}
+    assert service.clear_applied(actor_account_id=None) > 0
+    assert _grouped(service, undone) == {}
+
+
 def test_to_be_written_is_the_buttons_count_also_after_the_changes_left_the_queue(monkeypatch):
     setup_url, service = _queue(monkeypatch)
     library_writes_tags(setup_url, True)

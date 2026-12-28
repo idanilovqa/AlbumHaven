@@ -78,8 +78,10 @@ insert into library.local_track_musicbrainz_matches (library_id, track_id, state
     compared_album, compared_seconds, matcher_version, observed_at)
   select library_id, id, 'review', 'matched', title, '${fixture.loose.artist}', '${fixture.loose.album}', 200, 1, now()
   from library.local_tracks where track_key = 'flat-${fixture.token}::loose';
-insert into ${LOOSE} (library_id, track_id, field, state, current_value, proposed_value, sort_title)
-  select library_id, id, 'title', 'review', title, '${fixture.loose.released}', lower('${fixture.loose.artist} ' || title)
+-- With its names, as the app stores a loose track's change: the one-time fill is complete since the first start.
+insert into ${LOOSE} (library_id, track_id, field, state, current_value, proposed_value, sort_title, flat_artist, flat_title)
+  select library_id, id, 'title', 'review', title, '${fixture.loose.released}', lower('${fixture.loose.artist} ' || title),
+         '${fixture.loose.artist}', '${fixture.loose.album}'
   from library.local_tracks where track_key = 'flat-${fixture.token}::loose';`);
 
 async function waitForAnswer(statement, wanted, what, { timeout = 120000 } = {}) {

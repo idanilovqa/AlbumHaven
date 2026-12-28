@@ -55,7 +55,7 @@ const settled = page => page.evaluate(() => new Promise((resolve) => {
 const MOVEMENTS = [
   { name: 'folds', moves: panel => !panel.fixedByFold, run: page => page.evaluate(() => { document.documentElement.style.setProperty('--compact-rail-width', '64px'); }) },
   { name: 'unfolds', moves: panel => !panel.fixedByFold, run: page => page.evaluate(() => { document.documentElement.style.setProperty('--compact-rail-width', '320px'); }) },
-  { name: 'window narrows', moves: () => false, run: page => page.setViewportSize({ width: 1380, height: 900 }) },
+  { name: 'window narrows', resizes: true, moves: () => false, run: page => page.setViewportSize({ width: 1380, height: 900 }) },
   { name: 'page above grows at once', moves: () => true, run: page => page.evaluate(() => { document.getElementById('notice').style.height = '30px'; }) },
 ];
 
@@ -65,10 +65,16 @@ for (const panel of ANCHORED_PANELS) {
     page.on('pageerror', error => errors.push(error.message));
     await mountAnchoredPanels(page);
     await page.evaluate(() => { document.documentElement.style.setProperty('--compact-rail-width', '320px'); });
-    await page.evaluate(`(${panel.open})()`);
-    await settled(page);
+    const open = async () => { await page.evaluate(`(${panel.open})()`); await settled(page); };
+    await open();
     for (const movement of MOVEMENTS) {
       await test.step(movement.name, async () => {
+        if (movement.resizes && panel.closesOnResize) {
+          await movement.run(page);
+          await expect(page.locator(panel.panel)).toBeHidden();
+          await open();
+          return;
+        }
         await recordFrames(page, panel);
         await page.evaluate(() => new Promise(resolve => sampleFrame(() => sampleFrame(resolve))));
         await movement.run(page);

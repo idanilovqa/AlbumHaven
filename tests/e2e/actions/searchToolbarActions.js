@@ -232,10 +232,21 @@ export class SearchToolbarActions {
     await expect(this.searchToolbar.input).toHaveAttribute('aria-expanded', 'true');
   }
 
-  // Runs `movement` with the suggestions open: they stay open, and at the search box in every painted frame.
+  // Runs `movement` with the suggestions open and waits until the search box has moved and stands still: they stay open,
+  // and at the search box in every painted frame. Returns how far it moved and in how many frames it was on its way.
   async expectRecentSearchesStayAtTheBox(movement) {
+    const left = async () => (await this.searchToolbar.readRecentSearchGeometry()).input.x;
+    const from = await left();
     const recording = await this.searchToolbar.startRecentSearchFrames();
     await movement();
+    let last = from;
+    await expect.poll(async () => {
+      const now = await left();
+      const still = now !== from && now === last;
+      last = now;
+      return still;
+    }, { message: 'the search box moved and stands still', timeout: 5000, intervals: [250] }).toBe(true);
+    // parity-check: allow-read-only-measurement-evaluate -- stop the read-only frame recorder and return its samples
     const frames = await recording.evaluate(current => current.stop());
     await recording.dispose();
     await expect(this.searchToolbar.recentSearchPopover).toBeVisible();
@@ -244,7 +255,8 @@ export class SearchToolbarActions {
     const apart = Math.max(...frames.flatMap(({ control, popover }) => [
       Math.abs(popover.left - control.left), Math.abs(popover.right - control.right), Math.abs(popover.top - control.bottom - gap)]));
     expect(apart, `the farthest the suggestions were from the search box in ${frames.length} frames`).toBeLessThanOrEqual(1);
-    return { frames: frames.length, travel: Math.max(...frames.map(({ control }) => Math.abs(control.left - frames[0].control.left))) };
+    return { travel: Math.abs(last - from),
+      moving: frames.filter(({ control }) => Math.abs(control.left - from) > 1 && Math.abs(control.left - last) > 1).length };
   }
 
   async expectNoRecentSearches() {

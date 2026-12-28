@@ -11,6 +11,7 @@ const GALLERY = 'runtime/gallery-main-interactions.js';
 
 // `side`: the edge of the panel that keeps its distance from its trigger (`beside`, where that is not the trigger).
 // `fixedByFold`: the side bar does not move this trigger. `joined`: the outline runs on from the trigger.
+// `closesOnResize`: its page closes it when the window changes its size.
 const ANCHORED_PANELS = [
   { name: 'search suggestions', trigger: '#search-form .search-field-control', panel: '#recent-search-popover', side: 'left',
     sameWidth: true, open: () => openRecentSearchPopover(),
@@ -24,13 +25,13 @@ const ANCHORED_PANELS = [
   { name: 'Artist Info', trigger: '#info', panel: '.artist-info-overlay', side: 'left', beside: '[data-gallery-bar]', joined: true,
     open: () => openGalleryMainSurface('artist:Quillmere', document.getElementById('info'), document.querySelector('.artist-info-overlay'), 'left'),
     owner: `${GALLERY}#positionGalleryAnchoredSurface`, places: `${GALLERY}#placeGalleryAnchoredSurface` },
-  { name: 'Artist Family', trigger: '#family', panel: '.artist-family-panel', side: null, joined: true,
+  { name: 'Artist Family', trigger: '#family', panel: '.artist-family-panel', side: null, fixedByFold: true, joined: true,
     open: () => openGalleryMainSurface('artist-family', document.getElementById('family'), document.querySelector('.artist-family-panel')),
     owner: `${GALLERY}#positionArtistFamilyPanelEnvelope`, places: `${GALLERY}#placeArtistFamilyPanelEnvelope` },
   { name: 'account menu', trigger: '#account [data-account-menu-trigger]', panel: '#account [data-account-menu]', side: 'right',
     fixedByFold: true, joined: true, open: () => document.querySelector('#account [data-account-menu-trigger]').click(),
     owner: 'runtime/account-menu.js#position' },
-  { name: 'member "..." menu', trigger: '[data-member-menu-trigger]', panel: '[data-member-menu]', side: 'right', joined: true,
+  { name: 'member "..." menu', trigger: '[data-member-menu-trigger]', panel: '[data-member-menu]', side: 'right', joined: true, closesOnResize: true,
     open: () => document.querySelector('[data-member-menu-trigger]').click(),
     owner: 'runtime/account-menu.js#position', places: 'admin-members.js#positionMenu' },
   { name: 'genre "..." list', trigger: '[data-metadata-pill-more]', panel: '.ui-metadata-pill-popover', side: 'left',
@@ -67,6 +68,7 @@ const NOT_AT_A_TRIGGER = {
   'runtime/modal-and-overlay-helpers.js#positionGalleryFocusGlow': 'the frame around a focused card',
   'runtime/album-details-components.js#animateAlbumDetailsCoverShuffle': 'a cover in its animation',
   'runtime/loop-range-controls.js#render': 'a handle on its track',
+  'runtime/problematic-files-virtual-list.js#renderPass': 'the room above and below the rows of a long list',
   'runtime/virtual-artist-grid.js#<top-level>': 'the gallery cards in the fold',
   'runtime/gallery-main-interactions.js#openGalleryMainSurface': 'the phone drawer, under the app bar',
   'runtime/gallery-main-interactions.js#positionGalleryFamilyPanel': 'the closed Artist Family panel, under the gallery bar',
@@ -107,8 +109,9 @@ function findPanelOwners() {
   return found;
 }
 
-const STYLES = ['runtime/base-layout.css', 'runtime/account-menu.css', 'dialog-component.css', 'runtime/utilities.css', 'app-chrome.css',
-  'gallery-main.css', 'runtime/trigger-anchor.css', 'appearance-backgrounds.css', 'button-component.css', 'date-range-picker.css', 'search-input.css'];
+const STYLES = ['runtime/base-layout.css', 'runtime/account-menu.css', 'dialog-component.css', 'runtime/utilities.css',
+  'runtime/non-album-and-player.css', 'runtime/hover-label.css', 'app-chrome.css', 'gallery-main.css', 'runtime/trigger-anchor.css',
+  'appearance-backgrounds.css', 'button-component.css', 'date-range-picker.css', 'search-input.css'];
 const SCRIPTS = ['button-component.js', 'runtime/trigger-anchor.js', 'runtime/gallery-main-components.js', GALLERY,
   'runtime/bootstrap-gallery-event-handlers.js', 'runtime/date-range-picker.js', 'runtime/browser-dialog-helpers.js', 'runtime/account-menu.js',
   'runtime/library-settings.js', 'runtime/utility-loop-playback.js', 'runtime/utility-list-builders.js',
@@ -139,12 +142,12 @@ function pageBody() {
           ${button('member', '...', 'data-account-menu-trigger data-member-menu-trigger="7" aria-expanded="false"')}
           <div class="gallery-anchored-menu member-actions-menu" role="menu" hidden data-account-menu data-member-menu="7"><button role="menuitem">Edit</button></div></div></div>
         ${button('choice', 'Choice')}
-        <div class="utility-problem-filter" style="position:relative">${button('problem-filter', 'P')}
+        <div class="utility-problem-filter" style="width:140px;padding-right:3px;display:flex;justify-content:flex-end">${button('problem-filter', 'P')}
           <div id="problem-menu" class="utility-problem-filter-menu" hidden></div></div>
-        <form id="tag-editor-form"><div class="ui-dropdown-control" id="exception" style="width:180px"><input data-tag-field="exception_type" aria-expanded="false" readonly>
+        <form id="tag-editor-form"><div class="ui-dropdown-control" id="exception" style="width:120px"><input data-tag-field="exception_type" aria-expanded="false" readonly>
           <div class="tag-editor-exception-menu" id="tag-editor-exception-menu" role="listbox" hidden></div></div></form>
         <span id="cut" tabindex="0" data-hover-label style="width:60px;overflow:hidden;white-space:nowrap">A label cut off by its box</span>
-        <div class="utility-loop-entry">${button('speed', '1x', 'data-loop-speed-value-button="fixture"')}
+        <div class="utility-loop-entry" style="width:90px">${button('speed', '1x', 'data-loop-speed-value-button="fixture"')}
           <div class="utility-loop-speed-menu" data-loop-speed-menu="fixture" hidden>${['0.5x', '1x', '2x'].map(speed => `<button aria-checked="${speed === '1x'}">${speed}</button>`).join('')}</div></div>
         ${button('period', 'Period')}
       </div><div id="dates" style="width:420px"></div></div>
@@ -164,7 +167,7 @@ async function mountAnchoredPanels(page) {
   await page.goto('http://anchored-panels.test/');
   for (const file of STYLES) await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css', file) });
   await page.addStyleTag({ content: `:root { --player-height: 0px; --app-bar-height: 56px; }
-    .gallery-bar { display: flex; gap: 40px; } #rail { min-width: 0; }
+    .gallery-bar { display: flex; gap: 40px; } #row > * { flex: none; } #rail { min-width: 0; }
     @keyframes fixture-spinner { to { rotate: 1turn; } } .fixture-spinner { animation: fixture-spinner 1s linear infinite; }` });
   await page.evaluate(() => {
     window.frameRequests = 0;

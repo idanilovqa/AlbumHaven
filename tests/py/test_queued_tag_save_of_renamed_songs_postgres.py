@@ -50,7 +50,7 @@ def _shown_tracks(route):
     """The album's songs as an open page holds them: the app's own Album Details answer."""
     from tests.py.asgi_testing import decode_json, run_asgi_request
 
-    status, _headers, body = run_asgi_request(route.app, "GET", f"/album-details?album_id={route.album['id']}")
+    status, _headers, body = run_asgi_request(route.app, "GET", "/album-details", query={"album_id": route.album["id"]})
     answer = decode_json(body)
     tracks = (answer.get("album") or answer).get("tracks")
     assert status == 200 and {track["path"] for track in tracks} == set(route.entries), (status, answer)

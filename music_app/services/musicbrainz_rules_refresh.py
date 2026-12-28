@@ -26,7 +26,7 @@ _MARK_SQL = f"""
       where correction.library_id in (select id from due)
         and (correction.mode = 'review' and correction.field in
                ('album', 'album_artist', 'edition', 'year', 'title', 'artist', 'track_number', 'disc_number')
-             or correction.kind = 'track_order' and correction.field = 'disc_number' and correction.current_value = '0'
+             or correction.field = 'disc_number' and correction.current_value in ('', '0')
              or correction.proposed_value ~ %(marks)s)
     ), albums as materialized (
       select albums.id, albums.library_id from waiting

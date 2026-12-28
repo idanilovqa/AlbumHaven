@@ -2168,6 +2168,19 @@ def test_an_approved_artist_rename_shows_and_is_listened_to_on_each_track_still_
     assert {artist for _title, artist, _number in _shown_on_tracks(setup_url, *keys).values()} == {None}
 
 
+def test_empty_disc_numbers_filled_in_are_listed_as_missing_disc_numbers(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for number in (1, 2):
+            _propose(connection, "rel-cedar", "disc_number", "0", "2", "track_order", track=number)
+    repository.refresh(observed_at=NOW)
+    counts = {row["kind"]: (row["albums"], row["rows"]) for row in repository.kinds(section="applied")[0]}
+    assert counts["disc_missing"] == (1, 2) and not {"track_order", "disc_split"} & set(counts)
+    [album] = _kind_page(repository, section="applied", kind="disc_missing", after=None, limit=5)
+    assert [(row["field"], row["track_number"], row["current_value"], row["proposed_value"]) for row in album["rows"]] == [
+        ("disc_number", 1, "0", "2"), ("disc_number", 2, "0", "2")]
+
+
 def test_a_title_and_its_credit_row_are_decided_each_on_its_own(monkeypatch):
     # Each row is a separate change; undoing or approving one never touches the other.
     setup_url, repository, _ids = _corrections(monkeypatch)

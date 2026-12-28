@@ -88,6 +88,8 @@ AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", 
 REVIEW_KINDS = frozenset(KINDS) - AUTO_KINDS
 # The Edits Queue review group of albums the guard (or an ambiguous pairing) sends to review whole.
 WHOLE_ALBUM_GROUP = "whole_album"
+# The group of the empty disc numbers filled in (disc_split rows).
+DISC_MISSING_GROUP = "disc_missing"
 SUBSTANTIAL_TITLE_KINDS = frozenset({"track_title", "album_title"})
 # More than this share of an album's titles changing substantially sends it to review whole.
 GUARD_SHARE = 0.30

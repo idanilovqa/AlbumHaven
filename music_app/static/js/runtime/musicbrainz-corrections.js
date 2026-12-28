@@ -188,7 +188,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   leading_the: 'Artist: a leading "The"', placeholder: 'Placeholder filled in', sequence_title: 'Title from the track list',
   disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition', original_year: 'Original release year',
   // One proposal per album, decided from any of its rows.
-  track_order: 'MusicBrainz: track order differs',
+  track_order: 'MBID: Track order differs',
+  disc_missing: 'Disc number missing',
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
   suite_part: 'Part of a suite',

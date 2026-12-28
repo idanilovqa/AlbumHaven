@@ -33,7 +33,7 @@ from music_app.services.musicbrainz_corrections_search import (
     ARTIST_FIELDS, artists_joined_kind, contains_indexed, contains_patterns, fill_search_texts, row_search_text,
     unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
-    ALBUM_FOLDER_KIND, ALBUM_OWN_FIELDS, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist,
+    ALBUM_FOLDER_KIND, ALBUM_OWN_FIELDS, DISC_MISSING_GROUP, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist,
     mark_foreign_folders, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
@@ -1004,6 +1004,9 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
     order by correction.disc_number, correction.track_number, correction.field;
 """
 
+# A song's empty disc number filled in: listed as "Disc number missing", apart from a disc told otherwise.
+_DISC_MISSING_SQL = "field = 'disc_number' and current_value in ('', '0')"
+
 # The Edits Queue: "applied" (the automatic history) or "review" (waiting, and approved until it is
 # written), by kind; albums sent to review whole form their own review group. These are the given albums'
 # rows with section and group. A row has at most one decision (its primary key is _DECISION_MATCH),
@@ -1045,7 +1048,8 @@ def _listed_sql(*, named: bool = False) -> str:
     ), listed as (
       select case when state in ('pending', 'approved') then 'review' else 'applied' end as section,
              case when state in ('pending', 'approved') and review_whole then '{WHOLE_ALBUM_GROUP}'
-                  when artists_joined then joined_kind else kind end as grouping,
+                  when artists_joined then joined_kind
+                  when kind = 'disc_split' and {_DISC_MISSING_SQL} then '{DISC_MISSING_GROUP}' else kind end as grouping,
              {_leaves_at_sql("correction.state", "correction.decided_at")} as leaves_at,
              correction.*
       from paired correction

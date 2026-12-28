@@ -845,7 +845,7 @@ test('a row of an album track order decides and updates the whole order, under i
       body: { albums: [{ ...ALBUM, rows: [order(1, '1', '2'), order(2, '2', '1')] }], next_after: null } },
     'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 2 } } });
   await context.loadUtilityEditsQueue(true);
-  assert.match(text(detail.innerHTML), /MusicBrainz: track order differs 1 album, 2 changes/);
+  assert.match(text(detail.innerHTML), /MBID: Track order differs 1 album, 2 changes/);
   const rows = () => vm.runInContext("editsQueueListedRows().filter((entry) => entry.kind === 'track_order')", context);
   const before = requests.length;
 
@@ -890,11 +890,12 @@ test('empty disc numbers filled in are one row of the album, from none', async (
     proposed_value: '2', kind: 'disc_split', mode: 'review', state: 'pending', track_title: `Song ${track}`, track_count: 9 });
   const { context, detail } = queueContext({
     'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
-      kinds: [...REVIEW.kinds, { kind: 'disc_split', albums: 1, rows: 3 }] } },
-    'GET /api/musicbrainz/corrections/edits/disc_split?section=review&limit=50': { status: 200,
+      kinds: [...REVIEW.kinds, { kind: 'disc_missing', albums: 1, rows: 3 }] } },
+    'GET /api/musicbrainz/corrections/edits/disc_missing?section=review&limit=50': { status: 200,
       body: { albums: [{ ...ALBUM, rows: [1, 2, 3].map(fill) }], next_after: null } } });
   await context.loadUtilityEditsQueue(true);
-  const html = detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-disc_split"')).split('</details>')[0];
+  assert.match(text(detail.innerHTML), /Disc number missing 1 album, 3 changes/);
+  const html = detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-disc_missing"')).split('</details>')[0];
   assert.equal(html.match(/data-edits-queue-row="/g).length, 1);
   assert.match(text(html), /tracks 1–3 Disc number none → 2/);
   assert.doesNotMatch(text(html), /move/);

@@ -228,6 +228,25 @@ def test_live_applied_titles_leave_the_queue_when_cleared_and_after_their_days(w
     assert edits.counts(now=NOW + timedelta(days=400))[0] == {"review": (1, 1)}
 
 
+def test_live_the_time_of_a_loose_tracks_decisions_is_printed(watcher_repair_inventory, capsys):
+    """What one decision and one write's record take, for a comparison between commits; it asserts their effect only."""
+    import time
+
+    tracks = _seed(watcher_repair_inventory, *["review"] * 40)
+    edits = _edits(watcher_repair_inventory)
+    taken = []
+    for track in tracks:
+        started = time.perf_counter()
+        assert edits.decide(decision="approved", from_states=("pending",), picked=[_picked(track)],
+                            actor_account_id=None, now=NOW) == 1
+        taken.append(time.perf_counter() - started)
+    taken.sort()
+    with capsys.disabled():
+        print(f"\n[loose-decision] median {taken[len(taken) // 2] * 1000:.2f} ms, slowest {taken[-1] * 1000:.2f} ms"
+              f" over {len(taken)} decisions", flush=True)
+    assert edits.counts(now=NOW)[0] == {"review": (40, 40)}
+
+
 def test_live_a_run_over_the_loose_tracks_rest_leaves_those_already_read(watcher_repair_inventory):
     from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
 

@@ -636,10 +636,11 @@ function buildConvertChangeHtml(row) {
 }
 
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
-// An album's files outside its folder: from that folder to "New folder" (the row's Move to line holds the folder).
+// An album's files outside its folder: that folder alone, as the one they go to exists and its Move to line names it.
 // A row that cannot be approved yet, for want of a folder, says so.
 function buildFolderChangeHtml(row, from) {
-  const change = window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
+  const change = row.kind === 'album_folder' ? `<span>${escapeHtml(from)}</span>`
+    : window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
   return withStayedReasonHtml(row, editsQueueLacksFolder(row)
     ? `<span class="edits-queue-change">${change}${buildStatusBadgeHtml({ label: 'Choose a folder first', size: 'small' })}</span>`
     : change);

@@ -12276,7 +12276,8 @@ def test_problematic_summary_matches_detail_reason_order_and_exclusions(kind, ex
         _problematic_album_summary_payload,
     )
 
-    paths = ["library/a/z.flac", "library/b/same.flac", "library/c/SAME.flac", "library/d/same.flac"]
+    paths = ["library/attic/z.flac", "library/bakery/same.flac", "library/cellar/SAME.flac",
+             "library/dairy/same.flac"]
     entries = [
         {"path": path, "album": "Album", "album_artist": "Artist", "artist": "Artist",
          "title": f"Track {'ABCD'[index]}", "year": 2001, "track_number": index + 1, "disc_number": 1}

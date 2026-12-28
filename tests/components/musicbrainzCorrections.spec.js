@@ -1720,7 +1720,9 @@ for (const [name, viewport] of VIEWPORTS) {
     });
     const spread = kindGroup(page, 'album_folder');
     await expect(spread.locator('[data-edits-queue-row]')).toContainText('New downloads/Ember Season');
-    await expect(spread.locator('[data-edits-queue-row] .alert-label')).toHaveText('New folder');
+    // The folder they go to exists: the Move to line names it, and no chip calls it new.
+    await expect(spread.locator('[data-edits-queue-row] .alert-label')).toHaveCount(0);
+    await expect(spread.locator('[data-edits-queue-row]')).not.toContainText('New folder');
     await expect(spread.getByRole('textbox', { name: 'Folder to move the files to' })).toHaveValue('X:/Library/Fixture Avenue/Ember Season');
 
     const found = kindGroup(page, 'release_folder');

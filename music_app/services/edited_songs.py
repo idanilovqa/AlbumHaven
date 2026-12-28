@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hmac
 import os
 from pathlib import Path
+import stat
 
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.storage_devices import file_identity
@@ -93,8 +94,8 @@ def check_edited_songs(
 
     `entries`: the library's entry of each path to write; `tracks`: what the page showed there; `noted_identity`: the
     number stored for a path when the save joined the queue (None: only songs shown with a mark are checked). One
-    look at each file; only a file with another number, or with none to compare, is read. A file that is not there is
-    in neither answer: its write reports it.
+    look at each file; only a file with another number, or with none to compare, is read. A file that is not there,
+    or a folder in its place, is in neither answer: its write reports it.
     """
     from music_app.services.metadata import read_metadata_for_file
 
@@ -104,8 +105,11 @@ def check_edited_songs(
         if not mark and noted_identity is None:
             return None
         try:
-            identity = file_identity(path, os.stat(path))
+            found = os.stat(path)
+            identity = file_identity(path, found)
         except OSError:
+            return None
+        if not stat.S_ISREG(found.st_mode):
             return None
         shown = _shown_song(track, entries[path])
         noted = noted_identity(path) if noted_identity is not None and not mark else None

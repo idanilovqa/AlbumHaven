@@ -358,6 +358,29 @@ def test_live_a_page_from_before_the_sign_in_key_was_replaced_never_writes_into_
     _assert_refused_and_nothing_written(route, first, second, status, payload)
 
 
+def test_live_recovery_settles_a_save_whose_every_file_is_gone(songs):
+    """The app stopped in a save and the album was deleted before the next start. The record is closed, with its files
+    still named in it."""
+    from music_app.services.library_roots import library_root_cache_identity
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+    from music_app.services.tag_edit_recovery import reconcile_unfinished_tag_edit_intents_on_startup
+
+    route, first, second, _page = songs
+    PostgresTagEditIntentRepository(route.config).prepare_intent(
+        library_root_identity=library_root_cache_identity(route.config),
+        changes=[{"path": path, "old_values": {"title": "Old"}, "requested_values": {"title": NEW_TITLE},
+                  "file_number": _file_number(path)} for path in (first, second)])
+    for path in (first, second):
+        Path(path).unlink()
+
+    summary = reconcile_unfinished_tag_edit_intents_on_startup(
+        SimpleNamespace(config=route.config, logger=logging.getLogger(__name__)))
+
+    assert summary["rolled_back"] == 1 and summary["failed"] == 0, summary
+    records = _rows(route.setup_url, "select status, jsonb_array_length(changes) as files from library.tag_edit_intents")
+    assert [(row["status"], row["files"]) for row in records] == [("rolled_back", 2)]
+
+
 def test_live_recovery_after_a_stop_never_puts_old_tags_into_another_song(songs):
     """The app stopped in a save that exchanges two track numbers, after its first file. The files change places
     before the next start: each path then holds a number the save knows, in the other song."""

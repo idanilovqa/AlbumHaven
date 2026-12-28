@@ -448,8 +448,9 @@ def test_startup_recovery_settles_a_record_whose_every_file_is_missing(monkeypat
     )
 
     assert summary == {"completed": 0, "rolled_back": 1, "reconciled_external": 0, "failed": 0}
-    assert [(call[0], call[2]["status"], call[2]["unsaved_paths"]) for call in calls] == [
-        ("terminal", "rolled_back", raw),
+    # The record keeps its files: the database refuses one without any.
+    assert [(call[0], call[2]["status"], call[2].get("unsaved_paths")) for call in calls] == [
+        ("terminal", "rolled_back", None),
     ]
     assert persisted == []
 

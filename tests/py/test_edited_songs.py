@@ -101,6 +101,7 @@ def test_without_numbers_only_another_title_and_track_is_another_song(disk, chan
     ({"album": "one album"}, {"album": "One  Album"}, True),  # letter case and spaces
     ({"artist": "Caf\u00e9"}, {"artist": "Cafe\u0301"}, True),  # one letter, or a letter and its accent
     ({"genre": "Rock; Jazz"}, {"genre": "Rock"}, False),
+    ({"title": ""}, {}, False), ({}, {"title": None}, False),  # without a title on both sides the length decides
     ({}, {"title": "Renamed"}, False), ({}, {"track_number": 2}, False),
     ({"genre": "Rock"}, {"genre": "Jazz"}, False), ({"year": 2026}, {"year": 2025}, False),
     ({"album": "One Album"}, {"album": "Another Album"}, False),

@@ -90,7 +90,10 @@ def _plain_text(value: object) -> str:
 
 def _shows_the_files_tags(shown: Mapping[str, object], current: Mapping[str, object]) -> bool:
     """No tag the page showed has another value in the file, so a save overwrites nothing its user did not see.
-    A tag that either side does not hold cannot tell; a change of letter case or of the Unicode form alone is none."""
+    A tag that either side does not hold cannot tell; a change of letter case or of the Unicode form alone is none.
+    The title must tell: without one on both sides nothing says that this is the song."""
+    if not _plain_text(shown.get("title")) or not _plain_text(current.get("title")):
+        return False
     for field in _SHOWN_TAGS:
         if field in _SHOWN_NUMBERS:
             sides = _number(shown.get(field)), _number(current.get(field))

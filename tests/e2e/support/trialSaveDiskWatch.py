@@ -23,7 +23,16 @@ class _Memory(ctypes.Structure):
         (name, ctypes.c_size_t) for name in ("peak_ws", "ws", "qpp", "qp", "qpn", "qn", "pagefile", "peak_pagefile")]
 
 
-_samples: deque = deque(maxlen=6000)
+class _ProcessIo(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_ulonglong) for name in ("reads", "writes", "others", "read", "written", "other")]
+
+
+class _CounterValue(ctypes.Structure):
+    _fields_ = [("status", ctypes.c_uint32), ("value", ctypes.c_double)]
+
+
+_EACH_SECOND_FOR = 90
+_samples: deque = deque(maxlen=12000)
 _began = time.perf_counter()
 
 
@@ -71,6 +80,80 @@ def _sample_forever() -> None:
             time.sleep(0.01)
     except Exception as exc:
         print(f"[trial-disk] stopped: {type(exc).__name__}", flush=True)
+
+
+class _UnwrittenMemory:
+    """What Windows has yet to write out: its own counters, read in this process."""
+
+    NAMES = (r"\Memory\Modified Page List Bytes", r"\Cache\Dirty Pages")
+
+    def __init__(self):
+        self._pdh = ctypes.WinDLL("pdh")
+        self._pdh.PdhOpenQueryW.argtypes = [ctypes.c_wchar_p, ctypes.c_size_t, ctypes.c_void_p]
+        self._pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_size_t, ctypes.c_void_p]
+        self._pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+        self._pdh.PdhGetFormattedCounterValue.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+        self._query = ctypes.c_void_p()
+        self._pdh.PdhOpenQueryW(None, 0, ctypes.byref(self._query))
+        self._counters = []
+        for name in self.NAMES:
+            counter = ctypes.c_void_p()
+            code = self._pdh.PdhAddEnglishCounterW(self._query, name, 0, ctypes.byref(counter))
+            self._counters.append(counter if code == 0 else None)
+
+    def read(self) -> list[float | None]:
+        self._pdh.PdhCollectQueryData(self._query)
+        values = []
+        for counter in self._counters:
+            value = _CounterValue()
+            failed = counter is None or self._pdh.PdhGetFormattedCounterValue(counter, 0x200, None, ctypes.byref(value))
+            values.append(None if failed else value.value)
+        return values
+
+
+def _written_by_process(kernel) -> dict[tuple[int, str], int]:
+    """Bytes each process has handed over for writing so far, by the program's name. Both disks and pipes together."""
+    pids, got = (ctypes.c_uint32 * 2048)(), ctypes.c_uint32()
+    kernel.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(got))
+    written = {}
+    for pid in pids[:got.value // 4]:
+        handle = kernel.OpenProcess(0x1000, 0, pid)
+        if not handle:
+            continue
+        try:
+            io, name, size = _ProcessIo(), ctypes.create_unicode_buffer(1024), ctypes.c_uint32(1024)
+            if kernel.GetProcessIoCounters(handle, ctypes.byref(io)):
+                known = kernel.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+                written[pid, name.value.rsplit("\\", 1)[-1] if known else "Windows"] = io.written
+        finally:
+            kernel.CloseHandle(handle)
+    return written
+
+
+def _tell_each_second() -> None:
+    try:
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel.K32EnumProcesses.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+        kernel.GetProcessIoCounters.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+        memory, since, before = _UnwrittenMemory(), _now(), _written_by_process(kernel)
+        for _ in range(_EACH_SECOND_FOR):
+            time.sleep(1)
+            now, after = _now(), _written_by_process(kernel)
+            grown = sorted(((after[key] - before.get(key, 0), key[1]) for key in after if key in before), reverse=True)
+            programs = ", ".join(f"{name} {size / 2**20:.1f}" for size, name in grown[:4] if size > 100_000) or "none"
+            modified, dirty = memory.read()
+            took = _now() - now
+            print(f"[trial-disk] second at {now:.0f}: modified "
+                  f"{'?' if modified is None else f'{modified / 2**20:.0f} MB'}, dirty "
+                  f"{'?' if dirty is None else f'{dirty * 4096 / 2**20:.0f} MB'}; {_window(since, now)}; "
+                  f"MB handed over by {programs}; reading took {took:.0f} ms", flush=True)
+            since, before = now, after
+    except Exception as exc:
+        print(f"[trial-disk] each second stopped: {type(exc).__name__}: {str(exc)[:80]}", flush=True)
 
 
 def _window(start: float, end: float) -> str:
@@ -161,3 +244,4 @@ def start() -> None:
 
     metadata.clear_read_only_flag = timed_flag
     threading.Thread(target=_sample_forever, name="trial-disk", daemon=True).start()
+    threading.Thread(target=_tell_each_second, name="trial-disk-second", daemon=True).start()

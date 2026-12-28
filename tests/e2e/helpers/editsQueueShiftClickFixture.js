@@ -32,7 +32,7 @@ const CHANGES = ({ token, long }) => `
          case when n <= ${long} then 'Quiet Harbour ' else 'North Pier ' end || lpad(n::text, 3, '0') as released
   from generate_series(1, ${long + SHIFT_CLICK_SPACING}) n`;
 
-// Albums, songs, releases and matches of `changes`. Their matches come first, so the songs mark the albums.
+// Releases, albums, matches and songs of `changes`. An album's match comes before its song, so the song marks the album.
 const STORE = ({ artist }, changes) => `
 insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)
   select md5('group ' || key)::uuid, album, now() from (${changes}) changes;
@@ -42,15 +42,15 @@ insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, a
            'position', 1, 'title', released, 'artist_credit', credit)))), now()
   from (${changes}) changes
   cross join (select '[{"name": "${artist}", "artist_name": "${artist}", "join_phrase": ""}]'::jsonb as credit) credited;
-insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid, release_mbid,
-    matcher_version, observed_at, match_quality, signals)
-  select ${LIBRARY}, key, 'release', md5('group ' || key)::uuid, md5('release ' || key)::uuid, 999, now(), 'order_exact',
-         array['durations'] from (${changes}) changes;
 insert into library.local_artists (library_id, artist_key, name, metadata)
   values (${LIBRARY}, '${artist}', '${artist}', '{}'::jsonb) on conflict (library_id, artist_key) do nothing;
 insert into library.local_albums (library_id, artist_id, album_key, title, metadata)
   select artists.library_id, artists.id, key, album, '{}'::jsonb from (${changes}) changes
   join library.local_artists artists on artists.library_id = ${LIBRARY} and artists.artist_key = '${artist}';
+insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid, release_mbid,
+    matcher_version, observed_at, match_quality, signals)
+  select ${LIBRARY}, key, 'release', md5('group ' || key)::uuid, md5('release ' || key)::uuid, 999, now(), 'order_exact',
+         array['durations'] from (${changes}) changes;
 insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number, track_number, metadata)
   select albums.library_id, albums.id, albums.artist_id, key, tagged, 1, 1, '{}'::jsonb from (${changes}) changes
   join library.local_albums albums on albums.library_id = ${LIBRARY} and albums.album_key = key;`;

@@ -12,6 +12,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
 
+from music_app.services.album_bonus_joins import discs_of_one_album
 from music_app.services.album_disc_titles import clean_album_disc_marker
 from music_app.services.album_separation import is_disc_folder_name
 from music_app.services.artist_credit_parts import collapsed_credit
@@ -871,23 +872,29 @@ ALBUM_FOLDER_FILES = 500
 _BRACKETS = re.compile(r"\s*[(\[{].*$")
 
 
+def _folder_words(name: str) -> str:
+    """A title's or folder's words, a number written against a word apart from it: "1973Harbour"."""
+    return duplicate_card_text(re.sub(r"(?<=\d)(?=[^\W\d_])|(?<=[^\W\d_])(?=\d)", " ", name))
+
+
 def mark_other_albums_folders(tracks: list[dict[str, object]], folders: Iterable[Mapping[str, object]],
-                              titles: Iterable[object]) -> None:
+                              titles: Iterable[object], *, title: object) -> None:
     """Mark each track in a folder that is another album's (``other_albums_folder``), the only place a track is
     proposed to leave: one other album (``folders``: each shared folder's largest) has more than half of its files, and
-    is no other disc or edition of this album's release; and the folder is not named after this album (``titles``: its
-    own, its release's). An artist's general folder, with many albums' files, is no album's."""
-    named = {words for title in titles for text in (comparable(title), _BRACKETS.sub("", comparable(title)))
-             if (words := duplicate_card_text(text))}
+    is no other disc or edition of this album, by its release or its title; and the folder is not named after this album
+    (its ``title`` or its release's ``titles``). An artist's general folder, with many albums' files, is no album's."""
+    named = {words for name in (title, *titles) for text in (comparable(name), _BRACKETS.sub("", comparable(name)))
+             if (words := _folder_words(text))}
     others = {str(folder["folder_key"]) for folder in folders if (owner := folder.get("owner"))
-              and 2 * int(owner["files"]) > int(folder["audio"]) and not owner["same_release"]}
+              and 2 * int(owner["files"]) > int(folder["audio"]) and not owner["same_release"]
+              and not discs_of_one_album(title, owner["title"])}
     for track in tracks:
         path = str(track.get("folder") or "")
         name = folder_base_name(path)
         if is_disc_folder_name(name):
             name = f"{folder_base_name(path[:-len(name) - 1])} {name}"
         track["other_albums_folder"] = track.get("folder_key") in others and not any(
-            f" {words} " in f" {duplicate_card_text(name)} " for words in named)
+            f" {words} " in f" {_folder_words(name)} " for words in named)
 
 
 _HEADING_END = re.compile(r"[:\-\u2013\u2014,/|.]\s*$")

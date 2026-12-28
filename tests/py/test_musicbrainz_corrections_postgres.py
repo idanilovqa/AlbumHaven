@@ -2620,7 +2620,8 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
         return [row[3] for row in folder_rows()]
 
     # Many albums' songs are there: no album's folder. Another disc or edition of its own release is there.
-    others = "update library.local_track_files set scan_cache_stale = %s where private_path like '%%other _.mp3'"
+    others = ("update library.local_track_files set metadata = jsonb_build_object('scan_cache', jsonb_build_object('stale', %s::boolean))"
+              " where private_path like '%%other _.mp3'")
     assert compared_with(others, True) == []
     assert compared_with(others, False) == ["release_folder"]
     with isolatedPostgres._connect(setup_url) as connection:
@@ -2629,6 +2630,12 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
     assert compared_with("select 1") == []
     assert compared_with("delete from library.local_album_musicbrainz_releases where album_key = 'rel-harbor'") == [
         "release_folder"]
+    # The other album is this one's other disc by its title, whatever release it is matched to.
+    with isolatedPostgres._connect(setup_url) as connection:
+        [title] = connection.execute("select title from library.local_albums where album_key = 'rel-harbor'").fetchone().values()
+    retitle = "update library.local_albums set title = %s where album_key = 'rel-harbor'"
+    assert compared_with(retitle, f"{tracks[0]['album']} - Disc 2") == []
+    assert compared_with(retitle, title) == ["release_folder"]
     assert folder_rows() == [("folder", "shared", "1:1", "release_folder", "review", "pending")]
     with isolatedPostgres._connect(setup_url) as connection:
         named = connection.execute(

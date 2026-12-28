@@ -321,7 +321,7 @@ _TRACK_FOLDER_JOINS = """
 _FOREIGN_FOLDERS_SQL = f"""(
     select json_agg(json_build_object('folder_key', own.folder_key, 'audio', own.audio, 'files', own.files, 'owner',
              case when own.audio <= {ALBUM_FOLDER_FILES} then (
-               select json_build_object('files', held.files, 'same_release',
+               select json_build_object('files', held.files, 'title', holder.title, 'same_release',
                                         coalesce(owner.release_group_mbid = decision.release_group_mbid, false))
                from (select other.album_id, count(*) as files
                      from library.library_roots roots
@@ -2138,7 +2138,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     tracks = _json(row.get("tracks")) or []
     mark_foreign_folders(tracks)
     mark_other_albums_folders(tracks, _json(row.get("foreign_folders")) or [], (
-        row.get("title"), remote.get("release_title"), remote.get("release_group_title")))
+        remote.get("release_title"), remote.get("release_group_title")), title=row.get("title"))
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "edition": row.get("edition"), "artist_name": row.get("artist_name"),
         "artist_mbid": row.get("artist_mbid"),

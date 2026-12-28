@@ -141,6 +141,13 @@ def _album_name(title: object) -> str:
     return fold(_BRACKETED.sub("", album)) or fold(album)
 
 
+def discs_of_one_album(title: object, other: object) -> bool:
+    """Whether two albums in one folder are discs or editions of one album by their titles: both give the same album,
+    or one is titled as a disc ("CD 2 - Live In Marrow"), which is a disc of the album it lies with."""
+    name = _album_name(title)
+    return bool(name and name == _album_name(other)) or any(_titled_disc(text)[1] for text in (title, other))
+
+
 def own_disc_name(title: object, main_title: object, edition: object = None) -> str:
     """The name of its own an extra disc's album has: what follows the disc's number in its title, else its title
     without a bracketed "(Bonus Disc)", empty when that is the main album's with or without more ("Glasswork (Deluxe

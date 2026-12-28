@@ -1663,21 +1663,43 @@ def test_a_track_is_in_another_albums_folder_where_that_folders_other_files_outn
 
 
 @pytest.mark.parametrize(("folder", "audio", "owner", "leaves"), [
-    ("X:/Music/Ferrymen", 10, {"files": 8, "same_release": False}, True),
+    ("X:/Music/Ferrymen", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, True),
     # The folder is named after the album, or after its release; "CD2" inside it says no album.
-    ("X:/Music/1984 - Quiet Harbour & Rare Songs", 10, {"files": 8, "same_release": False}, False),
-    ("X:/Music/1984 - Harbour Nights [2001]", 10, {"files": 8, "same_release": False}, False),
-    ("X:/Music/Quiet Harbour/CD2", 10, {"files": 8, "same_release": False}, False),
-    ("X:/Music/Ferrymen/CD2", 10, {"files": 8, "same_release": False}, True),
+    ("X:/Music/1984 - Quiet Harbour & Rare Songs", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, False),
+    ("X:/Music/1984 - Harbour Nights [2001]", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, False),
+    ("X:/Music/Quiet Harbour/CD2", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, False),
+    ("X:/Music/Ferrymen/CD2", 10, {"files": 8, "same_release": False, "title": "Ferry Songs"}, True),
     # Another disc or edition of its release is there; many albums' songs are there; nothing is known of them.
-    ("X:/Music/Ferrymen", 10, {"files": 8, "same_release": True}, False),
-    ("X:/Music/The Lamplighters", 40, {"files": 12, "same_release": False}, False),
+    ("X:/Music/Ferrymen", 10, {"files": 8, "same_release": True, "title": "Ferry Songs"}, False),
+    ("X:/Music/The Lamplighters", 40, {"files": 12, "same_release": False, "title": "Ferry Songs"}, False),
     ("X:/Music/Ferrymen", 10, None, False),
 ])
 def test_a_song_leaves_a_shared_folder_only_where_it_is_another_albums(folder, audio, owner, leaves):
     track = {"folder": folder, "folder_key": folder.casefold()}
     mark_other_albums_folders([track], [{"folder_key": folder.casefold(), "audio": audio, "files": 2, "owner": owner}],
-                              ["Quiet Harbour (Live at the Mill)", "Harbour Nights (Deluxe Edition)", None])
+                              ["Harbour Nights (Deluxe Edition)", None], title="Quiet Harbour (Live at the Mill)")
+    assert track["other_albums_folder"] is leaves
+
+
+@pytest.mark.parametrize(("title", "owner", "folder", "leaves"), [
+    # Two discs of one deluxe edition in one folder, matched to different releases, under any folder name.
+    ("Tidewater (Deluxe Edition) (Live At Marrow, 23/11/1973) - Disc 2", "Tidewater (Deluxe Edition) - Disc 1",
+     "X:/Music/Set", False),
+    ("Lamps Out Early CD2", "Lamps Out Early", "X:/Music/Set", False),
+    ("Lamps Out Early", "Lamps Out Early CD2", "X:/Music/Set", False),
+    # Titled as a disc alone: a disc of the album it lies with.
+    ("CD 2 - Live at Marrow", "Lamps Out Early", "X:/Music/Set", False),
+    # The folder names the album right after the year, words joined by "_".
+    ("Tidewater", "Ferry Songs", "X:/Music/1973Tidewater(Deluxe_Edition)", False),
+    # Another album, also one whose name only begins alike or holds a number.
+    ("Tidewater", "Ferry Songs", "X:/Music/Set", True),
+    ("Tidewater", "Tidewater Nights", "X:/Music/Set", True),
+    ("Tidewater 2", "Tidewater", "X:/Music/Set", True),
+])
+def test_a_disc_in_the_folder_of_its_albums_other_disc_never_leaves_it(title, owner, folder, leaves):
+    track = {"folder": folder, "folder_key": folder.casefold()}
+    mark_other_albums_folders([track], [{"folder_key": folder.casefold(), "audio": 27, "files": 12, "owner": {
+        "files": 15, "same_release": False, "title": owner}}], [title], title=title)
     assert track["other_albums_folder"] is leaves
 
 

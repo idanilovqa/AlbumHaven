@@ -19,6 +19,8 @@ from urllib.parse import parse_qs
 from urllib.parse import urlencode
 from urllib.parse import urlsplit
 
+from fastapi.routing import iter_route_contexts
+
 from tests.py.runtime_testing import configure_test_app_paths
 
 
@@ -532,13 +534,13 @@ def _join_route_paths(prefix: str, path: str) -> str:
 
 
 def _iter_route_nodes(root: object) -> Iterable[tuple[object, str]]:
-    visited: set[int] = set()
+    visited: dict[int, object] = {}
 
     def walk(node: object, prefix: str = ""):
         node_id = id(node)
         if node_id in visited:
             return
-        visited.add(node_id)
+        visited[node_id] = node  # Kept, so no later node reuses the id.
 
         path = _route_path(node)
         joined_path = _join_route_paths(prefix, path) if path else prefix
@@ -554,7 +556,8 @@ def _iter_route_nodes(root: object) -> Iterable[tuple[object, str]]:
         for child_routes in child_containers:
             if not isinstance(child_routes, Iterable) or isinstance(child_routes, (str, bytes, bytearray)):
                 continue
-            for child in child_routes:
+            # An included router is one entry of `routes`; its contexts are the routes themselves.
+            for child in iter_route_contexts(child_routes):
                 yield from walk(child, child_prefix)
 
     yield from walk(root)

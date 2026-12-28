@@ -14,6 +14,7 @@ from music_app.routes.musicbrainz_corrections_asgi import (
     project_correction_into_problematic_detail,
     project_correction_problems_into_problematic_files,
 )
+from music_app.services.edits_queue_states import choices, queue_filter
 from music_app.services.capabilities import capability_keys_for_roles
 from music_app.services.private_route_boundary import private_action_for_route
 from tests.py.asgi_testing import collect_route_paths
@@ -27,6 +28,7 @@ ROUTES = [
     ("/api/musicbrainz/corrections/albums", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/edits", "GET", "library.problems.read"),
+    ("/api/musicbrainz/corrections/edits/filter", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/edits/{kind}", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/rows/{action}", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/rows/run", "GET", "library.problems.read"),
@@ -59,6 +61,7 @@ class Corrections:
         self.calls = []
         self.run = {"action": "undo", "checked": 0, "total": 4300, "running": True, "failed": False}
         self.going = False
+        self.states_ready = True
 
     def matcher_notice(self):
         self.calls.append(("matcher_notice", {}))
@@ -94,8 +97,20 @@ class Corrections:
                 "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7},
                 "pages": {group["kind"]: self._page(None, 2) for group in kinds if group["kind"] not in collapsed}}
 
-    def edits_queue_sections(self, *, collapsed=frozenset(), query=None):
-        self.calls.append(("edits_queue_sections", {"collapsed": collapsed, **({} if query is None else {"query": query})}))
+    def queue_filter_counts(self):
+        self.calls.append(("queue_filter_counts", {}))
+        return {"ready": self.states_ready, "choices": choices(automatic=False), "counts": [
+            {"state": "state_pending", "kind": "case", "rows": 4, "left_rows": 0, "private": "x"}] if self.states_ready else []}
+
+    def edits_queue_flat_page(self, *, after, limit, through=None, wanted=None):
+        self.calls.append(("edits_queue_flat_page", {"wanted": wanted}))
+        return {"albums": [], "more": False, "next": None, "reached": True}
+
+    def edits_queue_sections(self, *, collapsed=frozenset(), query=None, **filtered):
+        self.calls.append(("edits_queue_sections", {"collapsed": collapsed, **({} if query is None else {"query": query}),
+                                                    **filtered}))
+        if filtered and not self.states_ready:
+            return None
         kinds = [{"kind": "case", "albums": 1, "rows": 2}, {"kind": "spacing", "albums": 3, "rows": 3}]
         return {"sections": {section: {"kinds": kinds, "pages": {group["kind"]: self._page(None, 2) for group in kinds
                                                                   if group["kind"] not in collapsed}}
@@ -103,9 +118,9 @@ class Corrections:
                 **({} if query is None else {"partial": query == "the"}),
                 "write_count": 9, "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7}}
 
-    def edits_queue_page(self, *, section, kind, after, limit, through=None):
+    def edits_queue_page(self, *, section, kind, after, limit, through=None, **filtered):
         self.calls.append(("edits_queue_page", {"section": section, "kind": kind, "after": after, "limit": limit,
-                                                **({"through": through} if through else {})}))
+                                                **({"through": through} if through else {}), **filtered}))
         page = self._page(after, limit)
         listed = [album["album_key"] for album in page["albums"]]
         return {**page, "reached": not page["more"] or through is None or through <= listed[-1]}
@@ -182,6 +197,7 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("GET", "/api/musicbrainz/corrections?album_key=lumor", None),
     ("GET", "/api/musicbrainz/corrections/edits?section=applied", None),
     ("GET", "/api/musicbrainz/corrections/edits/case?section=applied", None),
+    ("GET", "/api/musicbrainz/corrections/edits/filter", None),
     ("POST", "/api/musicbrainz/corrections/rows/undo", {"section": "applied", "all": True}),
     ("POST", "/api/musicbrainz/corrections/clear-applied", None),
     ("PUT", "/api/musicbrainz/corrections/settings", {"auto_submit_bulks": True}),
@@ -506,6 +522,56 @@ def test_the_search_box_query_reaches_the_queues_reads_and_an_empty_box_asks_for
     assert one["kinds"] and "sections" not in one
     # An empty box is the whole queue: no search is asked, and nothing says how much a search found.
     assert corrections.calls[3] == ("edits_queue_sections", {"collapsed": frozenset()}) and "partial" not in whole
+
+
+FILTERED = queue_filter(["state_pending", "state_approved"], ["state_approved"], ["case"])
+FILTER_QUERY = "states=state_approved,state_pending&left=state_approved&kinds=case"
+
+
+def test_the_filter_reaches_the_queues_reads_and_its_runs_and_nothing_else_does():
+    corrections = Corrections()
+    built = app(corrections=corrections)
+    root = "/api/musicbrainz/corrections"
+    named = {"filter": {"states": ["state_pending", "state_approved"], "left": ["state_approved"], "kinds": ["case"]}}
+
+    assert request(built, "GET", f"{root}/edits?section=all&{FILTER_QUERY}")[0] == 200
+    assert request(built, "GET", f"{root}/edits/case?section=review&{FILTER_QUERY}")[0] == 200
+    assert request(built, "GET", f"{root}/flat?{FILTER_QUERY}")[0] == 200
+    assert request(built, "POST", f"{root}/rows/approve", json_body={"all": True, **named})[0] == 202
+    assert [call[1].get("wanted") for call in corrections.calls] == [FILTERED] * 4
+
+    corrections.calls.clear()
+    assert request(built, "GET", f"{root}/edits?section=all&states=&left=&kinds=")[0] == 200
+    assert "wanted" not in corrections.calls[0][1], "an empty filter is none"
+
+
+def test_the_filters_counts_come_with_its_choices_and_none_until_they_are_complete():
+    corrections = Corrections()
+    built = app(corrections=corrections)
+
+    status, told = request(built, "GET", "/api/musicbrainz/corrections/edits/filter")
+    assert status == 200 and told["ready"] is True
+    assert told["counts"] == [{"state": "state_pending", "kind": "case", "rows": 4, "left_rows": 0}]
+    assert [choice["key"] for choice in told["choices"]] == ["pending", "to_write", "applied", "written", "undone", "failed"]
+    assert corrections.calls == [("queue_filter_counts", {})]
+
+    corrections.states_ready = False
+    told = request(built, "GET", "/api/musicbrainz/corrections/edits/filter")[1]
+    assert told["ready"] is False and told["counts"] == []
+    status, refused = request(built, "GET", f"/api/musicbrainz/corrections/edits?section=all&{FILTER_QUERY}")
+    assert status == 409 and "still being counted" in str(refused)
+    assert request(built, "GET", "/api/musicbrainz/corrections/edits?section=all")[0] == 200
+
+
+@pytest.mark.parametrize("path", [
+    "edits?section=all&states=pending", "edits?section=all&left=state_pending", "edits?section=applied&kinds=case",
+    "edits?section=all&kinds=" + "x" * 101, "edits/case?states=state_unknown", "flat?states=state_pending&left=state_applied",
+])
+def test_a_filter_the_menu_cannot_send_is_refused_and_nothing_is_read(path):
+    corrections = Corrections()
+
+    assert request(app(corrections=corrections), "GET", f"/api/musicbrainz/corrections/{path}")[0] == 400
+    assert corrections.calls == []
 
 
 @pytest.mark.parametrize("path", [

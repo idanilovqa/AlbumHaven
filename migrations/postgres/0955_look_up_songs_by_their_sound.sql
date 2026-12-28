@@ -9,8 +9,9 @@
 -- library.track_sounds: one row per song asked: its fingerprint, for the file as it was, and the recordings named.
 -- A loose track's suggestion is a row of library.local_track_musicbrainz_corrections marked found_by 'sound'.
 -- An album's is an Edits Queue row of kind 'sound_release', field 'release', whose value is the release group's id. The
--- trigger on the look-ups marks the album for its comparison when its suggestion comes, changes or goes.
--- Rollback: drop the three tables with their trigger function, the index and the column, delete the rows, decisions and
+-- trigger on the look-ups marks the album for its comparison when its suggestion comes, changes or goes; the one on the
+-- decisions notes its approval on the look-up, where the lane finds it.
+-- Rollback: drop the trigger on the decisions, the three tables, the two trigger functions, the index and the column, delete the rows, decisions and
 -- exceptions of field 'release', and put back the constraints of 0488 with 'edition' (0760).
 
 create table if not exists library.track_sounds (
@@ -45,11 +46,14 @@ create table if not exists library.sound_lookups (
   songs integer check (songs >= 0),
   asked integer check (asked between 0 and songs),
   agreeing integer check (agreeing between 0 and asked),
+  -- When its suggestion was approved in the Edits Queue; null again once it is saved, undone or another one.
+  approved_at timestamptz,
   due_at timestamptz not null,
   leased_until timestamptz,
   created_at timestamptz not null default now(),
   finished_at timestamptz,
   check (num_nonnulls(track_id, album_key) = 1),
+  check (approved_at is null or result = 'suggested'),
   check (release_group_mbid is null or album_key is not null and result = 'suggested'),
   unique (library_id, album_key),
   foreign key (library_id, album_key) references library.local_albums(library_id, album_key)
@@ -59,6 +63,10 @@ create unique index if not exists sound_lookups_track_idx on library.sound_looku
 create index if not exists sound_lookups_due_idx on library.sound_lookups (library_id, due_at, id);
 create index if not exists sound_lookups_suggested_idx on library.sound_lookups (library_id, album_key)
   where album_key is not null and result = 'suggested';
+
+-- The approved ones alone: while no approval waits, asking for the next one reads no row.
+create index if not exists sound_lookups_approved_idx on library.sound_lookups (library_id, approved_at, id)
+  where approved_at is not null;
 
 create or replace function library.mark_sound_lookup_album()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
@@ -83,6 +91,24 @@ create trigger sound_lookup_suggestion_delete
   after delete on library.sound_lookups
   for each row when (old.album_key is not null and old.result = 'suggested')
   execute function library.mark_sound_lookup_album();
+
+create or replace function library.note_sound_release_decision()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  update library.sound_lookups
+  set approved_at = case when new.decision = 'approved' then new.decided_at end
+  where library_id = new.library_id and album_key = new.album_key and result = 'suggested'
+    and release_group_mbid::text = new.proposed_value;
+  return null;
+end;
+$$;
+
+-- Every other decision pays the comparison of its field alone.
+drop trigger if exists sound_release_decided on library.local_album_musicbrainz_correction_decisions;
+create trigger sound_release_decided
+  after insert or update of decision on library.local_album_musicbrainz_correction_decisions
+  for each row when (new.field = 'release')
+  execute function library.note_sound_release_decision();
 
 create table if not exists library.sound_lookup_cursors (
   library_id bigint not null references library.libraries(id) on delete cascade,

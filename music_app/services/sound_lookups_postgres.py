@@ -112,19 +112,19 @@ _CLAIM_SQL = _active_library_cte() + """
     returning lookups.id, lookups.library_id, lookups.track_id, lookups.album_key, lookups.created_at,
               lookups.result
 """
-# The next approved release group, held, with who approved it. Read by the index of the suggestions alone.
+# The next approved release group, held, with who approved it, by the index of the approved ones: none waits, none read.
 _CLAIM_APPROVED_SQL = _active_library_cte() + f"""
     , approved as (
       select lookups.id, decision.decided_by_account_id
       from active_library
       join library.sound_lookups lookups on lookups.library_id = active_library.library_id
-       and lookups.album_key is not null and lookups.result = 'suggested'
+       and lookups.approved_at is not null
       join library.local_album_musicbrainz_correction_decisions decision
         on decision.library_id = lookups.library_id and decision.album_key = lookups.album_key
        and decision.field = '{SOUND_FIELD}' and decision.disc_number = 0 and decision.track_number = 0
        and decision.current_value = '' and decision.proposed_value = lookups.release_group_mbid::text
       where decision.decision = 'approved' and (lookups.leased_until is null or lookups.leased_until <= %(now)s)
-      order by decision.decided_at, lookups.id limit 1
+      order by lookups.approved_at, lookups.id limit 1
       for update of lookups skip locked
     )
     update library.sound_lookups lookups set leased_until = %(leased_until)s from approved where lookups.id = approved.id
@@ -184,11 +184,18 @@ _STORE_SOUND_SQL = """
           start_seconds = excluded.start_seconds, seconds = excluded.seconds, fingerprint = excluded.fingerprint,
           answer = excluded.answer, recordings = excluded.recordings, asked_at = excluded.asked_at
 """
-_FINISH_SQL = """
-    update library.sound_lookups
+# A release group approved before, and found again, is approved.
+_FINISH_SQL = f"""
+    update library.sound_lookups lookups
     set result = %(result)s, release_group_mbid = %(release_group_mbid)s, release_group_title = %(release_group_title)s,
         songs = %(songs)s, asked = %(asked)s, agreeing = %(agreeing)s, due_at = %(due_at)s, leased_until = null,
-        finished_at = %(now)s
+        finished_at = %(now)s,
+        approved_at = (
+          select decision.decided_at from library.local_album_musicbrainz_correction_decisions decision
+          where decision.library_id = lookups.library_id and decision.album_key = lookups.album_key
+            and decision.field = '{SOUND_FIELD}' and decision.disc_number = 0 and decision.track_number = 0
+            and decision.current_value = '' and decision.proposed_value = %(release_group_mbid)s::text
+            and decision.decision = 'approved')
     where id = %(id)s
 """
 # A change the matching by names proposes, or a person decided, is never replaced by one found by sound.

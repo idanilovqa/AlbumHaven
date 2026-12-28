@@ -69,6 +69,7 @@ function loadContext({ items = [], responses = {}, owner = true, activeTab = 'pr
     'music_app/static/js/runtime/album-track-table.js',
     'music_app/static/js/runtime/utility-list-builders.js',
     'music_app/static/js/runtime/musicbrainz-corrections.js',
+    'music_app/static/js/runtime/edits-queue-filter.js',
   ]) {
     vm.runInContext(read(file), context, { filename: file });
   }
@@ -2688,6 +2689,70 @@ test('a word of one or two letters beside a longer word is sent with it', async 
     ['/api/musicbrainz/corrections/edits?section=all&query=k9%20sail']);
 });
 
+const FILTER_CHOICES = [{ key: 'pending', states: ['state_pending'], left: [] }, { key: 'to_write', states: ['state_applied'], left: ['state_applied'] },
+  { key: 'applied', states: ['state_applied'], left: [] }, { key: 'undone', states: ['state_undone'], left: [] }];
+const filteredQueue = (rows, extra = {}) => ({ status: 200, body: { section: 'all', write_count: 7, settings: APPLIED.settings, states_ready: true,
+  choices: FILTER_CHOICES, sections: { review: { kinds: [], pages: {} }, applied: { kinds: rows ? [{ kind: 'case', albums: null, rows }] : [],
+    pages: rows ? { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } : {} } }, ...extra } });
+const openedWithFilter = async (extra = {}) => {
+  const url = 'GET /api/musicbrainz/corrections/edits?section=all';
+  const page = queueContext({ [url]: filteredQueue(1), [`${url}&states=state_applied`]: filteredQueue(1),
+    [`${url}&states=state_undone`]: filteredQueue(0), [`${url}&states=state_applied&left=state_applied`]: filteredQueue(1), ...extra });
+  await page.context.loadUtilityEditsQueue(true);
+  page.requests.length = 0;
+  return page;
+};
+
+test('a filter reads only its changes, says so over the list, and its two buttons decide only what it shows', async () => {
+  const { context, requests, detail } = await openedWithFilter({
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { run: null } } });
+  await context.setEditsQueueFilter({ states: ['applied'] });
+  assert.deepEqual(requests.map(([method, url]) => [method, url]), [['GET', '/api/musicbrainz/corrections/edits?section=all&states=state_applied']]);
+  assert.match(text(detail.innerHTML), /Applied 1 change\. Clear filter/);
+  assert.match(text(detail.innerHTML), /Case only 1 change /, 'how many albums it holds is not known');
+  assert.match(text(context.buildEditsQueueTopActionsHtml()), /^Undo all shown Clear applied$/);
+
+  await context.decideEditsQueueTop('undo');
+  const [, , body] = requests.find(([method]) => method === 'POST');
+  assert.equal(JSON.stringify(body), JSON.stringify({ all: true, filter: { states: ['state_applied'], left: [], kinds: [] } }));
+});
+
+test('Write to files writes with no selection only where the filter shows all there is to write; its short cut shows that', async () => {
+  const { context, detail } = await openedWithFilter();
+  vm.runInContext('editsQueueWrite.enabled = true', context);
+  const write = () => context.buildEditsQueueWriteButtonHtml(true);
+  assert.match(context.buildEditsQueueToBeWrittenHtml(), /aria-label="Show only the changes to be written"/);
+  await context.setEditsQueueFilter({ states: ['applied'] });
+  assert.match(write(), /title="Clear the filter, or select the changes to write\."/);
+  await context.setEditsQueueFilter({ states: ['to_write'] });
+  assert.doesNotMatch(write(), /title=/);
+  assert.match(context.buildEditsQueueToBeWrittenHtml(), /aria-label="Show all changes"/);
+});
+
+test('a filter that finds nothing keeps its line and the way out, with nothing to decide', async () => {
+  const { context, detail } = await openedWithFilter();
+  await context.setEditsQueueFilter({ states: ['undone'] });
+  assert.match(text(detail.innerHTML), /Undone 0 changes\. Clear filter/);
+  assert.match(text(detail.innerHTML), /No matching changes\./);
+  assert.match(context.buildEditsQueueTopActionsHtml(), /disabled[^>]*data-edits-queue-top-action="undo"|data-edits-queue-top-action="undo"[^>]*disabled/);
+});
+
+test('"Selected" shows the selected changes alone, asks nothing, and ends with the selection', async () => {
+  const { context, requests } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+  requests.length = 0;
+  const shown = () => vm.runInContext('(editsQueue.kinds || []).flatMap((group) => editsQueueListRows(group.kind).map((row) => row.id))', context).length;
+  const whole = shown();
+  vm.runInContext('editsQueue.selected = new Set([editsQueueShownListedRows()[0].id])', context);
+  context.pickEditsQueueFilter('states', 'selected');
+  assert.ok(whole > 1);
+  assert.equal(shown(), 1);
+  assert.match(text(vm.runInContext('buildEditsQueueNoticesHtml()', context)), /^Selected 1 change\. Clear filter$/);
+  vm.runInContext('editsQueue.selected = new Set()', context);
+  context.renderUtilityEditsQueue();
+  assert.deepEqual([shown(), requests.length], [whole, 0]);
+});
+
 test('a selection\'s count stands in its two buttons, with a named reset beside them and no count of its own', async () => {
   const { context, detail } = queueContext();
   await context.loadUtilityEditsQueue(true);
@@ -2777,7 +2842,7 @@ test('bounded interaction: typing in the Edits Queue search box keeps one timer 
     const handlers = {};
     const input = { value: '', addEventListener: (name, run) => { handlers[name] = run; }, focus() {}, setSelectionRange() {} };
     const box = { cloneNode: () => box, querySelector: (selector) => (selector === 'input[type="search"]' ? input
-      : { addEventListener: (_name, run) => { handlers.submit = run; } }) };
+      : selector.includes('edits-queue-filter') ? null : { addEventListener: (_name, run) => { handlers.submit = run; } }) };
     const getElementById = context.document.getElementById;
     context.document.getElementById = (id) => (id === 'edits-queue-search-template' ? { content: { firstElementChild: box } } : getElementById(id));
     context.clearTimeout = (id) => { context.timers[id - 1] = null; };

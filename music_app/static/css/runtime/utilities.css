@@ -245,6 +245,10 @@
   min-width: 0;
   line-height: 1.25;
 }
+.utility-problem-filter-option:has(> .utility-problem-filter-count) { grid-template-columns: 24px minmax(0, 1fr) auto; }
+.utility-problem-filter-count { color: var(--muted); line-height: 1.25; font-variant-numeric: tabular-nums; }
+.utility-problem-filter-option:disabled { opacity: 0.5; cursor: default; }
+.utility-problem-filter-heading { padding: 8px 8px 4px; color: var(--muted); font-size: 0.72rem; font-weight: 600; }
 .utility-problem-filter-empty {
   padding: 10px;
   color: var(--muted);

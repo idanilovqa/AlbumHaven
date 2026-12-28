@@ -152,7 +152,9 @@ class MusicBrainzCorrectionService:
         """How many changes stand in each stored state and kind, for the filter's menu, and its choices; ``ready``
         False, and no count, until every album is stored by state (0961)."""
         ready, automatic = self._repository.states_ready()
-        return {"ready": ready, "choices": choices(automatic=automatic), "counts": self._state_counts() if ready else []}
+        # In the queue's order: the kinds holding a change to review first.
+        counts = sorted(self._state_counts(), key=lambda row: (SECTION_OF[str(row["state"])] != "review", str(row["kind"]))) if ready else []
+        return {"ready": ready, "choices": choices(automatic=automatic), "counts": counts}
 
     def _state_counts(self) -> list[dict[str, object]]:
         loose = self._loose_tracks.state_counts(now=self._now()) if self._loose_tracks is not None else []

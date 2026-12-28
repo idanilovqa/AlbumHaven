@@ -22,7 +22,10 @@ const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writ
   asked: new Set(), unreadable: new Set(),
   // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
   // search found more changes than it reads.
-  query: '', searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
+  query: '', searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null,
+  // The filter (edits-queue-filter.js): the chosen states and kinds, "Selected", the server's choices and whether it
+  // has counted the changes by state, and the menu's numbers or what it says without them.
+  filter: { states: [], kinds: [] }, onlySelected: false, choices: [], statesReady: false, filterCounts: null, filterNote: '' };
 
 // Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
@@ -516,14 +519,16 @@ function buildEditsQueueApproveHtml(label, approved, attributes, { disabled = fa
 // The one Approve / Undo pair: all of the page, or the selection with its count and a reset. Approve decides only
 // changes waiting for approval.
 function buildEditsQueueTopActionsHtml() {
-  // A search acts on what it shows: the buttons for the whole queue stay in their places, switched off.
+  // A search acts on what it shows: the buttons for the whole queue stay in their places, switched off. With a filter
+  // they decide all it shows, and say so.
   const searching = Boolean(editsQueue.query);
-  if (!(editsQueue.kinds || []).length && !searching) return '';
+  const listed = (editsQueue.kinds || []).length > 0;
+  if (!listed && !editsQueueNarrowed()) return '';
   const rests = editsQueueSelectedRests();
   // What is not read yet of a selected kind counts as its rows would: one waiting for approval, or one applied.
   const picked = [...editsQueueSelectedRows(), ...rests];
-  const whole = searching && !picked.length;
-  const scope = (rows) => (picked.length ? `selected (${rows.reduce((sum, row) => sum + (row.changes ?? 1), 0)})` : 'all');
+  const whole = (searching || !listed) && !picked.length;
+  const scope = (rows) => (picked.length ? `selected (${rows.reduce((sum, row) => sum + (row.changes ?? 1), 0)})` : editsQueueFilterOn() ? 'all shown' : 'all');
   // Each button names the changes it decides: Approve those waiting for approval.
   const waiting = picked.length ? picked.filter(editsQueueApprovable) : null;
   const approvable = waiting ? waiting.length > 0 : editsQueueHasApprovable();
@@ -536,7 +541,7 @@ function buildEditsQueueTopActionsHtml() {
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
     // Applied, written and undone changes leave the queue; Undo and Log History keep them.
     ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
-      disabled: searching || editsQueueBusy() || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
+      disabled: editsQueueNarrowed() || editsQueueBusy() || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
       attributes: { 'data-edits-queue-clear-applied': '1' } })}${
     picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
       size: 'small', presentation: 'bare', attributes: { 'data-edits-queue-clear-selection': '1' } }) : ''}`;
@@ -841,7 +846,7 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
 // A kind's rows: its table, or while its first page is on its way (or it is collapsed and not yet read) a line.
 function buildEditsQueueKindTableHtml(group) {
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
-    MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueShownRows(editsQueueKindRows(group)))
+    MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
     : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueUnreadableKeys(group.kind).length ? ' hidden' : ''}>Loading…</div>`;
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
@@ -907,7 +912,7 @@ function compareEditsQueueFlat(left, right) {
 // The flat list's rows. Read by the stored order, an album stands where its page put it, never by the name it shows;
 // the device's own unsaved changes, which no page holds, stand by their names before the first album after them.
 function editsQueueFlatRows() {
-  const rows = editsQueueShownListedRows().sort(compareEditsQueueFlat);
+  const rows = editsQueueOnlySelected(editsQueueShownListedRows()).sort(compareEditsQueueFlat);
   const flat = editsQueueFlatPage();
   if (!flat) return rows;
   const albums = new Map();
@@ -920,7 +925,7 @@ function editsQueueFlatRows() {
 }
 
 // How many changes the flat list has: all of them once it reads its own pages, else the ones listed.
-const editsQueueFlatCount = (rows) => (editsQueueFlatPage()
+const editsQueueFlatCount = (rows) => (editsQueueFlatPage() && !editsQueue.onlySelected
   ? (editsQueue.kinds || []).reduce((sum, group) => sum + group.rows, 0) : rows.length);
 
 const editsQueueChangeCount = (count) => `${count} change${count === 1 ? '' : 's'}`;
@@ -931,8 +936,9 @@ function buildEditsQueueFlatHtml() {
     + buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows) + buildEditsQueueUnreadableSlotHtml('flat');
 }
 
-const editsQueueKindCount = (group) => `${group.albums} ${group.kind === 'loose_track' ? 'track' : 'album'}${
-  group.albums === 1 ? '' : 's'}, ${editsQueueChangeCount(group.rows)}`;
+// How many albums a filter's changes stand in is not known: an album stands in several states.
+const editsQueueKindCount = (group) => `${group.albums === null ? '' : `${group.albums} ${group.kind === 'loose_track' ? 'track' : 'album'}${
+  group.albums === 1 ? '' : 's'}, `}${editsQueueChangeCount(group.rows)}`;
 
 const editsQueueKindSection = (group) => ({ title: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
   count: editsQueueKindCount(group), open: editsQueueKindOpen(group.kind),
@@ -952,7 +958,7 @@ const buildEditsQueueTopHtml = () => `<span class="edits-queue-top-actions" data
 
 // What the queue says about itself, between its controls and its changes.
 const buildEditsQueueNoticesHtml = () => `${buildEditsQueueDecidingHtml() || buildEditsQueueRefreshingHtml()}${
-  buildEditsQueueMeasuringHtml()}${buildEditsQueuePartialHtml()}`;
+  buildEditsQueueMeasuringHtml()}${buildEditsQueueFilteredHtml()}${buildEditsQueuePartialHtml()}`;
 
 function buildEditsQueueCorrectionsHtml() {
   const groups = editsQueue.kinds || [];
@@ -961,13 +967,14 @@ function buildEditsQueueCorrectionsHtml() {
   const listed = `${flat ? buildEditsQueueFlatHtml() : ''}${sections.length ? buildAlbumTrackSectionsHtml(sections) : ''}`;
   // The phone page's three lines need the small switch; the same mark its styles go by.
   const phone = Boolean(getUtilityModalElements().overlay?.classList?.contains?.('is-mobile-page'));
-  const empty = editsQueue.query ? 'No matching changes.' : 'Nothing is waiting for approval, and nothing was applied automatically.';
+  const empty = editsQueueNarrowed() ? 'No matching changes.' : 'Nothing is waiting for approval, and nothing was applied automatically.';
   return `<div class="utility-detected-actions utility-detected-actions--sticky edits-queue-controls">
       <span class="edits-queue-search" data-edits-queue-search></span>
-      ${groups.length || editsQueue.query ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', choice: true, onLabel: 'Grouped',
+      ${groups.length || editsQueueNarrowed() ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', choice: true, onLabel: 'Grouped',
     offLabel: 'Flat', onValue: 'grouped', offValue: 'flat', on: editsQueue.view !== 'flat', ...(phone ? { size: 'small' } : {}) }) : ''}
       ${buildEditsQueueTopHtml()}
-      <span class="edits-queue-output">${buildEditsQueueAutoSubmitHtml()}${buildEditsQueueWriteButtonHtml(canReviewMusicBrainzCorrections())}</span>
+      <span class="edits-queue-output">${buildEditsQueueAutoSubmitHtml()}${
+    buildEditsQueueWriteButtonHtml(canReviewMusicBrainzCorrections())}</span>
     </div>
     ${buildEditsQueueNoticesHtml()}
     ${listed ? `<div class="edits-queue-tables">${listed}</div>` : `<div class="utility-empty-state">${empty}</div>`}`;
@@ -1020,6 +1027,8 @@ function mountEditsQueueSearch(detail, typing) {
   const input = box.querySelector('input[type="search"]');
   if (!typing && input.value.trim().replace(/\s+/g, ' ') !== editsQueue.query) input.value = editsQueue.query;
   slot.append(box);
+  // The controls' last part: Write to files, with its short cut to what it would write.
+  slot.parentElement?.lastElementChild.append(updateEditsQueueToBeWritten());
   if (typeof updateSearchClearAction === 'function') updateSearchClearAction(input);
   if (typing) {
     input.focus({ preventScroll: true });
@@ -1072,10 +1081,16 @@ async function searchEditsQueueName(name) {
 function showEditsQueueSearch(query, answer = null) {
   if (query === editsQueue.query) return null;
   editsQueue.query = query;
-  // Nothing acts on a row the search no longer shows.
+  return readEditsQueueNarrowed(answer);
+}
+
+// The queue read for another search or filter.
+function readEditsQueueNarrowed(answer = null) {
+  // Nothing acts on a row that is no longer shown.
   editsQueue.selected = new Set();
+  editsQueue.onlySelected = false;
   editsQueue.searchCollapsed.clear();
-  // The list of the search before stays on screen until the read is drawn; nothing in it can be acted on meanwhile.
+  // The list before stays on screen until the read is drawn; nothing in it can be acted on meanwhile.
   getUtilityModalElements().detail?.querySelectorAll?.('.edits-queue-top-actions, .edits-queue-tables')
     .forEach((part) => part.setAttribute('inert', ''));
   if (editsQueue.loading) {
@@ -1161,7 +1176,7 @@ function buildEditsQueueHtml() {
   if (editsQueue.failed) {
     body = buildOnPageAlertHtml({ severity: 'error', title: 'Edits Queue unavailable', message: 'Unable to load the Edits Queue. Try again shortly.' });
     // The device's unsaved Edit Tags saves need no corrections read: they still show.
-    if (editsQueue.kinds?.length) body += buildEditsQueueCorrectionsHtml();
+    if (editsQueue.kinds?.length || editsQueueNarrowed()) body += buildEditsQueueCorrectionsHtml();
   } else if (!editsQueue.kinds) {
     body = `<div class="utility-empty-state">${EDITS_QUEUE_LOADING_TEXT}</div>`;
   } else {
@@ -1181,7 +1196,7 @@ function disposeEditsQueueLists() {
 }
 
 // What a drawn queue was drawn for: with another view, search or right it is drawn anew.
-const editsQueueDrawnFor = () => JSON.stringify([editsQueue.view, editsQueue.query, canReviewMusicBrainzCorrections(),
+const editsQueueDrawnFor = () => JSON.stringify([editsQueue.view, editsQueueAskedWith(), canReviewMusicBrainzCorrections(),
   ...['library.files.edit_tags', EDITS_QUEUE_MOVE_ACTION, 'library.filesystem.browse'].map((action) => (
     window.AlbumHavenCapabilities?.allows?.(action) === true)),
   Boolean(getUtilityModalElements().overlay?.classList?.contains?.('is-mobile-page'))]);
@@ -1208,6 +1223,7 @@ function updateEditsQueueControls(tables) {
     const next = editsQueueElement(html);
     if (node && !node.isEqualNode(next)) node.replaceWith(next);
   });
+  updateEditsQueueToBeWritten();
   const rows = new Map(editsQueueShownListedRows().map((row) => [row.id, row]));
   tables.querySelectorAll('[data-edits-queue-row-action]').forEach((button) => {
     const row = rows.get(button.getAttribute('data-edits-queue-row-id'));
@@ -1318,6 +1334,7 @@ function updateEditsQueueInPlace() {
 function renderUtilityEditsQueue() {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.detail) return;
+  settleEditsQueueOnlySelected();
   if (updateEditsQueueInPlace()) return;
   editsQueue.drawn = null;
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Edits Queue';
@@ -1328,8 +1345,10 @@ function renderUtilityEditsQueue() {
   disposeEditsQueueLists();
   const typed = editsQueue.searchBox?.querySelector('input[type="search"]');
   const typing = typed && document.activeElement === typed ? { start: typed.selectionStart, end: typed.selectionEnd } : null;
+  const showFilter = holdEditsQueueFilter();
   els.detail.innerHTML = buildEditsQueueHtml();
   mountEditsQueueSearch(els.detail, typing);
+  showFilter();
   const tables = els.detail.querySelector?.('.edits-queue-tables');
   if (!tables) return;
   if (tables.isConnected) editsQueue.drawn = { tables, key: editsQueueDrawnFor() };
@@ -1424,9 +1443,9 @@ async function fillEditsQueueUnreadKinds() {
 }
 
 // A collapsed kind's rows are measured and mounted when it opens.
-// During a search every kind with a match is open, whatever was closed before; one closed meanwhile stays closed for
-// that search only.
-const editsQueueClosedKinds = () => (editsQueue.query ? editsQueue.searchCollapsed : editsQueue.collapsed);
+// During a search or a filter every kind with a match is open, whatever was closed before; one closed meanwhile stays
+// closed for that one only.
+const editsQueueClosedKinds = () => (editsQueueNarrowed() ? editsQueue.searchCollapsed : editsQueue.collapsed);
 const editsQueueKindOpen = (kind) => !editsQueueClosedKinds().has(kind);
 const editsQueueGroup = (kind) => (editsQueue.kinds || []).find((group) => group.kind === kind) || null;
 
@@ -1474,11 +1493,13 @@ function mountEditsQueueList(key) {
       // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
       // ahead from the same place would take that read's place.
       if (key === 'flat' && editsQueueReadsFlat()) {
-        if (!editsQueue.target) void loadEditsQueueFlatMore();
+        if (!editsQueue.target && !editsQueue.onlySelected) void loadEditsQueueFlatMore();
         return;
       }
+      // Of the selected changes alone, only a selected rest is read on.
+      const reads = (kind) => !editsQueue.onlySelected || editsQueueSelectedRests().some((rest) => rest.kind === kind);
       const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
-        .filter((kind) => !editsQueue.target?.kinds.includes(kind));
+        .filter((kind) => !editsQueue.target?.kinds.includes(kind) && reads(kind));
       kinds.forEach((kind) => { void loadEditsQueueKindMore(kind, { ahead: true }); });
     },
   });
@@ -1488,7 +1509,7 @@ function mountEditsQueueList(key) {
 
 function editsQueueListRows(key) {
   const rows = key === 'flat' ? editsQueueFlatRows()
-    : editsQueueShownRows(editsQueueKindRows(editsQueueGroup(key) || {}));
+    : editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(editsQueueGroup(key) || {})));
   return rows.map((row) => ({ ...row, key: row.id }));
 }
 
@@ -1500,7 +1521,8 @@ function editsQueueRowOrder() {
   return (editsQueue.kinds || []).filter((group) => editsQueueKindOpen(group.kind)).flatMap((group) => {
     const rows = editsQueueListRows(group.kind);
     return group.sections.flatMap((section) => [...rows.filter((row) => row.section === section).map((row) => row.id),
-      ...[editsQueueRest(section, group.kind)].filter(Boolean).map((rest) => rest.key)]);
+      ...[editsQueueRest(section, group.kind)].filter((rest) => rest && (!editsQueue.onlySelected || editsQueue.selected.has(rest.key)))
+        .map((rest) => rest.key)]);
   });
 }
 
@@ -1585,9 +1607,11 @@ function installEditsQueueSelection(root) {
     editsQueue.selected = new Set(ids);
     const detail = getUtilityModalElements().detail;
     const top = detail?.querySelector?.('[data-edits-queue-top]');
+    // Of the selected changes alone, one no longer selected leaves the list.
+    if (editsQueue.onlySelected) renderUtilityEditsQueue();
     if (top) top.innerHTML = buildEditsQueueTopActionsHtml();
-    // During a search Write to files writes only selected changes.
-    const write = editsQueue.query ? detail?.querySelector?.('[data-edits-queue-write-slot]') : null;
+    // During a search or a filter Write to files writes only selected changes.
+    const write = editsQueueNarrowed() ? detail?.querySelector?.('[data-edits-queue-write-slot]') : null;
     if (write) write.outerHTML = buildEditsQueueWriteButtonHtml(canReviewMusicBrainzCorrections());
   } });
   selection.sync([...editsQueue.selected]);
@@ -1675,8 +1699,9 @@ function editsQueueSectionUrl(collapsedKinds, query = editsQueue.query) {
   return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam(query)}`;
 }
 
-// A read while the search box holds something asks for the changes it finds; they come whole, with no further page.
-const editsQueueQueryParam = (query = editsQueue.query) => (query ? `&query=${encodeURIComponent(query)}` : '');
+// A read while the search box holds something asks for the changes it finds; they come whole, with no further page. With
+// a filter, any read asks for only its changes.
+const editsQueueQueryParam = (query = editsQueue.query) => `${query ? `&query=${encodeURIComponent(query)}` : ''}${editsQueueFilterParam()}`;
 
 // The page in one read of the corrections, with each open kind's first page. `render: false`: the caller renders the
 // page itself, with the rows of the last read; every render builds and measures every open kind. `answer`: the
@@ -1690,7 +1715,7 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
     return null;
   }
   if (options.render !== false) renderUtilityEditsQueue();
-  const asked = editsQueue.query;
+  const asked = editsQueueAskedWith();
   editsQueue.countsAsked += 1;
   // The flat list reads pages of its own: only the counts of the kinds are asked for.
   const closed = editsQueueReadsFlat() ? Object.keys(MUSICBRAINZ_CORRECTION_KINDS) : [...editsQueueClosedKinds()];
@@ -1698,7 +1723,7 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
   const corrections = read.then((payload) => {
     // An answer to an older search is dropped: the read after it (refreshEditsQueueAfterChange) asks the new one.
     // So is one from before a change made meanwhile: it is read again below.
-    if (asked !== editsQueue.query || editsQueue.outdated) return;
+    if (asked !== editsQueueAskedWith() || editsQueue.outdated) return;
     editsQueue.failed = false;
     editsQueue.partial = payload.partial === true;
     applyEditsQueueCounts(payload);
@@ -1740,8 +1765,8 @@ function refreshEditsQueueAfterChange() {
 function applyEditsQueueCounts(payload) {
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};
-  const shownBefore = editsQueue.query || editsQueue.pagesQuery ? {} : editsQueue.pages;
-  editsQueue.pagesQuery = editsQueue.query;
+  const shownBefore = editsQueue.query || editsQueue.pagesAskedWith !== editsQueueAskedWith() ? {} : editsQueue.pages;
+  editsQueue.pagesAskedWith = editsQueueAskedWith();
   editsQueue.pages = {};
   editsQueue.filled = new Set();
   editsQueue.unreadable.clear();
@@ -1773,6 +1798,8 @@ function applyEditsQueueSections(payload) {
   editsQueue.seen = payload.seen || '';
   editsQueue.refreshing = payload.refreshing || null;
   editsQueue.flatReady = payload.flat_ready === true;
+  editsQueue.statesReady = payload.states_ready === true;
+  if (payload.choices?.length) editsQueue.choices = payload.choices;
   setEditsQueueDeciding(payload.deciding);
   editsQueue.measuring = payload.measuring || null;
   mergeEditsQueueKinds();
@@ -1782,12 +1809,13 @@ function mergeEditsQueueKinds() {
   const kinds = new Map();
   [...EDITS_QUEUE_SECTIONS, EDITS_QUEUE_DEVICE].forEach((section) => (editsQueue.sections[section] || []).forEach((group) => {
     const merged = kinds.get(group.kind) || { kind: group.kind, albums: 0, rows: 0, sections: [] };
-    merged.albums += Number(group.albums || 0);
+    merged.albums = merged.albums === null || group.albums === null ? null : merged.albums + Number(group.albums || 0);
     merged.rows += Number(group.rows || 0);
     merged.sections.push(section);
     kinds.set(group.kind, merged);
   }));
   editsQueue.kinds = [...kinds.values()];
+  keepEditsQueueSelectedKinds();
 }
 
 // A page's albums' rows, each with its album's context and its own id.
@@ -1830,12 +1858,19 @@ function editsQueueUnsavedRows(saves) {
   });
 }
 
+// The unsaved rows Undo all takes: of a filtered list, those of a save whose every row it shows.
+function editsQueueShownUnsavedRows() {
+  const rows = editsQueueUnsavedRows(editsQueueUnsavedSaves());
+  const hidden = new Set(rows.filter((row) => !editsQueueFilterTakesUnsaved(row)).map((row) => row.save_id));
+  return rows.filter((row) => !hidden.has(row.save_id));
+}
+
 // The unsaved saves join their kinds as the device's section; no read returns them.
 function applyEditsQueueUnsavedKind() {
   Object.keys(editsQueue.pages).filter((key) => key.startsWith(`${EDITS_QUEUE_DEVICE}:`)).forEach((key) => { delete editsQueue.pages[key]; });
   const byKind = new Map();
   editsQueueUnsavedRows(editsQueueUnsavedSaves())
-    .filter((row) => editsQueueSearchFinds([row.artist_name, row.album_title, row.track_title, row.current_value, row.proposed_value]))
+    .filter((row) => editsQueueFilterTakesUnsaved(row) && editsQueueSearchFinds([row.artist_name, row.album_title, row.track_title, row.current_value, row.proposed_value]))
     .forEach((row) => byKind.set(row.kind, [...(byKind.get(row.kind) || []), row]));
   editsQueue.sections[EDITS_QUEUE_DEVICE] = [...byKind].map(([kind, rows]) => {
     editsQueue.pages[`${EDITS_QUEUE_DEVICE}:${kind}`] = { rows, nextAfter: null };
@@ -1911,8 +1946,9 @@ function buildEditsQueueWriteButtonHtml(reviewer) {
   const label = writing ? `Writing… ${run.written} of ${run.rows}` : `Write to files (${count})`;
   const reason = !editsQueueWrite.enabled && !unsaved ? 'Writing to files is turned off on this server.'
     : writing ? 'Files are being written.' : !count ? 'Nothing is waiting to be written.'
-      // With nothing selected it writes the whole queue, not what a search shows.
-      : editsQueue.query && !editsQueue.selected.size ? 'Clear the search, or select the changes to write.' : '';
+      // With nothing selected it writes all there is to write, not what a search or another filter shows.
+      : editsQueue.selected.size ? '' : editsQueue.query ? 'Clear the search, or select the changes to write.'
+        : editsQueueFilterOn() && !editsQueueShowsToBeWritten() ? 'Clear the filter, or select the changes to write.' : '';
   const button = ButtonComponent.renderButton({ label, variant: 'primary', size: 'small',
     disabled: Boolean(reason) || editsQueueBusy() || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
   return `<span data-edits-queue-write-slot${reason ? ` title="${escapeHtml(reason)}"` : ''}>${button}</span>`;
@@ -2130,12 +2166,13 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
   const after = more ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
   // Read through an album (findEditsQueueTarget), the page says whether it reached it.
   // A reload while it is on its way replaces the kind's rows: this page no longer follows them.
-  const follows = () => (editsQueue.pages[key] || null) === previous;
+  const askedWith = editsQueueAskedWith();
+  const follows = () => (editsQueue.pages[key] || null) === previous && askedWith === editsQueueAskedWith();
   const controller = ahead ? new AbortController() : null;
   if (ahead) editsQueueReadsAhead.set(key, { kind, controller });
   const read = readEditsQueuePage(() => follows() && !controller?.signal.aborted && state.utility.activeTab === 'edits-queue',
     () => readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}${
-      through ? `&through=${encodeURIComponent(through)}` : ''}${editsQueue.seen ? `&seen=${encodeURIComponent(editsQueue.seen)}` : ''}`,
+      through ? `&through=${encodeURIComponent(through)}` : ''}${editsQueue.seen ? `&seen=${encodeURIComponent(editsQueue.seen)}` : ''}${editsQueueFilterParam()}`,
     editsQueuePageRank(key, kind), controller?.signal))
     .then((payload) => {
       if (!payload || !follows()) return;
@@ -2152,7 +2189,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
 // A page of the flat list after the cursor `after`, or its first one.
 function readEditsQueueFlatPage(after, through) {
   return readEditsQueueJson(`/api/musicbrainz/corrections/flat?limit=${EDITS_QUEUE_PAGE_SIZE}${
-    after ? `&after=${encodeURIComponent(after)}` : ''}${through ? `&through=${encodeURIComponent(through)}` : ''}`,
+    after ? `&after=${encodeURIComponent(after)}` : ''}${through ? `&through=${encodeURIComponent(through)}` : ''}${editsQueueFilterParam()}`,
   editsQueuePageRank(EDITS_QUEUE_FLAT_PAGE, 'flat'))
     .then((payload) => ({ rows: (payload.albums || []).flatMap((album) => editsQueuePageRows({ albums: [album] }, album.section)),
       nextAfter: payload.next_after ?? null, reached: payload.reached === true }));
@@ -2176,7 +2213,8 @@ function loadEditsQueueFlatMore({ through = '', asked = Boolean(through) } = {})
   if (asked) editsQueue.asked.add(key);
   setEditsQueueUnreadable(key, false);
   // The list read again meanwhile: this page no longer follows its rows.
-  const follows = () => editsQueue.pages[key] === page;
+  const askedWith = editsQueueAskedWith();
+  const follows = () => editsQueue.pages[key] === page && askedWith === editsQueueAskedWith();
   const read = readEditsQueuePage(() => follows() && state.utility.activeTab === 'edits-queue',
     () => readEditsQueueFlatPage(page.nextAfter, through)).then((next) => {
     if (!next || !follows()) return;
@@ -2366,7 +2404,7 @@ async function decideEditsQueueRows(action, picked = null, { splitFormat = null,
   const whole = picked && editsQueueWithWholeSets(picked, action);
   const rows = whole && action === 'approve' ? await editsQueueRowsWithFolders(whole) : whole;
   // Undo on an unanswered save discards it: the app rereads the tags the library holds.
-  const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
+  const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueShownUnsavedRows())
     .filter((row) => row.save_id).map((row) => row.save_id))];
   discarded.forEach((id) => window.AlbumHavenPendingTagEdits?.discard?.(id));
   // Nothing stored to decide: only the discarded saves leave the list.
@@ -2376,13 +2414,14 @@ async function decideEditsQueueRows(action, picked = null, { splitFormat = null,
     applyEditsQueueUnsavedKind();
     renderUtilityEditsQueue();
   };
+  const filter = editsQueueFilterOn() ? { filter: editsQueueFilterBody() } : {};
   if (!rows) {
     if (!EDITS_QUEUE_SECTIONS.some((section) => (action === 'undo' || section === 'review') && (editsQueue.sections[section] || []).length)) {
       showDiscarded();
       return;
     }
     const started = await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
-      body: JSON.stringify({ all: true }) }, 'The change could not be saved.', 'queue');
+      body: JSON.stringify({ all: true, ...filter }) }, 'The change could not be saved.', 'queue');
     if (started) editsQueue.selected = new Set();
     if (started?.run) {
       setEditsQueueDeciding(started.run);
@@ -2432,7 +2471,7 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   }
   if (rests.length) {
     const started = await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
-      body: JSON.stringify({ seen: editsQueue.seen, rests: rests.map(({ section, kind, after, before, changes }) => ({ section, kind, after,
+      body: JSON.stringify({ seen: editsQueue.seen, ...(editsQueueFilterOn() ? { filter: editsQueueFilterBody() } : {}), rests: rests.map(({ section, kind, after, before, changes }) => ({ section, kind, after,
         // A waiting change that was undone just now has left the kind.
         before: before - (action === 'undo' && section === 'review'
           ? editsQueue.pages[`${section}:${kind}`]?.rows.filter((row) => !row.late && ids.has(row.id)).length || 0 : 0), changes })) }) }, 'The change could not be saved.', 'queue');
@@ -2457,7 +2496,8 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     page.rows = page.rows.flatMap((row) => {
       if (!ids.has(row.id)) return [row];
       // An undone waiting row leaves the queue; an undone automatic one stays in its history.
-      return next === 'undone' && row.section === 'review' ? [] : [{ ...row, state: next }];
+      // So does one that is no longer the filter's.
+      return (next === 'undone' && row.section === 'review') || !editsQueueFilterKeeps(next) ? [] : [{ ...row, state: next }];
     });
   });
   // A read of the queue on its way may have started before this decision.
@@ -2679,9 +2719,10 @@ function openEditsQueueRow(key) {
   row.track_number = Number(row.track_number);
   const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
   kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
-  // The row is opened in the whole queue: a search would hide it.
+  // The row is opened in the whole queue: a search or a filter would hide it.
   editsQueue.askedName = '';
-  if (editsQueue.query) {
+  if (editsQueueNarrowed()) {
+    editsQueue.filter = { states: [], kinds: [] };
     editsQueue.kinds = null;
     editsQueue.query = '';
     const input = editsQueue.searchBox?.querySelector?.('input[type="search"]');
@@ -2761,8 +2802,9 @@ function handleMusicBrainzCorrectionEvent(event) {
   if (!target?.closest?.('.edits-queue')) return false;
   const control = (selector) => target.closest(selector);
   const actions = [
+    ...EDITS_QUEUE_FILTER_ACTIONS,
     ['#edits-queue-auto-submit', (node) => { if (!node.disabled) void setEditsQueueAutoSubmit(node.getAttribute('aria-checked') !== 'true'); }],
-    ['[data-edits-queue-view]', (node) => { editsQueue.view = node.getAttribute('data-edits-queue-view') === 'flat' ? 'flat' : 'grouped'; renderUtilityEditsQueue(); }],
+    ['[data-edits-queue-view]', (node) => { editsQueue.view = node.getAttribute('data-edits-queue-view') === 'flat' ? 'flat' : 'grouped'; editsQueue.onlySelected = false; if (editsQueue.kinds) mergeEditsQueueKinds(); renderUtilityEditsQueue(); }],
     ['[data-edits-queue-write]', (node) => { if (!node.disabled) void startEditsQueueWrite(); }],
     ['[data-edits-queue-top-action]', (node) => { if (!node.disabled) void decideEditsQueueTop(node.getAttribute('data-edits-queue-top-action')); }],
     ['[data-edits-queue-read-again]', (node) => { void readEditsQueueUnreadable(node.getAttribute('data-edits-queue-read-again')); }],

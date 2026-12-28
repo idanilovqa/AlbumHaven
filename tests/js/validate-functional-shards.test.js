@@ -1294,7 +1294,8 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
     .filter(({ invocation, ownedCase }) => {
       const row = matrixByCase.get(ownedCase.case);
-      return row.setupScope === 'suite' && row.stateMode === 'read-only'
+      // A reader with an app process of its own never shares an invocation, wherever the plan puts it.
+      return row.setupScope === 'suite' && row.stateMode === 'read-only' && row.appProcessScope !== 'isolated'
         && startsOnStartedImage(lane, invocation, ownedCase);
     });
   const sourceShard = planLanes().find((lane) => startedReaders(lane).length);

@@ -1940,9 +1940,11 @@ def _search_albums_sql(words: int) -> str:
 
 
 def _filtered_search_albums_sql(words: int) -> str:
-    """The same under a filter: of the first %(examined)s matches of each table, those of an album that holds a stored
-    group of the filter's (QueueFilter.params), each found by the groups' key; and, with no album, whether more matched
-    than were looked at (``cut``). The page's statement then lists exactly the filter's changes of those albums."""
+    """The same under a filter: of the first %(examined)s matches of each table, their albums that hold a stored
+    group of the filter's (QueueFilter.params), each once and found by the groups' key; and, with no album, whether
+    more matched than were looked at (``cut``). The page's statement then lists exactly the filter's changes of those
+    albums. A change's own state is not stored with its text, so an album found by another of its changes is among
+    them and lists nothing."""
     def holds(table: str) -> str:
         return " and ".join(f"{table}.search_text like %(word{number})s" for number in range(words))
 
@@ -1954,7 +1956,8 @@ def _filtered_search_albums_sql(words: int) -> str:
       limit %(examined)s + 1
     ), {origin}_found as (
       (select '{origin}' as origin, matched.album_key, false as cut
-       from (select album_key from {origin}_matched limit %(examined)s) matched
+       from (select distinct examined.album_key
+             from (select album_key from {origin}_matched limit %(examined)s) examined) matched
        where exists (
          select 1 from library.local_album_musicbrainz_correction_groups groups
          where groups.library_id = (select library_id from active_library) and groups.album_key = matched.album_key

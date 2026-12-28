@@ -1,5 +1,6 @@
 """``artist_labels``: a response's artists carry their Latin forms and split qualifiers, read by artist key."""
 import logging
+import sys
 
 import pytest
 
@@ -49,6 +50,23 @@ def never_connect(_url):
 def test_a_response_whose_artists_are_latin_or_cyrillic_reads_nothing_more(payload):
     before = repr(payload)
     assert repr(attach_artist_labels(CONFIG, payload, connect=never_connect)) == before
+
+
+def test_the_names_of_a_long_answer_are_collected_without_a_call_for_each_of_its_values():
+    """A gallery answer names thousands of artists in rows of plain values. Asking each value whether it is a
+    mapping took longer than encoding the whole answer."""
+    rows = [{"artist": f" Artist {number} ", "key": f"artist {number}", "count": number, "country": None,
+             "genres": ["Rock", "Pop"], "family": {"group_label": f"Family {number}", "size": 2.5}}
+            for number in range(1000)]
+    rows.append({"artist": "Tag", "tag_differs": True, "canonical_name": "Shown", "tracks": [{"artist": "Guest"}]})
+    calls = []
+    sys.setprofile(lambda frame, event, _arg: calls.append(frame.f_code.co_name) if event == "call" else None)
+    try:
+        names = artist_labels._artist_names({"artists_sidebar": rows, "selected_artist": ""})
+    finally:
+        sys.setprofile(None)
+    assert names == {f"{kind} {number}" for kind in ("Artist", "Family") for number in range(1000)} | {"Tag", "Shown"}
+    assert len(calls) < 10, f"{len(calls)} calls for {len(rows)} rows"
 
 
 def test_only_the_named_original_script_artists_are_read_and_an_unmatched_one_answers_empty():

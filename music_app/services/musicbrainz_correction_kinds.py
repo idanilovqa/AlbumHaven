@@ -26,6 +26,7 @@ from music_app.services.musicbrainz_file_conversion import conversion_rows
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
+from music_app.services.musicbrainz_waiting_values import shows_waiting
 from music_app.services.release_versions import (
     album_loses_part, is_instrumental, song_loses_part, with_version_words, without_added_marker)
 from music_app.services.suite_titles import (
@@ -845,6 +846,7 @@ _SENT_KIND_FIELDS = {"original_year": {"year"}, "sequence_title": {"title", "tra
                      "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"},
                      "track_order": {"track_number", "disc_number"}}
 _TAG_FIELDS = frozenset({"album", "album_artist", "title", "artist"})
+_SHOWN_FIELDS = ALBUM_OWN_FIELDS | {"title", "artist", "track_number", "disc_number"}
 # What one song says of the file it is in.
 _SONG_FIELDS = frozenset({"title", "artist", "track_number"})
 
@@ -979,6 +981,25 @@ def edition_rows(rows: list[dict[str, object]], *, title: object, proposed: obje
              **({"shown_only": True} if shown_only else {})}
     at = rows.index(row) + 1 if row else 0
     return [*rows[:at], added, *rows[at:]]
+
+
+def _mark_shown(rows: list[dict[str, object]], album: Mapping[str, object]) -> None:
+    """Mark (``pair_proven``) the waiting values that show although the match is not certain (shows_waiting), or whose
+    name only completes a cut-off tag. Where more than half of the album's songs would take a name of something else,
+    none of its song titles shows; an edition taken out of an album title shows with that title alone."""
+    waiting = [row for row in rows if row["mode"] == "review" and row["field"] in _SHOWN_FIELDS]
+    shown = {id(row) for row in waiting if row["field"] in _TAG_FIELDS and completes_cut_off(
+                 row["current_value"], row["proposed_value"])
+             or shows_waiting(row, album.get("artist_name"), placeholder=row["field"] in _TAG_FIELDS and _placeholder(
+                 str(row["field"]), str(row["current_value"] or "")))}
+    titles = [row for row in waiting if row["field"] == "title"]
+    if 2 * sum(id(row) not in shown for row in titles) > len(album.get("tracks") or ()):
+        shown -= {id(row) for row in titles}
+    if any(row["field"] == "album" and id(row) not in shown for row in waiting):
+        shown -= {id(row) for row in waiting if row["field"] == "edition"}
+    for row in waiting:
+        if id(row) in shown:
+            row["pair_proven"] = True
 
 
 def compare_album(album: Mapping[str, object]) -> dict[str, object]:
@@ -1298,10 +1319,6 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             # An ambiguous pairing does not tell which song a song's change is for.
             row["mode"] = "auto" if not kept and (row["kind"] in automatic and not review_whole or _is_small_fix(row)
                                                   and quality != "ambiguous") else "review"
-        # A name that only completes a tag cut off for its length waits for approval and shows meanwhile.
-        if row["mode"] == "review" and row["field"] in _TAG_FIELDS and completes_cut_off(row["current_value"],
-                                                                                          row["proposed_value"]):
-            row["pair_proven"] = True
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
     # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.
     review_whole = review_whole and any(row["mode"] == "review" and row["kind"] != "original_year" for row in rows)
@@ -1363,4 +1380,6 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                      "current_value": str(bonus["album_key"]),
                      "proposed_value": bonus_disc_value(bonus["release_mbid"], bonus["disc_position"]),
                      "kind": BONUS_DISC_KIND, "source": source, "extra": False, "mode": "review"})
+    if album.get("certain_match") is not True:  # Every waiting value of a certain match shows.
+        _mark_shown(rows, album)
     return {"rows": rows, "review_whole": review_whole}

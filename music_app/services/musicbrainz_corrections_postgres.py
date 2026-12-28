@@ -110,7 +110,8 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # release is compared with that disc.
 # 20: an edition named for its new mix ("20th Anniversary Edition Remix") goes to the edition tag whole.
 # 21: a small fix (SMALL_FIX_KINDS) applies on every match, and a mark of another script that only looks like the tag's
-# is no change (musicbrainz_rules_refresh marks the albums with a waiting name, once per library).
+# is no change; a match that is not certain shows its waiting values too, but for a name of something else and a moved
+# song (musicbrainz_waiting_values); musicbrainz_rules_refresh marks the albums with a waiting name, once per library.
 COMPARE_RULES_VERSION = 21
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
@@ -182,8 +183,9 @@ _STATE_SQL = f"""
 _MATCH_VALUE_FIELDS_SQL = f"{_ALBUM_OWN_FIELDS_SQL}, 'title', 'artist', 'track_number', 'disc_number'"
 # Whether a row's value is shown in place of the tag, the one rule of every reader: an applied row is; a waiting one
 # of the album's own fields (the artist's new name on its songs too) or of a song only on a certain match (a release the
-# matcher does not hold back on; an album with a release group, a Discogs release or no match has none) or where its own
-# pair proves the song on a partial one (``pair_proven``), any other at once; none where the user undid another value
+# matcher does not hold back on; an album with a release group, a Discogs release or no match has none) or where the
+# comparison marked it (``pair_proven``: its own pair proves the song on a partial match, or the value is no name of
+# something else, shows_waiting), any other at once; none where the user undid another value
 # (``after_undo``). Approval is for writing to files alone. The decision is read by its key, for such a value alone.
 _SHOWN_SQL = f"""
     case ({_STATE_SQL})

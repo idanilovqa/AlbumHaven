@@ -110,13 +110,14 @@ def test_a_paired_songs_small_fix_applies_on_every_match(doubt):
 
 @pytest.mark.parametrize("tag,mode", [("01. Sail Out", "auto"), ("07. Sail Out", "review")])
 def test_a_songs_own_track_number_before_its_title_is_a_small_fix_and_another_number_is_not(tag, mode):
-    album = _DOUBTFUL["uncertain"](_album([tag, "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT))
-    assert _modes(album) == {("title", 1): mode}
+    # On an album sent to review whole, where no other rule applies a song's title.
+    album = _DOUBTFUL["review whole"](_album([tag, "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT))
+    assert _modes(album)[("title", 1)] == mode
 
 
 def test_a_title_that_takes_another_script_is_no_small_fix():
-    album = _DOUBTFUL["uncertain"](_album(["01. Kawa", "Low Tide"], ["\u5ddd [KAWA]", "Low Tide"], pairing=ORDER_EXACT))
-    assert _modes(album).get(("title", 1), "review") == "review"
+    album = _DOUBTFUL["review whole"](_album(["01. Kawa", "Low Tide"], ["\u5ddd [KAWA]", "Low Tide"], pairing=ORDER_EXACT))
+    assert _modes(album)[("title", 1)] == "review"
 
 
 @pytest.mark.parametrize("tag,released", [

@@ -1,5 +1,6 @@
 """Which waiting corrections the app shows, on real Postgres: every one on a certain match, the album's own title, edition,
-artist and year too; on a match that is not certain the tags until approved. The Edits Queue lists them all."""
+artist and year too; on a match that is not certain all but a name of something else, which waits for approval. The
+Edits Queue lists them all."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -45,7 +46,7 @@ def _shown(setup_url, album_key, *, artist="Amberline", title="Harbor Field"):
 
 
 @pytest.mark.parametrize("certain", [False, True])
-def test_an_albums_waiting_title_and_year_are_shown_at_once_on_a_certain_match_alone(monkeypatch, certain):
+def test_an_unrelated_waiting_title_is_shown_at_once_on_a_certain_match_alone_and_a_year_on_any(monkeypatch, certain):
     setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     with isolatedPostgres._connect(setup_url) as connection:
@@ -67,14 +68,14 @@ def test_an_albums_waiting_title_and_year_are_shown_at_once_on_a_certain_match_a
         assert heard["album"] == "Harbour Meadow"
         assert _search(setup_url, "Harbour Meadow"), "search finds the title the app shows"
 
-    def assert_own_values():
+    def assert_own_values(*, year=None):
         card, details, heard = _shown(setup_url, "rel-harbor")
         for shown in (card, details):
-            assert not {"display_title", "display_year"} & set(shown)
+            assert "display_title" not in shown and shown.get("display_year") == year
         assert heard["album"] == "Harbor Field"
         assert not _search(setup_url, "Harbour Meadow"), "nor does search find the title that waits"
 
-    assert_new_values() if certain else assert_own_values()
+    assert_new_values() if certain else assert_own_values(year="1977")
     assert _own_fields(repository, "rel-harbor") == {"album": ("review", "pending"), "year": ("review", "pending")}, \
         "the Edits Queue still lists both"
 
@@ -85,14 +86,14 @@ def test_an_albums_waiting_title_and_year_are_shown_at_once_on_a_certain_match_a
     assert_own_values()
 
 
-def test_a_waiting_title_and_the_edition_taken_from_it_are_both_shown_only_once_approved(monkeypatch):
+def test_a_waiting_title_and_the_edition_taken_from_it_are_both_shown_until_undone(monkeypatch):
     setup_url, _repository, service = _titled(monkeypatch, tier="cautious")
 
     def named():
         card, details, _heard = _shown(setup_url, "rel-harbor", title=TITLE)
         return [(shown.get("display_title"), shown.get("display_edition")) for shown in (card, details)]
 
-    assert named() == [(None, None)] * 2
+    assert named() == [("Harbor Field", "Deluxe Edition")] * 2
     assert decide_album(service, "approve", "rel-harbor", "review") == 2
     assert named() == [("Harbor Field", "Deluxe Edition")] * 2
     assert decide_album(service, "undo", "rel-harbor", "review") == 2
@@ -117,7 +118,7 @@ def _uncertain(connection, album_key):
                        " uncertain_evidence = array['bonus_extras'] where album_key = %s", (album_key,))
 
 
-def test_a_song_value_that_waits_on_an_uncertain_match_shows_the_tag_and_an_applied_one_stays_shown(monkeypatch):
+def test_an_uncertain_match_shows_a_songs_like_values_and_the_tag_for_a_name_of_something_else(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
 
@@ -133,13 +134,14 @@ def test_a_song_value_that_waits_on_an_uncertain_match_shows_the_tag_and_an_appl
 
     with isolatedPostgres._connect(setup_url) as connection:
         _uncertain(connection, "rel-cedar")
+        connection.execute("update library.local_tracks set title = 'Night Ferry' where track_key = 'rel-cedar-2'")
     repository.refresh(observed_at=NOW)
-    assert songs() == {"rel-cedar-1": ("Don’t Wander", None), "rel-cedar-2": (None, None)}
-    assert "display_artist" not in _shown(setup_url, "rel-cedar", title="Amber Cedar")[1]["tracks"][0]
-    assert [row[-1] for row in _rows(repository, "rel-cedar")] == ["applied", "pending"]
+    assert songs() == {"rel-cedar-1": ("Don’t Wander", None), "rel-cedar-2": (None, "Amberline & Guest Singer")}, \
+        "a guest beside the artist shows, another song's title waits"
+    assert _shown(setup_url, "rel-cedar", title="Amber Cedar")[1]["tracks"][0]["display_artist"] == "Amberline & Guest Singer"
 
-    assert decide_album(service, "approve", "rel-cedar", "review") == 1
-    assert songs()["rel-cedar-2"] == (None, "Amberline & Guest Singer")
+    assert decide_album(service, "approve", "rel-cedar", "review") == 2
+    assert songs()["rel-cedar-2"] == ("Song 2", "Amberline & Guest Singer")
 
 
 def test_an_album_artist_that_waits_is_not_shown_as_the_releases_credit_either(monkeypatch):
@@ -147,8 +149,7 @@ def test_an_album_artist_that_waits_is_not_shown_as_the_releases_credit_either(m
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update integration.musicbrainz_releases set artist_credit = %s::jsonb where mbid = %s",
-                           ('[{"name": "Amberline", "artist_name": "Amberline", "join_phrase": " & "},'
-                            ' {"name": "Ben Sol", "artist_name": "Ben Sol", "join_phrase": ""}]', RELEASE))
+                           ('[{"name": "Ben Sol", "artist_name": "Ben Sol", "join_phrase": ""}]', RELEASE))
         _uncertain(connection, "rel-cedar")
     repository.refresh(observed_at=NOW)
     assert _own_fields(repository, "rel-cedar") == {"album_artist": ("review", "pending")}
@@ -161,7 +162,7 @@ def test_an_album_artist_that_waits_is_not_shown_as_the_releases_credit_either(m
     own = (None, False, "Amberline", False, "Amberline")
     assert artists() == own
     decide_album(service, "approve", "rel-cedar", "review")
-    assert artists() == ("Amberline & Ben Sol", True, "Amberline & Ben Sol", True, "Amberline & Ben Sol")
+    assert artists() == ("Ben Sol", True, "Ben Sol", True, "Ben Sol")
     decide_album(service, "undo", "rel-cedar", "review")
     assert artists() == own
 

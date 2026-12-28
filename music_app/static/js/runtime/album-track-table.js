@@ -814,7 +814,8 @@ var TrackSelectionController = class {
     // What a row holds to press, a disclosure too, answers its own click and never selects the row.
     if (event?.target?.closest?.('button, a, input, textarea, select, summary, [contenteditable=true]')) return null;
     const row = event?.target?.closest?.(this.rowSelector);
-    return row && this.root?.querySelectorAll ? row : null;
+    // A row at work is not selected until it is done.
+    return row && row.getAttribute?.('aria-busy') !== 'true' && this.root?.querySelectorAll ? row : null;
   }
 
   pathForRow(row) {

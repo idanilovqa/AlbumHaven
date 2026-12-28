@@ -89,7 +89,7 @@
 
 /* A row at work (rows: { busyLabel }) says so in one word over itself, dimmed behind it. The word is drawn, not laid
    out: no cell changes its size or place. Until it is done the row takes no click, on a button or to select it; the
-   wheel and a finger still scroll what is under it. */
+   wheel and a finger still scroll what is under it. Its owner switches its buttons off for the keyboard. */
 .compact-data-table-row[data-cdt-busy-label] {
   position: relative;
   pointer-events: none;

@@ -1369,7 +1369,7 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
 
     // The one being saved says "Saving" over its row: no cell or button changes its size or place, no other row says
     // it, and nothing is read for it.
-    const boxes = () => page.evaluate(() => [...document.querySelectorAll('#utility-problematic-detail [data-edits-queue-row] [role="cell"], #utility-problematic-detail [data-edits-queue-row] button')]
+    const boxes = () => page.evaluate(() => [...document.querySelectorAll('#utility-problematic-detail [data-edits-queue-row], #utility-problematic-detail [data-edits-queue-row] [role="cell"], #utility-problematic-detail [data-edits-queue-row] button')]
       .map((node) => JSON.stringify(node.getBoundingClientRect())));
     const plain = await boxes();
     const requests = await page.evaluate(() => { window.requests = 0; const read = window.fetch; window.fetch = (...given) => { window.requests += 1; return read(...given); }; });
@@ -1388,6 +1388,11 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
     const box = await saving.boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await saving.getByRole('button', { name: 'Undo', exact: true }).click({ force: true });
+    // Nor does the keyboard: its buttons are off, and Space on the row does not select it.
+    for (const button of await saving.getByRole('button').all()) await expect(button).toBeDisabled();
+    await saving.focus();
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Enter');
     expect(await page.evaluate(() => [editsQueue.selected.size, window.requests])).toEqual([0, 0]);
     await page.screenshot({ path: test.info().outputPath(`saving-${viewport.width}.png`) });
     // It moves on to the next row, and a row not saved after all is as before.

@@ -478,8 +478,8 @@ function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
   return `
     <div class="utility-detail-section${cardClass} ${collapsed ? 'is-collapsed' : ''}">
       <button class="utility-section-toggle" type="button" data-utility-section-toggle="${escapeHtml(sectionKey)}" aria-expanded="${collapsed ? 'false' : 'true'}">
-        <span class="utility-detail-section-title">${escapeHtml(title)}</span>
         <span class="utility-section-chevron" aria-hidden="true">›</span>
+        <span class="utility-detail-section-title">${escapeHtml(title)}</span>
       </button>
       <div class="utility-section-content" ${collapsed ? 'hidden' : ''}>
         ${contentHtml}

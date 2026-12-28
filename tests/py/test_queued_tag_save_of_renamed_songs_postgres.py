@@ -327,9 +327,12 @@ def test_live_repair_album_releases_its_songs_however_it_ends(songs, monkeypatch
             assert status >= 500, (status, body)
         else:
             payload = decode_json(body)
-            assert payload.get("ok") is (end != "refused"), (status, payload)
-            if end != "refused":
-                assert payload["changed_count"] == (1 if end == "written" else 0), payload
+            assert payload.get("ok") is (end == "written"), (status, payload)
+            if end == "written":
+                assert payload["changed_count"] == 1, payload
+            elif end == "nothing-to-write":
+                # A repair that changed no file says so; it does not answer as if it had worked.
+                assert (status, payload["error"]) == (409, "Nothing was repaired. No file was changed."), payload
 
     assert len(acquired) == 1 and bool(failures) is (end == "failed-before-its-save-task")
     assert all(_is_free(path, within_seconds=20) for path in route.entries), "the repair still holds its songs"

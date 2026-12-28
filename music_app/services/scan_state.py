@@ -26,6 +26,7 @@ from music_app.services.musicbrainz_enrichment_triggers import schedule_after_sc
 from music_app.services.scan_cache_persistence import (
     ScanCacheInventorySuperseded,
     ScanCachePublicationSuperseded,
+    TARGETED_TAG_EDIT_FIELDS,
     select_scan_cache_adapter,
     ScanCacheReadStopped,
     stoppable_snapshot_read,
@@ -218,9 +219,21 @@ def _published_entry_is_newer(published: object, scanned: object, at_start: obje
     if version(published) < version(scanned):
         return False
     try:
-        return float(published.get("mtime") or 0) > float(scanned.get("mtime") or 0)
+        published_time, scanned_time = float(published.get("mtime") or 0), float(scanned.get("mtime") or 0)
     except (TypeError, ValueError):
         return False
+    if published_time != scanned_time or not isinstance(at_start, dict):
+        return published_time > scanned_time
+    # Equal times say nothing: a drive can keep them to the second or two. A tag changed in the record since the
+    # scan began was saved meanwhile; a record nobody touched gives way, so a Full Rescan repairs it.
+    return any(
+        _tag_text(published, field) not in (_tag_text(at_start, field), _tag_text(scanned, field))
+        for field in TARGETED_TAG_EDIT_FIELDS
+    )
+
+
+def _tag_text(entry: dict, field: str) -> str:
+    return str(entry.get(field) or "").strip()
 
 
 def publish_scan_folders(
@@ -253,7 +266,8 @@ def _without_newer_publications(
     """The scanned entries no other publication rewrote after the scan read them.
 
     A progressive batch publishes a folder up to seconds after reading it: a tag edit saved in between wrote
-    newer tags (and a later mtime), which the batch's older read must not put back (FTC-TAGS-061).
+    newer tags (and a later mtime), which the batch's older read must not put back (FTC-TAGS-061). ``at_start`` is
+    the library as the scan began with it; it decides at equal times.
     """
     return {
         path: entry for path, entry in scanned.items()

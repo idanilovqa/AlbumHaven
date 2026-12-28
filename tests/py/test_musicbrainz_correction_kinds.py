@@ -1551,6 +1551,25 @@ def test_a_bonus_disc_album_proposes_no_disc_rows_of_its_own_while_its_item_wait
     assert not {row[0] for row in _rows(bonus_album(bonus_disc_waiting=True))} & disc_fields
 
 
+def test_the_songs_of_a_joined_disc_are_proposed_the_name_musicbrainz_gives_that_disc():
+    def names(disc_title, **changes):
+        album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, joined_discs=[
+            {"track_ids": [31], "disc_title": disc_title, "bonus_title": "Album (Bonus CD)", "main_title": "Album",
+             "joined_under": "Album", "edition": None, **changes}])
+        for track, track_id in zip(album["tracks"], (11, 12)):
+            track.update(track_id=track_id, disc_number=None)
+        # Tagged from 1 again and without a disc number, as the album's own songs are.
+        album["tracks"].append({"track_id": 31, "disc_number": None, "track_number": 1, "title": "Evening One",
+                                "artist": "Band"})
+        return [(row["local_track_id"], row["current_value"], row["proposed_value"], row["kind"])
+                for row in compare_album(album)["rows"] if row["field"] == "disc_subtitle"]
+
+    assert names("Nine Nights After") == [(31, "", "Nine Nights After", "disc_split")], "its own song alone"
+    assert names("Bonus CD") == [], "a label is no name"
+    assert names("Nine Nights After", bonus_title="Harbour Tapes") == [], "headed by a name of its own"
+    assert names("Harbour Tapes", bonus_title="Harbour Tapes") == [(31, "", "Harbour Tapes", "disc_split")]
+
+
 def test_of_two_files_paired_to_one_release_song_at_one_place_only_the_release_song_pairs():
     album = _album(["Opening", "Song 2"], ["Opening", "Song 2"], pairing=ORDER_EXACT)
     album["tracks"].append({**album["tracks"][0], "title": "night one", "track_id": 99})

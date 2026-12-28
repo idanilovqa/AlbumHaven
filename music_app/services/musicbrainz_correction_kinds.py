@@ -12,7 +12,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
 
-from music_app.services.album_bonus_joins import discs_of_one_album
+from music_app.services.album_bonus_joins import discs_of_one_album, proposed_disc_name
 from music_app.services.album_disc_titles import clean_album_disc_marker
 from music_app.services.album_separation import is_disc_folder_name
 from music_app.services.artist_credit_parts import collapsed_credit
@@ -1212,6 +1212,15 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         for disc, number, local, _remote in pairs:
             if str(local.get("total_discs") or "").strip() not in {"", "0", "1"}:
                 add("disc_total", disc, number, str(local["total_discs"]), "1", "disc_split", track_id=own(local))
+    # The songs of a bonus disc joined to the album (album_bonus_joins) take the name MusicBrainz gives that disc.
+    named = {(row["disc_number"], row["track_number"], row.get("local_track_id")) for row in rows
+             if row["field"] == "disc_subtitle"}
+    for joined in album.get("joined_discs") or ():
+        name, songs = proposed_disc_name(joined), {int(track_id) for track_id in joined.get("track_ids") or ()}
+        for local in local_tracks if name else ():
+            place = (local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
+            if int(local.get("track_id") or 0) in songs and (*place, own(local)) not in named:
+                add("disc_subtitle", *place, local.get("disc_subtitle") or "", name, "disc_split", track_id=own(local))
     # The album's own songs (on no release) numbered past a gap after the release's last song follow it: 7, then
     # 12, is 7, then 8. Only with a certain pairing, and never where a release song is missing (it holds no file).
     if quality in ("order_exact", "reordered"):

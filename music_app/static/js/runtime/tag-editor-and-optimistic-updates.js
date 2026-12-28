@@ -3465,8 +3465,11 @@ function nameReleaseDiscs(groups, trackRowByPath) {
   const discName = (track) => String(rowOf(track)?.disc_name || '').trim();
   // A song set placed apart (placeLeftoverSets) has no release CD and never decides one.
   const placedApart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
-  return groups.flatMap((group) => {
-    const own = group.tracks.filter((track) => !placedApart(track));
+  return groups.flatMap((found) => {
+    const own = found.tracks.filter((track) => !placedApart(track));
+    // A disc is named by its own songs' tags, not by those of a disc placed apart from it.
+    const group = own.length && own.length < found.tracks.length ? { ...found,
+      discSubtitle: own.map((track) => String(track.disc_subtitle || '').trim()).find(Boolean) || '' } : found;
     const discs = [...new Set(own.map(releaseDisc))].sort((left, right) => left - right);
     if (!own.length || discs.includes(0) || (discs.length > 1 && groups.length > 1)) return [group];
     if (discs.length === 1) return [{ ...group, discSubtitle: group.discSubtitle || discName(own[0]) }];

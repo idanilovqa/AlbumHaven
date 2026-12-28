@@ -28,6 +28,7 @@ from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
+from music_app.services.album_bonus_joins import JOINED_DISC_TITLES_SQL
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY_SQL
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
@@ -506,6 +507,20 @@ _EDITION_TITLES_SQL = """(select json_agg(json_build_object('disc_number', nulli
             join library.local_tracks tracks on tracks.id = (placed ->> 'track_id')::bigint
             where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
               and leftovers.outcome = 'other_edition')"""
+# What names each bonus disc joined to the album (album_bonus_joins, applied) that MusicBrainz has a title for, with
+# its songs, by the joins' main album index. Null without one.
+_JOINED_DISCS_SQL = f"""(select json_agg(json_build_object(
+              'track_ids', joins.bonus_track_ids, 'disc_title', medium.title, 'bonus_title', bonus.title,
+              'main_title', albums.title, 'joined_under', joins.main_title,
+              'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
+              order by joins.id)
+            from library.album_bonus_joins joins
+            {JOINED_DISC_TITLES_SQL}
+            left join library.local_albums bonus
+              on bonus.library_id = joins.library_id and bonus.album_key = joins.bonus_album_key
+            where joins.library_id = albums.library_id and joins.main_album_key = albums.album_key
+              and joins.state = 'joined' and joins.applied_at is not null and joins.bonus_disc is not null
+              and medium.title is not null)"""
 
 # The given albums' signatures: everything a comparison reads. A new input needs a mark in 0260's
 # (MusicBrainz) or 0404's (Discogs) triggers. Null parts are skipped, so a MusicBrainz album's holds.
@@ -535,6 +550,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                   then concat_ws(E'\\x1e', 'discogs-disc:' || {_DISCOGS_DISC_SQL}, {_DISCOGS_QUALITY_SQL},
                                  {_DISCOGS_PAIRING_SQL}::text) end,
              {_EDITION_TITLES_SQL}::text,
+             -- Null without a joined disc MusicBrainz names, so other signatures hold.
+             'joined-discs:' || {_JOINED_DISCS_SQL}::text,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
                                           track_artists.name, tracks.metadata ->> 'disc_subtitle',
                                           -- A Discogs release pairs on lengths too; null, so MusicBrainz signatures hold.
@@ -650,7 +667,7 @@ _COMPARE_SQL = f"""
            case when discogs.id is not null then {_DISCOGS_DISC_SQL} end as discogs_disc_position,
            case when discogs.id is not null then {_DISCOGS_QUALITY_SQL} end as discogs_match_quality,
            case when discogs.id is not null then {_DISCOGS_PAIRING_SQL} end as discogs_track_pairing,
-           {_EDITION_TITLES_SQL} as edition_titles,
+           {_EDITION_TITLES_SQL} as edition_titles, {_JOINED_DISCS_SQL} as joined_discs,
            {_ONE_FILE_INPUT_SQL} as one_file, {_WRITTEN_CUE_INPUT_SQL} as written_cues,
            {_SEVERAL_FILES_INPUT_SQL} as file_runs, {_FOREIGN_FOLDERS_SQL} as foreign_folders,
            coalesce((select json_agg(json_build_object(
@@ -2144,6 +2161,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         local = {"artist_chosen": bool(row.get("artist_chosen")),
                  "disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
                  "edition_titles": _json(row.get("edition_titles")) or [],
+                 "joined_discs": _json(row.get("joined_discs")) or [],
                  "pairing": parse_track_pairing(row),
                  # The matcher's own certainty decides the album's fields: a release it holds back on has a tier.
                  "certain_match": row.get("state") == "release" and row.get("certainty_tier") is None,

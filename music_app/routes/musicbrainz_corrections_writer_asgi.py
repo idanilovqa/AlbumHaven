@@ -34,6 +34,7 @@ from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames,
     folder_moves, row_identity, with_edition_rows, written_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
+from music_app.services.musicbrainz_file_steps import replaced_file
 from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record, scope
 from music_app.services.musicbrainz_loose_track_edits import history_entries, part_picked, tag_updates
 from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
@@ -479,8 +480,14 @@ class MusicBrainzCorrectionsWriter:
         # Picked rows are the user's own choice; otherwise the library's setting, read with the rows, says what is
         # written.
         album = await run_in_threadpool(repository.album_write, album_key=album_key, picked=picked is not None)
+        if album["rows"] and album["rows"][0].get("marked"):
+            # Changed since it was compared: compared again first, as its rows may name another song by now. A row that
+            # is another change after it has lost its approval, and a pick of the old one finds none.
+            await run_in_threadpool(repository.refresh, album_ids=[int(album["album_id"])])
+            album = await run_in_threadpool(repository.album_write, album_key=album_key, picked=picked is not None)
         if not album["rows"]:
             return 0  # Written or undone since the run listed it.
+        known = [file for row in album["rows"] for file in row.pop("known_files", None) or ()]
         cue: dict[int, dict[str, object]] = {}
         picked = with_edition_rows(album, picked)
         wanted = None if picked is None else {row_identity(row) for row in picked}
@@ -528,6 +535,14 @@ class MusicBrainzCorrectionsWriter:
                     and (wanted is None or row_identity(row) in wanted)]
         converting = [row for row in album["rows"] if row.get("kind") == CONVERT_KIND
                       and (wanted is None or row_identity(row) in wanted)]
+        # Each file this write touches is the one the library read, or nothing of the album is written: at the same path
+        # another song may stand by now. The library reads the file again, and the rows are compared with that.
+        touched = {*updates, *(source for source, _target in renames), *(move["source"] for move in relocations)}
+        if one_file or converting:
+            touched |= {str(track["path"]) for track in album["tracks"] if track.get("path")}
+        if (other := await run_in_threadpool(replaced_file, known, sorted(touched))) is not None:
+            return await failed(f"{ntpath.basename(other)} is no longer the file the library read, so nothing of this "
+                                "album was written.")
         steps = _file_steps(self._config)
         # A folder that must not move is recorded with why; alone, its row stays to say so.
         for track, reason in stays:

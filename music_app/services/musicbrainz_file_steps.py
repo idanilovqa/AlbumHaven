@@ -53,6 +53,45 @@ def _identity(path: str) -> tuple[int, int] | None:
         return None
 
 
+def _other_file(path: str, planned: Mapping[str, object]) -> bool:
+    """Whether another file than the ``planned`` one stands at ``path`` now, by its identity; without one to compare
+    (a drive that keeps none), False."""
+    if planned.get("volume_id") is None:
+        return False
+    return _identity(path) not in (None, (int(planned["volume_id"]), int(planned["object_id"])))
+
+
+def _check_planned(moves: Iterable[Mapping[str, object]]) -> None:
+    """Refuse, before any name changes, a file that another one replaced since the step was planned."""
+    for move in moves:
+        if _other_file(str(move["source"]), move):
+            raise FileStepFailed(f"{_name(str(move['source']))} is no longer in its folder.")
+
+
+def replaced_file(known: Iterable[Mapping[str, object]], paths: Iterable[str]) -> str | None:
+    """The first of ``paths`` that no longer holds the file the library read there ({path, volume_id, object_id, size,
+    mtime} each): another file by its identity, or one of another size; where either side has no identity, of another
+    size or time. None when each still does. A path the library does not know, or with no file, is not compared."""
+    read = {str(file["path"]): file for file in known}
+    for path in paths:
+        file = read.get(path)
+        if file is None:
+            continue
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue  # Gone: the step that needs it says so.
+        now = file_identity(path, stat)
+        same = now is not None and file.get("volume_id") is not None
+        if same and now != (int(file["volume_id"]), int(file["object_id"])):
+            return path
+        if file.get("size") is not None and stat.st_size != int(file["size"]):
+            return path
+        if not same and file.get("mtime") is not None and abs(stat.st_mtime - float(file["mtime"])) > 0.001:
+            return path
+    return None
+
+
 def plan_moves(renames: Iterable[tuple[str, str]]) -> list[dict[str, object]]:
     """Each (old path, new path) as a move with its temporary name and its file's identity, as recorded."""
     moves = []
@@ -90,6 +129,7 @@ def _make_folders(moves: Iterable[Mapping[str, object]]) -> list[str]:
 def execute_renames(moves: list[Mapping[str, object]]) -> None:
     """Every move's file from its old name through its temporary one to its new one; on any failure every name
     is put back and ``FileStepFailed`` says why."""
+    _check_planned(moves)
     sources = {str(move["source"]) for move in moves}
     for move in moves:
         target = str(move["target"])
@@ -151,6 +191,7 @@ def relocate_file(move: Mapping[str, object], *, same_device=_same_device) -> No
     On any failure the original stays, and the copy and the folders made are removed."""
     source, target, temp = str(move["source"]), str(move["target"]), str(move["temp"])
     name = _name(source)
+    _check_planned([move])
     if os.path.lexists(target):
         raise FileStepFailed(f"Moving {name} would replace another file.")
     made: list[str] = []

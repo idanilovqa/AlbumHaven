@@ -1450,7 +1450,19 @@ _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
            target.folder_name_custom as move_folder_custom, folder.*,
            -- The album as its Log History entries name it.
            local.title as album_title, local.metadata ->> 'edition' as album_edition, local.release_year as album_year,
-           (select artists.name from library.local_artists artists where artists.id = local.artist_id) as artist_name
+           (select artists.name from library.local_artists artists where artists.id = local.artist_id) as artist_name,
+           -- The album changed since it was compared: its rows may name another song by now.
+           local.id in (select mark.album_id from library.musicbrainz_correction_refresh_marks mark) as marked,
+           -- On the first row, the album's files as the library read them last: a file is written only while it is that
+           -- one (musicbrainz_file_steps.replaced_file).
+           case when row_number() over (order by listed.disc_number, listed.track_number, listed.field) = 1 then (
+             select jsonb_agg(jsonb_build_object(
+                      'path', files.private_path, 'volume_id', files.file_volume_id, 'object_id', files.file_object_id,
+                      'size', coalesce((files.metadata #>> '{{scan_cache,file_entry,size}}')::bigint, files.file_size_bytes),
+                      'mtime', (files.metadata #>> '{{scan_cache,file_entry,mtime}}')::float8))
+             from library.local_tracks tracks
+             join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+             where tracks.album_id = local.id) end as known_files
     from listed
     join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
     -- A found track's folder row moves its file into the folder the user named.

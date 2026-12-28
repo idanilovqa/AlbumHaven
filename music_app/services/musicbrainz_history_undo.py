@@ -512,7 +512,7 @@ class HistoryUndo:
                         self._identity(source) == (move["volume_id"], move["object_id"]) else None
                 if current and str(current) == source:
                     continue  # Already back (an earlier undo whose record failed).
-                if not current or not self._exists(str(current)):
+                if not current or not self._exists(str(current)) or self._replaced(str(current), move):
                     left.append((_name(target), None))
                     continue
                 if str(current) != target:
@@ -541,6 +541,12 @@ class HistoryUndo:
                      for name, taken in left] + questions
         return {"state": "ready", "questions": questions,
                 "work": {"moves": moves, "relocated": kinds == {_RELOCATED}}}
+
+    def _replaced(self, path: str, move: Mapping[str, object]) -> bool:
+        """Whether the file at ``path`` is another one than the step moved: on the drive it was on, by its identity. A
+        file moved to another drive is a copy with an identity of its own."""
+        now = self._identity(path) if move.get("volume_id") is not None else None
+        return now is not None and now[0] == move["volume_id"] and now[1] != move["object_id"]
 
     def _plan_sheet(self, record) -> dict[str, object]:
         """The CUE sheet the app wrote: removed (or the one it replaced put back)."""

@@ -9246,14 +9246,13 @@ RETIRED_FILE_RATING_REASON = "File rating mismatch"
 
 def _problematic_filter_reason(value: object) -> str:
     """A problem reason as the filter names it (0368's library.problematic_filter_reason; the client's
-    normalizeProblemFilterReason). Only here and in the client, a filter saved under the retired edition label
-    asks for the one that replaced it, and one saved for the retired file rating reason is dropped; the stored
-    items name neither once the index is filled again (16, 17)."""
+    normalizeProblemFilterReason). Only here and in the client, a filter saved under a retired MusicBrainz label
+    asks for the one that replaced it, and one saved for the retired file rating reason is dropped."""
     reason = str(value or "").strip()
     if reason == "Inconsistent year" or reason.startswith("Year mismatch"):
         return "Year mismatch"
-    if reason == musicbrainz_problem_labels.RETIRED_EDITION_LABEL:
-        return musicbrainz_problem_labels.EDITION_MISSING_LABEL
+    if reason in musicbrainz_problem_labels.RETIRED_LABELS:
+        return musicbrainz_problem_labels.RETIRED_LABELS[reason]
     if reason == RETIRED_FILE_RATING_REASON:
         return ""
     return "Incomplete track order" if reason.startswith("Incomplete track order:") else reason

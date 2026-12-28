@@ -1,4 +1,4 @@
-"""What "MusicBrainz: artist undecided" proposes:
+"""What "MBID: Artist undecided" proposes:
 the evidence of a split name's undecided album is kept as a suggestion, which never decides."""
 from __future__ import annotations
 

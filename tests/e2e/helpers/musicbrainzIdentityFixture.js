@@ -227,7 +227,7 @@ export async function createMusicBrainzIdentityFixture() {
       }
     },
     /**
-     * "MusicBrainz: artist undecided" (row 12): a split name whose album the recordings left
+     * "MBID: Artist undecided" (row 12): a split name whose album the recordings left
      * undecided, with stored suggestions (0259); ``suggestions`` are {mbid, found, favoured}.
      */
     async undecidedAlbum(sourceArtist, name, album, owners, suggestions) {

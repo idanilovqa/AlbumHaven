@@ -538,9 +538,15 @@ function buildEditsQueueTopActionsHtml() {
 
 // Whether a row's button is off: while its own decision is on its way or the whole queue is being decided, and where it
 // is not allowed. Undoing a written CUE sheet removes a file and redoing one writes it: only where files may be written.
+// A row is being saved now; one standing for several is when any of them is.
+function editsQueueRowSaving(row) {
+  return row.saving === true || (row.members || []).some((member) => member.saving === true);
+}
+
 function editsQueueRowActionOff(row, action) {
   const writesFile = action === 'redo' ? row.kind === 'one_file_cue' : action === 'undo' && row.state === 'written';
   return editsQueue.busy === 'queue' || Boolean(editsQueue.deciding) || (row.members || [row]).some((member) => editsQueue.waiting.has(member.id))
+    || editsQueueRowSaving(row)
     || !canReviewMusicBrainzCorrections() || (action === 'approve' && editsQueueLacksFolder(row))
     || (writesFile && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true);
 }
@@ -799,8 +805,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
     : row.fieldLabel || editsQueueFieldLabel(row.field);
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
-    // A row standing for several is being saved when any of them is.
-    busyLabel: row.saving || row.members?.some((member) => member.saving) ? 'Saving' : '',
+    busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change, source,

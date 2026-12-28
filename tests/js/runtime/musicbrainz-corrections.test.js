@@ -3432,11 +3432,21 @@ test('a release being saved says so on its row alone, and saved it leaves the op
   assert.equal(requests.length, read + 1);
   assert.match(requests.at(-1)[1], /collapsed=[^&]*sound_release/, 'the counts alone, no page');
 
+  // The app stopped in the middle of a save and never said how it ended: when the connection is back the queue is
+  // read again, and no row says "Saving" any longer. Until then its buttons are off for the keyboard too.
+  context.followEditsQueueSoundReleases(new Map([['k8', 'saving']]));
+  assert.match(shownRow(detail.innerHTML, 'k8'), /data-cdt-busy-label="Saving"/);
+  assert.equal((shownRow(detail.innerHTML, 'k8').match(/<button[^>]* disabled/g) || []).length,
+    (shownRow(detail.innerHTML, 'k8').match(/<button/g) || []).length, 'no button of it can be pressed');
+  await context.refreshEditsQueueAfterChange();
+  assert.doesNotMatch(shownRow(detail.innerHTML, 'k8'), /busy/);
+  const again = requests.length;
+
   // Not shown: nothing is read until the queue is opened again.
   context.state.utility.activeTab = 'log-history';
   assert.equal(context.followEditsQueueSoundReleases(new Map([['k8', 'saving']])), null);
   await context.followEditsQueueSoundReleases(new Map([['k8', 'left']]));
-  assert.equal(requests.length, read + 1);
+  assert.equal(requests.length, again);
   assert.equal(queue('editsQueue.kinds'), null);
 });
 

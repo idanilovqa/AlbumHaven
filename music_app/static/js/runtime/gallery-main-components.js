@@ -78,11 +78,13 @@ function galleryArtistGenrePillsHtml(artistMusicBrainz) {
 }
 
 // Metadata pill list (cards, Album Details): pills on one line, compact on a card and the size of a header label
-// (size: 'label') in Album Details. Album Details shows at most four whole ones, then a "…" pill that opens the
-// rest in a popover anchored to that pill, so nothing around it moves or grows. A card (countRest) shows whole
-// pills with no "…", the last one with the number of the others, "folk metal +5" (fitGalleryCardGenres). With "reveal" that pill lists every genre on hover, focus or a press; without it (a phone) the pill is text and a tap
-// opens the album. fitMetadataPillLists takes away what does not fit.
-const METADATA_PILL_LIST_MAX = 4;
+// (size: 'label') in Album Details. Album Details shows every one where its line holds them all; else as many whole
+// ones as fit, then a "…" pill that opens the rest in a popover anchored to that pill, so nothing around it moves or
+// grows. A card (countRest) shows whole pills with no "…", the last one with the number of the others, "folk metal +5"
+// (fitGalleryCardGenres). With "reveal" that pill lists every genre on hover, focus or a press; without it (a phone)
+// the pill is text and a tap opens the album.
+// The most pills a list draws to be measured: no line holds more.
+const METADATA_PILL_LIST_MAX = 20;
 const metadataPillSize = (size) => (size === 'label' ? 'label' : 'compact');
 // rest: the number of the names after this one, "+5"; opens: the pill lists all "total" names; shortened: a name wider
 // than its line ends in "…" before its number.
@@ -106,50 +108,101 @@ function buildMetadataPillListHtml(values, { className = '', countRest = false, 
     const opens = reveal && rest > 0;
     return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-fit="count"${reveal ? ' data-metadata-pill-reveal' : ''} data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${metadataPillHtml(names[0], tone, 'compact', { rest, opens })}</div>`;
   }
-  // Every list has its "…": the fit shows it for values the line leaves out, or for a first name it ellipsizes.
-  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
+  // Every list has its "…", drawn until the fit has measured it: it stays for values the line leaves out, or for a first
+  // name it ellipsizes.
+  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}">…</button>`;
   return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-size="${metadataPillSize(size)}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone, size)).join('')}${more}</div>`;
 }
 
-// Fits each newly rendered list once: every width is read before any pill is hidden, so a rendered window costs
-// one layout. A list keeps the largest run of whole pills that fits with its "…"; a lone first pill ellipsizes.
 // The narrowest ellipsized pill worth drawing: below it a line drops its pills.
 const METADATA_PILL_MIN_WIDTH = 28;
+// Fits each newly rendered list; from then on its line's own size fits it again (watchMetadataPillLine).
 function fitMetadataPillLists(root) {
   if (!root?.querySelectorAll) return;
   if (typeof fitGalleryCardGenres === 'function') fitGalleryCardGenres(root);
-  const plans = Array.from(root.querySelectorAll('[data-metadata-pill-list]:not([data-metadata-pill-fit]):not([data-metadata-pill-shown])')).map((list) => {
+  const lists = Array.from(root.querySelectorAll('[data-metadata-pill-list]:not([data-metadata-pill-fit])'));
+  fitMetadataPillLines(lists.filter((list) => list.dataset.metadataPillShown === undefined));
+  lists.forEach(watchMetadataPillLine);
+}
+
+// Shows every pill of a list where its line holds them all, else the largest run of whole pills that fits with its
+// "…"; a lone first pill ellipsizes. A list fitted before draws all its pills again first; then every width is read
+// before any pill is hidden, so all lists cost one layout. A list whose rest is open stays as it is until it closes.
+const metadataPillRefitOnClose = new WeakSet();
+function fitMetadataPillLines(lists) {
+  const due = lists.filter((list) => {
+    if (!list.dataset.metadataPillOpen) return true;
+    metadataPillRefitOnClose.add(list);
+    return false;
+  });
+  due.forEach((list) => {
+    if (list.dataset.metadataPillShown === undefined) return;
+    delete list.dataset.metadataPillShown;
+    delete list.dataset.metadataPillTruncated;
+    Array.from(list.children).forEach((pill) => { pill.hidden = false; });
+  });
+  const plans = due.map((list) => {
+    metadataPillLineParts(list).forEach((part) => metadataPillLineWidths.set(part, part.clientWidth));
     // Fractional widths: a list sized to its own pills must still fit them all.
     // A list not laid out yet is fitted later; one laid out in a line with no room left drops everything.
     const width = list.getBoundingClientRect().width;
     if (!width && !list.getClientRects().length) return null;
-    const pills = Array.from(list.children).filter((child) => child.classList.contains('ui-metadata-pill') && !child.hasAttribute('data-metadata-pill-more'));
-    const more = list.querySelector(':scope > [data-metadata-pill-more]');
-    const total = JSON.parse(list.dataset.metadataPillValues || '[]').length;
-    const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
-    const moreWidth = more ? (more.hidden ? 0 : more.getBoundingClientRect().width) : 0;
-    const widths = pills.map((pill) => pill.getBoundingClientRect().width);
-    return { list, pills, more, total, gap, moreWidth: moreWidth || (more ? 18 : 0), widths, width };
+    const drawn = Array.from(list.children);
+    const more = drawn.pop();
+    return {
+      list, pills: drawn, more, width, gap: parseFloat(getComputedStyle(list).columnGap) || 0,
+      total: JSON.parse(list.dataset.metadataPillValues).length,
+      moreWidth: more.getBoundingClientRect().width,
+      widths: drawn.map((pill) => pill.getBoundingClientRect().width),
+    };
   }).filter(Boolean);
   plans.forEach(({ list, pills, more, total, gap, moreWidth, widths, width }) => {
-    let shown = 1;
-    let used = widths[0] || 0;
-    for (let index = 1; index < widths.length; index += 1) {
-      used += gap + widths[index];
-      const restWidth = index + 1 < total ? gap + moreWidth : 0;
-      if (used + restWidth > width + 0.5) break;
-      shown = index + 1;
-    }
+    // Where each pill ends, were all of them drawn.
+    let end = -gap;
+    const ends = widths.map((pillWidth) => { end += gap + pillWidth; return end; });
+    const all = total === pills.length && end <= width + 0.5;
+    let shown = all ? total : ends.filter((pillEnd) => pillEnd + gap + moreWidth <= width + 0.5).length;
     // A lone first pill wider than the line beside its "…" is ellipsized; "…" then lists its full name too. A line
     // too narrow for a readable piece of it drops the pills (only "…" stays, when it fits): the list never draws
     // past its line.
-    const truncated = shown === 1 && (widths[0] || 0) + (total > 1 ? gap + moreWidth : 0) > width + 0.5;
-    if (truncated && width - gap - moreWidth < METADATA_PILL_MIN_WIDTH) shown = 0;
+    const truncated = shown === 0 && width - gap - moreWidth >= METADATA_PILL_MIN_WIDTH;
+    if (truncated) shown = 1;
     pills.forEach((pill, index) => { pill.hidden = index >= shown; });
-    if (more) more.hidden = (shown >= total && !truncated) || (shown === 0 && moreWidth > width + 0.5);
-    if (truncated && shown) list.dataset.metadataPillTruncated = '';
+    more.hidden = all || (shown === 0 && moreWidth > width + 0.5);
+    if (truncated) list.dataset.metadataPillTruncated = '';
     list.dataset.metadataPillShown = String(shown);
     bindMetadataPillListReveal(list, more);
+  });
+}
+
+// What decides a list's room: the header it stands in and that header's buttons, or on a phone what holds the genre
+// block. Never the list's own box, nor one as wide as its content: those follow the fit.
+function metadataPillLineParts(list) {
+  const header = list.closest('.album-details-header');
+  if (header) return [header, header.querySelector('.album-details-header__actions')].filter(Boolean);
+  return [list.closest('[data-album-details-genres]')?.parentElement || list.parentElement].filter(Boolean);
+}
+
+// Fits a list again when its line becomes wider or narrower: one observer for all, each part knowing its one list and
+// the width it was last fitted for. It runs between layout and paint, so no frame shows the old fit.
+let metadataPillLineObserver = null;
+const metadataPillLineWidths = new WeakMap();
+const metadataPillLineLists = new WeakMap();
+function watchMetadataPillLine(list) {
+  if (typeof ResizeObserver !== 'function') return;
+  metadataPillLineObserver ??= new ResizeObserver((entries) => {
+    const lists = new Set();
+    entries.forEach(({ target }) => {
+      const width = target.clientWidth;
+      if (!width || metadataPillLineWidths.get(target) === width) return;
+      metadataPillLineWidths.set(target, width);
+      lists.add(metadataPillLineLists.get(target));
+    });
+    if (lists.size) fitMetadataPillLines([...lists]);
+  });
+  metadataPillLineParts(list).forEach((part) => {
+    if (!metadataPillLineLists.has(part)) metadataPillLineObserver.observe(part);
+    metadataPillLineLists.set(part, list);
   });
 }
 
@@ -170,6 +223,7 @@ function closeMetadataPillPopover(list) {
     metadataPillDismissal = null;
   }
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(popover);
+  if (metadataPillRefitOnClose.delete(list)) fitMetadataPillLines([list]);
 }
 
 // The rest opens under its "…", inside whatever clips the list: its left edge at the pill's, or its right edge at

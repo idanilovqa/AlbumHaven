@@ -96,3 +96,54 @@ export function readPull({ frames, tasks }, stoppedAt) {
     contentPx: after.at(-1)?.content ?? null,
   };
 }
+
+// Every frame from now on: whether the section of a heading is open, how tall it is and how many rows it shows; the
+// clicks on the page by the browser's own time; and the page's long tasks.
+export async function watchSection(page, { section, row }) {
+  const details = await section.elementHandle();
+  // parity-check: allow-read-only-measurement-evaluate -- sample the section every frame into a recorder
+  const watch = await page.evaluateHandle(({ details: node, rowSelector }) => {
+    const frames = [];
+    const clicks = [];
+    const tasks = [];
+    const observer = new PerformanceObserver((list) => list.getEntries().forEach((entry) => tasks.push([entry.startTime, entry.duration])));
+    observer.observe({ type: 'longtask' });
+    const clicked = (event) => { clicks.push(event.timeStamp); };
+    document.addEventListener('click', clicked, true);
+    const sample = () => frames.push({ at: performance.now(), open: node.open, height: node.getBoundingClientRect().height,
+      rows: node.querySelectorAll(rowSelector).length });
+    let frame = requestAnimationFrame(function tick() { sample(); frame = requestAnimationFrame(tick); });
+    return {
+      take: () => ({ frames: frames.splice(0), clicks: clicks.splice(0), tasks: tasks.splice(0) }),
+      stop: () => { cancelAnimationFrame(frame); observer.disconnect(); document.removeEventListener('click', clicked, true); },
+    };
+  }, { details, rowSelector: row });
+  return {
+    // parity-check: allow-read-only-measurement-evaluate -- hand over the samples
+    take: () => watch.evaluate((record) => record.take()),
+    async stop() {
+      // parity-check: allow-read-only-measurement-evaluate -- end the recorder
+      await watch.evaluate((record) => record.stop());
+      await watch.dispose();
+    },
+  };
+}
+
+// What one click on a heading cost: until the frame that shows its section the other way round, and, opened, with rows.
+export function readHeadingClick({ frames, clicks, tasks }) {
+  const [at] = clicks;
+  const before = frames.filter((frame) => frame.at < at).at(-1);
+  const after = frames.filter((frame) => frame.at >= at);
+  const answered = after.findIndex((frame) => frame.open !== before.open && frame.height !== before.height);
+  const filled = after.find((frame) => frame.open && !before.open && frame.rows > 0);
+  const own = tasks.filter(([start, duration]) => start + duration >= at);
+  return {
+    opened: !before.open,
+    answeredMs: answered < 0 ? null : Math.round(after[answered].at - at),
+    framesBefore: answered < 0 ? null : answered,
+    rowsMs: filled ? Math.round(filled.at - at) : null,
+    longTasks: own.length,
+    longestTaskMs: Math.round(Math.max(0, ...own.map(([, duration]) => duration))),
+    slowestFrameMs: Math.round(Math.max(0, ...after.map((frame, index) => frame.at - (index ? after[index - 1].at : at)))),
+  };
+}

@@ -89540,7 +89540,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/editsQueueJumps.spec.js",
-    "case": "FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the middle, the end and back shows rows at once, in Grouped and in Flat: no empty area stays, and nothing moves while it is held still",
+    "case": "FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the middle, the end and back shows rows at once, in Grouped and in Flat: no empty area stays, and nothing moves while it is held still; a click on a heading, at the top and deep in the queue, opens or closes it in the next frame",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -89553,7 +89553,8 @@
     "expectedContracts": [
       "scroll-bar-jump-shows-rows-at-once",
       "scroll-bar-jump-leaves-no-empty-area",
-      "held-scroll-bar-and-rows-do-not-move"
+      "held-scroll-bar-and-rows-do-not-move",
+      "heading-click-answers-in-the-next-frame"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-jumps",

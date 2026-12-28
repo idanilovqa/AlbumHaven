@@ -1,7 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { seedMusicBrainzCorrections } from '../helpers/musicbrainzCorrectionsFixture.js';
 import { runIsolatedSetupStatement } from '../helpers/postgresProjectionFixture.js';
-import { holdBar, readPull, watchList } from '../helpers/scrollbarDrag.js';
+import { holdBar, readHeadingClick, readPull, watchList, watchSection } from '../helpers/scrollbarDrag.js';
 
 // Big jumps in a large Edits Queue: its scroll bar held and pulled to the middle, the end and back, in Grouped and in
 // Flat, and the same pulls in the Problematic Files list, whose list this is. The queue is a full library's (14,200
@@ -9,6 +9,7 @@ import { holdBar, readPull, watchList } from '../helpers/scrollbarDrag.js';
 const QUEUE_READS = /^\/api\/musicbrainz\/corrections\/(?:edits(?:\/|$)|flat$)/u;
 const PULLS = [['middle', 0.5], ['end', 1], ['top', 0], ['end again', 1], ['middle again', 0.5]];
 const HELD_STILL_MS = 6000;
+const HEADING_ANSWER_MS = 100;
 const LONG_TITLE = Array.from({ length: 6 }, () => 'the long way round the quiet harbour').join(', ');
 
 test.use({
@@ -16,7 +17,7 @@ test.use({
   launchOptions: async ({ launchOptions }, use) => use({ ...launchOptions, ignoreDefaultArgs: ['--hide-scrollbars'] }),
 });
 
-test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the middle, the end and back shows rows at once, in Grouped and in Flat: no empty area stays, and nothing moves while it is held still', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
+test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the middle, the end and back shows rows at once, in Grouped and in Flat: no empty area stays, and nothing moves while it is held still; a click on a heading, at the top and deep in the queue, opens or closes it in the next frame', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
   galleryActions,
   managedAppLifecycle,
   page,
@@ -41,6 +42,7 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
   }
   const tab = utilityEditsQueueActions.utilityEditsQueueTab;
   const measured = [];
+  const headings = [];
   const reads = [];
   page.on('requestfinished', (request) => {
     const { pathname, search } = new URL(request.url());
@@ -71,6 +73,25 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
     }
   };
 
+  // Closes and opens a kind by its heading, twice.
+  const clickHeading = async (place, section) => {
+    const heading = section.locator(':scope > summary');
+    if (place === 'top') await utilityEditsQueueActions.wheelToEnd(-1);
+    else await utilityEditsQueueActions.wheelUntilOnScreen(heading);
+    const watch = await watchSection(page, { section, row: tab.selectors.row });
+    try {
+      for (let click = 0; click < 4; click += 1) {
+        await page.waitForTimeout(1500);
+        await watch.take();
+        await heading.click();
+        await page.waitForTimeout(1500);
+        headings.push({ place, ...readHeadingClick(await watch.take()) });
+      }
+    } finally {
+      await watch.stop();
+    }
+  };
+
   try {
     await stepLogger.step('Problematic Files, for comparison: the bar pulled through its list', async () => {
       await galleryActions.goto();
@@ -85,6 +106,10 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
       await utilityEditsQueueActions.expectLoaded();
       await utilityEditsQueueActions.waitForFirstChanges();
       await pullThrough('Grouped', tab.scrollArea, tab.selectors.row, tab.controls);
+    });
+    await stepLogger.step('A heading clicked deep in the queue, under the long kinds the pulls have read on, and the first one', async () => {
+      await clickHeading('deep', tab.kindGroups.last());
+      await clickHeading('top', tab.kindGroups.first());
     });
     await stepLogger.step('The Edits Queue in Flat, read in its stored order', async () => {
       await expect.poll(() => runIsolatedSetupStatement(`select
@@ -104,6 +129,8 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
     });
   } finally {
     testArtifacts.queueJsonAttachment('scroll-bar-pulls.json', measured);
+    testArtifacts.queueJsonAttachment('heading-clicks.json', headings);
+    console.log(`[heading-clicks] ${JSON.stringify(headings)}`);
     console.log(`[scroll-bar-pulls] ${JSON.stringify(measured)}`);
   }
 
@@ -119,5 +146,13 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
     expect.soft(seen.scrollMovedPx, `${place}: the list does not scroll while the bar is held still`).toBeLessThanOrEqual(1);
     expect.soft(seen.firstRowMovedPx, `${place}: the rows do not move while the bar is held still`).toBeLessThanOrEqual(1);
     expect.soft(seen.firstRows, `${place}: the first row stays the first`).toBe(1);
+  }
+  expect(headings.map(({ place, opened }) => `${place} ${opened ? 'opened' : 'closed'}`)).toEqual(
+    ['deep', 'top'].flatMap((place) => [`${place} closed`, `${place} opened`, `${place} closed`, `${place} opened`]));
+  for (const [index, { place, opened, ...seen }] of headings.entries()) {
+    const click = `${place} heading, click ${index % 4 + 1} (${opened ? 'open' : 'close'})`;
+    expect.soft(seen.framesBefore, `${click}: answered in the next frame`).toBeLessThanOrEqual(1);
+    expect.soft(seen.answeredMs, `${click}: answered at once`).toBeLessThanOrEqual(HEADING_ANSWER_MS);
+    if (opened) expect.soft(seen.rowsMs, `${click}: its rows are there`).not.toBeNull();
   }
 });

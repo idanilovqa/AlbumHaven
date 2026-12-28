@@ -689,7 +689,8 @@ test('MusicBrainz labels are red for a problem and yellow for a suggestion or a 
     'MBID: Lengths differ slightly'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
-  const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow] });
+  const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow],
+    musicbrainz_artist_undecided: { candidates: [] } });
   for (const text of red) assert.equal(colour(row, text), 'error', text);
   for (const text of yellow) assert.equal(colour(row, text), 'warning', text);
   // As a stored album problem (an ignorable pill), a MusicBrainz label keeps its colour; any other problem stays red.
@@ -839,6 +840,7 @@ test('two halves of one disc say the album holds part of it and name the rest', 
 
 test('an album MusicBrainz has no release of says so in one line, with Discogs when it has the album', () => {
   const { context } = loadContext();
+  context.canRequestMusicBrainzLookups = () => true;
   const discogsUrl = 'https://www.discogs.com/release/14129724';
   const lines = (html) => [...html.matchAll(/<p class="utility-detail-meta">([^<]*)<\/p>/g)].map((match) => match[1]);
   const album = (missing) => context.buildMusicBrainzAlbumSectionsHtml({ musicbrainz_album_key: 'k',

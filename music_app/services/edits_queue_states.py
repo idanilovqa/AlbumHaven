@@ -10,7 +10,8 @@ from typing import NamedTuple
 
 PENDING, APPROVED, APPROVED_SHOWN = "state_pending", "state_approved", "state_approved_shown"
 APPLIED, CHOSEN, APPLIED_SHOWN = "state_applied", "state_chosen", "state_applied_shown"
-# HELD is kept for the record of a write run (0960): nothing stores it yet.
+# HELD (its write was taken back, it waits again) is stored by nothing yet: "Undo write" of a written change will
+# store it. Its name stands in 0961's check and under "Approval needed" so that neither is rewritten then.
 WRITTEN, UNDONE, HELD = "state_written", "state_undone", "state_held"
 # Undone while it waited for approval: it left the queue, which lists it only under the filter's "Undone".
 UNDONE_WAITED = "state_undone_waited"

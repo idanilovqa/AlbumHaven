@@ -14,14 +14,22 @@
 --   state_written          written
 --   state_undone           undone, listed with the applied ones
 --   state_undone_waited    undone while it waited for approval: only the filter lists it
---   state_held             its write was taken back, waits again (stored by a later version)
+--   state_held             its write was taken back and it waits again. Nothing stores it yet: "Undo write" of a
+--                          written change will, with the record of a write run; the name is kept for it here so
+--                          that this check is not rewritten then
 --   state_failed_approved, state_failed_applied, state_failed_chosen
 --                          as the ones above, but the last write left the file as it was
 -- A change that has left the queue and that Write to files still writes stays counted, under its state's own section
 -- for those (state_left_approved, …) and as leaving at '-infinity'.
 --
 -- The groups stored before this take their states from the app's one-time fill, a batch at a time; its run row (0456)
--- is its progress, and the filter works only once that run is complete. No row is changed here.
+-- is its progress, and the filter works only once that run is complete. No stored group is changed here.
+--
+-- What this migration does change, in its one transaction and so with the app stopped:
+--   * it reads the stored groups once, to check their sections (below);
+--   * it rewrites the loose tracks' table of changes once, to add their stored state, under an exclusive lock that
+--     holds back every read and write of that table until the migration ends;
+--   * it fills the loose changes' totals once, from that table.
 
 alter table library.local_album_musicbrainz_correction_groups
   drop constraint if exists local_album_musicbrainz_correction_groups_section_check,
@@ -34,7 +42,8 @@ alter table library.local_album_musicbrainz_correction_groups
       -- never meets it.
       'state_left_approved', 'state_left_chosen', 'state_left_failed_approved', 'state_left_failed_chosen',
       'state_left_applied', 'state_left_failed_applied')) not valid;
--- Checked in a step of its own, which reads the stored groups once and holds back no write meanwhile.
+-- Checked in a statement of its own, which reads the stored groups once. Run alone it would hold back no write; in
+-- this file's transaction the lock the statement above took on the table stays until the end.
 alter table library.local_album_musicbrainz_correction_groups
   validate constraint local_album_musicbrainz_correction_groups_section_check;
 
@@ -153,8 +162,9 @@ alter table library.local_track_musicbrainz_corrections add column if not exists
 -- the same states as an album's changes, read from the row's own columns. Once the background refresh has marked a row
 -- as having left the queue (leaves_at '-infinity'), it is the state's section for those still to be written, or
 -- 'state_gone' for one that nothing lists any more.
--- Adding a stored generated column rewrites this one table once, under a lock that holds back its reads and writes
--- meanwhile: one row for each proposed change of a loose track (a track has at most four).
+-- Adding a stored generated column rewrites this one table once, under an exclusive lock that holds back its reads
+-- and writes until this migration ends: one row for each proposed change of a loose track (a track has at most four),
+-- and its indexes are built again.
 alter table library.local_track_musicbrainz_corrections
   add column if not exists stored_state text generated always as (
     case when leaves_at = '-infinity' then

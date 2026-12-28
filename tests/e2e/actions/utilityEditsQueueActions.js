@@ -197,10 +197,11 @@ export class UtilityEditsQueueActions {
     await this.utilityEditsQueueTab.clearAppliedButton.click();
   }
 
-  // No kind lists a change of `album`.
-  async expectNoChangesOf(album, { timeout = 30000 } = {}) {
+  // No kind, or not `kind`, lists a change of `album`.
+  async expectNoChangesOf(album, { kind = null, timeout = 30000 } = {}) {
     await this.expectLoaded();
-    await expect(this.utilityEditsQueueTab.rows.filter({ hasText: album })).toHaveCount(0, { timeout });
+    const tab = this.utilityEditsQueueTab;
+    await expect((kind ? tab.kindRows(kind) : tab.rows).filter({ hasText: album })).toHaveCount(0, { timeout });
   }
 
   // An Edit Tags save the server never took: listed in its field's kind (`kind`) like any applied change, marked as

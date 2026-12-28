@@ -110,7 +110,7 @@ _CLAIM_SQL = _active_library_cte() + """
     )
     update library.sound_lookups lookups set leased_until = %(leased_until)s from due where lookups.id = due.id
     returning lookups.id, lookups.library_id, lookups.track_id, lookups.album_key, lookups.created_at,
-              lookups.result
+              lookups.result, lookups.release_group_mbid::text as release_group_mbid
 """
 # The next approved release group, held, with who approved it, by the index of the approved ones: none waits, none read.
 _CLAIM_APPROVED_SQL = _active_library_cte() + f"""

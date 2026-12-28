@@ -189,7 +189,8 @@ class _Jobs:
 
 class _Client:
     def __init__(self, **answers):
-        self.answers = {"lookup_release_group": {"classification": "complete", "release_group": {}}, **answers}
+        self.answers = {"lookup_release_group": {"classification": "complete", "release_group": {}},
+                        "search_artists": {"classification": "not_found", "candidates": []}, **answers}
         self.asked = []
 
     def __getattr__(self, method):
@@ -307,7 +308,7 @@ OTHER = "44444444-4444-4444-8444-444444444444"
 
 
 @pytest.mark.parametrize("name", ["Copper Tide - Harbour Glass.flac", "07 - Copper Tide - Harbour Glass.flac",
-                                  "Copper Tide - 07 - Harbour Glass.flac", "copper tide - Harbour Glas.flac"])
+                                  "Copper Tide - 07 - Harbour Glass.flac", "copper tide - Harbour glass.flac"])
 def test_a_file_without_an_artist_tag_is_the_song_its_name_gives(name):
     assert _named_by_its_file(name, (ARTIST, "Copper Tide", {}))[:3] == (
         "certain", "matched", {"title": "Harbour Glass", "album": "Salt Roads", "artist": "Copper Tide"})
@@ -328,14 +329,20 @@ def test_a_file_name_that_fits_several_artists_or_no_song_of_that_length_changes
     assert _named_by_its_file("Copper Tide - Harbour Glass.flac", *songs)[:3] == ("none", "no_certain_song", {})
 
 
+def test_a_misspelt_title_in_a_file_name_waits_for_a_person():
+    state, _reason, changes, _asked = _named_by_its_file(
+        "Copper Tide - Harbour Glas.flac", (ARTIST, "Copper Tide", {}))
+    assert state == "review" and changes["title"] == "Harbour Glass"
+
+
 def test_a_file_name_a_few_seconds_off_waits_for_a_person():
     state, _reason, changes, _asked = _named_by_its_file(
         "Copper Tide - Harbour Glass.flac", (ARTIST, "Copper Tide", {"length": 210000}))
     assert state == "review" and changes["artist"] == "Copper Tide"
 
 
-@pytest.mark.parametrize("name", ["Harbour Glass.flac", "Copper Tide - Track 05.flac", "05.flac"])
-def test_a_file_name_that_gives_no_artist_or_no_title_asks_nothing(name):
+@pytest.mark.parametrize("name", ["Track 05.flac", "Copper Tide - Track 05.flac", "05.flac"])
+def test_a_file_name_that_gives_no_title_asks_nothing(name):
     assert _named_by_its_file(name)[3] == []
 
 

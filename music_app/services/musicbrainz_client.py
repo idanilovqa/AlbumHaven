@@ -53,6 +53,16 @@ def _plain_artist_query(name: str) -> str:
     return _LUCENE_OPERATOR.sub(lambda match: match.group(1).lower(), escaped)
 
 
+# Words of a name that are asked for one by one: a title before its lyrics is among the first.
+_ANY_WORDS = 8
+
+
+def _any_words(name: str) -> str:
+    """The first words of a name, any of them, each also a letter or two off."""
+    words = re.findall(r"\w+", name.replace("_", " "))[:_ANY_WORDS]
+    return "(" + " OR ".join(f"{word.lower()}~" for word in words) + ")"
+
+
 _BRACKETED_SUFFIX = re.compile(r"[\(\[][^\)\]]*[\)\]]")
 _NON_WORD = re.compile(r"[^\w]+")
 
@@ -689,23 +699,27 @@ class MusicBrainzClient:
 
     def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25,
                           track_count: int | None = None, credit_name: object = None,
-                          credit_within: tuple[str, ...] = (), on_release: object = None) -> JsonDict:
+                          credit_within: tuple[str, ...] = (), on_release: object = None,
+                          any_words: bool = False, seconds: float | None = None) -> JsonDict:
         """Recordings titled like a local track and credited to one of ``artist_mbids`` (or,
         without them, to an artist named like ``credit_name``, or with ``credit_within`` by one of
         those names, each a phrase), with each one's credited artists and their names and the releases it is on (for
         a split name's undecided album); with ``track_count``, only on a medium of that many tracks
         and naming only its releases of that many tracks. ``on_release`` asks by a release's title instead of any
-        artist (a loose track whose artist tag is wrong)."""
+        artist (a loose track whose artist tag is wrong), ``seconds`` by a length within 3 s of it. With
+        ``any_words`` a title may hold any of the first words, each also misspelt. "truncated": more were found."""
         query_title, release = _text(title), _text(on_release)
         artists = [mbid for mbid in (_valid_mbid(value) for value in artist_mbids) if mbid]
         name = _text(credit_name)
-        if not query_title or not (artists or name or release):
+        if not query_title or not (artists or name or release or seconds):
             return {"classification": "invalid_request", "recordings": []}
-        query_text = (f'recording:"{_escape_phrase(query_title)}" AND '
+        titled = _any_words(query_title) if any_words else f'"{_escape_phrase(query_title)}"'
+        query_text = (f'recording:{titled} AND '
                       + ("(" + " OR ".join(f"arid:{mbid}" for mbid in artists) + ")" if artists
                          else f'release:"{_escape_phrase(release)}"' if release
                          else "artist:(" + " OR ".join(f'"{_escape_phrase(held)}"' for held in credit_within) + ")"
                          if credit_within
+                         else f"dur:[{max(0, round(seconds * 1000) - 3000)} TO {round(seconds * 1000) + 3000}]" if seconds
                          else f'artist:"{_escape_phrase(name)}"'))
         if track_count:
             query_text += f" AND tracks:{int(track_count)}"
@@ -740,7 +754,8 @@ class MusicBrainzClient:
                     for release in raw.get("releases") or [] if isinstance(release, dict)
                     for group in [release.get("release-group")] if isinstance(group, dict)],
             })
-        return {"classification": "complete" if recordings else "not_found", "recordings": recordings}
+        return {"classification": "complete" if recordings else "not_found", "recordings": recordings,
+                **({"truncated": True} if (_integer(payload.get("count")) or 0) > len(recordings) else {})}
 
     def search_releases_by_barcode(self, barcode: object) -> JsonDict:
         """Releases carrying this barcode (a Discogs release's barcode leads back to MusicBrainz)."""
@@ -1188,8 +1203,10 @@ class MusicBrainzClient:
         return {"classification": "complete", "transliteration_mbid": latin_transliteration_id(payload),
                 "language": language if re.fullmatch(r"[a-z]{3}", language) else "", "translates": translates}
 
-    def search_artists(self, name: object, *, phrase: bool = True, max_pages: int | None = None) -> JsonDict:
-        """Search by exact phrase, or with ``phrase=False`` by escaped plain terms.
+    def search_artists(self, name: object, *, phrase: bool = True, fuzzy: bool = False,
+                       max_pages: int | None = None) -> JsonDict:
+        """Search by exact phrase, with ``phrase=False`` by escaped plain terms, or with ``fuzzy`` by its words, each
+        also misspelt.
 
         The phrase query misses names whose punctuation or spacing differs from
         MusicBrainz ("A.A.Williams"); the plain query ranks those first.
@@ -1197,7 +1214,8 @@ class MusicBrainzClient:
         query_name = _text(name)
         if not query_name:
             return {"classification": "invalid_request", "candidates": [], "truncated": False}
-        query_text = f'artist:"{query_name}"' if phrase else _plain_artist_query(query_name)
+        query_text = _any_words(query_name) if fuzzy else (
+            f'artist:"{query_name}"' if phrase else _plain_artist_query(query_name))
         page_limit = self.max_search_pages if max_pages is None else max(1, min(max_pages, self.max_search_pages))
         candidates: dict[str, JsonDict] = {}
         advertised_count = 0

@@ -126861,6 +126861,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "an album detail's buttons stand on one line, MusicBrainz first",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-detail-s-buttons-stand-on-one"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
     "case": "a detail with both pages links them at the top right of its header in the desktop Settings dialog",
     "profile": null,
     "setupScope": "suite",

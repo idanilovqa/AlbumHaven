@@ -152,16 +152,6 @@ _REDO_PICKED_SQL = _active_library_cte() + f""",
       and changes.proposed_value = picked.proposed_value and {_STATE_SQL} = any(%(from_states)s::text[])
     returning changes.track_id
 """
-# For Approve all and Undo all (musicbrainz_correction_decision_runs): how many changes the sections list, a query of
-# its own inside one that has the active library.
-def listed_changes_sql(section: str) -> str:
-    return f"""select count(*) from {_CHANGES} listed
-      where listed.library_id = (select library_id from active_library)
-        and {section} and {_LISTED_NOW.replace("changes.", "listed.")}"""
-
-
-LISTED_CHANGES_SQL = listed_changes_sql(f"""listed.queue_section = any(%(sections)s::text[])
-        and (%(kinds)s::text[] is null or '{KIND}' = any(%(kinds)s::text[]))""")
 # Whether a selection's run (rests) decides a change: with rests, one that follows the loose tracks' place.
 _IN_RESTS_SQL = f"""(%(rests)s::jsonb is null or exists (
           select 1 from jsonb_to_recordset(%(rests)s::jsonb)

@@ -15,7 +15,7 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime
 
 from music_app.services.edits_queue_states import (
-    LEFT_SECTION_SQL, SECTION_OF, UNDONE_WAITED, QueueFilter, in_queue_sql, left_section)
+    LEFT_SECTION_SQL, SECTION_OF, STORED_STATES, UNDONE_WAITED, QueueFilter, in_queue_sql, left_section)
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
@@ -26,8 +26,6 @@ from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_loose_track_edits import KIND as LOOSE_KIND
 from music_app.services.musicbrainz_loose_track_edits_postgres import (
     DECIDE_NEXT_TRACKS_SQL,
-    LISTED_CHANGES_SQL,
-    listed_changes_sql,
 )
 from music_app.services.musicbrainz_one_file import CUE_KIND, SPLIT_KIND
 
@@ -44,24 +42,37 @@ _ALONE = [CUE_KIND, SPLIT_KIND, CONVERT_KIND]
 _COUNTS_SQL = "(" + " union all ".join(
     f"select library_id, section, grouping, leaves_at, row_count from library.{table}"
     for table in ("musicbrainz_correction_group_counts", "musicbrainz_correction_state_counts")) + ")"
-LOOSE_CHANGES_SQL = listed_changes_sql("listed.queue_section = rest.section")
+
+
+def _loose_changes_sql(sections: str) -> str:
+    """How many loose tracks' changes stand in the stored states ``sections`` names: from the states' totals, where
+    each statement that changes one keeps them (0961), never from their table."""
+    return f"""(select coalesce(sum(counts.row_count), 0) from library.musicbrainz_correction_state_counts counts
+          where counts.library_id = (select library_id from active_library) and counts.grouping = %(loose_kind)s
+            and counts.section {sections} and {in_queue_sql("counts")})"""
+
+
 _START_RUN_SQL = _active_library_cte() + f"""
     , newest as (
       select coalesce((select id from library.local_album_musicbrainz_correction_rows order by id desc limit 1), 0) as id
     ), counted as (
-      select coalesce(sum(counts.row_count), 0) + ({LISTED_CHANGES_SQL}) as changes
+      select coalesce(sum(counts.row_count), 0)
+             + case when %(kinds)s::text[] is null or %(loose_kind)s = any(%(kinds)s::text[])
+                    then {_loose_changes_sql("= any(%(loose_sections)s::text[])")} else 0 end as changes
       from {_COUNTS_SQL} counts
       where counts.library_id = (select library_id from active_library) and counts.section = any(%(stored)s::text[])
         and not counts.grouping = any(%(passed_by)s::text[]) and {in_queue_sql("counts")}
-        -- The loose tracks' changes are counted from their own rows, beside this sum.
+        -- The loose tracks' changes are counted beside this sum, in the states of the run's sections.
         and counts.grouping <> %(loose_kind)s
         and (%(kinds)s::text[] is null or counts.grouping = any(%(kinds)s::text[]))
     ), rested as (
       -- Of a selection's rests what is still listed: each kind's count now, less what the page knows before its place.
       select sum(greatest(0, least(rest.changes, listed.changes - rest.before))) as changes
-      from jsonb_to_recordset(%(rests)s::jsonb) as rest(section text, kind text, stored jsonb, before bigint, changes bigint)
+      from jsonb_to_recordset(%(rests)s::jsonb)
+        as rest(section text, kind text, stored jsonb, loose jsonb, before bigint, changes bigint)
       cross join lateral (
-        select case when rest.kind = %(loose_kind)s then ({LOOSE_CHANGES_SQL}) else (
+        select case when rest.kind = %(loose_kind)s
+                    then {_loose_changes_sql("in (select jsonb_array_elements_text(rest.loose))")} else (
           select coalesce(sum(counts.row_count), 0) from {_COUNTS_SQL} counts
           where counts.library_id = (select library_id from active_library)
             and counts.section in (select jsonb_array_elements_text(rest.stored))
@@ -187,13 +198,14 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
         kinds = None if queue_filter is None or queue_filter.kinds is None else list(queue_filter.kinds)
         left = [] if queue_filter is None else list(queue_filter.left)
         stored_rests = None if rests is None else [
-            {**rest, "stored": _stored([str(rest["section"])], states, left), "seen_at": seen_at.isoformat()} for rest in rests]
+            {**rest, "stored": _stored([str(rest["section"])], states, left),
+             "loose": _loose_sections([str(rest["section"])], states, left), "seen_at": seen_at.isoformat()} for rest in rests]
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 row = connection.execute(_START_RUN_SQL, {
                     "action": action, "sections": sections, "passed_by": _passed_by(action),
                     "states": states, "kinds": kinds, "stored": _stored(sections, states, left),
-                    "states_left": left, "loose_states": _loose_states(sections, states, left),
+                    "states_left": left, "loose_sections": _loose_sections(sections, states, left),
                     "account_id": actor_account_id, "now": now, "loose_kind": LOOSE_KIND,
                     "seen_row_id": seen_row_id, "rests": _rests_json(stored_rests)}).fetchone()
         return _row_mapping(row) if row is not None else None
@@ -289,6 +301,13 @@ def _stored(sections: Iterable[str], states: Iterable[str] | None, left: Iterabl
         return sections
     states, left = [state for state in states if SECTION_OF[state] in sections], set(left)
     return [*states, *(left_section(state) for state in states if state in left)]
+
+
+def _loose_sections(sections: Iterable[str], states: Iterable[str] | None, left: Iterable[str]) -> list[str]:
+    """The states' totals that count the loose tracks' changes a run over ``sections`` decides."""
+    sections = list(sections)
+    return [state for state in STORED_STATES if SECTION_OF[state] in sections] if states is None \
+        else _stored(sections, states, left)
 
 
 def _loose_states(sections: Iterable[str], states: Iterable[str] | None, left: Iterable[str]) -> list[str] | None:

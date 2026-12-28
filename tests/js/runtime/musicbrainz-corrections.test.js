@@ -1345,6 +1345,61 @@ test('request capture: the Edits Queue opens in one read of its corrections, wit
   });
 });
 
+test('a second row is decided while the first is on its way, and the first one\'s counts, answered last, are dropped', async () => {
+  const { context, requests } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+  const run = (code) => vm.runInContext(code, context);
+  const rows = run('editsQueueListedRows()');
+  const [one, two] = [rows.find((row) => row.current_value === 'sail out'), rows.find((row) => row.current_value === 'Lumor (Live)')];
+  const real = context.fetch;
+  const answers = [];
+  const counts = [];
+  context.fetch = (url, options = {}) => (options.method === 'POST' ? new Promise((resolve) => {
+    requests.push(['POST', url, JSON.parse(options.body)]);
+    answers.push(() => resolve({ ok: true, status: 200, json: async () => ({ decided: 1 }) }));
+  }) : new Promise((resolve) => { counts.push(async (written) => {
+    const answer = await real(url, options);
+    resolve({ ...answer, json: async () => ({ ...await answer.json(), write_count: written }) });
+  }); }));
+  const state = (row) => run('editsQueueListedRows()').find((entry) => entry.id === row.id)?.state;
+
+  const first = context.decideEditsQueueRows('undo', [one]);
+  const second = context.decideEditsQueueRows('approve', [two]);
+  await settleEditsQueue();
+  assert.equal(answers.length, 2, 'the second is sent before the first is answered');
+  const off = (row, action) => run('editsQueueRowActionOff')({ ...row, members: [row] }, action);
+  assert.deepEqual([off(one, 'undo'), off(two, 'approve')], [true, true], 'each waits for its own answer');
+  assert.equal(rows.filter((row) => row.id !== one.id && row.id !== two.id).some((row) => off(row, 'undo')), false, 'no other row waits');
+
+  answers[1]();
+  await settleEditsQueue();
+  assert.deepEqual([state(one), state(two)], ['applied', 'approved']);
+  assert.deepEqual([off(one, 'undo'), off(two, 'approve')], [true, false]);
+  answers[0]();
+  await settleEditsQueue();
+  assert.deepEqual([state(one), state(two)], ['undone', 'approved'], 'neither answer takes the other back');
+
+  assert.equal(counts.length, 2);
+  await counts[1](7);
+  await settleEditsQueue();
+  await counts[0](3);
+  await Promise.all([first, second]);
+  assert.equal(run('editsQueue.writeCount'), 7);
+  assert.equal(run('editsQueue.waiting.size'), 0);
+});
+
+test('a refused decision gives its rows back as they were and says why', async () => {
+  const { context, toasts } = queueContext({ 'POST /api/musicbrainz/corrections/rows/undo': { status: 503, body: { detail: 'Not now.' } } });
+  await context.loadUtilityEditsQueue(true);
+  const before = vm.runInContext('JSON.stringify(editsQueueListedRows())', context);
+
+  await context.decideEditsQueueRows('undo', [vm.runInContext('editsQueueListedRows()[0]', context)]);
+
+  assert.deepEqual(toasts, [['error', 'Not now.']]);
+  assert.equal(vm.runInContext('JSON.stringify(editsQueueListedRows())', context), before);
+  assert.equal(vm.runInContext('editsQueue.waiting.size', context), 0);
+});
+
 test('request capture: Edits Queue changes reach only their own endpoints, once per action', async () => {
   const id = 'js:runtime/musicbrainz-corrections.js#sendEditsQueueChange';
   await measureInteractionContract(id, {
@@ -2951,6 +3006,35 @@ test('a kind whose read fails is asked for once more after a pause, without an a
     /kind-loading hidden>[\s\S]*could not be loaded\.[\s\S]*data-edits-queue-read-again="spacing"/);
 });
 
+test('a page read ahead for a kind that left the screen is given up: it holds no turn, and the kind asks again when it is back', async () => {
+  const listed = ['left_one', 'left_two', 'shown'].map((kind) => ({ kind, albums: 90, rows: 90 }));
+  const next = '["album","album-49"]';
+  const pages = Object.fromEntries(listed.map(({ kind }) => [kind, { ...kindPage(kind), next_after: next }]));
+  const { context } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: { section: 'all', write_count: 0,
+    settings: APPLIED.settings, sections: { review: { kinds: listed, pages }, applied: { kinds: [], pages: {} } } } } });
+  const asked = [];
+  Object.assign(context, { AbortController, installEditsQueueSelection() {} });
+  await context.loadUtilityEditsQueue(true);
+  context.fetch = (url, { signal } = {}) => {
+    asked.push(String(url).match(/\/edits\/(\w+)\?/)[1]);
+    return new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(signal.reason)); });
+  };
+  const ahead = (kind) => { void context.loadEditsQueueKindMore(kind, { ahead: true }); };
+  ['left_one', 'left_two', 'shown'].forEach(ahead);
+  await settleEditsQueue();
+  assert.deepEqual(asked, ['left_one', 'left_two'], 'two reads at once');
+
+  context.editsQueueKindInView = (kind) => kind === 'shown';
+  context.giveUpEditsQueueReadsLeft();
+  await settleEditsQueue();
+  assert.deepEqual(asked, ['left_one', 'left_two', 'shown'], 'the kind on screen has its turn at once');
+
+  context.editsQueueKindInView = () => true;
+  ahead('left_one');
+  await settleEditsQueue();
+  assert.equal(asked.at(-1), 'left_one', 'no failure is kept for the page given up');
+});
+
 test('bounded interaction: the open kinds a render puts on the page, and one the user opens beside them, have two reads on their way at most, however many kinds are open', async () => {
   const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
   const opened = async (openKinds) => {
@@ -2971,11 +3055,12 @@ test('bounded interaction: the open kinds a render puts on the page, and one the
       traffic.flying -= 1;
       return { ok: true, status: 200, json: async () => kindPage(kind) };
     };
+    let said = null;
     // As a browser does: every open <details> a render puts on the page says "toggle".
     const drawn = new Map(listed.map(({ kind }) => [kind, { open: kind !== 'closed_kind', getAttribute: () => kind,
-      addEventListener(type, run) { this.toggle = run; } }]));
+      toggle() { said(this); } }]));
     const tables = { querySelectorAll: (selector) => (selector === '[data-edits-queue-kind-group]' ? [...drawn.values()] : []),
-      addEventListener() {}, querySelector: () => null };
+      addEventListener(type, run) { if (type === 'toggle') said = (section) => run({ target: section }); }, querySelector: () => null };
     detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
     context.installEditsQueueSelection = () => {};
     context.toggleEditsQueueKind('closed_kind', false);

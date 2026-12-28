@@ -1992,6 +1992,184 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
 });
 
 // Redo of an undone change, in the queue and in Problematic Files.
+// Watches every row but the decided ones, in every frame and every change of the page between two, until `stop`: a row
+// that is another node, or a button that is switched off or on, is reported by its text.
+async function watchOtherRows(page, decided) {
+  await page.evaluate((ids) => {
+    const table = document.querySelector('.edits-queue-tables');
+    const others = [...table.querySelectorAll('[data-edits-queue-row]')].filter((row) => !ids.includes(row.dataset.editsQueueRow));
+    const off = (row) => [...row.querySelectorAll('button')].map((button) => button.disabled).join();
+    const before = others.map((row) => ({ row, id: row.dataset.editsQueueRow, off: off(row), html: row.querySelector('[data-cdt-column="actions"]').textContent }));
+    const changed = new Set();
+    let frames = 0;
+    let going = true;
+    const look = () => before.forEach(({ row, id, off: was, html }) => {
+      if (table.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`) !== row) changed.add(`another node: ${row.textContent}`);
+      else if (off(row) !== was || row.querySelector('[data-cdt-column="actions"]').textContent !== html) changed.add(`its buttons: ${row.textContent}`);
+    });
+    const observer = new MutationObserver((records) => records.forEach((record) => {
+      const own = others.find((row) => row.contains(record.target));
+      if (own && record.attributeName === 'disabled') changed.add(`its buttons: ${own.textContent}`);
+      [...record.removedNodes].filter((node) => others.some((row) => node.contains(row))).forEach((node) => changed.add(`taken off: ${node.textContent}`));
+    }));
+    observer.observe(document.getElementById('utility-problematic-detail'), { subtree: true, childList: true, attributes: true });
+    const sample = () => { look(); frames += 1; if (going) requestAnimationFrame(sample); };
+    requestAnimationFrame(sample);
+    window.otherRows = () => { going = false; look(); observer.disconnect(); return { rows: others.length, frames, changed: [...changed] }; };
+  }, decided);
+  return () => page.evaluate(() => window.otherRows());
+}
+
+// The example queue in a view, its decisions answered when the test lets them go (window.answers), in their order asked.
+async function showHeldQueue(page, view) {
+  await mount(page);
+  await showQueue(page);
+  await page.evaluate(() => {
+    Object.values(editsQueue.pages).forEach((queued) => queued.rows.forEach((row) => { row.mode = row.section === 'applied' ? 'auto' : 'review'; }));
+    renderUtilityEditsQueue();
+    window.toasts = [];
+    window.showToast = (message) => window.toasts.push(message);
+    window.answers = [];
+    const counts = window.fetch;
+    window.fetch = (url, options = {}) => (options.method === 'POST' ? new Promise((resolve) => {
+      window.answers.push((status = 200) => resolve({ ok: status === 200, status,
+        json: async () => (status === 200 ? { decided: JSON.parse(options.body).rows.length } : { detail: 'The change was refused.' }) }));
+    }) : counts(url, options));
+  });
+  if (view === 'Flat') await page.getByRole('button', { name: 'Flat', exact: true }).click();
+  await expect(page.locator('[data-edits-queue-row]')).toHaveCount(9);
+}
+
+const queueRow = (page, ...texts) => texts.reduce((rows, hasText) => rows.filter({ hasText }), page.locator('[data-edits-queue-row]'));
+const answerDecision = (page, index, status = 200) => page.evaluate(([at, code]) => window.answers[at](code), [index, status]);
+// The answer, the read of the counts and what they draw.
+const settleFrames = (page) => page.waitForTimeout(250);
+
+for (const view of ['Grouped', 'Flat']) {
+  for (const [action, texts, after] of [['Approve', ['Copper Hills'], 'Approve'], ['Undo', ['Quiet Water'], 'Undone'], ['Redo', ['Café Lune'], 'Applied']]) {
+    test(`EQ-DECIDE: in ${view} ${action} on one row changes that row alone, in every frame`, async ({ page }) => {
+      await showHeldQueue(page, view);
+      const row = queueRow(page, ...texts);
+      const id = await row.getAttribute('data-edits-queue-row');
+      const stop = await watchOtherRows(page, [id]);
+
+      await row.getByRole('button', { name: action, exact: true }).click();
+      await expect(row.getByRole('button', { name: action, exact: true })).toBeDisabled();
+      await settleFrames(page);
+      await answerDecision(page, 0);
+      await expect(row.locator('[data-cdt-column="actions"]')).toContainText(after);
+      if (action === 'Approve') await expect(row.getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(row.getByRole('button').first()).toBeEnabled();
+      await settleFrames(page);
+
+      const seen = await stop();
+      expect(seen.rows).toBe(8);
+      expect(seen.frames).toBeGreaterThan(5);
+      expect(seen.changed).toEqual([]);
+    });
+  }
+
+  for (const action of ['Approve', 'Undo']) {
+    test(`EQ-DECIDE: in ${view} ${action} on a selection changes the selected rows alone, in every frame`, async ({ page }) => {
+      await showHeldQueue(page, view);
+      const [first, second] = [queueRow(page, 'Copper Hills'), queueRow(page, 'Night Ferry', 'Quay Choir')];
+      await holdRow(page, first);
+      await second.locator('[data-cdt-column="field"]').click();
+      const button = page.getByRole('button', { name: `${action} selected (2)`, exact: true });
+      const ids = [await first.getAttribute('data-edits-queue-row'), await second.getAttribute('data-edits-queue-row')];
+      const stop = await watchOtherRows(page, ids);
+
+      await button.click();
+      await expect(button).toBeDisabled();
+      for (const row of [first, second]) await expect(row.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+      await answerDecision(page, 0);
+      if (action === 'Undo') for (const row of [first, second]) await expect(row).toHaveCount(0);
+      else for (const row of [first, second]) await expect(row.getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('button', { name: 'Undo all', exact: true })).toBeEnabled();
+      await settleFrames(page);
+
+      const seen = await stop();
+      expect(seen.rows).toBe(7);
+      expect(seen.changed).toEqual([]);
+    });
+  }
+
+  test(`EQ-DECIDE: in ${view} a second row is approved while the first is on its way, and a refused one goes back and says so`, async ({ page }) => {
+    await showHeldQueue(page, view);
+    const approve = (row) => row.getByRole('button', { name: 'Approve', exact: true });
+    const [first, second] = [queueRow(page, 'Copper Hills'), queueRow(page, 'Quay at Dusk')];
+    const ids = [await first.getAttribute('data-edits-queue-row'), await second.getAttribute('data-edits-queue-row')];
+    const stop = await watchOtherRows(page, ids);
+    await approve(first).click();
+    await expect(approve(first)).toBeDisabled();
+    await expect(approve(second)).toBeEnabled();
+    await approve(second).click();
+    await expect.poll(() => page.evaluate(() => window.answers.length)).toBe(2);
+
+    await answerDecision(page, 1);
+    await expect(approve(second)).toHaveAttribute('aria-pressed', 'true');
+    await expect(approve(first)).toBeDisabled();
+    await answerDecision(page, 0, 503);
+    await expect(approve(first)).toBeEnabled();
+    await settleFrames(page);
+    await expect(approve(first)).toHaveAttribute('aria-pressed', 'false');
+    await expect(approve(second)).toHaveAttribute('aria-pressed', 'true');
+    expect(await page.evaluate(() => window.toasts)).toEqual(['The change was refused.']);
+    expect((await stop()).changed).toEqual([]);
+  });
+}
+
+// A track order row beside another change of the same album.
+async function showOrderedQueue(page, viewport) {
+  await mount(page, viewport);
+  await page.evaluate(async () => {
+    const move = (n, to) => ({ kind: 'track_order', field: 'track_number', disc_number: 1, track_number: n, track_title: `Song ${n}`,
+      current_value: String(n), proposed_value: String(to), mode: 'review', state: 'pending' });
+    const album = { album_key: 'ferry', album_title: 'Night Ferry', artist_name: 'Harbor Lights', track_count: 9 };
+    const rows = { track_order: [move(1, 2), move(2, 1)], case: [{ kind: 'case', field: 'title', disc_number: 1, track_number: 3,
+      track_title: 'lantern song', current_value: 'lantern song', proposed_value: 'Lantern Song', mode: 'review', state: 'pending' }] };
+    window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ write_count: 0, settings: {}, sections: {
+      applied: { kinds: [], pages: {} },
+      review: { kinds: Object.keys(rows).map((kind) => ({ kind, albums: 1, rows: rows[kind].length })),
+        pages: Object.fromEntries(Object.keys(rows).map((kind) => [kind, { next_after: null, albums: [{ ...album, rows: rows[kind] }] }])) } } }) });
+    await loadUtilityEditsQueue(true);
+  });
+  return page.locator('[data-edits-queue-row]').filter({ has: page.locator('.edits-queue-order') });
+}
+
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`EQ-ORDER: on ${name} a click on a track order opens its moves with nothing selected and with a row selected, never selects the row, and it stays open when the list is drawn again`, async ({ page }) => {
+    const row = await showOrderedQueue(page, viewport);
+    const summary = row.locator('.edits-queue-order > summary').filter({ visible: true });
+    const moves = row.locator('.edits-queue-order__moves').filter({ visible: true });
+    const turned = () => summary.locator('.utility-section-chevron').evaluate((node) => getComputedStyle(node).transform);
+    await expect(moves).toHaveCount(0);
+    const closed = await turned();
+
+    await summary.click();
+    await expect(moves).toHaveCount(1);
+    await expect(moves).toContainText('Song 1');
+    await expect.poll(turned, 'the triangle turns').not.toBe(closed);
+    await expect(row).not.toHaveAttribute('aria-selected', 'true');
+    await summary.click();
+    await expect(moves).toHaveCount(0);
+
+    await holdRow(page, page.locator('[data-edits-queue-row]', { hasText: 'Lantern Song' }));
+    await expect(page.locator('[data-edits-queue-row][aria-selected="true"]')).toHaveCount(1);
+    await summary.click();
+    await expect(moves).toHaveCount(1);
+    await expect(row).not.toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('[data-edits-queue-row][aria-selected="true"]')).toHaveCount(1);
+
+    await page.evaluate(() => { editsQueue.drawn = null; renderUtilityEditsQueue(); });
+    await expect(moves).toHaveCount(1);
+    await summary.click();
+    await expect(moves).toHaveCount(0);
+    await page.evaluate(() => { editsQueue.drawn = null; renderUtilityEditsQueue(); });
+    await expect(moves, 'closed, it stays closed too').toHaveCount(0);
+  });
+}
+
 for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]]) {
   const change = (n, state, from, to) => ({ kind: 'case', field: 'title', label: `Track ${n} title`, disc_number: 1, track_number: n,
     track_title: from, current_value: from, proposed_value: to, mode: 'auto', state });

@@ -476,3 +476,45 @@ def test_a_gone_file_whose_track_takes_no_new_file_is_kept_as_gone_and_not_delet
     assert "update library.local_track_files" in sql and "'stale', true" in sql
     assert "'stale_marked_at'" in sql and "'missing_reason', 'deleted'" in sql
     assert not hasattr(changes, "_DELETE_GONE_SQL")
+
+
+def _change_places(tmp_path, one, two):
+    os.rename(tmp_path / one, tmp_path / "parked")
+    os.rename(tmp_path / two, tmp_path / one)
+    os.rename(tmp_path / "parked", tmp_path / two)
+
+
+def test_files_that_changed_places_after_the_plan_keep_their_names(tmp_path):
+    _album(tmp_path, "01.flac", "02.flac")
+    moves = plan_moves([(str(tmp_path / "02.flac"), str(tmp_path / "08.flac"))])
+    _change_places(tmp_path, "01.flac", "02.flac")
+    with pytest.raises(FileStepFailed, match="02.flac is no longer in its folder"):
+        execute_renames(moves)
+    assert _content(tmp_path) == {"01.flac": "audio of 02.flac", "02.flac": "audio of 01.flac"}
+
+
+def test_a_file_another_one_replaced_after_the_plan_is_not_moved_to_another_folder(tmp_path):
+    _album(tmp_path, "01.flac", "02.flac")
+    move = steps.plan_relocation(str(tmp_path / "02.flac"), str(tmp_path / "Found" / "02.flac"))
+    _change_places(tmp_path, "01.flac", "02.flac")
+    with pytest.raises(FileStepFailed, match="02.flac is no longer in its folder"):
+        steps.relocate_file(move)
+    assert _content(tmp_path) == {"01.flac": "audio of 02.flac", "02.flac": "audio of 01.flac"}
+
+
+def _read_by_the_library(path, *, identified=True):
+    stat, identity = os.stat(path), steps._identity(str(path))
+    return {"path": str(path), "volume_id": identity[0] if identified else None,
+            "object_id": identity[1] if identified else None, "size": stat.st_size, "mtime": stat.st_mtime}
+
+
+@pytest.mark.parametrize("identified", [True, False], ids=["with file numbers", "a drive without them"])
+def test_a_file_that_is_no_longer_the_one_the_library_read_is_named(tmp_path, identified):
+    _album(tmp_path, "01.flac", "02.flac")
+    os.utime(tmp_path / "01.flac", (1000, 1000))
+    paths = [str(tmp_path / name) for name in ("01.flac", "02.flac")]
+    known = [_read_by_the_library(path, identified=identified) for path in paths]
+    assert steps.replaced_file(known, paths) is None
+    _change_places(tmp_path, "01.flac", "02.flac")
+    assert steps.replaced_file(known, paths) == paths[0]
+    assert steps.replaced_file(known, [str(tmp_path / "unknown.flac")]) is None

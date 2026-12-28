@@ -151,6 +151,8 @@
     onRangeRendered = null,
     // Called after a pass that mounted or removed rows, once: a scroll that keeps a list's rows says nothing.
     onRowsChanged = null,
+    // What an item shows, as a string: a render draws a mounted row again only when it changed (left out, never).
+    rowVersion = null,
     // Where the rows come into view when something is pinned over the scroller's top: its bottom edge.
     visibleTop = null,
   }) {
@@ -164,8 +166,13 @@
     // longer do (see render).
     let heldItems = null;
     let heldPush = false;
+    // Whether the next pass compares the mounted rows with their items: after a render, never for a scroll.
+    let compareRows = false;
     const releaseHeld = () => {
-      if (heldItems) items = heldItems;
+      if (heldItems) {
+        items = heldItems;
+        compareRows = Boolean(rowVersion);
+      }
       heldItems = null;
     };
     let frame = 0;
@@ -177,6 +184,7 @@
     // An item may render lines attached under its row (an Edits Queue row's "Move to" line): they mount, move and
     // unmount with it.
     const attachedLines = new Map();
+    const shownVersions = new Map();
     // A status line after the last row (more results loading), kept after the trailing spacer.
     const footer = list.ownerDocument.createElement('div');
     footer.className = 'utility-empty-state compact';
@@ -282,13 +290,17 @@
         if (after.nextElementSibling !== footer) list.insertBefore(footer, after.nextElementSibling);
       } else if (footer.parentNode === list) footer.remove();
       let rowsChanged = false;
+      const changed = compareRows ? new Set(visibleItems.filter((item) => mountedRows.has(String(item.key))
+        && shownVersions.get(String(item.key)) !== rowVersion(item)).map((item) => String(item.key))) : null;
+      compareRows = false;
       for (const [key, row] of mountedRows) {
-        if (keys.has(key)) continue;
+        if (keys.has(key) && !changed?.has(key)) continue;
         rowsChanged = true;
         row.remove();
         attachedLines.get(key)?.forEach((line) => line.remove());
         mountedRows.delete(key);
         attachedLines.delete(key);
+        shownVersions.delete(key);
       }
       let previous = before;
       for (const item of visibleItems) {
@@ -301,6 +313,7 @@
           const lines = [];
           for (let line = row?.nextElementSibling; line; line = line.nextElementSibling) lines.push(line);
           mountedRows.set(key, row);
+          if (rowVersion) shownVersions.set(key, rowVersion(item));
           rowsChanged = true;
           if (lines.length) attachedLines.set(key, lines);
           onRowMounted?.(row, item, key === selectedKey);
@@ -397,6 +410,7 @@
       heldItems = null;
       const previousSelectedKey = selectedKey;
       items = Array.isArray(nextItems) ? nextItems : [];
+      compareRows = Boolean(rowVersion);
       selectedKey = String(nextSelectedKey || '');
       footerText = String(nextFooter || '');
       renderNow();

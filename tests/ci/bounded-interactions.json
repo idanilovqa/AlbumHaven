@@ -6942,9 +6942,8 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#decideEditsQueueRows",
-      "action": "readEditsQueueJson/sendEditsQueueChange requests installed by decideEditsQueueRows",
+      "action": "sendEditsQueueChange requests installed by decideEditsQueueRows",
       "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#decideEditsQueueRows:request:readEditsQueueJson",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#decideEditsQueueRows:request:sendEditsQueueChange"
       ],
       "owners": [
@@ -6958,8 +6957,7 @@
       "proof": "static",
       "requestOwnership": {
         "allowed": [
-          "/api/musicbrainz/corrections/rows/*",
-          "/api/musicbrainz/corrections/edits"
+          "/api/musicbrainz/corrections/rows/*"
         ],
         "forbidden": []
       }
@@ -7387,6 +7385,30 @@
       },
       "testIdentity": "request capture: Edits Queue changes reach only their own endpoints, once per action",
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#sendEditsQueueDecisions",
+      "action": "The decisions on given rows, then the queue's counts read once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:readEditsQueueJson",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:sendEditsQueueChange"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/rows/*",
+          "/api/musicbrainz/corrections/edits"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#setEditsQueueAutoSubmit",

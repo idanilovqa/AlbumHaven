@@ -421,6 +421,28 @@ test('a pass that keeps the list\'s rows says nothing of changed rows; one that 
   assert.equal(changes, 2, 'other rows, told once');
 });
 
+test('a render draws again only the mounted rows whose content changed, and a scroll compares none', () => {
+  const { api, frames } = loadVirtualList();
+  const list = createList();
+  const drawn = [];
+  let compared = 0;
+  const virtualList = api.create({ list, rowVersion: (item) => { compared += 1; return item.state; },
+    renderRow: (item) => { drawn.push(item.key); return `<button data-problematic-album-key="${item.key}"></button>`; } });
+  const rows = makeItems(40).map((item) => ({ ...item, state: 'pending' }));
+  virtualList.render(rows, '');
+  const mounted = [...list.children];
+  drawn.length = 0;
+
+  virtualList.render(rows.map((row, index) => ({ ...row, state: index === 2 ? 'approved' : row.state })), '');
+  assert.deepEqual(drawn, [rows[2].key]);
+  assert.deepEqual(mounted.map((node, index) => list.children[index] === node).filter((same) => !same).length, 1, 'every other row keeps its node');
+
+  compared = 0;
+  list.emit('scroll');
+  frames.splice(0).forEach((frame) => frame());
+  assert.equal(compared, 0);
+});
+
 test('while its scroll bar is held a list takes in no rows read ahead, and lists them once the bar is let go', () => {
   const pageListeners = new Map();
   const { api, frames } = loadVirtualList({

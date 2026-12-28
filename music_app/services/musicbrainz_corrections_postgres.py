@@ -28,7 +28,7 @@ from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
-from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL
+from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY_SQL
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
     ARTIST_FIELDS, artists_joined_kind, fill_search_texts, row_search_text, unopened_fills)
@@ -1059,7 +1059,11 @@ _STORE_GROUPS_SQL = _listed_sql(named=True) + f"""
              album_count from changing
       on conflict (library_id, album_key, section, grouping, leaves_at) do update
       set sort_title = excluded.sort_title, flat_artist = excluded.flat_artist,
-          flat_title = excluded.flat_title, row_count = excluded.row_count, album_count = excluded.album_count
+          flat_title = excluded.flat_title, row_count = excluded.row_count, album_count = excluded.album_count,
+          -- A renamed album's group: under the lock, so a later move always has a later moment (Flat's cursor).
+          flat_moved_at = case when groups.flat_artist is not null and (groups.flat_artist, groups.flat_title)
+                                 is distinct from (excluded.flat_artist, excluded.flat_title)
+                               then (select clock_timestamp()) else groups.flat_moved_at end
     )
     -- The leaving hour as text: 'infinity' has no Python value.
     select library_id, section, grouping, leaves_at::text as leaves_at from changing
@@ -1919,6 +1923,7 @@ _OTHER_EDITIONS_SQL = """
 _SETTINGS_SQL = _active_library_cte() + """
     select coalesce(settings.auto_submit_bulks, false) as auto_submit_bulks, settings.changed_at,
            refresh.checked_albums as refresh_checked, refresh.total_albums as refresh_total,
+           """ + FLAT_READY_SQL + """ as flat_ready,
            measuring.checked as measuring_checked, measuring.total as measuring_total,
            deciding.action as deciding_action, deciding.checked_changes as deciding_checked,
            deciding.total_changes as deciding_total,

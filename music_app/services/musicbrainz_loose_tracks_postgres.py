@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime
 
+from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.musicbrainz_corrections_postgres import leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _positive_id
@@ -79,11 +80,14 @@ _DROP_CHANGES_SQL = """
       and written_at is null and decision is distinct from 'undone'
 """
 # A track is one item of the queue, so all its changes sort alike.
-_SORT_CHANGES_SQL = """
-    update library.local_track_musicbrainz_corrections
-    set sort_title = left(lower(%(artist)s::text || ' ' || %(title)s::text), 256)
+_FLAT_NAMES = FLAT_NAMES_SQL.format(artist="%(artist)s::text", title="%(album)s::text")
+_SORT_CHANGES_SQL = f"""
+    update library.local_track_musicbrainz_corrections changes
+    set sort_title = named.sort_title, flat_artist = named.flat_artist, flat_title = named.flat_title
+    from (select left(lower(%(artist)s::text || ' ' || %(title)s::text), 256) as sort_title, {_FLAT_NAMES}) named
     where library_id = %(library_id)s and track_id = %(track_id)s
-      and sort_title <> left(lower(%(artist)s::text || ' ' || %(title)s::text), 256)
+      and (changes.sort_title, changes.flat_artist, changes.flat_title)
+          is distinct from (named.sort_title, named.flat_artist, named.flat_title)
 """
 # A certain change is listed as applied from the moment it is found, and leaves the Edits Queue with the applied rows
 # (0768); one that waits for a person stays until it is decided.
@@ -93,18 +97,21 @@ _AFTER_UNDO = """(kept.current_value = excluded.current_value
                       and (kept.after_undo or kept.decision is not distinct from 'undone'))"""
 _STORE_CHANGES_SQL = f"""
     insert into library.local_track_musicbrainz_corrections as kept (
-      library_id, track_id, field, state, current_value, proposed_value, sort_title, leaves_at)
+      library_id, track_id, field, state, current_value, proposed_value, sort_title, leaves_at,
+      flat_title, flat_artist)
     select %(library_id)s, %(track_id)s, found.field, found.state, found.current_value, found.proposed_value,
            left(lower(%(artist)s::text || ' ' || %(title)s::text), 256),
            case when found.state = 'certain' then {leaving_hour_sql("%(observed_at)s::timestamptz")}
-                else 'infinity' end
+                else 'infinity' end,
+           {_FLAT_NAMES}
     from unnest(%(fields)s::text[], %(states)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
       as found(field, state, current_value, proposed_value)
     on conflict (library_id, track_id, field) do update
       set state = case when {_AFTER_UNDO} then 'review' else excluded.state end, after_undo = {_AFTER_UNDO},
           leaves_at = case when {_AFTER_UNDO} then 'infinity' else excluded.leaves_at end,
           current_value = excluded.current_value, proposed_value = excluded.proposed_value,
-          sort_title = excluded.sort_title, decision = null, decided_at = null,
+          sort_title = excluded.sort_title, flat_artist = excluded.flat_artist, flat_title = excluded.flat_title,
+          decision = null, decided_at = null,
           decided_by_account_id = null, written_at = null, put_back_at = null
       -- The same change found again keeps its decision and its time in the queue; an undone one is not proposed again,
       -- a written one the file shows stays for its Undo, and an old value still owed to the file is put back first.

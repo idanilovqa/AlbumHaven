@@ -115,6 +115,7 @@ async def get_edits_queue(request: Request, section: str = "applied", collapsed:
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
+            "flat_ready": result.get("flat_ready") is True,
             "refreshing": _queue_progress(result.get("refreshing")), "deciding": result.get("deciding"),
             **({"seen": _seen_text(result["seen"])} if result.get("seen") else {}), **_write_state(request)}
 
@@ -209,6 +210,39 @@ async def matcher_notice(request: Request) -> dict[str, object] | None:
     return {"raised_at": notice["raised_at"].isoformat(), "albums": int(notice["albums"])} if notice else None
 
 
+@router.get("/flat")
+async def get_edits_queue_flat_page(request: Request, after: str = "", limit: int = 50, through: str = ""):
+    """A page of the Flat view: every kind's changes of at most ``limit`` albums and loose tracks (ending at about 50
+    rows) in the stored order, each album once per section and kind; ``after`` is the previous page's ``next_after``.
+    Read through an album (``through``, its key), the page says whether it ``reached`` it. Read only while the queue
+    says ``flat_ready``."""
+    await _require_current_library_owner(request)
+    cursor = _flat_cursor(after) if after else None
+    if not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
+            or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)):
+        raise HTTPException(400, "Invalid page.")
+    page = await _call(request, "edits_queue_flat_page", after=cursor, limit=limit, through=through or None)
+    after_page = page["next"]
+    return {"albums": [{**shown, "section": album["section"]}
+                       for album, shown in zip(page["albums"], _queue_page(page)["albums"], strict=True)],
+            "next_after": _cursor_text((*after_page["place"], after_page["moved_at"].isoformat(), after_page["moved_key"]))
+            if after_page else None, **({"reached": page["reached"] is True} if through else {})}
+
+
+def _flat_cursor(after: str) -> dict[str, object] | None:
+    """Where a Flat page ended (artist, title, key) and the last moved album it knew (when, key)."""
+    try:
+        value = json.loads(after) if len(after) <= 8192 else None
+        artist, title, key, moved_at, moved_key = value if isinstance(value, list) else ()
+        moment = datetime.fromisoformat(moved_at)
+    except (TypeError, ValueError):
+        return None
+    texts = (artist, title, key, moved_key)
+    if not all(isinstance(text, str) and "\x00" not in text for text in texts) or moment.tzinfo is None:
+        return None
+    return {"place": (artist, title, key), "moved_at": moment, "moved_key": moved_key}
+
+
 @router.get("/edits/{kind}")
 async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
                                limit: int = 50, through: str = "", seen: str = ""):
@@ -239,7 +273,7 @@ def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
             if page.get("more") and albums else None}
 
 
-def _cursor_text(place: tuple[object, object]) -> str:
+def _cursor_text(place: tuple[object, ...]) -> str:
     return json.dumps(list(place), ensure_ascii=False)
 
 

@@ -13,12 +13,17 @@ from time import perf_counter, sleep
 import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
+from music_app.services.edit_state import entry_with_repairs
 from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_persistence_stages, persistence_stage
+from music_app.services.edited_songs import check_edited_songs, file_number
 from music_app.services.file_write_access import HELD_BY_ANOTHER_PROGRAM, windows_open_error
+from music_app.services.media_write_reservations import REPLACED_ERROR, MediaFileChanged
 from music_app.services.metadata import TagVerificationError
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
-from music_app.services.tag_edit_left_alone import WRITE_BROKE_OFF, file_stamp, known_stamp, same_file_stamp
+from music_app.services.tag_edit_left_alone import (
+    ANOTHER_FILE_IN_ITS_PLACE, WRITE_BROKE_OFF, file_stamp, known_stamp, same_file_stamp,
+)
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
     StructuralTagEditTracksNotCurrent,
@@ -109,6 +114,15 @@ def _is_missing_file(exc: BaseException) -> bool:
     )
 
 
+def _is_replaced_file(exc: BaseException) -> bool:
+    """Another file took the edited song's place after the save's check of all its files."""
+    return isinstance(exc, MediaFileChanged) and not _is_missing_file(exc)
+
+
+def _is_not_at_its_path(exc: BaseException) -> bool:
+    return _is_missing_file(exc) or isinstance(exc, MediaFileChanged)
+
+
 @contextmanager
 def _failed_write_marked(path: str, before: list[float] | None) -> Iterator[None]:
     """Mark a failed write's error with what the write left behind: ``write_broke_off`` when it may have stopped after
@@ -139,6 +153,8 @@ def _unsaved_reason(exc: BaseException) -> str:
         return WRITE_BROKE_OFF
     if _is_missing_file(exc):
         return "the file is missing"
+    if _is_replaced_file(exc):
+        return ANOTHER_FILE_IN_ITS_PLACE
     if isinstance(exc, TagVerificationError):
         return "the file could not keep these values"
     return "the file could not be written"
@@ -231,7 +247,7 @@ TagEditIntentPreparer = Callable[..., str]
 TagEditIntentCheckpoint = Callable[[str], None]
 
 # The fields that place a track in its album. A save that changes one of them moves tracks between albums, so it
-# is saved partly only when every unsaved file is missing from disk: a file that is there but not saved would remain
+# is saved partly only when no unsaved file is at its path any more: a song that is there but not saved would remain
 # behind as a second album.
 ALBUM_IDENTITY_EDIT_FIELDS = frozenset({
     "album",
@@ -368,14 +384,72 @@ def _log_intent_checkpoint_failure(
                 pass
 
 
+def _refuse_replaced_songs(
+    reservation: object | None,
+    entries: Mapping[str, JsonDict],
+    *,
+    album: JsonDict,
+    tracks: Mapping[str, JsonDict],
+    workers: int,
+    stamps: dict[str, list[float]] | None = None,
+    **failure_options,
+) -> tuple[dict[str, tuple[int, int] | None], JsonDict | None]:
+    """Before a save's first write: the checked files' numbers, and the logged refusal when any path holds another
+    song than the one edited. Then nothing of the save is written: its values were made for the songs as they lay."""
+    checked, replaced, stale = check_edited_songs(
+        entries, tracks, getattr(reservation, "stored_identity", None), workers=workers, stamps=stamps,
+    )
+    read_again = getattr(reservation, "read_again", None)
+    if read_again is not None:
+        for path in replaced or stale:
+            read_again(path)
+    if not replaced:
+        songs_checked = getattr(reservation, "songs_checked", None)
+        if songs_checked is not None:
+            songs_checked(checked)
+        return checked, None
+    refusal = _record_tag_edit_failure(
+        album=album, paths=replaced, error_text=REPLACED_ERROR,
+        reasons=dict.fromkeys(replaced, ANOTHER_FILE_IN_ITS_PLACE), **failure_options,
+    )
+    return checked, {**refusal, "code": "file_replaced"}
+
+
+def _corrected_since_read(
+    repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], stamps: Mapping[str, list[float]], workers: int,
+) -> set[str]:
+    """The files whose text another program changed since the library read them, to something else than the repair
+    would write: that correction stays. Only a file with another size or time than the library's, or whose size or
+    time the library does not hold, is read; `stamps` holds what the song check's one look at each file found,
+    and no file is looked at again for this."""
+    from music_app.services.metadata import read_metadata_for_file
+
+    def corrected(job: tuple[str, JsonDict, dict[str, str]]) -> bool:
+        path, entry, repairs = job
+        known, found = known_stamp(entry), stamps.get(path)
+        if found is None or same_file_stamp(known, found):
+            return False
+        try:
+            current = read_metadata_for_file(Path(path))
+        except OSError:
+            return False  # its write reports it
+        return any(
+            str(current.get(field) or "").strip() not in (str(entry.get(field) or "").strip(), repairs[field].strip())
+            for field in repairs.keys() & {"album", "album_artist", "artist", "title"}
+        )
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        return {job[0] for job, changed in zip(repair_jobs, pool.map(corrected, repair_jobs)) if changed}
+
+
 def _write_media_tags(
     apply_repairs_worker, verified_media_write, raw_path, entry, repairs, file_stages=None, patience=None,
 ):
-    """Write one file's tags; under a media-write reservation, only once its identity matches the track the editor
-    loaded (design 2026-12-08, section 4). ``file_stages`` takes the time of each step, a failed write's too."""
+    """Write one file's tags; under a media-write reservation, only while the checked file lies at the path
+    (design 2026-12-08, section 4). ``file_stages`` takes the time of each step, a failed write's too."""
     def write(path, values):
         # Each try opens the file and compares its identity afresh.
-        with nullcontext() if verified_media_write is None else verified_media_write(raw_path, entry):
+        with nullcontext() if verified_media_write is None else verified_media_write(raw_path):
             return apply_repairs_worker(path, values)
 
     started_at = perf_counter()
@@ -544,6 +618,8 @@ def _run_edit_jobs(
         missing_paths = [path for _index, path, exc in failures if _is_missing_file(exc)]
         if unfinished:
             _name_unfinished_tracks(failure_payload, unfinished, entries)
+        elif any(_is_replaced_file(exc) for _index, _path, exc in failures):
+            failure_payload.update(code="file_replaced", error=REPLACED_ERROR)
         elif missing_paths:
             failure_payload["failure_stage"] = "media_missing"
             failure_payload["failed_file_count"] = len(missing_paths)
@@ -621,6 +697,7 @@ def handle_repair_album_request(
     log_app_event: AppEventLogger,
     structural_edit_fields: set[str],
     edit_write_workers: int,
+    structural_tag_edit_reservation: object | None = None,
 ) -> JsonDict | tuple[JsonDict, int]:
     selected_rows = payload.get("selected_rows")
     if not isinstance(selected_rows, list):
@@ -710,6 +787,26 @@ def handle_repair_album_request(
             continue
         repair_jobs.append((raw_path, entry, repairs))
 
+    # The repairs were worked out from these entries just now, not on the page. A repair keeps no record that names
+    # its files, so a reservation without stored numbers has nothing to look at them for.
+    knows_numbers = getattr(structural_tag_edit_reservation, "stored_identity", None) is not None
+    entries_to_write = {path: entry for path, entry, _repairs in repair_jobs} if knows_numbers else {}
+    stamps: dict[str, list[float]] = {}
+    _checked, refusal = _refuse_replaced_songs(
+        structural_tag_edit_reservation, entries_to_write, album=album, tracks={}, workers=edit_write_workers,
+        stamps=stamps,
+        config=config, logger=logger, append_log_history=append_log_history, log_app_event=log_app_event,
+    )
+    if refusal is not None:
+        return refusal, 409
+    corrected = _corrected_since_read(repair_jobs, stamps, edit_write_workers)
+    repair_jobs = [job for job in repair_jobs if job[0] not in corrected]
+    read_again = getattr(structural_tag_edit_reservation, "read_again", None)
+    for path in sorted(corrected):
+        skipped_files.append(path)
+        if read_again is not None:
+            read_again(path)
+
     changed_files, job_skipped_files, job_error = _run_edit_jobs(
         album=album,
         repair_jobs=repair_jobs,
@@ -723,10 +820,13 @@ def handle_repair_album_request(
         action_name="Tag repair failed",
         failure_prefix="Failed to repair",
         edit_write_workers=edit_write_workers,
+        verified_media_write=getattr(structural_tag_edit_reservation, "verified_media_write", None),
     )
     if job_error is not None:
         return job_error, 500
     skipped_files.extend(job_skipped_files)
+    if not changed_files and not separate_release_keys_to_save:
+        return {"ok": False, "error": "Nothing was repaired. No file was changed."}, 409
 
     separate_release_keys = set(st.get("separate_release_keys") or load_separate_release_keys(config))
     if separate_release_keys_to_save:
@@ -778,6 +878,8 @@ def handle_repair_album_request(
                 "file_count": len(changed_paths),
                 "files": sorted(changed_paths),
             },
+            **({"structural_tag_edit_reservation": structural_tag_edit_reservation}
+               if structural_tag_edit_reservation is not None else {}),
         )
 
     return {
@@ -942,16 +1044,27 @@ def _handle_edit_tags_request_after_reservation(
         if repairs:
             repair_jobs.append((path, entry, repairs))
 
+    shown_tracks = {
+        str(track.get("path") or ""): track for track in album.get("tracks") or [] if isinstance(track, dict)
+    }
+    stamps: dict[str, list[float]] = {}
+    checked_songs, refusal = _refuse_replaced_songs(
+        structural_tag_edit_reservation,
+        {path: entry for path, entry, _values in (*repair_jobs, *exception_updates)},
+        album=album, tracks=shown_tracks, workers=edit_write_workers, stamps=stamps,
+        config=config, logger=logger, append_log_history=append_log_history, log_app_event=log_app_event,
+    )
+    if refusal is not None:
+        return refusal, 409
+
     if prevalidate_structural_tag_edit is not None and (repair_jobs or exception_updates):
         prospective_entries: FileCache = {}
         prospective_changed_paths: set[str] = set()
         prospective_changed_fields: set[str] = set()
         for raw_path, entry, repairs in repair_jobs:
-            prospective_entries[raw_path] = update_cache_entry_after_repairs(
-                Path(raw_path),
-                entry,
-                repairs,
-            )
+            prospective_entries[raw_path] = entry_with_repairs(entry, repairs)
+            if raw_path in stamps:  # the song check's look at the file; none is spent on a file not yet written
+                prospective_entries[raw_path].update(zip(("size", "mtime"), stamps[raw_path]))
             prospective_changed_paths.add(raw_path)
             prospective_changed_fields.update(repairs)
         for raw_path, entry, overrides in exception_updates:
@@ -1040,6 +1153,8 @@ def _handle_edit_tags_request_after_reservation(
                     "requested_values": requested_values,
                     # After a stop it tells which files' writes had begun.
                     "file_before": known_stamp(entry) if path in repairs_by_path else None,
+                    # And whether the file at the path is still the one it wrote.
+                    "file_number": file_number(checked_songs.get(path)),
                 }
             )
         if intent_changes:
@@ -1104,7 +1219,7 @@ def _handle_edit_tags_request_after_reservation(
         keep_saved_files=(
             None
             if validate_proposals is not None
-            else _is_missing_file
+            else _is_not_at_its_path
             if exception_updates
             or any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(repairs) for _path, _entry, repairs in repair_jobs)
             else lambda _failure: True

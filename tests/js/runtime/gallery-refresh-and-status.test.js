@@ -10214,6 +10214,95 @@ for (const size of [3, 30000]) {
   });
 }
 
+// FTC-COVERS-076: a scan's second commit reaches the page after the reload that followed the scan, while its cover
+// search runs. The reload it asks for must not wait for the search's end: until then it refused every named cover.
+test('an inventory change during a cover run is shown at once, and the covers named later cost one request', async () => {
+  const { context, calls, reloads, status, named } = coverRunPage(3);
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+  await status(false);
+  await status(true);
+  context.requestLibraryChangeViewRefresh(6);
+  await status(true);
+  assert.deepEqual([calls.viewReloads, reloads()], [1, false], 'the change waits for the cover run');
+  await named(['album-0']);
+  await named(['album-1']);
+  await status(true);
+  await status(false, { changed: true });
+  await status(false);
+  assert.deepEqual(calls.batches, ['/album-covers?ids=1,2']);
+  assert.deepEqual([calls.reads, calls.viewReloads, reloads()], [[], 1, false]);
+});
+
+// Every other reload of the page after a change goes through this one call, so what it keeps, a reload during a cover
+// run keeps too: the scroll offset ('preserveScroll root window refresh asks the gallery to hold its scroll offset',
+// 'same-query preserve-scroll response retains mounted children for scroll deferral'), an open menu ('fetchAndRender
+// keeps an open gallery options menu through a background reconciliation'), typed text ('renderView preserves the
+// local draft query instead of overwriting it from the committed view') and the open album (asserted here).
+test('a reload during a cover run is the very reload an idle page makes', async () => {
+  const seen = [];
+  for (const running of [false, true]) {
+    const { context, status } = coverRunPage(3);
+    const reload = { options: [], openAlbumReads: 0 };
+    context.refreshCurrentViewAfterBackgroundCompletion = async (options) => { reload.options.push({ ...options }); return true; };
+    context.refreshOpenTrackModalAfterInventoryMutation = async () => { reload.openAlbumReads += 1; return true; };
+    await status(false);
+    await status(running);
+    context.requestLibraryChangeViewRefresh(6);
+    await status(running);
+    seen.push(reload);
+  }
+  assert.deepEqual(seen[0], { options: [{ preserveScroll: true, restartIfSameUrl: true }], openAlbumReads: 1 });
+  assert.deepEqual(seen[1], seen[0]);
+});
+
+// What the page shows or does must not turn the covers a search finds into view loads, one after another.
+for (const [name, during, atEnd, end] of [
+  ['at rest', () => {}, () => {}, { batches: 1, views: 0 }],
+  ['still loading a view', (context) => { context.state.busy = true; }, (context) => { context.state.busy = false; },
+    { batches: 1, views: 0 }],
+  ['saving a tag edit', (context) => { context.hasPendingTagEditViewMutations = () => true; },
+    (context) => { context.hasPendingTagEditViewMutations = () => false; }, { batches: 1, views: 0 }],
+  ['showing a custom collection', (context) => { context.state.ui.nonAlbumCollectionName = 'Night'; }, () => {},
+    { batches: 0, views: 1 }],
+]) {
+  for (const size of [100, 30000]) {
+    test(`100 covers found one by one among ${size} albums on a page ${name}: no view load during the search`, async () => {
+      const { context, calls, status, named } = coverRunPage(size);
+      context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+      await status(false);
+      await status(true);
+      during(context);
+      for (let found = 0; found < 100; found += 1) {
+        await named([`album-${found}`]);
+        await status(true);
+      }
+      assert.deepEqual([calls.batches.length, calls.reads.length, calls.viewReloads], [0, 0, 0], 'during the search');
+      atEnd(context);
+      await status(false, { changed: true });
+      await status(false);
+      await status(false);
+      assert.deepEqual({ batches: calls.batches.length, views: calls.viewReloads }, end);
+      assert.equal(calls.reads.length, 0);
+    });
+  }
+}
+
+test('other changes during a cover run load the view once each, and the covers found meanwhile none', async () => {
+  const { context, calls, status, named } = coverRunPage(30000);
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+  await status(false);
+  await status(true);
+  for (let found = 0; found < 60; found += 1) {
+    if (found % 20 === 10) context.requestLibraryChangeViewRefresh(found);
+    await named([`album-${found}`]);
+    await status(true);
+  }
+  assert.deepEqual([calls.batches.length, calls.viewReloads], [0, 3]);
+  await status(false, { changed: true });
+  await status(false);
+  assert.deepEqual([calls.batches.length, calls.reads.length, calls.viewReloads], [1, 0, 3]);
+});
+
 test('a cover run that changed only albums this page does not hold reads nothing', async () => {
   const { calls, reloads, status, named } = coverRunPage(3);
   await status(true);

@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from mutagen.id3 import ID3, TALB, TDRC, TRCK, TPE1, TPE2
+from mutagen.mp3 import MP3
 
 album_dir = Path(sys.argv[1]).resolve(strict=True)
 media_root = album_dir.parent.parent
@@ -84,6 +85,7 @@ for filename in sorted(expected):
         "private_path": str(track_path),
         "file_size_bytes": track_stat.st_size,
         "modified_at_epoch": track_stat.st_mtime,
+        "duration_seconds": max(1, round(MP3(track_path).info.length)),
     })
 
 print(json.dumps(records, ensure_ascii=True))

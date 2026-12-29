@@ -11,6 +11,8 @@ from pathlib import Path
 
 WRITE_BROKE_OFF = "the app could not finish writing the file"
 WRITE_UNPROVEN = "the app was stopped while it wrote this file; check that it still plays"
+ANOTHER_FILE_IN_ITS_PLACE = "another file has taken its place"
+MAYBE_ANOTHER_FILE = "the app could not tell whether it is still the same song"
 # These write the tags after everything else that moves; m4a and ogg still correct the rest of the file behind them.
 _TAGS_WRITTEN_LAST = frozenset({".mp3", ".flac", ".wav", ".wv", ".tta"})
 

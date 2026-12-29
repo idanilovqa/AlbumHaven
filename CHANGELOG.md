@@ -6,6 +6,7 @@
 - Phone and tablet: a tap no longer flashes the browser's own highlight colour on any control, on the sign-in and password pages too.
 - Album details: the buttons at the top stay in place while the window refreshes after a save, so a click on Close no longer misses.
 - Edit Tags: an Album Rating can now be saved on an album that is one file with a CUE sheet.
+- Gallery: albums found by a quick scan no longer stay missing when something is saved at the same moment.
 
 ## 0.12.237 - 2026-12-29
 

@@ -4,6 +4,9 @@ The songs' album title or album artist changes outside the app (or in Edit Tags)
 album row and the row they left is removed. Each kind of choice is stored on the album first, as its own service
 stores it, and is looked for on the album the songs are on afterwards. Files that are only absent for a while move
 nothing: every choice is still there when they come back.
+
+A choice the database has no table or column for yet is left out, so the file also runs on an older schema; one
+test names those left out.
 """
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
+from psycopg import errors
 import pytest
 
 from tests.e2e.support import isolatedPostgres
@@ -40,12 +44,13 @@ _CHOICES = {
         f"select 1 from app.album_disc_ratings where {_BY_KEY} and disc_key = '1' and rating = 6"),
     "artist picked by hand": (
         """insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, decision_source,
-             matcher_version, decided_by_account_id, decided_at)
-           values (%(library_id)s, %(album_key)s, %(artist_mbid)s, 'manual', 4, %(account_id)s, now())""",
+             matcher_version)
+           values (%(library_id)s, %(album_key)s, %(artist_mbid)s, 'manual', 4)""",
         f"""select 1 from library.local_album_artist_identities where {_BY_KEY}
             and decision_source = 'manual'"""),
     "who picked the artist": (
-        None,
+        f"""update library.local_album_artist_identities set decided_by_account_id = %(account_id)s,
+              decided_at = now() where {_BY_KEY}""",
         f"""select 1 from library.local_album_artist_identities where {_BY_KEY}
             and decided_by_account_id = %(account_id)s and decided_at is not null"""),
     "release picked by hand": (
@@ -178,18 +183,32 @@ def _album_of(fixture, path):
             "picture": str(Path(path).parent / "chosen.jpg")}
 
 
+_MUSICBRAINZ = (
+    """insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)
+       values (%(artist_mbid)s, 'Marrow Coast', now())""",
+    """insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)
+       values (%(group_mbid)s, 'Quiet Harbour', now())""",
+    """insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)
+       values (%(release_mbid)s, %(group_mbid)s, 'Quiet Harbour', now())""",
+)
+
+
 def _store(fixture, album, kinds):
+    """Stores each kind on the album; returns those the schema has a place for."""
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
-                           " values (%s, 'Marrow Coast', now())", (ARTIST_MBID,))
-        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
-                           " values (%s, 'Quiet Harbour', now())", (GROUP_MBID,))
-        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title,"
-                           " refreshed_at) values (%s, %s, 'Quiet Harbour', now())", (RELEASE_MBID, GROUP_MBID))
-        for kind in kinds:
-            if _CHOICES[kind][0]:
-                connection.execute(_CHOICES[kind][0], album)
-    assert _lost(fixture, album, kinds) == [], "each choice is stored before the change"
+        def stored(statement):
+            try:
+                with connection.transaction():
+                    connection.execute(statement, album)
+            except (errors.UndefinedTable, errors.UndefinedColumn):
+                return False
+            return True
+
+        for statement in _MUSICBRAINZ:
+            stored(statement)
+        held = [kind for kind in kinds if stored(_CHOICES[kind][0])]
+    assert _lost(fixture, album, held) == [], "each choice is stored before the change"
+    return held
 
 
 def _lost(fixture, album, kinds):
@@ -203,8 +222,7 @@ def _with_choices(fixture, held):
     songs = _songs(fixture)
     fixture.seed(*songs)
     album = _album_of(fixture, songs[0]["path"])
-    _store(fixture, album, SETS[held])
-    return songs, album
+    return songs, album, _store(fixture, album, SETS[held])
 
 
 def _retagged(songs, tags):
@@ -224,11 +242,27 @@ def _watch(fixture, entries):
                lambda path: dict(by_path[str(path)]))
 
 
-def _assert_all_followed(fixture, songs, album, held):
+def _where(fixture, places, kinds):
+    """Each kind the last place does not hold: the name of an earlier place that still does, or "gone"."""
+    *others, (_, last) = places
+    left = {kind: next((name for name, album in others if not _lost(fixture, album, [kind])), "gone")
+            for kind in kinds}
+    return {kind: left[kind] for kind in _lost(fixture, last, kinds)}
+
+
+def _assert_all_followed(fixture, songs, album, kinds):
     successor = _album_of(fixture, songs[0]["path"])
     assert successor["album_key"] != album["album_key"], "the songs are on another album"
     assert _album_of(fixture, songs[1]["path"])["album_id"] == successor["album_id"]
-    assert _lost(fixture, successor, SETS[held]) == [], "choices that did not go along with the songs"
+    assert _where(fixture, [("on the album the songs left", album), ("with the songs", successor)], kinds) == {}
+
+
+def test_live_every_kind_of_choice_has_its_place_in_the_schema(watcher_repair_inventory):  # noqa: F811
+    songs = _songs(watcher_repair_inventory)
+    watcher_repair_inventory.seed(*songs)
+    left_out = set(_CHOICES) - set(_store(
+        watcher_repair_inventory, _album_of(watcher_repair_inventory, songs[0]["path"]), list(_CHOICES)))
+    assert left_out == set()
 
 
 @sets
@@ -237,7 +271,7 @@ def _assert_all_followed(fixture, songs, album, held):
 def test_live_every_choice_goes_along_when_the_tags_change_outside_the_app(
         watcher_repair_inventory, held, change, publication):  # noqa: F811
     fixture = watcher_repair_inventory
-    songs, album = _with_choices(fixture, held)
+    songs, album, kinds = _with_choices(fixture, held)
 
     retagged = _retagged(songs, TITLES[change])
     if publication == "full_scan":
@@ -245,7 +279,7 @@ def test_live_every_choice_goes_along_when_the_tags_change_outside_the_app(
     else:
         _watch(fixture, retagged)
 
-    _assert_all_followed(fixture, songs, album, held)
+    _assert_all_followed(fixture, songs, album, kinds)
 
 
 @sets
@@ -253,7 +287,7 @@ def test_live_every_choice_goes_along_when_the_tags_change_outside_the_app(
 def test_live_every_choice_goes_along_when_edit_tags_renames_the_album(
         watcher_repair_inventory, held, destination):  # noqa: F811
     fixture = watcher_repair_inventory
-    songs, album = _with_choices(fixture, held)
+    songs, album, kinds = _with_choices(fixture, held)
     if destination == "existing":
         third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
         fixture.seed(*songs, third)
@@ -265,42 +299,42 @@ def test_live_every_choice_goes_along_when_edit_tags_renames_the_album(
         changed_field_names={"album"}, rebuild_relation_projection=True,
     )
 
-    _assert_all_followed(fixture, songs, album, held)
+    _assert_all_followed(fixture, songs, album, kinds)
 
 
 @sets
 def test_live_a_drive_that_is_off_for_a_while_takes_no_choice_away(watcher_repair_inventory, held):  # noqa: F811
     fixture = watcher_repair_inventory
-    songs, album = _with_choices(fixture, held)
+    songs, album, kinds = _with_choices(fixture, held)
 
     for _ in range(2):
         _scan(fixture, [], unreachable_root_ids=["repair-main"])
         away = _files(fixture)
         assert {away[song["path"]][:2] for song in songs} == {(True, "unreachable")}
         assert _album_of(fixture, songs[0]["path"])["album_id"] == album["album_id"]
-        assert _lost(fixture, album, SETS[held]) == [], "choices gone while the drive was off"
+        assert _lost(fixture, album, kinds) == [], "choices gone while the drive was off"
     _scan(fixture, songs)
 
     assert {_files(fixture)[song["path"]][0] for song in songs} == {False}, "the files are back"
     assert _album_of(fixture, songs[0]["path"])["album_id"] == album["album_id"]
-    assert _lost(fixture, album, SETS[held]) == [], "choices gone after the drive came back"
+    assert _lost(fixture, album, kinds) == [], "choices gone after the drive came back"
 
 
 @sets
 def test_live_files_deleted_and_put_back_find_every_choice(watcher_repair_inventory, held):  # noqa: F811
     fixture = watcher_repair_inventory
-    songs, album = _with_choices(fixture, held)
+    songs, album, kinds = _with_choices(fixture, held)
 
     folder = Path(songs[0]["path"]).parent
     away = shutil.move(folder, folder.with_name("Elsewhere"))
     _scan(fixture, [])
     assert {_files(fixture)[song["path"]][:2] for song in songs} == {(True, "deleted")}
-    assert _lost(fixture, album, SETS[held]) == [], "choices gone while the files were away"
+    assert _lost(fixture, album, kinds) == [], "choices gone while the files were away"
     shutil.move(away, folder)
     _scan(fixture, songs)
 
     assert _album_of(fixture, songs[0]["path"])["album_id"] == album["album_id"]
-    assert _lost(fixture, album, SETS[held]) == [], "choices gone after the files came back"
+    assert _lost(fixture, album, kinds) == [], "choices gone after the files came back"
 
 
 @sets
@@ -308,12 +342,30 @@ def test_live_files_deleted_and_put_back_find_every_choice(watcher_repair_invent
 def test_live_every_choice_goes_along_when_the_tags_changed_while_the_drive_was_off(
         watcher_repair_inventory, held, change):  # noqa: F811
     fixture = watcher_repair_inventory
-    songs, album = _with_choices(fixture, held)
+    songs, album, kinds = _with_choices(fixture, held)
     _scan(fixture, [], unreachable_root_ids=["repair-main"])
 
     _scan(fixture, _retagged(songs, TITLES[change]))
 
-    _assert_all_followed(fixture, songs, album, held)
+    _assert_all_followed(fixture, songs, album, kinds)
+
+
+@sets
+def test_live_no_choice_is_gone_when_the_songs_come_back_as_new_files(watcher_repair_inventory, held):  # noqa: F811
+    """Other tags in another folder, as new files: the songs' records are made anew, so nothing says which album
+    they were on. Each choice is with the songs or on the album that now misses its files."""
+    fixture = watcher_repair_inventory
+    songs, album, kinds = _with_choices(fixture, held)
+    shutil.rmtree(Path(songs[0]["path"]).parent)
+    anew = [{**fixture.entry(f"Owner/Lantern Fields/{song['track_number']}.flac", album="Lantern Fields"),
+             "track_number": song["track_number"]} for song in songs]
+
+    fixture.seed(*anew)
+
+    successor = _album_of(fixture, anew[0]["path"])
+    assert successor["album_id"] != album["album_id"]
+    left = _where(fixture, [("on the album that misses its files", album), ("with the songs", successor)], kinds)
+    assert [kind for kind, place in left.items() if place == "gone"] == []
 
 
 # An album of New Arrivals is removed by itself once its files are deleted, unless the user did something to it.
@@ -324,7 +376,8 @@ def test_live_a_new_arrivals_album_with_a_choice_stays_when_its_files_are_delete
     song = _entry_in(inventory, "Owner/Quiet Harbour/01.flac", album="Quiet Harbour")
     inventory.seed(song)
     album = _album_of(inventory, song["path"])
-    _store(inventory, album, [kind])
+    if not _store(inventory, album, [kind]):
+        pytest.skip("this schema has no place for it")
 
     _delete_by_watcher(inventory, SimpleNamespace(root_id=ARRIVALS, folder=Path(song["path"]).parent))
 

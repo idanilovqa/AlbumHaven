@@ -168,7 +168,8 @@ class _Library:
                              "rests": self.rests, "states": None, "states_left": [], "kinds": None, "started_at": None}])
         if "changes.track_id > %(after)s" in sql:
             limit = params["limit"]
-            return _Result([{"tracks": limit, "written": limit * 4, "decided": limit * 4, "last_track_id": limit}])
+            return _Result([{"tracks": limit, "written": limit * 4, "decided": limit * 4, "last_track_id": limit,
+                             "busy": None}])  # no one else has one of its folders
         if "groups.album_key > %(cursor)s" in sql:
             return _Result([{"album_key": f"album-{n}", "changes": 1} for n in range(min(params["limit"], self.albums))])
         if ("musicbrainz_correction_group_counts" in sql or "musicbrainz_correction_state_counts" in sql) and "page_key" not in sql:

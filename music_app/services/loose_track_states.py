@@ -6,7 +6,7 @@ A key has a letter for each thing the state is read from: (c)ertain or (r)eview;
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from itertools import product
 from typing import Any
 
@@ -97,11 +97,11 @@ def write_many(connection: Any, statement: str, params: Mapping[str, object]) ->
     return row
 
 
-def folders_not_held_sql(ctes: str, decided: str) -> str:
-    """For hold_folders: locks the untagged folders (0952) of the songs whose album or artist is ``decided`` (a FROM item
-    of track_id and field), as far as no one else has them, and returns the ids of the others. ``ctes``: a WITH list that
-    has ``active_library``."""
-    return f"""{ctes}, wanted as materialized (
+def held_folders_sql(decided: str) -> str:
+    """For with_folders_held, further members of a WITH list that has ``active_library``: they lock the untagged folders
+    (0952) of the songs whose album or artist is ``decided`` (a FROM item of track_id and field), as far as no one else
+    has them. ``busy`` is the first of the others, if any."""
+    return f""", wanted as materialized (
       select distinct matches.untagged_folder_id as id from {decided} as decided(track_id, field)
       join active_library on true
       cross join lateral (  -- by its key, however many songs the planner expects
@@ -111,25 +111,31 @@ def folders_not_held_sql(ctes: str, decided: str) -> str:
     ), taken as materialized (
       select folders.id from library.untagged_folder_matches folders where folders.id in (select id from wanted)
       for no key update skip locked
-    )
-    select id from wanted where id not in (select id from taken) order by id
-"""
+    ), busy as materialized (
+      select id from wanted where id not in (select id from taken) order by id limit 1
+    )"""
 
 
-def hold_folders(connection: Any, statement: str, params: Mapping[str, object]) -> None:
-    """The folders of a decision, all of them or none, before its changes (the change's trigger writes the folder), as
-    the folder's own work and a file's removal take them. A scan marks its folders in the order it writes their files,
-    in one transaction: so where one is taken, those held are given back before the wait for it, and nobody can wait for
-    this decision meanwhile. ``statement``: folders_not_held_sql's. The transaction must be open."""
+# Before a statement's own changes: the condition is read before any row, so the folders are locked first, and where one
+# is busy no change is locked or written.
+FOLDERS_HELD_SQL = "(select count(*) from busy) = 0"
+
+
+def with_folders_held(connection: Any, attempt: Callable[[], Mapping[str, object]]) -> Mapping[str, object]:
+    """The row of ``attempt``, which takes the folders of a decision (held_folders_sql), all of them or none, before its
+    changes (the change's trigger writes the folder), as the folder's own work and a file's removal take them. A scan
+    marks its folders in the order it writes their files, in one transaction: so where one is taken (the row's ``busy``),
+    those held are given back before the wait for it, and nobody can wait for this decision meanwhile. Then it is tried
+    anew. Each try is a transaction, or a savepoint of the open one."""
     while True:
-        with connection.transaction() as attempt, connection.cursor(row_factory=dict_row) as cursor:
-            busy = cursor.execute(statement, params).fetchone()
-            if busy is None:
-                return
-            raise Rollback(attempt)
+        with connection.transaction() as tried:
+            row = attempt()
+            if row["busy"] is None:
+                return row
+            raise Rollback(tried)
         with connection.transaction(force_rollback=True):
             connection.execute("select 1 from library.untagged_folder_matches where id = %s for no key update",
-                               (busy["id"],))
+                               (row["busy"],))
 
 
 # Before a statement that writes several changes of one track: they are locked in the same order. The condition is read

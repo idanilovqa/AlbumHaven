@@ -125,7 +125,7 @@ def test_a_file_that_cannot_be_read_says_why_and_a_fault_says_nothing_private():
 
 
 def test_reading_ends_when_its_reader_leaves():
-    left, ended = threading.Event(), []
+    left, ended = threading.Event(), threading.Event()
 
     def run(progress):
         progress(0.1)
@@ -133,7 +133,7 @@ def test_reading_ends_when_its_reader_leaves():
         try:
             progress(0.2)
         except BaseException:
-            ended.append(True)
+            ended.set()
             raise
         return {}
 
@@ -143,4 +143,4 @@ def test_reading_ends_when_its_reader_leaves():
         await lines.aclose()
         left.set()
     asyncio.run(leave())
-    assert ended == [True]
+    assert ended.wait(5)  # the work ends on its own thread

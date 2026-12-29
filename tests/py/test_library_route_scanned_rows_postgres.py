@@ -761,7 +761,7 @@ def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published
         file = fpl((f"file://X:\\Old\\{FIRST_ARTIST}\\{FIRST_ALBUM}\\{FIRST_ALBUM} 01.flac", [], 0),
                    ("file://X:\\gone.flac", [("ARTIST", ["Artist 00001"]), ("TITLE", ["Song 1"])], 0))
         read = ask("import of a small file", "POST", "/utilities/imports/local-playlists/analyze",
-                   query={"filename": "Small.fpl"}, body=file)
+                   query={"filename": "Small.fpl"}, body=file, stays_connected=True)
         assert read["preview"]["songs"] >= 1
         return results
 

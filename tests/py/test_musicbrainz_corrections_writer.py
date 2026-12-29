@@ -1541,6 +1541,46 @@ def test_an_album_whose_song_another_file_replaced_says_so_is_not_written_and_ca
     assert repository.outcomes[1:] == [("lumor", 3, None)], "and its rows no longer say that they could not be written"
 
 
+def test_a_save_is_told_what_each_file_held_when_its_changes_were_approved(
+        monkeypatch, loose_edits, loose_history):
+    """An album's files by the library's reading of them; a loose track by its own change, and an Undo of one by the
+    value the app wrote."""
+    from music_app.routes import api_wave_a_asgi_routes
+
+    over = {}
+
+    async def save(request, payload, *, history_scope, **options):
+        over.update(options["approved_over"])
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    read = {"title": "Lantern Sng", "year": 1998}
+    first, *rest = ALBUM["rows"]
+    known = [{"path": "/fixture/a/02.flac", "tags": read}, {"path": "/fixture/a/01.flac"}]
+    loose_edits.owed += [_loose_due(), _loose_due(9, put_back=True, path="/fixture/loose/Undone.mp3")]
+    repository = Repository({"lumor": {**ALBUM, "rows": [{**first, "known_files": known}, *rest]}})
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=5)
+
+    assert over == {"/fixture/a/02.flac": read, "/fixture/loose/Harbuor Glass.mp3": {"title": "Harbuor Glass"},
+                    "/fixture/loose/Undone.mp3": {"title": "Harbour Glass"}}
+
+
+def test_an_album_whose_tag_was_changed_elsewhere_says_so_and_its_file_is_read_again(monkeypatch, logged):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    reason = "02.flac is no longer the file the library read, so nothing of this album was written."
+
+    async def save(request, payload, *, history_scope, **options):
+        return {"ok": False, "code": "tags_changed", "changed_files": ["/fixture/a/02.flac"], "error": reason}, 409
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    writer = _writer(monkeypatch, repository := Repository())
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert repository.outcomes == [("lumor", 3, reason)] and writer.progress()["failed"] == 1
+    assert [(event, entry["reason"]) for event, _album, entry in logged] == [("musicbrainz_write_failed", reason)]
+
+
 @pytest.mark.parametrize("whole", [True, False])
 def test_an_undo_asked_for_whole_is_saved_whole(monkeypatch, whole):
     from music_app.routes import api_wave_a_asgi_routes

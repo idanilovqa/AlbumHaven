@@ -1585,6 +1585,9 @@ def _propose_folders(connection: Any, album_keys: list[str], now: datetime) -> N
 # track's row may become the other kind, and a folder named for the one is never where the other's files go.
 _TARGET_IS_ROWS_SQL = "(target.folder_name = '.') = (listed.kind = 'album_folder')"
 
+# The tags of a file's library entry that a correction can be written over, as edited_songs.tags_changed compares them.
+_WRITTEN_OVER = """('title', 'artist', 'album', 'album_artist', 'edition', 'year', 'release_date', 'track_number',
+                                     'disc_number', 'total_discs', 'disc_subtitle')"""
 # One album's rows to write (approved, and with "Write in tags" or %(picked)s rows those applied automatically; with
 # %(picked)s also a CUE sheet row still waiting) with its library and album ids.
 _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
@@ -1604,7 +1607,11 @@ _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
              select jsonb_agg(jsonb_build_object(
                       'path', files.private_path, 'volume_id', files.file_volume_id, 'object_id', files.file_object_id,
                       'size', coalesce((files.metadata #>> '{{scan_cache,file_entry,size}}')::bigint, files.file_size_bytes),
-                      'mtime', (files.metadata #>> '{{scan_cache,file_entry,mtime}}')::float8))
+                      'mtime', (files.metadata #>> '{{scan_cache,file_entry,mtime}}')::float8,
+                      -- The tags it held then: a write goes over these alone.
+                      'tags', (select jsonb_object_agg(tag.key, tag.value)
+                               from jsonb_each(files.metadata #> '{{scan_cache,file_entry}}') tag
+                               where tag.key in {_WRITTEN_OVER})))
              from library.local_tracks tracks
              join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
              where tracks.album_id = local.id) end as known_files
@@ -3306,7 +3313,8 @@ class MusicBrainzCorrectionsPostgresRepository:
         def album(title, tracks, **tags):
             path = next((str(track["path"]) for track in tracks if track.get("path")), "")
             return {"title": str(title), "folder": (ntpath if "\\" in path else posixpath).dirname(path),
-                    "tracks": [{"track_id": int(track["track_id"]), "path": track.get("path")} for track in tracks],
+                    "tracks": [{"track_id": int(track["track_id"]), "path": track.get("path"),
+                                "tags": track.get("file_entry")} for track in tracks],
                     **tags}
 
         return {"library_id": int(row["library_id"]), "main_album_id": int(row["main_album_id"]),

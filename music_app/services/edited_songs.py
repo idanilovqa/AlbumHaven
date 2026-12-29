@@ -106,6 +106,25 @@ def _shows_the_files_tags(shown: Mapping[str, object], current: Mapping[str, obj
     return True
 
 
+def tags_changed(current: Mapping[str, object], read: Mapping[str, object], written: Mapping[str, object]) -> bool:
+    """Whether a file holds, in a field to be ``written``, another value than the library ``read`` there and than the
+    one to write: another program changed it, and the change was approved over the old one. Compared as written, letter
+    case included; a year also by its full date. A blank album is no change: the library names such a file by its folder."""
+    def text(value: object) -> str:
+        return "; ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value or "").strip()
+
+    for field in written.keys() & read.keys():
+        held, known, new = current.get(field), read[field], written[field]
+        if field in _SHOWN_NUMBERS:
+            changed = _number(held) not in (_number(known), _number(new))
+        else:
+            changed = text(held) not in (text(known), text(new)) and not (field == "album" and not text(held))
+        if changed or (field == "year" and "release_date" in read
+                       and text(current.get("release_date")) not in (text(read["release_date"]), text(new))):
+            return True
+    return False
+
+
 def _shown_song(track: Mapping[str, object], entry: Mapping[str, object]) -> Mapping[str, object]:
     """What the page showed of the song; the library's entry for a caller that names a path alone."""
     if "title" not in track or "track_number" not in track:

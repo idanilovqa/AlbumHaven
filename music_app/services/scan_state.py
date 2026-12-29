@@ -231,10 +231,13 @@ def _published_entry_is_newer(published: object, scanned: object, at_start: obje
         return published_time > scanned_time
     # Equal times say nothing: a drive can keep them to the second or two. A tag changed in the record since the
     # scan began was saved meanwhile; a record nobody touched gives way, so a Full Rescan repairs it.
-    return any(
-        _tag_text(published, field) not in (_tag_text(at_start, field), _tag_text(scanned, field))
-        for field in TARGETED_TAG_EDIT_FIELDS
-    )
+    for field in TARGETED_TAG_EDIT_FIELDS:
+        # The plain comparison first: it settles nearly every song of a Full Rescan, which holds the save lock here.
+        if published.get(field) != scanned.get(field) and _tag_text(published, field) not in (
+            _tag_text(at_start, field), _tag_text(scanned, field)
+        ):
+            return True
+    return False
 
 
 def _tag_text(entry: dict, field: str) -> str:

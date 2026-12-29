@@ -908,6 +908,7 @@ _RETAG_SQL = """
     update library.local_track_files
     set metadata = jsonb_set(metadata, '{scan_cache,file_entry,title}', '"Another title"')
     where private_path = any(%(paths)s)"""
+_REMOVE_SQL = "delete from library.local_track_files where private_path = any(%(paths)s)"
 
 
 def test_live_the_broken_file_triggers_run_once_per_statement_of_a_save_or_a_scan_page(loose_library, record_property):
@@ -920,7 +921,7 @@ def test_live_the_broken_file_triggers_run_once_per_statement_of_a_save_or_a_sca
     root = _rows(fixture, "select id, library_id from library.library_roots where root_path = %s",
                  (fixture.roots[0]["path"],))[0]
     base = fixture.roots[0]["path"].replace("\\", "/") + "/Cost/"
-    keys = [f"cost-{number}" for number in range(242)]
+    keys = [f"cost-{number}" for number in range(243)]  # the last one's folder also holds 500 loose songs
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         artist = connection.execute(
             "insert into library.local_artists (library_id, artist_key, name) values (%s, 'cost', 'Cost') returning id",
@@ -934,6 +935,19 @@ def test_live_the_broken_file_triggers_run_once_per_statement_of_a_save_or_a_sca
             select library_id, id, artist_id, album_key || '-' || n, 'Song ' || n, 1, n, 200
             from library.local_albums, generate_series(1, 12) n where album_key = any(%s)""", (keys,))
         connection.execute(_NEW_FILES_SQL, {"root": root["id"], "base": base, "keys": keys[:200]})
+        # The loose songs first, so that they lie before the album's files.
+        connection.execute("""
+            with songs as (
+              insert into library.local_tracks (library_id, artist_id, track_key, title, duration_seconds)
+              select %(library)s, %(artist)s, 'cost-stray-' || n, 'Stray ' || n, 200 from generate_series(1, 500) n
+              returning id, title)
+            insert into library.local_track_files (track_id, library_root_id, private_path, file_size_bytes, metadata)
+            select songs.id, %(root)s, %(folder)s || songs.title || '.flac', 1000,
+              jsonb_build_object('scan_cache', jsonb_build_object('stale', false, 'file_entry', jsonb_build_object(
+                'album', 'Strays', 'title', songs.title, 'local_album_membership_problem', 'Missing artist')))
+            from songs""", {"library": root["library_id"], "artist": artist, "root": root["id"],
+                            "folder": f"{base}{keys[242]}/"})
+        connection.execute(_NEW_FILES_SQL, {"root": root["id"], "base": base, "keys": keys[242:]})
 
     def paths(count):
         return [f"{base}{keys[number // 12]}/{number % 12 + 1}.flac" for number in range(count)]
@@ -941,7 +955,11 @@ def test_live_the_broken_file_triggers_run_once_per_statement_of_a_save_or_a_sca
     statements = {
         "tag save, 1 file": (_RETAG_SQL, {"paths": paths(1)}, 1, "changed"),
         "scan page, 504 files read again": (_RETAG_SQL, {"paths": paths(504)}, 504, "changed"),
-        "scan page, 504 new files": (_NEW_FILES_SQL, {"root": root["id"], "base": base, "keys": keys[200:]}, 504, "added"),
+        "scan page, 504 new files": (_NEW_FILES_SQL, {"root": root["id"], "base": base, "keys": keys[200:242]}, 504, "added"),
+        "removal, 1 file of an album beside 500 loose songs": (
+            _REMOVE_SQL, {"paths": [f"{base}{keys[242]}/1.flac"]}, 1, "removed"),
+        "removal, 1 file of each of 42 folders": (_REMOVE_SQL, {"paths": paths(504)[::12]}, 42, "removed"),
+        "removal, all 504 files of 42 folders": (_REMOVE_SQL, {"paths": paths(504)}, 504, "removed"),
     }
     for name, (sql, params, rows, event) in statements.items():
         took = {True: [], False: []}

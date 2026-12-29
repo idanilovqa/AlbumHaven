@@ -26,7 +26,8 @@ _HANDED_OVER: ContextVar[dict[str, OpenedTags] | None] = ContextVar("album_haven
 
 
 def exact_stamp(path: str | Path) -> tuple[int, ...] | None:
-    """What changes when the file at the path is replaced or written."""
+    """What changes when the file at the path is replaced or written. No proof: a tag editor set to keep a file's time
+    changes none of it when its tags fit into the old tags' room."""
     try:
         found = os.stat(path)
     except OSError:

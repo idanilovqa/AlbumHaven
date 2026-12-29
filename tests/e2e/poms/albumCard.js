@@ -25,6 +25,7 @@ export class AlbumCard extends BasePage {
     this.visibleCoverPlaceholders = page.locator(`${this.cardSelector} ${this.coverPlaceholderWithinCardSelector}:visible`);
     this.visibleTitles = page.locator(`${this.cardSelector}:visible ${this.titleButtonSelector}`);
     this.contextMenu = page.locator('#album-card-context-menu');
+    this.contextMenuEntrySelector = 'button';
     this.contextEditTags = this.contextMenu.getByRole('button', {
       name: 'Edit Tags',
       exact: true,

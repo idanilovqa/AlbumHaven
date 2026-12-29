@@ -1350,8 +1350,6 @@ function updateEditsQueueAfterRelease() {
   if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
 }
 
-// The drawn queue takes in what changed: a row that did not change keeps its node, its buttons and its place. False
-// when there is no drawn queue to update.
 // The kinds drawn again: the first row on screen that is still listed stays where it is, also when a kind above it left.
 function updateEditsQueueKindsInPlace(tables) {
   const rows = () => new Map([...tables.querySelectorAll('[data-edits-queue-row]')]
@@ -1364,6 +1362,8 @@ function updateEditsQueueKindsInPlace(tables) {
     } });
 }
 
+// The drawn queue takes in what changed: a row that did not change keeps its node, its buttons and its place. False
+// when there is no drawn queue to update.
 function updateEditsQueueInPlace() {
   const tables = editsQueueDrawnTables();
   if (!tables) return false;
@@ -2636,8 +2636,10 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   chosen.forEach((id) => editsQueue.selected.delete(id));
   if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
   // A redone change that needed approval waits, approved, in the other section: the list is read again.
-  // So is one undone while the filter shows "Undone", which lists it among the applied ones.
-  const moved = (action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto')))
+  // So is one undone while the filter shows "Undone", which lists it among the applied ones, and an untagged folder's
+  // album or artist: decided for one song, it is decided for all of them.
+  const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
+    || (action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto')))
     || (action === 'undo' && editsQueue.filter.states.includes('undone') && rows.some((row) => row.section === 'review'));
   if (moved || editsQueueRegroups(rows, ids)) {
     await readEditsQueueAgain();

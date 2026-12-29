@@ -573,6 +573,19 @@ def _wait_until(condition, timeout=5.0):
         time.sleep(0.02)
 
 
+@pytest.mark.parametrize("status, ended", [("INTRANS", "commit"), ("INERROR", "rollback"), ("IDLE", "rollback")])
+def test_a_read_that_succeeded_commits_so_its_connection_keeps_its_plans(status, ended):
+    from psycopg.pq import TransactionStatus
+
+    calls = []
+    connection = SimpleNamespace(
+        pgconn=SimpleNamespace(transaction_status=TransactionStatus[status]),
+        commit=lambda: calls.append("commit"), rollback=lambda: calls.append("rollback"),
+    )
+    postgres_connections.end_read(connection)
+    assert calls == [ended]
+
+
 def test_a_request_pool_keeps_its_warm_minimum_open_past_the_idle_timeout(driver, monkeypatch):
     # 11-25: the first request after a restart or an idle spell connected and planned cold (0.4-3.5 s).
     monkeypatch.setattr(postgres_connections, "_MAX_IDLE_SECONDS", 0.1)

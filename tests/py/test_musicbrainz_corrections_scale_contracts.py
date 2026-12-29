@@ -129,6 +129,9 @@ class _Library:
             return self.in_kind  # the queued albums of one section, by the page index
         return self.albums
 
+    def cursor(self, **_options):
+        return self
+
     def execute(self, sql, params=None):
         sql, params = " ".join(str(sql).split()).lower(), params or {}
         self.counts.sql_statements += 1
@@ -145,6 +148,8 @@ class _Library:
             return _Result([] if "track_id" in sql else [
                 {"origin": "next", "flat_artist": "Amberline", "flat_title": "Album", "album_key": f"album-{n:05d}",
                  "row_count": 1, "moved_at": None} for n in range(min(params["limit"], self.albums))])
+        if "from library.tag_edit_intents" in sql:
+            return _Result([])  # no finished save waits with an answer about its songs' artists, by their own index
         if "%(artist)s, %(title)s, %(key)s" in sql:
             return _Result([])  # whether an album stands after the page, by the groups' key
         if sql.startswith("with") and "select picked_key, album_key from held" in sql:
@@ -163,7 +168,7 @@ class _Library:
                              "rests": self.rests, "states": None, "states_left": [], "kinds": None, "started_at": None}])
         if "changes.track_id > %(after)s" in sql:
             limit = params["limit"]
-            return _Result([{"tracks": limit, "changes": limit * 4, "decided": limit * 4, "last_track_id": limit}])
+            return _Result([{"tracks": limit, "written": limit * 4, "decided": limit * 4, "last_track_id": limit}])
         if "groups.album_key > %(cursor)s" in sql:
             return _Result([{"album_key": f"album-{n}", "changes": 1} for n in range(min(params["limit"], self.albums))])
         if ("musicbrainz_correction_group_counts" in sql or "musicbrainz_correction_state_counts" in sql) and "page_key" not in sql:

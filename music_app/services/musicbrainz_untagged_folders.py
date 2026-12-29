@@ -257,6 +257,8 @@ class UntaggedFolderProcessor:
         if not job:
             if min_priority is None and self._jobs.regroup_placeholder_albums():
                 return {"processed": True, "state": "succeeded", "classification": "placeholder_albums"}
+            if min_priority is None and self._jobs.regroup_songs_without_artist():
+                return {"processed": True, "state": "succeeded", "classification": "songs_without_artist"}
             return {"processed": False}
         job_id = int(job["id"])
 

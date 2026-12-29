@@ -312,8 +312,8 @@ class Repository:
     def auto_submit(self):
         return self.settings
 
-    def kinds(self, *, section):
-        return [], self.total
+    def kinds(self, *, sections):
+        return {section: [] for section in sections}, self.total
 
     # The CUE sheets' catch-up (test_musicbrainz_one_file_sheets): none here.
     def sheet_catch_up(self):

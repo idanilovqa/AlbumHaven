@@ -55,12 +55,17 @@ def _plain_artist_query(name: str) -> str:
 
 # Words of a name that are asked for one by one: a title before its lyrics is among the first.
 _ANY_WORDS = 8
+# How many of them are also asked for misspelt, the longest ones, and from how many letters on. Each stands for all the
+# words near it, and the search server refuses a query of too many (503, every time it is asked).
+_MISSPELT_WORDS, _MISSPELT_LETTERS = 2, 4
 
 
 def _any_words(name: str) -> str:
-    """The first words of a name, any of them, each also a letter or two off."""
-    words = re.findall(r"\w+", name.replace("_", " "))[:_ANY_WORDS]
-    return "(" + " OR ".join(f"{word.lower()}~" for word in words) + ")"
+    """The first words of a name, any of them, the longest also a letter or two off."""
+    words = [word.lower() for word in re.findall(r"\w+", name.replace("_", " "))[:_ANY_WORDS]]
+    long = sorted((place for place, word in enumerate(words) if len(word) >= _MISSPELT_LETTERS),
+                  key=lambda place: -len(words[place]))[:_MISSPELT_WORDS]
+    return "(" + " OR ".join(f"{word}~" if place in long else word for place, word in enumerate(words)) + ")"
 
 
 _BRACKETED_SUFFIX = re.compile(r"[\(\[][^\)\]]*[\)\]]")

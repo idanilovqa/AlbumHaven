@@ -121,6 +121,41 @@ def test_live_twelve_gallery_pages_at_once_all_answer_and_ask_for_no_connection_
     assert held_when_asking == [0] * 12
 
 
+def test_live_the_start_page_and_home_leave_the_kept_plans_of_every_gallery_connection(warm_app):
+    from music_app.services import postgres_connections
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.services.postgres_first_requests import first_request_warmers
+
+    app, _setup_url, runtime_url = warm_app
+    postgres_connections.prewarm_connection_pool(runtime_url, warmers=first_request_warmers(app.state.config))
+    pool = postgres_connections._pools[(runtime_url, "browse")]
+
+    def kept():
+        # Each connection's kept statements and when their plans were made.
+        plans = {}
+        for connection in list(pool._pool):
+            plans[connection.info.backend_pid] = {
+                (row["name"], row["prepare_time"]) for row in connection.execute(
+                    "select name, prepare_time from pg_prepared_statements", prepare=False).fetchall()}
+            connection.commit()
+        return plans
+
+    before = kept()
+    assert len(before) == 2 and all(len(plans) >= 3 for plans in before.values()), before
+    repository = PostgresLibraryBrowseRepository(app.state.config)
+    reads = {
+        "start page": lambda: run_asgi_request(app, "GET", "/")[0] == 200,
+        "gallery": lambda: run_asgi_request(app, "GET", "/view-data")[0] == 200,
+        "Home's totals": repository.build_root_source_totals_payload,
+        "artist tree": repository.build_root_sidebar_payload,
+    }
+    for name, read in reads.items():
+        for _connection in before:  # the pool lends each idle connection in turn
+            assert read(), name
+        after = kept()
+        assert all(plans <= after.get(backend, set()) for backend, plans in before.items()), (name, before, after)
+
+
 def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_before_the_first_request(
     warm_app, monkeypatch, caplog,
 ):

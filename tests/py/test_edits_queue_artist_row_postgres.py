@@ -179,7 +179,7 @@ def test_a_slow_opening_of_the_queue_is_logged_with_the_time_of_each_of_its_read
     steps = list(ast.literal_eval(line.split(" steps_ms=")[1].split(" leases=")[0]))
     assert [step for step in steps if step.startswith("edits_queue_")] == [
         "edits_queue_started", "edits_queue_settings_read", "edits_queue_searched", "edits_queue_loose_tracks_counted",
-        "edits_queue_review_counted", "edits_queue_applied_counted", "edits_queue_review_page_read",
+        "edits_queue_albums_counted", "edits_queue_review_page_read",
         "edits_queue_applied_page_read"]
 
 

@@ -97,13 +97,14 @@ test('FTC-MBID-052 a Shift-click across two kinds takes the changes the page has
         await queue.expectChangeState(kind, change.album, change.released, state);
       } catch (error) {
         const tab = queue.utilityEditsQueueTab;
-        const listed = await tab.tables.evaluate((tables) => ({
+        // parity-check: allow-read-only-measurement-evaluate -- describes what the page lists, for the failure's message
+        const listed = await tab.tables.evaluate((tables, { kindGroup, row }) => ({
           inert: tables.hasAttribute('inert'),
-          kinds: [...tables.querySelectorAll('[data-edits-queue-kind-group]')].map((group) => (
-            `${group.dataset.editsQueueKindGroup} ${group.querySelectorAll('[data-edits-queue-row]').length}`
+          kinds: [...tables.querySelectorAll(kindGroup)].map((group) => (
+            `${group.dataset.editsQueueKindGroup} ${group.querySelectorAll(row).length}`
             + `${/Loading…/.test(group.textContent) ? ' loading' : ''}`)),
           text: tables.innerText.slice(0, 600),
-        })).catch((failure) => `unreadable: ${failure.message}`);
+        }), tab.selectors).catch((failure) => `unreadable: ${failure.message}`);
         const stored = await describeShiftClickChange(fixture, change.album).catch((failure) => `unreadable: ${failure.message}`);
         throw new Error(`${error.message}\nSearch "${await tab.searchInput.inputValue().catch(() => '?')}" lists `
           + `${JSON.stringify(listed)}\nThe library holds: ${stored}`);

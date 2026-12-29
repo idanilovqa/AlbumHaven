@@ -13,6 +13,7 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     JOB_KIND,
     MusicBrainzReleaseIdentityPostgresRepository,
 )
+from music_app.services.musicbrainz_waiting_albums import stored_state_sql
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
@@ -2240,6 +2241,32 @@ def test_an_album_no_job_finishes_is_asked_first_once_and_then_waits_for_the_usu
         connection.execute("update library.local_album_musicbrainz_releases set signals = '{asked_first}'"
                            " where album_key = 'rel-harbor'")
     assert repository.enqueue(**sweep, observed_at=clock["now"] + timedelta(days=31)) == 1
+
+
+def test_the_albums_an_earlier_matcher_left_waiting_still_wait_unless_all_are_checked_again(monkeypatch):
+    """A version that re-checks only the albums it queued leaves the others' turns as they were."""
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+
+    sweeps = [version for version, scope in module.RELEASE_MATCHER_SCOPES.items() if scope != "named"]
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    monkeypatch.setattr(processor, "_size_new_series", lambda _observed_at: None)
+    assert repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"]) == 1
+    processor.process_next(worker_id="w")
+    states = {}
+    for version in (max(sweeps) - 1, max(sweeps), module.RELEASE_MATCHER_VERSION):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_album_musicbrainz_releases set matcher_version = %s, signals = '{}',"
+                               " state = 'unresolved', release_group_mbid = null, release_mbid = null,"
+                               " diagnostic = case album_key when 'rel-harbor' then 'budget_exhausted'"
+                               " else 'no_title_match' end where album_key in ('rel-harbor', 'rel-cedar')", (version,))
+            states[version] = {row["album_key"]: row["state"] for row in connection.execute(
+                "select album_key, " + stored_state_sql("decision") + " as state"
+                " from library.local_album_musicbrainz_releases decision"
+                " where album_key in ('rel-harbor', 'rel-cedar')").fetchall()}
+    waits = {"rel-harbor": "waiting", "rel-cedar": "decided"}
+    assert states == {max(sweeps) - 1: dict.fromkeys(waits), max(sweeps): waits, module.RELEASE_MATCHER_VERSION: waits}
 
 
 def test_an_unlinked_album_is_looked_up_once_and_not_by_every_sweep(monkeypatch):

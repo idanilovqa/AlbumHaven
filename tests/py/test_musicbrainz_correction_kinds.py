@@ -1742,6 +1742,66 @@ def test_the_songs_of_a_joined_disc_are_proposed_the_name_musicbrainz_gives_that
     assert names("Harbour Tapes", bonus_title="Harbour Tapes") == [(31, "", "Harbour Tapes", "disc_split")]
 
 
+def _joined_disc_album(paired):
+    """An album whose second disc, tagged as disc 1 from 1 again, is joined to it."""
+    album = _album(["Sail Out", "Low Tyde"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, certain_match=True,
+                   disc_position=1, other_discs_local=True, joined_discs=[
+                       {"track_ids": [31, 32], "disc_title": "", "bonus_title": "Album CD2", "main_title": "Album",
+                        "joined_under": "Album", "edition": None}])
+    album["media"].append({"position": 2, "tracks": [
+        {"position": 1, "title": "Evening One", "artist_credit": [{"name": "Band"}]},
+        {"position": 2, "title": "Evening Two", "artist_credit": [{"name": "Band"}]}]})
+    for track, track_id in zip(album["tracks"], (11, 12)):
+        track["track_id"] = track_id
+    album["tracks"] += [{"track_id": 31, "disc_number": 1, "track_number": 1, "title": "Evening One", "artist": "Band"},
+                        {"track_id": 32, "disc_number": 1, "track_number": 2, "title": "Evenyng Two", "artist": "Band"}]
+    album["pairing_entries"] = [_entry(1, 1, 11), _entry(2, 2, 12)] + (
+        [_entry(1, 1, 31, release_disc=2), _entry(2, 2, 32, release_disc=2)] if paired else [])
+    return [(row.get("local_track_id"), row["field"], row["proposed_value"]) for row in compare_album(album)["rows"]]
+
+
+def test_the_songs_of_a_joined_disc_keep_their_numbers_and_the_albums_songs_their_corrections():
+    rows = _joined_disc_album(paired=False)
+    assert [row for row in rows if row[1] == "track_number"] == [], "numbered from 1 again on a disc of their own"
+    assert (12, "title", "Low Tide") in rows, "a joined song at its place takes nothing from the album's own song"
+    assert [row for row in rows if row[0] in (31, 32)] == [], "on no known release: nothing to correct"
+
+
+def test_the_songs_of_a_joined_disc_of_the_albums_own_release_are_corrected_as_that_disc():
+    rows = _joined_disc_album(paired=True)
+    assert [row for row in rows if row[0] in (31, 32)] == [
+        (32, "title", "Evening Two"), (31, "disc_number", "2"), (32, "disc_number", "2")]
+    assert (12, "title", "Low Tide") in rows
+    assert [row for row in rows if row[1] == "track_number"] == []
+
+
+@pytest.mark.parametrize("matched", [True, False], ids=["a disc of the album's release", "a disc of no known release"])
+def test_a_joined_disc_beside_two_copies_with_different_titles_and_an_own_song_at_their_place(matched):
+    """The copies keep their numbers and the album's own song follows its last track, by itself, though the joined
+    disc has a song of that number too; the joined disc's songs keep theirs."""
+    album = _two_copies()
+    album["tracks"].append({"disc_number": None, "track_number": 2, "title": "Night One (Bonus Track)", "artist": "Band",
+                            "track_id": 120})
+    evening = [f"Evening Air {number}" for number in range(1, 9)]
+    album["tracks"] += [{"disc_number": None, "track_number": number, "title": title, "artist": "Band",
+                         "track_id": 200 + number} for number, title in enumerate(evening, start=1)]
+    album["joined_discs"] = [{"track_ids": list(range(201, 209)), "disc_title": "", "bonus_title": "Album CD2",
+                              "main_title": "Album", "joined_under": "Album", "edition": None}]
+    if matched:
+        album["other_discs_local"] = True
+        album["media"].append({"position": 2, "tracks": [
+            {"position": number, "title": title, "artist_credit": [{"name": "Band"}]}
+            for number, title in enumerate(evening, start=1)]})
+        album["pairing_entries"] += [_entry(number, number, 200 + number, release_disc=2) for number in range(1, 9)]
+    rows = compare_album(album)["rows"]
+    assert [(row.get("local_track_id"), row["current_value"], row["proposed_value"], row["mode"]) for row in rows
+            if row["field"] == "track_number"] == [(120, "2", "7", "auto")]
+    # Songs 7 and 8 are alone at their places, so their rows name no track.
+    assert [(row["track_number"], row.get("local_track_id")) for row in rows
+            if row["field"] == "disc_number" and row["proposed_value"] == "2"] == (
+        [*((number, 200 + number) for number in range(1, 7)), (7, None), (8, None)] if matched else [])
+
+
 def test_of_two_files_paired_to_one_release_song_at_one_place_only_the_release_song_pairs():
     album = _album(["Opening", "Song 2"], ["Opening", "Song 2"], pairing=ORDER_EXACT)
     album["tracks"].append({**album["tracks"][0], "title": "night one", "track_id": 99})
@@ -2175,3 +2235,21 @@ def test_one_tagged_song_makes_the_albums_own_tags_real_ones():
     rows = compare_album(album)["rows"]
     assert not [row for row in rows if row["field"] in ("album", "album_artist") and row["current_value"] == ""]
     assert {row["track_number"] for row in rows if row["field"] == "title"} == {2, 3}
+
+
+@pytest.mark.parametrize("tagged,seconds,kind,mode", [
+    ("Various", 184, "placeholder", "auto"), ("Various Artists", 184, "placeholder", "auto"),
+    ("VA", 184, "placeholder", "auto"), ("Soundtrack", 184, "placeholder", "auto"),
+    ("Morgan Placeholder", 184, "track_artist_renamed", "review"),  # a name of somebody is no placeholder
+    ("Various", 260, "track_artist_renamed", "review"),  # nor is another recording's artist this song's
+])
+def test_a_song_tagged_as_nobody_takes_the_artists_of_the_track_it_pairs_with(tagged, seconds, kind, mode):
+    """Its title written another way ("$10 Solo") changes nothing: the release is certain and the pair with it."""
+    titles = ["Sail Out", "Harbour Song", "Last Light", "Paper Coat"]
+    album = _perfect(_album([*titles, "$10 Solo"], [*titles, "Ten Dollar Solo"], pairing=ORDER_EXACT,
+                            release_credit="Various Artists", certain_match=True), 180)
+    solo, listed = album["tracks"][-1], album["media"][0]["tracks"][-1]
+    solo["artist"], listed["length"] = tagged, seconds * 1000
+    listed["artist_credit"] = [{"name": "Robin Example", "join_phrase": " & "}, {"name": "Casey Sample"}]
+
+    assert [row for row in _rows(album) if row[0] == "artist"] == [("artist", 5, "Robin Example & Casey Sample", kind, mode)]

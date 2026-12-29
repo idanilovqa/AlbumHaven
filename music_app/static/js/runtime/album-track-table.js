@@ -175,7 +175,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const preferenceCells = config.preferences ? {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title, foobarTaste: track.foobarTaste }) },
     plays: { content: buildTrackPlaysHtml(track.trackStats) },
-    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
+    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference), foobarTaste: track.foobarTaste }) },
   } : {};
   return {
     key: trackIdentity || `${index + 1}`,

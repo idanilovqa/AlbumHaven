@@ -43,7 +43,7 @@ from music_app.services.app_logging import log_app_event
 from music_app.services.client_surfaces import resolve_client_surface_class
 from music_app.services.capability_ui import is_current_library_owner
 from music_app.services.cue_corrections import CueCorrectionError, CueCorrectionService
-from music_app.services import foobar_import
+from music_app.services import foobar_files, foobar_import
 from music_app.services.foobar_integrations import build_foobar_help_payload, build_foobar_integration_payload
 from music_app.services.lastfm import (
     LastfmError,
@@ -606,10 +606,7 @@ async def _foobar_source_response(request: Request, scope) -> JSONResponse:
     can_manage = allowed_actions_for_request(
         request, ("integration.foobar.manage",),
     ).allows("integration.foobar.manage")
-    return JSONResponse({
-        "ok": True, **status, "can_manage": can_manage,
-        "can_browse": can_manage and can_browse_server_folders(request),
-    })
+    return JSONResponse({"ok": True, **status, "can_manage": can_manage})
 
 
 @router.get("/utilities/integrations/foobar/source")
@@ -617,19 +614,60 @@ async def utilities_foobar_source_status(request: Request) -> JSONResponse:
     return await _foobar_source_response(request, await history_scope_for_request(request))
 
 
+@router.get("/utilities/integrations/foobar/source/missing")
+async def utilities_foobar_source_missing(request: Request) -> JSONResponse:
+    """The foobar2000 songs with plays or stars that the library does not have."""
+    scope = await history_scope_for_request(request)
+    songs = await run_in_threadpool(foobar_import.missing_songs, _app_config(request), scope.account_id)
+    return JSONResponse({"ok": True, "songs": songs})
+
+
 @router.post("/utilities/integrations/foobar/source")
 async def utilities_foobar_source_choose(request: Request) -> JSONResponse:
-    """Reads a foobar2000 folder or export on the server for its preview. Nothing is shown or applied before
-    the preview is accepted."""
+    """Reads the chosen database and statistics file for their preview: files on this computer by their paths, or
+    ones the browser sent. Nothing is shown or applied before the preview is accepted."""
     scope = await history_scope_for_request(request)
     payload = await _json_payload(request) or {}
     try:
         await run_in_threadpool(
             foobar_import.choose_source, _app_config(request), scope.account_id, scope.library_id,
-            str(payload.get("location") or ""), str(payload.get("zone") or ""))
+            str(payload.get("zone") or ""), database=str(payload.get("database") or ""),
+            statistics=str(payload.get("statistics") or ""),
+            uploads=[str(name) for name in payload.get("uploads") or ()][:3])
     except foobar_import.FoobarSourceError as error:
         return _json_response(({"ok": False, "error": str(error)}, 400))
     return await _foobar_source_response(request, scope)
+
+
+@router.post("/utilities/integrations/foobar/source/locate")
+async def utilities_foobar_source_locate(request: Request) -> JSONResponse:
+    """The path of the file the browser chose, when this server's computer holds the same one."""
+    scope = await history_scope_for_request(request)
+    payload = await _json_payload(request) or {}
+    samples = payload.get("samples")
+    if not can_browse_server_folders(request) or not isinstance(samples, list):
+        return JSONResponse({"ok": True, "location": ""})
+    location = await run_in_threadpool(
+        foobar_import.locate_file, _app_config(request), scope.account_id, str(payload.get("name") or ""),
+        int(payload.get("size") or 0), [str(sample) for sample in samples[:3]])
+    return JSONResponse({"ok": True, "location": location})
+
+
+@router.put("/utilities/integrations/foobar/source/upload")
+async def utilities_foobar_source_upload(request: Request, name: str, offset: int) -> JSONResponse:
+    """Takes one part of a file this server's computer does not have. It is kept only until it is read."""
+    scope = await history_scope_for_request(request)
+    part = bytearray()
+    async for chunk in request.stream():
+        part += chunk
+        if len(part) > foobar_files.UPLOAD_PART_BYTES:
+            return _json_response(({"ok": False, "error": "This part of the file is too large."}, 413))
+    try:
+        await run_in_threadpool(
+            foobar_import.save_upload, _app_config(request), scope.account_id, name, max(0, offset), bytes(part))
+    except foobar_import.FoobarSourceError as error:
+        return _json_response(({"ok": False, "error": str(error)}, 400))
+    return JSONResponse({"ok": True})
 
 
 @router.post("/utilities/integrations/foobar/source/import")

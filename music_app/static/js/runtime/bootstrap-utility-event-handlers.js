@@ -438,44 +438,10 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
-  const foobarSection = event.target.closest('[data-foobar-source]');
-  if (foobarSection) {
-    const owner = state.utility.foobarSource = state.utility.foobarSource || {};
-    const field = name => String(foobarSection.querySelector(`[data-foobar-source-field="${name}"]`)?.value || '').trim();
-    const sync = event.target.closest('#foobar-source-sync');
-    const backward = event.target.closest('[data-foobar-source-backward]');
-    if (event.target.closest('[data-foobar-source-browse]')) {
-      event.preventDefault();
-      const onError = error => { if (foobarSection.isConnected) showToast(error.message || 'Folder picker unavailable.', 'error'); };
-      try {
-        const chosen = await window.AlbumHavenPathInput.choose({
-          title: 'Choose the foobar2000 folder', isCurrent: () => foobarSection.isConnected, onError,
-        });
-        if (chosen) foobarSection.querySelector('[data-foobar-source-field="location"]').value = chosen;
-      } catch (error) { onError(error); }
-    } else if (event.target.closest('[data-foobar-source-choose]')) {
-      event.preventDefault();
-      owner.draft = { location: field('location'), zone: field('zone') };
-      await loadFoobarSource({ action: 'choose', body: owner.draft });
-    } else if (event.target.closest('[data-foobar-source-import]')) {
-      event.preventDefault();
-      await loadFoobarSource({ action: 'import' });
-    } else if (event.target.closest('[data-foobar-source-remove]')) {
-      event.preventDefault();
-      // A preview holds nothing of the account's yet; an import does.
-      if (!owner.status?.imported || await showAppConfirmDialog({
-        title: 'Remove the foobar2000 import?',
-        message: 'Its plays leave your counts, and ratings and loved songs it set are taken back where you have not changed them since. foobar2000 itself is not touched.',
-        cancelLabel: 'Cancel',
-        acceptLabel: 'Remove import',
-        danger: true,
-      })) await loadFoobarSource({ action: 'remove' });
-    } else if (sync) {
-      event.preventDefault();
-      await loadFoobarSource({ action: 'sync', body: { sync_enabled: sync.getAttribute('aria-checked') !== 'true' } });
-    } else if (backward) {
-      await loadFoobarSource({ action: 'sync', body: { write_back_enabled: backward.checked } });
-    }
+  if (event.target.closest('[data-foobar-source]')) {
+    // The hidden file field's own click opens the computer's file window: it goes through.
+    if (event.target.closest('button')) event.preventDefault();
+    await handleFoobarSourceClick(event);
     return;
   }
 
@@ -1224,6 +1190,9 @@ function handleUtilityBootstrapInput(event) {
     syncCoverLookupManualControlsUi();
     return;
   }
+  if (handleFoobarSourceInput(event)) {
+    return;
+  }
   if (handleLibrarySettingsInput(event)) {
     return;
   }
@@ -1415,6 +1384,9 @@ function handleUtilityBootstrapChange(event) {
   const coverLookupFiles = event.target.closest('[data-cover-lookup-file-input]');
   if (coverLookupFiles) {
     void stageCoverLookupFiles(coverLookupFiles);
+    return;
+  }
+  if (handleFoobarSourceChange(event)) {
     return;
   }
   if (handleLibrarySettingsChange(event)) {

@@ -68,7 +68,7 @@ def run(context, connection: Any, source: dict[str, Any]) -> None:
            from integration.foobar_write_back queued
            left join lateral (
              select record_key, files from integration.foobar_records
-             where track_id = queued.track_id and account_id = queued.account_id
+             where track_id = queued.track_id and account_id = queued.account_id and record_key not like 'names:%%'
              order by (evidence = 'path') desc, id limit 1) records on true
            where queued.account_id = %s and queued.state = 'waiting'
            order by queued.played_at limit %s""", (COUNTED_AFTER_SECONDS, account_id, _BATCH))]

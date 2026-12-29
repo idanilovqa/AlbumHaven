@@ -64,13 +64,16 @@ def add_song(foobar, song: int, count: int, times=(), rating=-1, first=None, las
 def run(foobar) -> None:
     foobar_import.run_sync_job(SimpleNamespace(
         payload={"account_id": foobar.library.account_id}, config=foobar.library.config,
-        checkpoint=lambda: None, progress=lambda **_fields: None, wait=lambda _seconds: False,
+        checkpoint=lambda: None, progress=lambda **_fields: None, show=lambda **_fields: None, wait=lambda _seconds: False,
         logger=logging.getLogger(__name__)))
 
 
-def choose(foobar, location_=None) -> None:
-    foobar_import.choose_source(foobar.library.config, foobar.library.account_id, foobar.library.library_id,
-                                str(location_ or foobar.folder), ZONE)
+def choose(foobar, statistics_=None, *, database=True) -> None:
+    """Chooses foobar2000's database, or a statistics file; with both, a second argument keeps the database."""
+    foobar_import.choose_source(
+        foobar.library.config, foobar.library.account_id, foobar.library.library_id, ZONE,
+        database=str(foobar.folder / "metadb.sqlite") if database is True and not statistics_ or database == "too" else "",
+        statistics=str(statistics_ or ""))
     run(foobar)
 
 
@@ -308,7 +311,8 @@ def test_a_second_read_stores_only_what_changed(foobar, monkeypatch):
         foobar, "select record_key, changed_at from integration.foobar_records where account_id = %s")}
     reads = []
     original = foobar_import.read_foobar_folder
-    monkeypatch.setattr(foobar_import, "read_foobar_folder", lambda folder: reads.append(folder) or original(folder))
+    monkeypatch.setattr(foobar_import, "read_foobar_folder",
+                        lambda folder, *how: reads.append(folder) or original(folder, *how))
 
     run(foobar)
     assert reads == []
@@ -388,6 +392,7 @@ def test_loves_add_up_and_a_love_removed_here_or_in_foobar_changes_nothing_else(
     custom.close()
     run(foobar)
     assert [preference(foobar, song)["love_tier"] for song in (0, 1)] == ["off", "obsessed"]
+    assert shown(foobar)[1]["taste"] == {"love_removed": True}
 
 
 def test_undoing_the_import_takes_back_only_what_nobody_changed(foobar):
@@ -430,7 +435,9 @@ def test_a_text_export_matches_by_name_and_counts_listed_copies_once(foobar):
     choose(foobar, export)
     accept(foobar)
     status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
-    assert (status["kind"], status["preview"]["songs"], status["preview"]["matched"]) == ("text", 3, 2)
+    assert status["statistics"]["name"] == "export.tsv" and not status["can_write_back"]
+    # Two copies the library knows as one song are one song.
+    assert (status["preview"]["songs"], status["preview"]["matched"]) == (2, 1)
     assert shown(foobar)[0]["foobar"] == {
         "foobar_plays": 1, "undated": 0, "only_foobar": 1, "uncertain": 0, "own_plays": 0}
 
@@ -494,14 +501,14 @@ def test_backward_sync_writes_each_listen_once_and_it_comes_back_as_the_same_pla
     (foobar.folder / "running").touch()
     run(foobar)
     status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
-    assert status["write_back_waiting"] == 3 and read_foobar_folder(foobar.folder).songs[0].play_count == 1
+    assert status["write_back_waiting"] == 3 and read_foobar_folder(foobar.folder, timezone.utc).songs[0].play_count == 1
 
     (foobar.folder / "running").unlink()
     run(foobar)
     run(foobar)
     run(foobar)
 
-    song, first_play = sorted(read_foobar_folder(foobar.folder).songs, key=lambda song: -song.play_count)
+    song, first_play = sorted(read_foobar_folder(foobar.folder, timezone.utc).songs, key=lambda song: -song.play_count)
     assert song.play_count == 2 and song.play_times == (SUMMER, heard + timedelta(seconds=60))
     assert (first_play.play_count, first_play.last_played) == (1, heard + timedelta(seconds=60))
     # The play written to the never-played song is Album Haven's own: it adds no foobar2000 play to it.
@@ -535,7 +542,7 @@ def test_a_run_that_stopped_after_writing_foobar_confirms_the_play_instead_of_wr
     run(foobar)
     run(foobar)
 
-    assert read_foobar_folder(foobar.folder).songs[0].play_count == 2
+    assert read_foobar_folder(foobar.folder, timezone.utc).songs[0].play_count == 2
     assert rows(foobar, "select state from integration.foobar_write_back where account_id = %s") == [{"state": "written"}]
     assert shown(foobar)[0]["foobar"]["foobar_plays"] == 1
 
@@ -543,10 +550,10 @@ def test_a_run_that_stopped_after_writing_foobar_confirms_the_play_instead_of_wr
 def test_a_folder_that_is_not_foobar_is_refused_with_a_reason(foobar, tmp_path):
     with pytest.raises(foobar_import.FoobarSourceError):
         foobar_import.choose_source(foobar.library.config, foobar.library.account_id, foobar.library.library_id,
-                                    str(tmp_path / "Music"), ZONE)
+                                    ZONE, database=str(tmp_path / "Music"))
     with pytest.raises(foobar_import.FoobarSourceError):
         foobar_import.choose_source(foobar.library.config, foobar.library.account_id, foobar.library.library_id,
-                                    str(foobar.folder), "Not/A_Zone")
+                                    "Not/A_Zone", database=str(foobar.folder))
 
 
 def test_a_run_that_finds_nothing_new_does_the_same_work_in_a_small_and_a_large_import(foobar, monkeypatch):
@@ -609,3 +616,72 @@ def test_a_later_last_fm_update_compares_only_the_songs_of_the_artists_it_heard(
     assert [shown(foobar)[song]["foobar"]["only_foobar"] for song in (0, 1)] == [0, 1]
     preview = foobar_import.source_status(foobar.library.config, foobar.library.account_id)["preview"]
     assert (preview["shared"], preview["only_foobar"], preview["foobar_plays"]) == (1, 1, 2)
+
+
+def played(foobar, song: int) -> int:
+    return shown(foobar)[song]["foobar"]["foobar_plays"]
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_a_play_in_the_database_and_in_the_statistics_file_counts_once(foobar, together):
+    """Chosen together or the file added later: a song both name is one record with the larger number, and only a
+    song the database no longer has brings plays of its own."""
+    add_song(foobar, 0, 3, [SUMMER], rating=191)
+    stamp = f"[{int(SUMMER.timestamp() * 1000)}]"
+    export = text_export(
+        foobar, "export.tsv", {"path": foobar.paths[0], "play_count": 3, "played_times_js": stamp},
+        {"path": foobar.paths[1], "play_count": 2})
+    if together:
+        choose(foobar, export, database="too")
+        accept(foobar)
+    else:
+        choose(foobar)
+        accept(foobar)
+        assert played(foobar, 0) == 3 and 1 not in shown(foobar)
+        choose(foobar, export, database=False)
+    assert (played(foobar, 0), played(foobar, 1)) == (3, 2)
+    status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
+    assert (status["preview"]["songs"], status["preview"]["foobar_plays"]) == (2, 5)
+    assert (status["database"]["name"], status["statistics"]["name"]) == ("metadb.sqlite", "export.tsv")
+    assert preference(foobar, 0)["rating"] == 4
+
+
+def test_plays_kept_under_song_names_fill_in_what_the_statistics_lost_and_are_never_added_to_them(foobar):
+    add_song(foobar, 0, 3, [SUMMER])
+    foobar.profile.loves(
+        ("x;;Northern Lights;;Dawn;;Arrival", "PLAY_COUNT_DB", "2"),
+        ("x;;Northern Lights;;Dawn;;Harbour", "PLAY_COUNT_DB", "4"),
+        # The same song under its earlier spelling: played before the tag was corrected.
+        ("x;;Northern Lights;;Dawn (Remastered);;Harbour", "PLAY_COUNT_DB", "3"),
+        ("x;;Nobody;;Nowhere;;Gone", "PLAY_COUNT_DB", "6"))
+    choose(foobar)
+    accept(foobar)
+    assert (played(foobar, 0), played(foobar, 1)) == (3, 7)
+    account = foobar.library.config, foobar.library.account_id
+    preview = foobar_import.source_status(*account)["preview"]
+    assert (preview["songs"], preview["matched"], preview["foobar_plays"]) == (3, 2, 10)
+    assert foobar_import.missing_songs(*account) == [
+        {"title": "Gone", "detail": "Nobody • Nowhere", "plays": 6, "rating": None}]
+    assert foobar_import.missing_item(*account)["song_count"] == 1
+
+
+def test_an_uploaded_database_is_read_once_and_then_deleted(foobar):
+    add_song(foobar, 0, 2)
+    foobar.profile.main.commit()
+    account = foobar.library.config, foobar.library.account_id
+    foobar_import.save_upload(*account, "metadb.sqlite", 0, (foobar.folder / "metadb.sqlite").read_bytes())
+    foobar_import.choose_source(*account, foobar.library.library_id, ZONE, uploads=["metadb.sqlite"])
+    run(foobar)
+    status = foobar_import.source_status(*account)
+    assert status["preview"]["foobar_plays"] == 2 and status["database"]["uploaded"]
+    assert not status["can_sync"] and not status["can_write_back"]
+    accept_only = foobar_import.change_source(*account, imported_at=datetime.now(timezone.utc))
+    run(foobar)
+    from music_app.services.foobar_files import upload_folder
+    from music_app.worker import database_url
+    assert accept_only and played(foobar, 0) == 2
+    assert not upload_folder(database_url(foobar.library.config), foobar.library.account_id).exists()
+    assert not foobar_import.change_source(*account, sync_enabled=True)
+    # The file is gone and the import stays.
+    run(foobar)
+    assert played(foobar, 0) == 2

@@ -625,7 +625,8 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
   }
   // MusicBrainz artist rows load their own detail from the MusicBrainz API; a CUE sheet without album is its own.
   if ((typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(currentAlbum))
-    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {
+    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))
+    || (typeof isFoobarMissingProblem === 'function' && isFoobarMissingProblem(currentAlbum))) {
     return currentAlbum;
   }
   if (currentAlbum?.detail_load_failed === true && !force) {
@@ -1696,7 +1697,7 @@ function showListenStatistics(utility, owner, data) {
   const detail = getUtilityModalElements().detail;
   const numbers = describeLastfmNumbers(lastfm);
   const show = (node, text) => { if (node && node.textContent !== text) node.textContent = text; };
-  const [fullPlays, partialPlays, listeningTime] = detail?.querySelectorAll('.settings-playback-statistics dd') || [];
+  const [fullPlays, partialPlays, listeningTime] = detail?.querySelectorAll('[data-lastfm-playback] dd') || [];
   show(fullPlays, numbers.fullPlays);
   show(partialPlays, numbers.partialPlays);
   show(listeningTime, numbers.listeningTime);
@@ -1739,44 +1740,6 @@ async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
   // A failed run is tried again by the server some minutes later, so its section is asked less often.
   if (section()?.offsetParent && ['reading', 'matching'].includes(owner.status.phase)) {
     owner.timer = setTimeout(loadLastfmHistoryImport, owner.status.error ? 30000 : 3000);
-  }
-}
-
-// The foobar2000 section, read from the source's row while the section is on screen. A first read runs for a
-// while, so the section follows it. `action` posts one of the section's actions first.
-async function loadFoobarSource({ action = '', body = {} } = {}) {
-  const owner = state.utility.foobarSource = state.utility.foobarSource || {};
-  const section = () => document.querySelector('#utility-modal [data-foobar-source]');
-  const show = () => {
-    if (section()) section().outerHTML = buildFoobarSourceSection();
-  };
-  clearTimeout(owner.timer);
-  if (!section()) return;
-  if (action) {
-    owner.busy = true;
-    show();
-  }
-  const path = `/utilities/integrations/foobar/source${{ choose: '', import: '/import', sync: '/sync', remove: '/remove' }[action] || ''}`;
-  try {
-    const response = await fetch(path, action ? {
-      method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    } : { headers: { Accept: 'application/json' } });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.ok) throw new Error(data.error || 'Album Haven could not read the foobar2000 import.');
-    owner.status = data;
-    if (action === 'remove') owner.draft = {};
-  } catch (error) {
-    console.warn('[AlbumHaven][Integrations] Failed to read the foobar2000 import.', error);
-    owner.status = { ...(owner.status || { phase: 'not_chosen', can_manage: true }), error: String(error.message || error) };
-  }
-  owner.busy = false;
-  show();
-  const status = owner.status;
-  const working = ['reading', 'removing'].includes(status.phase) || (status.phase === 'preview' && status.imported);
-  if (section()?.offsetParent && (working || Number(status.write_back_waiting))) {
-    owner.timer = setTimeout(loadFoobarSource, working ? 2000 : 30000);
   }
 }
 

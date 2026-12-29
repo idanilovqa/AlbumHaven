@@ -1823,6 +1823,22 @@ def _problematic_artist_page(request: Request, *, limit: int | None, cursor: str
     }
 
 
+def _foobar_missing_item(request: Request) -> dict[str, object] | None:
+    """The entry for the account's foobar2000 songs the library does not have; like the Artist rows it is added
+    per request and never kept with the library's list, and a failure yields none."""
+    from music_app.services import foobar_import
+
+    actor = getattr(request.state, "current_actor", None)
+    action = "integration.foobar.read"
+    if getattr(actor, "account_id", None) is None or not allowed_actions_for_request(request, (action,)).allows(action):
+        return None
+    try:
+        return foobar_import.missing_item(_app_config(request), actor.account_id)
+    except Exception:
+        logging.getLogger(__name__).warning("foobar2000 songs were unavailable for Problematic Files.")
+        return None
+
+
 @router.get("/utilities/problematic-files")
 def utilities_problematic_files(
     request: Request,
@@ -1879,6 +1895,10 @@ def utilities_problematic_files(
             phase_done("project")
             if artist_items is not None:
                 project_artist_problems_into_problematic_files(payload, artist_items.result())
+                missing = _foobar_missing_item(request)
+                if missing:
+                    payload["items"] = [missing, *payload["items"]]
+                    payload["count"] = len(payload["items"])
             phase_done("artists")
         response = JSONResponse(_attach_library_watch_health(request, payload),
                                 headers={"Cache-Control": "private, no-store"})

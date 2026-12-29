@@ -39,6 +39,7 @@ function createContext({ getIntegrations, saveTimezone, draftTimezone = '' }) {
   const calls = [];
   const toasts = [];
   const context = {
+    loadFoobarSource() {},
     state: {
       utility: {
         integrations: [],

@@ -33,7 +33,7 @@ def write(profile, *plays):
 
 def test_a_written_play_raises_the_count_moves_last_played_and_adds_its_exact_time(profile):
     write(profile, NEW)
-    [song] = read_foobar_folder(profile).songs
+    [song] = read_foobar_folder(profile, timezone.utc).songs
     assert (song.play_count, song.first_played, song.last_played, song.rating) == (3, FIRST, NEW, 4)
     assert song.play_times == (FIRST, LAST, NEW)
     assert song.lastfm_times == (FIRST + timedelta(seconds=9),)
@@ -42,7 +42,7 @@ def test_a_written_play_raises_the_count_moves_last_played_and_adds_its_exact_ti
 def test_several_plays_of_one_song_are_written_together_and_an_older_play_keeps_last_played(profile):
     older = FIRST + timedelta(hours=1)
     write(profile, NEW, older)
-    [song] = read_foobar_folder(profile).songs
+    [song] = read_foobar_folder(profile, timezone.utc).songs
     assert (song.play_count, song.last_played) == (4, NEW)
     assert song.play_times == (FIRST, older, LAST, NEW)
 
@@ -52,7 +52,7 @@ def test_a_song_never_played_gets_its_first_play(tmp_path):
     made.add(STATISTICS, -5, statistics(0), location(PATH))
     made.main.close()
     write(tmp_path, NEW)
-    [song] = read_foobar_folder(tmp_path).songs
+    [song] = read_foobar_folder(tmp_path, timezone.utc).songs
     assert (song.play_count, song.first_played, song.last_played, song.play_times) == (1, NEW, NEW, ())
 
 
@@ -62,7 +62,7 @@ def test_a_song_foobar_keeps_no_statistics_of_yet_gets_them_with_its_first_play(
     made.main.commit()
     made.main.close()
     write(tmp_path, NEW)
-    [song] = read_foobar_folder(tmp_path).songs
+    [song] = read_foobar_folder(tmp_path, timezone.utc).songs
     assert (song.play_count, song.first_played, song.last_played, song.rating) == (1, NEW, NEW, None)
 
 

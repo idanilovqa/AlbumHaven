@@ -17,12 +17,12 @@ def load_source(connection: Any, account_id: int) -> dict[str, Any] | None:
         "select * from integration.foobar_sources where account_id = %s", (account_id,)).fetchone()
 
 
-def replace_source(connection: Any, account_id: int, library_id: int, kind: str, location: str, zone: str) -> None:
-    """Chooses a source. Everything read from an earlier one goes with it."""
+def replace_source(connection: Any, account_id: int, library_id: int, zone: str, **fields: object) -> None:
+    """Chooses a source's files. Everything read from an earlier source goes with it."""
     delete_source(connection, account_id)
     connection.execute(
-        """insert into integration.foobar_sources (account_id, library_id, kind, location, zone)
-           values (%s, %s, %s, %s, %s)""", (account_id, library_id, kind, location, zone))
+        f"""insert into integration.foobar_sources (account_id, library_id, zone, {", ".join(fields)})
+            values (%s, %s, %s, {", ".join(["%s"] * len(fields))})""", (account_id, library_id, zone, *fields.values()))
 
 
 def save_source(connection: Any, account_id: int, **fields: object) -> None:
@@ -69,6 +69,36 @@ def save_records(connection: Any, account_id: int, records: Sequence[Mapping[str
         (account_id, *columns, [json.dumps(record["files"]) for record in records],
          [json.dumps(record["tags"]) for record in records])).fetchall()
     return {row["record_key"]: row["id"] for row in rows}
+
+
+def missing_songs(connection: Any, account_id: int, limit: int) -> list[dict[str, Any]]:
+    """The songs with plays or stars that have no library song, the most played first (one account's rows)."""
+    return connection.execute(
+        """select tags, files, play_count, rating from integration.foobar_records
+           where account_id = %s and track_id is null and evidence is not null
+           order by play_count desc, id limit %s""", (account_id, limit)).fetchall()
+
+
+def every_record(connection: Any, account_id: int) -> list[dict[str, Any]]:
+    """The account's records, for a read that joins two files' songs (one account's rows, read by its key)."""
+    return connection.execute(
+        """select id, record_key, play_count, first_played, last_played, rating, loved, files, tags
+           from integration.foobar_records where account_id = %s order by id""", (account_id,)).fetchall()
+
+
+def join_records(connection: Any, account_id: int, joined: Mapping[int, int]) -> None:
+    """Moves the plays of records to the record of the same song that took their place, and removes them."""
+    if not joined:
+        return
+    old, new = list(joined), list(joined.values())
+    connection.execute(
+        """insert into integration.foobar_plays (record_id, stored_at, account_id, played_at)
+           select pairs.new, plays.stored_at, plays.account_id, plays.played_at
+           from unnest(%s::bigint[], %s::bigint[]) as pairs(old, new)
+           join integration.foobar_plays plays on plays.record_id = pairs.old
+           on conflict (record_id, stored_at) do nothing""", (old, new))
+    connection.execute(
+        "delete from integration.foobar_records where account_id = %s and id = any(%s)", (account_id, old))
 
 
 def save_plays(connection: Any, account_id: int, plays: Iterable[tuple[int, int, int]]) -> None:
@@ -138,7 +168,7 @@ def artists_of_tracks(connection: Any, track_ids: Sequence[int]) -> list[int]:
 
 def records_of_tracks(connection: Any, account_id: int, track_ids: Sequence[int]) -> list[dict[str, Any]]:
     return connection.execute(
-        """select id, track_id, play_count, first_played, last_played
+        """select id, track_id, record_key, record_key like 'names:%%' as named, play_count, first_played, last_played
            from integration.foobar_records where track_id = any(%s) and account_id = %s""",
         (list(track_ids), account_id)).fetchall()
 
@@ -305,11 +335,16 @@ def summary(connection: Any, account_id: int, record_ids: Sequence[int] | None =
     changed records after that."""
     only = (account_id,) if record_ids is None else (account_id, list(record_ids))
     records = connection.execute(
-        f"""select count(*) as songs, count(track_id) as matched,
+        f"""select count(*) filter (where track_id is null or first_of_song) as songs,
+                   count(*) filter (where track_id is not null and first_of_song) as matched,
                    coalesce(sum(play_count), 0)::bigint as plays,
                    count(*) filter (where rating is not null) as rated
-            from integration.foobar_records
-            where account_id = %s {"" if record_ids is None else "and id = any(%s)"}""", only).fetchone()
+            from (select track_id, play_count, rating, not exists (
+                    select 1 from integration.foobar_records earlier
+                    where earlier.track_id = records.track_id and earlier.account_id = records.account_id
+                      and earlier.id < records.id) as first_of_song
+                  from integration.foobar_records records
+                  where account_id = %s {"" if record_ids is None else "and id = any(%s)"}) counted""", only).fetchone()
     plays = connection.execute(
         f"""select count(*) as exact_times, count(*) filter (where played_at <> stored_at) as corrected
             from integration.foobar_plays

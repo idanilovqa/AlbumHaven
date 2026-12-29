@@ -5,7 +5,7 @@ const { applyFixtureAppearance } = require('./appearanceFixture');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 const STYLES = ['runtime/base-layout.css', 'button-component.css', 'runtime/utilities.css', 'runtime/non-album-and-player.css', 'gallery-main.css', 'appearance-backgrounds.css', 'mobile-layout.css'];
-const SCRIPTS = ['runtime/markup-format-helpers.js', 'runtime/response-state-helpers.js', 'runtime/gallery-main-components.js', 'button-component.js', 'path-input.js', 'runtime/utility-list-builders.js', 'runtime/library-settings.js'];
+const SCRIPTS = ['runtime/markup-format-helpers.js', 'runtime/response-state-helpers.js', 'runtime/gallery-main-components.js', 'button-component.js', 'path-input.js', 'runtime/utility-list-builders.js', 'runtime/library-settings.js', 'runtime/foobar-source.js'];
 // Each tab opens with its first section heading; the tab name is never a separate title line.
 const TABS = {
   // Owner (11-29): Move policy and Library data corrections are regular sections (Album ratings removed 2026-12-04).
@@ -231,43 +231,43 @@ for (const width of [1100, 390]) {
 }
 
 for (const width of [1100, 390]) {
-  test(`Browse fills in the chosen foobar2000 folder at ${width}px`, async ({ page }) => {
+  test(`A foobar2000 file is chosen in the computer's file window and read at once at ${width}px`, async ({ page }) => {
     await mountIntegrations(page, width, 'midnight');
-    for (const name of ['runtime/browser-dialog-helpers.js', 'runtime/bootstrap-utility-event-handlers.js']) {
-      await page.addScriptTag({ path: path.join(staticRoot, 'js', name) });
-    }
-    await page.addStyleTag({ path: path.join(staticRoot, 'css/dialog-component.css') });
-    const dialogMarkup = fs.readFileSync(path.resolve(staticRoot, '../templates/partials/app-form-modal.html'), 'utf8').replace(/{%[^]*?%}|{{[^]*?}}/g, '');
-    await page.evaluate((markup) => {
-      document.body.insertAdjacentHTML('beforeend', markup);
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/bootstrap-utility-event-handlers.js') });
+    await page.evaluate(() => {
       window.state.coverLookup = {};
       for (const name of ['closeTagEditorExceptionMenu', 'closeUtilityLoopSettingMenu']) window[name] = () => {};
-      window.state.utility.foobarSource = { status: { phase: 'not_chosen', can_manage: true, can_browse: true } };
-      const folders = {
-        '': { path: '', parent_path: null, entries: [{ name: 'Apps', path: 'C:\\Apps' }] },
-        'C:\\Apps': { path: 'C:\\Apps', parent_path: null, entries: [{ name: 'foobar2000', path: 'C:\\Apps\\foobar2000' }] },
-        'C:\\Apps\\foobar2000': { path: 'C:\\Apps\\foobar2000', parent_path: 'C:\\Apps', entries: [] },
+      window.requests = [];
+      const chosen = { phase: 'reading', can_manage: true, reading: true, zone: 'UTC',
+        database: { name: 'metadb.sqlite', location: 'C:\\foobar\\metadb.sqlite', uploaded: false },
+        progress: { step: 'database', processed: 1500, total: 3000 } };
+      window.state.utility.foobarSource = { status: { phase: 'not_chosen', can_manage: true } };
+      window.fetch = async (url, options = {}) => {
+        window.requests.push([options.method || 'GET', url]);
+        return Response.json(url.endsWith('/locate') ? { ok: true, location: 'C:\\foobar\\metadb.sqlite' } : { ok: true, ...chosen });
       };
-      window.fetch = async url => Response.json({ ok: true, ...folders[new URL(url, 'http://app.test').searchParams.get('path')] });
       document.addEventListener('click', event => window.handleUtilityBootstrapClick(event));
-    }, dialogMarkup);
+    });
     await renderTab(page, 'foobar');
-    const location = page.getByRole('textbox', { name: 'Folder or export file' });
-    const zone = page.getByRole('textbox', { name: 'Time zone of that computer' });
-    await zone.fill('Europe/Riga');
-    const browse = page.getByRole('button', { name: 'Browse for the foobar2000 folder' });
-    await browse.click();
-    const dialog = page.getByRole('dialog', { name: 'Choose the foobar2000 folder' });
-    await dialog.getByRole('button', { name: 'Cancel' }).click();
-    await expect(location).toHaveValue('');
-    await browse.click();
-    await dialog.getByRole('button', { name: 'Apps' }).click();
-    await dialog.getByRole('button', { name: 'foobar2000' }).click();
-    await expect(dialog.getByText('C:\\Apps\\foobar2000', { exact: true })).toBeVisible();
-    await dialog.getByRole('button', { name: 'Choose folder' }).click();
-    await expect(dialog).toBeHidden();
-    await expect(location).toHaveValue('C:\\Apps\\foobar2000');
-    await expect(zone).toHaveValue('Europe/Riga');
+    const [window_] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('button', { name: 'Choose the database file' }).click(),
+    ]);
+    expect(window_.isMultiple()).toBe(true);
+    await window_.setFiles({ name: 'metadb.sqlite', mimeType: 'application/octet-stream', buffer: Buffer.from('songs') });
+    await expect(page.getByRole('textbox', { name: 'Database' })).toHaveValue('C:\\foobar\\metadb.sqlite');
+    await expect(page.getByRole('textbox', { name: 'Playback statistics' })).toBeVisible();
+    const step = page.locator('.foobar-step[aria-current="step"]');
+    await expect(step).toContainText('Reading the database');
+    await expect(step).toContainText('1,500 of 3,000 records');
+    expect(await page.evaluate(() => window.requests.slice(0, 2))).toEqual([
+      ['POST', '/utilities/integrations/foobar/source/locate'], ['POST', '/utilities/integrations/foobar/source']]);
+    // Progress is below the files and above the setup instructions.
+    const top = async locator => (await locator.boundingBox()).y;
+    const [files, progress, setup] = [await top(page.locator('[data-foobar-file="statistics"]')), await top(step), await top(page.getByRole('button', { name: /Setup instructions/ }))];
+    expect(files < progress && progress < setup).toBe(true);
+    const box = page.locator('.ui-checkbox');
+    expect(await box.evaluate(item => getComputedStyle(item).cursor)).toBe('default');
     expect(await page.locator('#detail').evaluate(detail => detail.scrollWidth - detail.clientWidth)).toBeLessThanOrEqual(1);
   });
 }

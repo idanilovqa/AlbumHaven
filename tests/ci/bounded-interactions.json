@@ -4155,6 +4155,161 @@
       "alreadyShown": true
     },
     {
+      "id": "js:runtime/foobar-source.js#chooseFoobarFiles",
+      "action": "Ask once whether the server's computer has the chosen file, by its name, size and three samples of its bytes",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/foobar-source.js#chooseFoobarFiles:request:requestFoobarSource",
+        "js:music_app/static/js/runtime/foobar-source.js#handleFoobarSourceClick:event:change"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/foobar-source.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/foobar/source/locate"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/foobar-source.js#loadFoobarMissingSongs",
+      "action": "Read the foobar2000 songs the library does not have, when their entry is opened",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/foobar-source.js#loadFoobarMissingSongs:request:requestFoobarSource"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/foobar-source.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/foobar/source/missing"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/foobar-source.js#loadFoobarSource",
+      "action": "Read the foobar2000 import's section or post one of its actions, and follow a running read while the page is open",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/foobar-source.js#loadFoobarSource:request:requestFoobarSource",
+        "js:music_app/static/js/runtime/foobar-source.js#loadFoobarSource:timer:setTimeout",
+        "js:music_app/static/js/runtime/foobar-source.js#requestFoobarSource:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/foobar-source.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/foobar/source",
+          "/utilities/integrations/foobar/source/import",
+          "/utilities/integrations/foobar/source/remove",
+          "/utilities/integrations/foobar/source/sync"
+        ],
+        "forbidden": []
+      },
+      "unrelatedChange": true,
+      "cardinalities": {
+        "small": 1,
+        "production": 200
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/foobar-source-section.test.js",
+      "testIdentity": "bounded interaction: a finished foobar2000 page asks once however many songs it holds, and a closed one never",
+      "performanceTargets": [],
+      "rollback": "Revert the foobar2000 page; the import itself runs in the worker and is not touched."
+    },
+    {
+      "id": "js:runtime/foobar-source.js#mountFoobarGuide",
+      "action": "Open one reference file in the guide's window, copy it, or go back",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/foobar-source.js#mountFoobarGuide:event:click",
+        "js:music_app/static/js/runtime/foobar-source.js#showFile:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/foobar-source.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/foobar/assets/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/foobar-source.js#openUtilityFoobarGuide",
+      "action": "Read the foobar2000 setup guide once, when it is opened",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/foobar-source.js#openUtilityFoobarGuide:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/foobar-source.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/foobar/help"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/foobar-source.js#sendFoobarFile",
+      "action": "Send a chosen file the server's computer does not have, one part after another",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/foobar-source.js#sendFoobarFile:request:requestFoobarSource"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/foobar-source.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/foobar/source/upload"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/gallery-card-component.js#schedule",
       "action": "requestAnimationFrame timers installed by schedule",
       "entrypoints": [
@@ -5698,28 +5853,6 @@
       "command": "node --test tests/js/runtime/utility-choice-dropdown-bounded.test.js",
       "testIdentity": "BI choice dropdown resize and arrow keys read only the open menu rows at any page size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
-    },
-    {
-      "id": "js:runtime/library-settings.js#openUtilityFoobarGuide",
-      "action": "fetch requests installed by openUtilityFoobarGuide",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/library-settings.js#openUtilityFoobarGuide:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/library-settings.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/utilities/integrations/foobar/help"
-        ],
-        "forbidden": []
-      }
     },
     {
       "id": "js:runtime/library-settings.js#saveUtilityLibrarySettings",
@@ -9995,29 +10128,6 @@
       "rollback": "Revert the queued Submit and its progress poller; Submit then waits for the request that sends every pending scrobble."
     },
     {
-      "id": "js:runtime/utility-loaders-and-cover-lookup.js#loadFoobarSource",
-      "action": "Read the foobar2000 import's section or post one of its actions, and follow a running read every few seconds while the Integrations page is open",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#loadFoobarSource:request:fetch",
-        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#loadFoobarSource:timer:setTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/utilities/integrations/foobar/source*"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#loadLastfmHistoryImport",
       "action": "Read or start the Last.fm history import and follow a running one every few seconds while the Integrations page is open",
       "entrypoints": [
@@ -14289,7 +14399,7 @@
     },
     {
       "id": "py:routes/api_wave_b_asgi_routes.py#utilities_foobar_source_choose",
-      "action": "Serve POST /utilities/integrations/foobar/source: store the chosen folder or export and queue its read",
+      "action": "Serve POST /utilities/integrations/foobar/source: store the chosen database and statistics file and queue their read",
       "entrypoints": [
         "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_choose:route:POST /utilities/integrations/foobar/source"
       ],
@@ -14317,6 +14427,57 @@
       "rules": [
         "BI-04",
         "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_foobar_source_locate",
+      "action": "Serve POST /utilities/integrations/foobar/source/locate: look for the chosen file in the few folders foobar2000 uses",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_locate:route:POST /utilities/integrations/foobar/source/locate"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py",
+        "music_app/services/foobar_import.py",
+        "music_app/services/foobar_files.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "open_calls": 1,
+        "stat_calls": 12
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_foobar_sources.py::test_looking_for_the_chosen_file_does_the_same_work_beside_few_and_many_files",
+      "testIdentity": "test_looking_for_the_chosen_file_does_the_same_work_beside_few_and_many_files",
+      "rollback": "Revert the file window: a path typed on the foobar2000 page works without this route."
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_foobar_source_missing",
+      "action": "Serve GET /utilities/integrations/foobar/source/missing: the account's records without a library song, at most 2,000",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_missing:route:GET /utilities/integrations/foobar/source/missing"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py",
+        "music_app/services/foobar_import.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
       ],
       "workClass": "constant",
       "proof": "static"
@@ -14360,6 +14521,23 @@
       "action": "Serve POST /utilities/integrations/foobar/source/sync: switch sync or backward sync on the source row",
       "entrypoints": [
         "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_sync:route:POST /utilities/integrations/foobar/source/sync"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py",
+        "music_app/services/foobar_import.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_foobar_source_upload",
+      "action": "Serve PUT /utilities/integrations/foobar/source/upload: keep one part of a file until it is read",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_upload:route:PUT /utilities/integrations/foobar/source/upload"
       ],
       "owners": [
         "music_app/routes/api_wave_b_asgi_routes.py",

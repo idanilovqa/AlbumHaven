@@ -537,3 +537,15 @@ color: var(--appearance-primary-button-ink, #fff);
 /* No outline stays on a control after a click or tap (button-component.js says when). The unmatched id outweighs every
    component's own focus rule; fields keep theirs. */
 :root[data-focus-ring="off"] :is(:focus-visible, #\#none#\#none#\#none):not(input, textarea, select, [contenteditable]) { outline: none !important; }
+/* A text button's leading pictogram. */
+.ui-button > .ui-button__icon { width: 16px; height: 16px; flex: none; margin-right: 8px; }
+/* Checkbox: the browser's own box stays for keyboard and screen readers, unseen; ours is drawn beside it. */
+.ui-checkbox { display: inline-flex; align-items: center; gap: 10px; width: fit-content; min-height: 32px; cursor: pointer; }
+.ui-checkbox > input { position: absolute; width: 18px; height: 18px; margin: 0; opacity: 0; cursor: inherit; }
+.ui-checkbox__box { position: relative; box-sizing: border-box; flex: 0 0 18px; height: 18px; border: 1.5px solid color-mix(in srgb, currentColor 48%, transparent); border-radius: 5px; transition: border-color 140ms ease; }
+.ui-checkbox__box::after { content: ""; position: absolute; left: 4.6px; top: .8px; width: 5px; height: 10px; border: solid var(--appearance-play, #4bc173); border-width: 0 2.2px 2.2px 0; transform: rotate(45deg) scale(0); transition: transform 140ms ease; }
+.ui-checkbox > input:checked + .ui-checkbox__box { border-color: var(--appearance-play, #4bc173); }
+.ui-checkbox > input:checked + .ui-checkbox__box::after { transform: rotate(45deg) scale(1); }
+.ui-checkbox:hover > input:not(:disabled) + .ui-checkbox__box { border-color: currentColor; }
+.ui-checkbox > input:focus-visible + .ui-checkbox__box { outline: 2px solid var(--appearance-focus-outline, currentColor); outline-offset: 2px; }
+.ui-checkbox:has(> input:disabled) { opacity: .45; cursor: default; }

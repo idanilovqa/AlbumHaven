@@ -107,13 +107,16 @@ function canChangeTrackPreference(identity) {
   return canManagePreferences('track') && Boolean(identity && trackPreferenceTarget(identity));
 }
 
-function buildLoveButtonHtml({ identity, tier = 'off', differs = '', className = '' }) {
+// `foobarTaste`: a love foobar2000 no longer has is said on hover; the song stays loved here.
+function buildLoveButtonHtml({ identity, tier = 'off', differs = '', className = '', foobarTaste = null }) {
   const classes = ['love-button', className].filter(Boolean).join(' ');
   if (!canChangeTrackPreference(identity)) {
     const label = { loved: 'Loved', obsessed: 'Obsessed' }[tier];
     return label ? `<span class="${classes}" role="img" aria-label="${label}" data-love-tier="${tier}">${LOVE_ICON_SVG}</span>` : '';
   }
-  const label = differs ? `${loveDifferenceNote(tier, differs)} ${LOVE_LABELS[tier]}` : LOVE_LABELS[tier];
+  const note = [differs ? loveDifferenceNote(tier, differs) : '', foobarTaste?.love_removed
+    ? 'foobar2000 no longer has this song as loved. Album Haven keeps your love.' : ''].filter(Boolean).join(' ');
+  const label = [note, LOVE_LABELS[tier]].filter(Boolean).join(' ');
   const mark = differs ? ` data-love-differs="${escapeHtml(differs)}"` : ` title="${label}"`;
   return `<button class="${classes}" type="button" data-love-track="${escapeHtml(identity)}" data-love-tier="${tier}"${mark} aria-label="${label}">${LOVE_ICON_SVG}</button>`;
 }

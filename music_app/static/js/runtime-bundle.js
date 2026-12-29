@@ -6979,13 +6979,16 @@ function canChangeTrackPreference(identity) {
   return canManagePreferences('track') && Boolean(identity && trackPreferenceTarget(identity));
 }
 
-function buildLoveButtonHtml({ identity, tier = 'off', differs = '', className = '' }) {
+// `foobarTaste`: a love foobar2000 no longer has is said on hover; the song stays loved here.
+function buildLoveButtonHtml({ identity, tier = 'off', differs = '', className = '', foobarTaste = null }) {
   const classes = ['love-button', className].filter(Boolean).join(' ');
   if (!canChangeTrackPreference(identity)) {
     const label = { loved: 'Loved', obsessed: 'Obsessed' }[tier];
     return label ? `<span class="${classes}" role="img" aria-label="${label}" data-love-tier="${tier}">${LOVE_ICON_SVG}</span>` : '';
   }
-  const label = differs ? `${loveDifferenceNote(tier, differs)} ${LOVE_LABELS[tier]}` : LOVE_LABELS[tier];
+  const note = [differs ? loveDifferenceNote(tier, differs) : '', foobarTaste?.love_removed
+    ? 'foobar2000 no longer has this song as loved. Album Haven keeps your love.' : ''].filter(Boolean).join(' ');
+  const label = [note, LOVE_LABELS[tier]].filter(Boolean).join(' ');
   const mark = differs ? ` data-love-differs="${escapeHtml(differs)}"` : ` title="${label}"`;
   return `<button class="${classes}" type="button" data-love-track="${escapeHtml(identity)}" data-love-tier="${tier}"${mark} aria-label="${label}">${LOVE_ICON_SVG}</button>`;
 }
@@ -31542,6 +31545,15 @@ function getProblematicAlbumNavigationOptions(album, selected) {
       attributes: { 'data-problematic-album-key': album.key },
     };
   }
+  if (album?.entity_kind === 'foobar_missing') {
+    return {
+      variant: 'wide', action: true, key: album.key, selected, label: album.name,
+      subtitle: `${Number(album.song_count).toLocaleString('en-US')} songs · Not in your library`,
+      artworkHtml: buildAlbumArtboxHtml({ state: 'missing', label: album.name }), artworkLabel: album.name,
+      count: null, countHidden: true,
+      attributes: { 'data-problematic-album-key': album.key },
+    };
+  }
   if (album?.entity_kind === 'cue_sheet') {
     const sheetName = String(album.name || '').trim() || 'CUE sheet';
     const artworkLabel = `CUE sheet ${sheetName}`;
@@ -36172,7 +36184,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const preferenceCells = config.preferences ? {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title, foobarTaste: track.foobarTaste }) },
     plays: { content: buildTrackPlaysHtml(track.trackStats) },
-    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
+    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference), foobarTaste: track.foobarTaste }) },
   } : {};
   return {
     key: trackIdentity || `${index + 1}`,
@@ -37322,69 +37334,7 @@ function buildLastfmHistoryImportSection() {
       label,
       disabled: !status || Boolean(owner.starting) || (running && !status.error) || status.can_import !== true,
       attributes: { 'data-lastfm-history-import': '1' },
-    })}</div>${status && status.phase !== 'not_started' ? `<label class="lastfm-history-choice"><input type="checkbox" data-lastfm-unlove-removed="1"${status.unlove_removed ? ' checked' : ''}${status.can_import === true ? '' : ' disabled'}> <span>Unlove tracks unloved on Last.fm</span></label>` : ''}</section>`;
-}
-
-// The foobar2000 source as its section shows it: choose a folder or export, check the preview, import, then sync.
-function buildFoobarSourceSection() {
-  const owner = state.utility.foobarSource || {};
-  const status = owner.status;
-  const button = options => window.ButtonComponent.renderButton(options);
-  const count = value => Number(value || 0).toLocaleString('en-US');
-  const heading = buildUtilitySectionHeading('Foobar2000');
-  const wrap = body => `<section class="library-settings-section settings-playback-statistics" data-foobar-source>${heading}${body}</section>`;
-  if (!status) return wrap('<p data-foobar-source-status>Checking the import...</p>');
-  const locked = Boolean(owner.busy) || status.can_manage !== true;
-  const error = status.error ? `<p class="utility-rule-album-meta" data-foobar-source-error>${escapeHtml(status.error)}</p>` : '';
-  const remove = label => button({ label, disabled: locked, attributes: { 'data-foobar-source-remove': '1' } });
-  if (status.phase === 'not_chosen') {
-    const draft = owner.draft || {};
-    const zone = draft.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || '');
-    return wrap(`<p data-foobar-source-status>Give the foobar2000 folder (the one that holds metadb.sqlite), or an export file: Playback Statistics XML or a Text Tools text file. The folder holds the most: every exact play time foobar2000 kept.</p>
-      <label class="lastfm-inline-field"><span>Folder or export file</span>${window.AlbumHavenPathInput.render({
-        value: draft.location, ariaLabel: 'Folder or export file', placeholder: 'Path on the server', disabled: locked,
-        canBrowse: status.can_browse === true, browseLabel: 'Browse for the foobar2000 folder',
-        inputAttributes: { 'data-foobar-source-field': 'location' }, browseAttributes: { 'data-foobar-source-browse': true },
-      })}</label>
-      <label class="lastfm-inline-field"><span>Time zone of that computer</span><input class="utility-search-input" type="text" value="${escapeHtml(zone)}" data-foobar-source-field="zone" autocomplete="off" placeholder="Europe/Riga" ${locked ? 'disabled' : ''}></label>
-      ${error}<div class="settings-integration-actions">${button({ label: owner.busy ? 'Reading...' : 'Read', variant: 'primary', disabled: locked, attributes: { 'data-foobar-source-choose': '1' } })}</div>`);
-  }
-  const preview = status.preview || {};
-  const source = `<p class="utility-rule-album-meta" data-foobar-source-location>${escapeHtml(status.location || '')}</p>`;
-  if (status.phase === 'removing') return wrap(`${source}<p data-foobar-source-status>Removing the import...</p>`);
-  if (preview.songs == null) {
-    const text = status.phase === 'failed' ? 'The source could not be read.'
-      : 'Reading foobar2000, matching its songs to your library and comparing plays with your other sources...';
-    return wrap(`${source}<p data-foobar-source-status>${escapeHtml(text)}</p>${error}<div class="settings-integration-actions">${remove('Cancel')}</div>`);
-  }
-  const corrected = Number(preview.corrected) ? `<div><dt>Play times corrected by an hour</dt><dd>${count(preview.corrected)}</dd></div>` : '';
-  const numbers = `<dl data-foobar-source-preview>
-      <div><dt>Songs in foobar2000</dt><dd>${count(preview.songs)}</dd></div>
-      <div><dt>Found in your library</dt><dd>${count(preview.matched)}</dd></div>
-      <div><dt>Plays</dt><dd>${count(preview.plays)}</dd></div>
-      <div><dt>Plays with an exact time</dt><dd>${count(preview.exact_times)}</dd></div>
-      <div><dt>Same play in another source, counted once</dt><dd>${count(preview.shared)}</dd></div>
-      <div><dt>Plays only foobar2000 has</dt><dd>${count(preview.only_foobar)}</dd></div>
-      <div><dt>Rated songs</dt><dd>${count(preview.rated)}</dd></div>${corrected}</dl>`;
-  if (!status.imported) {
-    return wrap(`${source}<p data-foobar-source-status>Nothing is changed yet. Import adds these plays to your counts and applies ratings and loved songs where you have not set your own.</p>
-      ${numbers}${error}<div class="settings-integration-actions">${button({ label: owner.busy ? 'Importing...' : 'Import', variant: 'primary', disabled: locked, attributes: { 'data-foobar-source-import': '1' } })}${remove('Cancel')}</div>`);
-  }
-  const folder = status.kind === 'folder';
-  const waiting = Number(status.write_back_waiting) || 0;
-  const backward = `<label class="settings-foobar-backward ${status.sync_enabled && folder ? '' : 'is-disabled'}">
-      <input type="checkbox" data-foobar-source-backward ${status.write_back_enabled ? 'checked' : ''} ${locked || !status.sync_enabled || !folder ? 'disabled' : ''}>
-      <span>Backward sync</span></label>
-    <p class="utility-rule-album-meta" data-foobar-backward-note>${folder
-      ? 'Plays you listen to in Album Haven from now on are written into foobar2000: the play count, last played and the exact time. Album Haven writes only while foobar2000 is closed, keeps a backup of its database first, and never counts such a play twice.'
-      : 'Backward sync needs the foobar2000 folder; an export file cannot be written to.'}${status.write_back_error ? ` <span data-foobar-backward-error>${escapeHtml(status.write_back_error)}</span>` : ''}${waiting ? ` <span data-foobar-backward-waiting>${count(waiting)} ${waiting === 1 ? 'play is' : 'plays are'} waiting for foobar2000 to close.</span>` : ''}</p>`;
-  return wrap(`${source}<p data-foobar-source-status>${escapeHtml(status.sync_enabled
-    ? (folder ? 'Imported. Album Haven looks for changes in foobar2000 about every minute.' : 'Imported. Album Haven watches the export\'s folder for a newer export.')
-    : 'Imported. Turn Sync on to keep following foobar2000.')}</p>
-    ${numbers}${error}
-    <div class="library-settings-move-policy-row">${buildGallerySwitchHtml({ id: 'foobar-source-sync', label: 'Sync', checked: status.sync_enabled, disabled: locked })}
-    ${backward}</div>
-    <div class="settings-integration-actions">${remove('Remove import')}</div>`);
+    })}</div>${status && status.phase !== 'not_started' ? ButtonComponent.renderCheckbox({ label: 'Unlove tracks unloved on Last.fm', className: 'lastfm-history-choice', checked: status.unlove_removed, disabled: status.can_import !== true, attributes: { 'data-lastfm-unlove-removed': '1' } }) : ''}</section>`;
 }
 
 function buildUtilityIntegrationDetail(item) {
@@ -37394,9 +37344,7 @@ function buildUtilityIntegrationDetail(item) {
     return `<div class="utility-rule-detail">${buildUtilitySectionHeading('Import Local Playlist')}<div class="settings-integration-actions">${button({ label: 'Import', attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
   }
   if (item?.key === 'foobar') {
-    return `<div class="utility-rule-detail">${buildFoobarSourceSection()}
-      <section class="library-settings-section">${buildUtilitySectionHeading('Setup')}
-      <div class="settings-integration-actions">${button({ label: 'Read setup instructions', attributes: { 'data-foobar-help': '1' } })}</div></section></div>`;
+    return `<div class="utility-rule-detail foobar-page">${buildFoobarSourceSection()}${buildFoobarSetupSection()}</div>`;
   }
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';
   const draft = state.utility.integrationDrafts?.lastfm || {};
@@ -37428,7 +37376,7 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
-      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
+      <section class="library-settings-section settings-playback-statistics" data-lastfm-playback>${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
       ${submitScrobbles}${item.connected ? buildLastfmHistoryImportSection() : ''}</div>`;
 }
 
@@ -41348,6 +41296,11 @@ function isMusicBrainzArtistProblem(item) {
   return item?.entity_kind === 'artist';
 }
 
+// The foobar2000 songs the library does not have are one entry, with a list of its own.
+function isFoobarMissingProblem(item) {
+  return item?.entity_kind === 'foobar_missing';
+}
+
 // A CUE sheet whose audio file has no album is listed on its own (owner, 2026-12-11): its entry names the sheet
 // file and the problem, and has no album to open, edit or play.
 function isCueSheetProblem(item) {
@@ -43106,21 +43059,6 @@ async function browseLibraryRootDraft(category, index) {
 }
 
 
-async function openUtilityFoobarGuide() {
-  const utility = state.utility, activeTab = state.utility.activeTab, selectedKey = state.utility.selectedIntegrationKey;
-  try {
-    const response = await fetch('/utilities/integrations/foobar/help', {headers: {Accept: 'application/json'}});
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to load setup instructions.');
-    if (state.utility !== utility || utility.activeTab !== activeTab || utility.selectedIntegrationKey !== selectedKey || (typeof document !== 'undefined' && document.getElementById?.('utility-modal')?.hidden)) return false;
-    const sections = (data.sections || []).map(section => `<section><h4>${escapeHtml(section.title)}</h4><div class="settings-guide-copy">${formatUtilityGuideMarkdown(section.body_markdown)}</div></section>`).join('');
-    const references = (data.reference_assets || []).filter(asset => String(asset.view_url || '').startsWith('/utilities/integrations/foobar/assets/'))
-      .map(asset => `<li><a href="${escapeHtml(asset.view_url)}" target="_blank" rel="noreferrer">${escapeHtml(asset.title)}</a></li>`).join('');
-    return await showAppFormDialog({title: 'Foobar2000 setup instructions', mode: 'reading',
-      contentHtml: `<article class="settings-reading-guide" tabindex="0" aria-label="Foobar2000 setup instructions">${sections}${references ? `<h4>Reference files</h4><ul>${references}</ul>` : ''}</article>`});
-  } catch (error) { if (state.utility === utility) showToast(error.message || 'Unable to load setup instructions.', 'error'); return false; }
-}
-
 let utilityFoobarFormatCleanup = null;
 let utilityChoiceTrigger = null;
 function resolveUtilityChoiceDropdownVerticalPlacement(triggerRect, menuHeight, viewportBottom) {
@@ -43216,7 +43154,7 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
 
 
 function formatUtilityGuideMarkdown(value) {
-  const inline = text => escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>')
+  const inline = text => escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label, url) =>
       /^(?:https:\/\/|\/utilities\/integrations\/foobar\/assets\/)/.test(url)
         ? `<a href="${url}" target="_blank" rel="noreferrer">${label}</a>` : label);
@@ -43244,6 +43182,464 @@ function formatUtilityGuideMarkdown(value) {
 }
 
 // END js/runtime/library-settings.js
+
+// BEGIN js/runtime/foobar-source.js
+
+// The foobar2000 page of Settings: its two files, how far a read is, what was found, sync and the setup guide.
+
+const FOOBAR_SOURCE_PATHS = {
+  read: '/utilities/integrations/foobar/source',
+  import: '/utilities/integrations/foobar/source/import',
+  sync: '/utilities/integrations/foobar/source/sync',
+  remove: '/utilities/integrations/foobar/source/remove',
+};
+const FOOBAR_FILES = {
+  database: { title: 'Database', hint: 'metadb.sqlite holds plays, exact play times and stars. customdb_sqlite.db adds loved songs and older plays: choose both.',
+    browse: 'Choose the database file', accept: '.sqlite,.db', multiple: true },
+  statistics: { title: 'Playback statistics', hint: 'Optional: an XML export, a Text Tools text file, or a foobar2000 1.x index-data file.',
+    browse: 'Choose a playback statistics file', accept: '', multiple: false },
+};
+const FOOBAR_STEPS = {
+  database: 'Reading the database', statistics: 'Reading playback statistics', matching: 'Finding the songs in your library',
+  comparing: 'Comparing plays with Last.fm and Album Haven', applying: 'Applying ratings and loved songs',
+};
+const FOOBAR_UPLOAD_PART_BYTES = 8 * 1024 * 1024;
+const FOOBAR_SAMPLE_BYTES = 1024;
+
+function foobarSourceOwner() {
+  return state.utility.foobarSource = state.utility.foobarSource || {};
+}
+
+const foobarCount = value => Number(value || 0).toLocaleString('en-US');
+
+function isFoobarReading(owner) {
+  const status = owner.status || {};
+  return Boolean(owner.sending) || status.phase === 'reading' || (status.reading && status.phase !== 'not_chosen')
+    || (status.phase === 'preview' && status.imported);
+}
+
+// The files stay on the page from the choice to the import; one already imported can no longer be replaced.
+function buildFoobarFilesPart(owner) {
+  const status = owner.status;
+  const draft = owner.draft || {};
+  const locked = owner.busy || status.can_manage !== true || status.phase === 'removing' || isFoobarReading(owner);
+  const rows = Object.entries(FOOBAR_FILES).map(([role, file]) => {
+    const held = status[role];
+    const chosen = draft[role];
+    const uploaded = chosen ? Boolean(chosen.files) : held?.uploaded;
+    const value = chosen ? (chosen.location ?? chosen.files.map(item => item.name).join(', ')) : (held?.location || held?.name || '');
+    const note = uploaded
+      ? 'This file is not on the computer Album Haven runs on, so it is sent there and read once. To keep following it, type its full path on that computer.'
+      : file.hint;
+    const disabled = locked || Boolean(status.imported && held);
+    return `<div class="foobar-file" data-foobar-file="${role}">
+      <label class="foobar-file__title" for="foobar-file-${role}">${file.title}</label>
+      ${window.AlbumHavenPathInput.render({
+        value, ariaLabel: file.title, placeholder: 'Choose the file or type its path', disabled, canBrowse: true, browseLabel: file.browse,
+        inputAttributes: { id: `foobar-file-${role}`, 'data-foobar-source-field': role }, browseAttributes: { 'data-foobar-source-browse': role },
+      })}
+      <input type="file" hidden data-foobar-source-file="${role}"${file.accept ? ` accept="${file.accept}"` : ''}${file.multiple ? ' multiple' : ''}>
+      <p class="foobar-note">${escapeHtml(note)}</p></div>`;
+  }).join('');
+  const zone = draft.zone ?? status.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || '');
+  return `<section class="library-settings-section">${buildUtilitySectionHeading('Foobar2000')}
+    ${rows}
+    <div class="foobar-file"><label class="foobar-file__title" for="foobar-zone">Time zone</label>
+      <input id="foobar-zone" class="utility-search-input foobar-zone" type="text" value="${escapeHtml(zone)}" data-foobar-source-field="zone" autocomplete="off" placeholder="Europe/Riga" ${locked || status.imported ? 'disabled' : ''}>
+      <p class="foobar-note">Of the computer foobar2000 runs on.</p></div>
+    ${owner.error ? `<p class="foobar-error" role="alert" data-foobar-source-error>${escapeHtml(owner.error)}</p>` : ''}</section>`;
+}
+
+function buildFoobarProgress(owner) {
+  const status = owner.status;
+  const progress = status.progress || {};
+  const roles = ['statistics', 'database'].filter(role => status[role]);
+  const steps = owner.sending ? [['sending', `Sending ${owner.sending.name}`]]
+    : [...roles, 'matching', 'comparing', ...(status.imported ? ['applying'] : [])].map(key => [key, FOOBAR_STEPS[key]]);
+  const now = owner.sending ? 0 : steps.findIndex(([key]) => key === progress.step);
+  const done = Number(owner.sending ? owner.sending.done : progress.processed) || 0;
+  const total = Number(owner.sending ? owner.sending.total : progress.total) || 0;
+  const megabytes = bytes => `${foobarCount(Math.round(bytes / 1048576))} MB`;
+  const amount = owner.sending ? `${megabytes(done)} of ${megabytes(total)}`
+    : progress.saving ? `Saving ${foobarCount(progress.saving)} songs`
+      : done ? `${foobarCount(done)} of ${foobarCount(total)} records` : total ? `${foobarCount(total)} songs` : '';
+  const share = done && total ? Math.min(100, Math.round(done / total * 100)) : null;
+  return `<ol class="foobar-steps" data-foobar-source-progress>${steps.map(([, label], index) => {
+    const at = index < now ? 'done' : index === now ? 'now' : 'next';
+    return `<li class="foobar-step" data-step-state="${at}"${at === 'now' ? ' aria-current="step"' : ''}><span class="foobar-step__mark" aria-hidden="true"></span>
+      <span>${escapeHtml(label)}</span>${at === 'now' && amount ? `<span class="foobar-step__amount">${escapeHtml(amount)}</span>` : ''}
+      ${at === 'now' ? `<span class="foobar-bar" role="progressbar" aria-label="${escapeHtml(label)}"${share === null ? '' : ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${share}"`}><span${share === null ? ' data-unknown' : ` style="width:${share}%"`}></span></span>` : ''}</li>`;
+  }).join('')}</ol>${now < 0 ? '<p class="foobar-note">Waiting for its turn…</p>' : ''}`;
+}
+
+// Each group adds up: the plays below their total, and the songs found and not found.
+function buildFoobarNumbers(status) {
+  const preview = status.preview || {};
+  const row = (label, value, options = {}) => `<div class="foobar-number${options.total ? ' is-total' : ''}"><dt>${label}${options.note ? `<small>${options.note}</small>` : ''}</dt><dd>${options.action || ''}<span>${foobarCount(value)}</span></dd></div>`;
+  const missing = Number(preview.songs) - Number(preview.matched);
+  const show = missing > 0 ? `<button type="button" class="foobar-show-missing" data-foobar-missing="1">See which${window.ButtonComponent.renderIconSvg('next', { className: 'action-button__icon' })}</button>` : '';
+  const shared = Number(preview.shared) || 0;
+  const other = status.has_lastfm ? 'Last.fm or Album Haven has them too, so they are not added again'
+    : 'Album Haven has them too. Your Last.fm history is not imported yet; when it is, plays both have are counted once';
+  const corrected = Number(preview.corrected)
+    ? `<p class="foobar-note">foobar2000 stored ${foobarCount(preview.corrected)} winter play times one hour early. Album Haven corrected them, using the first and last play foobar2000 keeps separately and exactly for each song.</p>` : '';
+  return `<div class="foobar-numbers" data-foobar-source-preview>
+    <h5>Plays</h5><dl>
+      ${row('With a date and time', Number(preview.foobar_plays) - Number(preview.undated))}
+      ${row('Only counted', preview.undated, { note: 'foobar2000 knows how often, not when' })}
+      ${row('Already in your play counts', shared ? -shared : 0, { note: other })}
+      ${row(status.imported ? 'Added to your play counts' : 'New plays to add', preview.only_foobar, { total: true })}</dl>
+    <h5>Songs with plays or stars in foobar2000</h5><dl>
+      ${row('In your library', preview.matched)}
+      ${row('Not found in your library', missing, { action: show })}
+      ${row('All', preview.songs, { total: true })}</dl>
+    <h5>Ratings</h5><dl>${row('Songs with stars', preview.rated)}</dl>${corrected}</div>`;
+}
+
+function buildFoobarStatePart(owner) {
+  const status = owner.status;
+  const locked = Boolean(owner.busy) || status.can_manage !== true;
+  const button = options => window.ButtonComponent.renderButton(options);
+  const remove = (label, icon = 'close') => button({ label, icon, disabled: locked, attributes: { 'data-foobar-source-remove': '1' } });
+  const wrap = (title, body) => `<section class="library-settings-section" data-foobar-source-state>${buildUtilitySectionHeading(title)}${body}</section>`;
+  const actions = html => `<div class="settings-integration-actions">${html}</div>`;
+  if (status.phase === 'removing') return wrap('Removing', '<p data-foobar-source-status>Taking the import back…</p>');
+  if (status.phase === 'failed' || status.error) {
+    return wrap('Not read', `<p class="foobar-error" role="alert" data-foobar-source-failure>${escapeHtml(status.error || 'foobar2000 could not be read.')}</p>${actions(status.imported ? remove('Remove import', 'delete') : remove('Start over', 'refresh'))}`);
+  }
+  if (isFoobarReading(owner)) return wrap('Reading', `${buildFoobarProgress(owner)}${status.imported || owner.sending ? '' : actions(remove('Cancel'))}`);
+  if (status.preview?.songs == null) return '';
+  if (status.imported) return wrap('Imported', `${buildFoobarNumbers(status)}${actions(remove('Remove import', 'delete'))}`);
+  return wrap('Ready to import', `<p data-foobar-source-status>Nothing has changed in Album Haven yet. Importing adds the new plays, and applies stars and loved songs where you have not set your own.</p>
+    ${buildFoobarNumbers(status)}${actions(`${button({ label: owner.busy ? 'Importing…' : 'Import', icon: 'import', variant: 'primary', disabled: locked, attributes: { 'data-foobar-source-import': '1' } })}${remove('Discard')}`)}`);
+}
+
+function buildFoobarSyncPart(owner) {
+  const status = owner.status;
+  const waiting = Number(status.write_back_waiting) || 0;
+  const locked = Boolean(owner.busy) || status.can_manage !== true || !status.imported || !status.can_sync || status.phase === 'removing';
+  const syncNote = !status.imported ? 'Available once foobar2000 is imported.'
+    : !status.can_sync ? 'The file was sent from another computer, so its changes cannot be seen from here.'
+      : status.sync_enabled ? 'Album Haven looks into foobar2000 about every minute and adds what is missing here: plays, stars and loved songs. Where you have set stars or a love in Album Haven, yours stay.' : 'Keeps adding what foobar2000 has and Album Haven lacks: plays, stars and loved songs. What you set in Album Haven always wins.';
+  const canWrite = !status.imported || status.can_write_back;
+  return `<section class="library-settings-section" data-foobar-source-sync>${buildUtilitySectionHeading('Sync')}
+    <div class="foobar-setting">${buildGallerySwitchHtml({ id: 'foobar-source-sync', label: 'Sync', checked: status.sync_enabled, disabled: locked })}<p class="foobar-note">${escapeHtml(syncNote)}</p></div>
+    <div class="foobar-setting">${window.ButtonComponent.renderCheckbox({ label: 'Backward sync', checked: status.write_back_enabled,
+    disabled: locked || !status.sync_enabled || !canWrite, attributes: { 'data-foobar-source-backward': true } })}
+      <p class="foobar-note" data-foobar-backward-note>${canWrite
+    ? 'Writes what you play in Album Haven from now on into foobar2000: play count, last played and exact time. It writes only while foobar2000 is closed, saves a copy of its database first, and never counts such a play twice.'
+    : 'Needs foobar2000\'s own database (metadb.sqlite) on the computer Album Haven runs on.'}${waiting ? ` <span data-foobar-backward-waiting>${foobarCount(waiting)} ${waiting === 1 ? 'play is' : 'plays are'} waiting for foobar2000 to close.</span>` : ''}</p>
+      ${status.write_back_error ? `<p class="foobar-error" data-foobar-backward-error>${escapeHtml(status.write_back_error)}</p>` : ''}</div></section>`;
+}
+
+function buildFoobarSourceSection() {
+  const owner = foobarSourceOwner();
+  if (!owner.status) return `<div data-foobar-source>${buildUtilitySectionHeading('Foobar2000')}<p data-foobar-source-status>Loading…</p></div>`;
+  const part = (name, html) => `<div data-foobar-part="${name}">${html}</div>`;
+  return `<div data-foobar-source>${part('files', buildFoobarFilesPart(owner))}${part('state', buildFoobarStatePart(owner))}${part('sync', buildFoobarSyncPart(owner))}</div>`;
+}
+
+function buildFoobarSetupSection() {
+  return `<section class="library-settings-section">${buildUtilitySectionHeading('Setup')}
+    <button type="button" class="foobar-guide-link" data-foobar-help="1"><span class="foobar-guide-link__pages" aria-hidden="true"></span>
+      <span><strong>Setup instructions</strong><small>Which file to choose, how to make an export, how to back up foobar2000</small></span>
+      ${window.ButtonComponent.renderIconSvg('next', { className: 'action-button__icon foobar-guide-link__arrow' })}</button></section>`;
+}
+
+const foobarShownParts = new WeakMap();
+// Replaces only the parts that changed, so a field being typed in and the page's place stay as they are.
+function showFoobarSource() {
+  const root = document.querySelector('#utility-modal [data-foobar-source]');
+  if (!root) return;
+  if (!root.querySelector('[data-foobar-part]')) {
+    root.outerHTML = buildFoobarSourceSection();
+    return;
+  }
+  const owner = foobarSourceOwner();
+  showFoobarPart(root, 'files', buildFoobarFilesPart(owner));
+  showFoobarPart(root, 'state', buildFoobarStatePart(owner));
+  showFoobarPart(root, 'sync', buildFoobarSyncPart(owner));
+}
+
+function showFoobarPart(root, name, html) {
+  const part = root.querySelector(`[data-foobar-part="${name}"]`);
+  if (!part || foobarShownParts.get(part) === html) return;
+  foobarShownParts.set(part, html);
+  part.innerHTML = html;
+}
+
+// The page's state, read from the source's row while the page is on screen, and followed while a run works on
+// it. `action` posts one of its actions first.
+async function loadFoobarSource({ action = '', body = {} } = {}) {
+  const owner = foobarSourceOwner();
+  const section = () => document.querySelector('#utility-modal [data-foobar-source]');
+  clearTimeout(owner.timer);
+  if (!section()) return false;
+  if (action) {
+    owner.busy = true;
+    owner.error = '';
+    showFoobarSource();
+  }
+  let done = false;
+  try {
+    owner.status = await requestFoobarSource(FOOBAR_SOURCE_PATHS[action] || FOOBAR_SOURCE_PATHS.read, action ? { method: 'POST', body: JSON.stringify(body) } : {});
+    if (action === 'choose' || action === 'remove') owner.draft = {};
+    done = true;
+  } catch (error) {
+    owner.error = String(error.message || error);
+    owner.status = owner.status || { phase: 'not_chosen', can_manage: false };
+  }
+  owner.busy = false;
+  showFoobarSource();
+  const working = isFoobarReading(owner) || owner.status.phase === 'removing';
+  if (section()?.offsetParent && (working || Number(owner.status.write_back_waiting))) {
+    owner.timer = setTimeout(loadFoobarSource, working ? 1500 : 30000);
+  }
+  return done;
+}
+
+async function requestFoobarSource(path, options = {}) {
+  const response = await fetch(path, { ...options, headers: { Accept: 'application/json', ...(typeof options.body === 'string' ? { 'Content-Type': 'application/json' } : {}) } });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || 'Album Haven could not reach the foobar2000 import.');
+  return data;
+}
+
+// A page is not told where a chosen file is on disk. Its name, size and a few bytes let the server find the same
+// file on its own computer; one it does not have is sent when it is read.
+async function chooseFoobarFiles(role, files) {
+  const owner = foobarSourceOwner();
+  if (!files.length) return;
+  owner.error = '';
+  owner.busy = true;
+  owner.draft = { ...owner.draft, [role]: { files } };
+  showFoobarSource();
+  try {
+    const main = files.find(file => file.name.toLowerCase() === 'metadb.sqlite') || files[0];
+    const samples = await Promise.all([0, Math.floor(main.size / 2), Math.max(0, main.size - FOOBAR_SAMPLE_BYTES)].map(async (start) => (
+      btoa(String.fromCharCode(...new Uint8Array(await main.slice(start, start + FOOBAR_SAMPLE_BYTES).arrayBuffer()))))));
+    const { location } = await requestFoobarSource('/utilities/integrations/foobar/source/locate', {
+      method: 'POST', body: JSON.stringify({ name: main.name, size: main.size, samples }) });
+    if (location) owner.draft = { ...owner.draft, [role]: { location } };
+  } catch (error) {
+    owner.error = String(error.message || error);
+  }
+  owner.busy = false;
+  if (owner.error) showFoobarSource();
+  else await readFoobarFiles();
+}
+
+async function sendFoobarFile(owner, file) {
+  owner.sending = { name: file.name, done: 0, total: file.size };
+  for (let start = 0; start < Math.max(1, file.size); start += FOOBAR_UPLOAD_PART_BYTES) {
+    owner.sending.done = start;
+    showFoobarSource();
+    await requestFoobarSource(`/utilities/integrations/foobar/source/upload?name=${encodeURIComponent(file.name)}&offset=${start}`, {
+      method: 'PUT', body: file.slice(start, start + FOOBAR_UPLOAD_PART_BYTES) });
+  }
+}
+
+async function readFoobarFiles() {
+  const owner = foobarSourceOwner();
+  const draft = owner.draft || {};
+  const files = Object.keys(FOOBAR_FILES).flatMap(role => draft[role]?.files || []);
+  // A file read before and not chosen again is read again with the new one.
+  const place = role => draft[role]?.location ?? (draft[role] || owner.status.imported ? '' : owner.status[role]?.location || '');
+  const again = Object.keys(FOOBAR_FILES).map(role => (!draft[role] && !owner.status.imported && owner.status[role]?.uploaded ? owner.status[role].name : '')).filter(Boolean);
+  const zone = draft.zone ?? owner.status.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  owner.error = '';
+  try {
+    for (const file of files) await sendFoobarFile(owner, file);
+  } catch (error) {
+    owner.error = String(error.message || error);
+    return;
+  } finally {
+    owner.sending = null;
+    showFoobarSource();
+  }
+  await loadFoobarSource({ action: 'choose', body: {
+    database: place('database'), statistics: place('statistics'), zone, uploads: [...files.map(file => file.name), ...again] } });
+}
+
+// A typed path or another time zone is read as soon as the field is left or Enter is pressed.
+function handleFoobarSourceChange(event) {
+  const name = event.target.getAttribute?.('data-foobar-source-field');
+  if (!name) return false;
+  const owner = foobarSourceOwner();
+  const known = name === 'zone' ? owner.status.zone : owner.status[name]?.location;
+  const typed = name === 'zone' ? owner.draft?.zone?.trim() : owner.draft?.[name]?.location;
+  const chosen = role => owner.draft?.[role] || owner.status[role];
+  if (typed && typed !== known && (chosen('database') || chosen('statistics'))) void readFoobarFiles();
+  return true;
+}
+
+// Keeps what is typed. True when the field is one of this page's.
+function handleFoobarSourceInput(event) {
+  const name = event.target.getAttribute?.('data-foobar-source-field');
+  if (!name) return false;
+  const owner = foobarSourceOwner();
+  const value = event.target.value;
+  owner.draft = { ...owner.draft, [name]: name === 'zone' ? value : value.trim() ? { location: value } : undefined };
+  return true;
+}
+
+async function handleFoobarSourceClick(event) {
+  const target = event.target;
+  const owner = foobarSourceOwner();
+  const role = target.closest('[data-foobar-source-browse]')?.getAttribute('data-foobar-source-browse');
+  const sync = target.closest('#foobar-source-sync');
+  const backward = target.closest('[data-foobar-source-backward]');
+  if (role) {
+    const input = target.closest('[data-foobar-file]').querySelector('[data-foobar-source-file]');
+    input.onchange = () => { void chooseFoobarFiles(role, [...input.files]); };
+    input.click();
+  } else if (target.closest('[data-foobar-source-import]')) await loadFoobarSource({ action: 'import' });
+  else if (target.closest('[data-foobar-missing]')) openFoobarMissingSongs();
+  else if (target.closest('[data-foobar-source-remove]')) {
+    // A preview holds nothing of the account's yet; an import does.
+    if (!owner.status?.imported || await showAppConfirmDialog({
+      title: 'Remove the foobar2000 import?',
+      message: 'Its plays leave your counts, and ratings and loved songs it set are taken back where you have not changed them since. foobar2000 itself is not touched.',
+      cancelLabel: 'Cancel',
+      acceptLabel: 'Remove import',
+      danger: true,
+    })) await loadFoobarSource({ action: 'remove' });
+  } else if (sync) await loadFoobarSource({ action: 'sync', body: { sync_enabled: sync.getAttribute('aria-checked') !== 'true' } });
+  else if (backward) await loadFoobarSource({ action: 'sync', body: { write_back_enabled: backward.checked } });
+}
+
+// The foobar2000 songs the library does not have are one entry of Problematic Files, which reads its list itself.
+const FOOBAR_MISSING_KEY = 'foobar-missing';
+
+function openFoobarMissingSongs() {
+  state.utility.selectedProblemFilters = [];
+  state.utility.selectedProblematicKey = FOOBAR_MISSING_KEY;
+  state.utility.deferProblematicAutoSelection = false;
+  setUtilityActiveTab('problematic-files');
+  openUtilityModal({ resetSearch: true, resetSelection: false });
+}
+
+function buildFoobarMissingDetail(item) {
+  const held = item.foobar_songs;
+  if (item.foobar_songs_failed) return buildOnPageAlertHtml({ severity: 'error', title: 'Songs unavailable', message: 'Unable to load the foobar2000 songs that were not found.' });
+  const cell = value => escapeHtml(String(value ?? ''));
+  return `<div class="utility-detail-header"><div class="utility-detail-summary">
+      <h3 class="utility-detail-title">${escapeHtml(item.name)}</h3>
+      <div class="utility-detail-meta">${foobarCount(item.song_count)} songs foobar2000 has plays or stars for, with no file in your library</div></div></div>
+    <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: item.problem_reasons[0] })}</div>
+    ${held ? buildCompactDataTable({
+    id: 'foobar-missing-songs', ariaLabel: 'foobar2000 songs not found in your library', columns: 'minmax(0, 1fr) 56px 56px',
+    columnsConfig: [{ key: 'song', label: 'Song' }, { key: 'plays', label: 'Plays' }, { key: 'stars', label: 'Stars' }],
+    rows: held.map((song, index) => ({ key: String(index), cells: {
+      song: `<div class="foobar-missing-song"><strong>${cell(song.title)}</strong><small>${cell(song.detail)}</small></div>`,
+      plays: foobarCount(song.plays), stars: cell(song.rating) } })),
+  }) : '<div class="utility-empty-state">Loading songs…</div>'}`;
+}
+
+async function loadFoobarMissingSongs(item) {
+  if (item.foobar_songs_loading) return;
+  item.foobar_songs_loading = true;
+  try {
+    item.foobar_songs = (await requestFoobarSource('/utilities/integrations/foobar/source/missing')).songs;
+  } catch {
+    item.foobar_songs_failed = true;
+  }
+  item.foobar_songs_loading = false;
+  renderProblematicFiles({ preserveProblematicTree: true });
+}
+
+const FOOBAR_ASSET_PATH = '/utilities/integrations/foobar/assets/';
+
+// The guide and its reference files share one window: a file opens in place of the guide, and Back returns.
+async function openUtilityFoobarGuide() {
+  const utility = state.utility;
+  const { activeTab, selectedIntegrationKey } = utility;
+  const modal = typeof document === 'undefined' ? null : document.getElementById?.('utility-modal');
+  try {
+    const response = await fetch('/utilities/integrations/foobar/help', { headers: { Accept: 'application/json' } });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to load setup instructions.');
+    if (state.utility !== utility || utility.activeTab !== activeTab || utility.selectedIntegrationKey !== selectedIntegrationKey || modal?.hidden) return false;
+    const assets = (data.reference_assets || []).filter(asset => String(asset.view_url || '').startsWith(FOOBAR_ASSET_PATH));
+    const guide = buildFoobarGuideHtml(data.sections || [], assets);
+    return await showAppFormDialog({
+      title: 'Foobar2000 setup instructions', mode: 'reading', contentHtml: guide,
+      onMount: content => mountFoobarGuide(content, guide, assets),
+    });
+  } catch (error) {
+    if (state.utility === utility) showToast(error.message || 'Unable to load setup instructions.', 'error');
+    return false;
+  }
+}
+
+function buildFoobarGuideHtml(sections, assets) {
+  const chapters = sections.map(section => `<section class="foobar-guide__chapter"><h4>${escapeHtml(section.title)}</h4><div class="settings-guide-copy">${formatUtilityGuideMarkdown(section.body_markdown)}</div></section>`).join('');
+  const files = assets.map(asset => `<li><button type="button" class="foobar-guide-file" data-foobar-asset="${escapeHtml(asset.view_url)}">
+      ${window.ButtonComponent.renderIconSvg('copy', { className: 'action-button__icon foobar-guide-file__icon' })}<span><strong>${escapeHtml(asset.title)}</strong><small>${escapeHtml(asset.description)}</small></span><code>${escapeHtml(asset.filename)}</code></button></li>`).join('');
+  return `<article class="settings-reading-guide foobar-guide" tabindex="0" aria-label="Foobar2000 setup instructions">${chapters}${files ? `<section class="foobar-guide__chapter"><h4>Reference files</h4><ul class="foobar-guide__files">${files}</ul></section>` : ''}</article>`;
+}
+
+function mountFoobarGuide(content, guide, assets) {
+  let place = 0;
+  let shown = 0;
+  let text = '';
+  const scroller = () => content.querySelector('.foobar-guide')?.closest('.confirm-modal-dialog');
+  const back = () => {
+    shown += 1;
+    content.innerHTML = guide;
+    if (scroller()) scroller().scrollTop = place;
+  };
+  const showFile = async (url) => {
+    const asset = assets.find(item => item.view_url === url);
+    if (!asset) return;
+    const request = shown += 1;
+    place = scroller()?.scrollTop || 0;
+    const frame = body => `<article class="foobar-guide foobar-guide-reader" aria-label="${escapeHtml(asset.title)}"><header>
+        ${window.ButtonComponent.renderActionButton({ icon: 'back', ariaLabel: 'Back to the instructions', title: 'Back to the instructions', presentation: 'bare', attributes: { 'data-foobar-asset-back': '1' } })}
+        <span><strong>${escapeHtml(asset.title)}</strong><small>${escapeHtml(asset.filename)}</small></span>
+        <button type="button" class="foobar-copy" data-foobar-asset-copy disabled>${window.ButtonComponent.renderIconSvg('copy', { className: 'action-button__icon' })}<span aria-live="polite">Copy</span></button></header>${body}</article>`;
+    content.innerHTML = frame('<p class="foobar-note">Loading…</p>');
+    if (scroller()) scroller().scrollTop = 0;
+    try {
+      const response = await fetch(`/utilities/integrations/foobar/assets/${asset.view_url.slice(FOOBAR_ASSET_PATH.length)}`);
+      if (!response.ok) throw new Error();
+      const loaded = await response.text();
+      if (request !== shown) return;
+      text = loaded;
+      content.innerHTML = frame(`<pre tabindex="0"><code>${escapeHtml(text)}</code></pre>`);
+      content.querySelector('[data-foobar-asset-copy]').disabled = false;
+    } catch {
+      if (request === shown) content.innerHTML = frame('<p class="foobar-error" role="alert">This file could not be loaded.</p>');
+    }
+  };
+  content.onclick = async (event) => {
+    const link = event.target.closest(`a[href^="${FOOBAR_ASSET_PATH}"]`);
+    const url = link?.getAttribute('href') || event.target.closest('[data-foobar-asset]')?.dataset.foobarAsset;
+    if (url) {
+      event.preventDefault();
+      await showFile(url);
+    } else if (event.target.closest('[data-foobar-asset-back]')) back();
+    else if (event.target.closest('[data-foobar-asset-copy]')) {
+      const button = event.target.closest('[data-foobar-asset-copy]');
+      const copied = await copyFoobarText(text, content.querySelector('pre'));
+      button.classList.toggle('is-copied', copied);
+      button.querySelector('span').textContent = copied ? 'Copied' : 'Press Ctrl+C';
+    }
+  };
+}
+
+// Without a secure address the browser has no clipboard for pages: the text is selected, for its own copy command.
+async function copyFoobarText(text, shown) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    getSelection().selectAllChildren(shown);
+    return document.execCommand('copy');
+  }
+}
+
+// END js/runtime/foobar-source.js
 
 // BEGIN js/runtime/cover-lookup-notification-helpers.js
 
@@ -44297,6 +44693,11 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     if (!selectedAlbum.musicbrainz_detail && !selectedAlbum.musicbrainz_detail_failed) {
       void loadMusicBrainzArtistProblemDetail(selectedAlbum);
     }
+    return;
+  }
+  if (selectedEntityKind === 'foobar_missing') {
+    els.detail.innerHTML = buildFoobarMissingDetail(selectedAlbum);
+    if (!selectedAlbum.foobar_songs && !selectedAlbum.foobar_songs_failed) void loadFoobarMissingSongs(selectedAlbum);
     return;
   }
   if (selectedEntityKind === 'cue_sheet') {
@@ -47140,7 +47541,8 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
   }
   // MusicBrainz artist rows load their own detail from the MusicBrainz API; a CUE sheet without album is its own.
   if ((typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(currentAlbum))
-    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {
+    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))
+    || (typeof isFoobarMissingProblem === 'function' && isFoobarMissingProblem(currentAlbum))) {
     return currentAlbum;
   }
   if (currentAlbum?.detail_load_failed === true && !force) {
@@ -48211,7 +48613,7 @@ function showListenStatistics(utility, owner, data) {
   const detail = getUtilityModalElements().detail;
   const numbers = describeLastfmNumbers(lastfm);
   const show = (node, text) => { if (node && node.textContent !== text) node.textContent = text; };
-  const [fullPlays, partialPlays, listeningTime] = detail?.querySelectorAll('.settings-playback-statistics dd') || [];
+  const [fullPlays, partialPlays, listeningTime] = detail?.querySelectorAll('[data-lastfm-playback] dd') || [];
   show(fullPlays, numbers.fullPlays);
   show(partialPlays, numbers.partialPlays);
   show(listeningTime, numbers.listeningTime);
@@ -48254,44 +48656,6 @@ async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
   // A failed run is tried again by the server some minutes later, so its section is asked less often.
   if (section()?.offsetParent && ['reading', 'matching'].includes(owner.status.phase)) {
     owner.timer = setTimeout(loadLastfmHistoryImport, owner.status.error ? 30000 : 3000);
-  }
-}
-
-// The foobar2000 section, read from the source's row while the section is on screen. A first read runs for a
-// while, so the section follows it. `action` posts one of the section's actions first.
-async function loadFoobarSource({ action = '', body = {} } = {}) {
-  const owner = state.utility.foobarSource = state.utility.foobarSource || {};
-  const section = () => document.querySelector('#utility-modal [data-foobar-source]');
-  const show = () => {
-    if (section()) section().outerHTML = buildFoobarSourceSection();
-  };
-  clearTimeout(owner.timer);
-  if (!section()) return;
-  if (action) {
-    owner.busy = true;
-    show();
-  }
-  const path = `/utilities/integrations/foobar/source${{ choose: '', import: '/import', sync: '/sync', remove: '/remove' }[action] || ''}`;
-  try {
-    const response = await fetch(path, action ? {
-      method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    } : { headers: { Accept: 'application/json' } });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.ok) throw new Error(data.error || 'Album Haven could not read the foobar2000 import.');
-    owner.status = data;
-    if (action === 'remove') owner.draft = {};
-  } catch (error) {
-    console.warn('[AlbumHaven][Integrations] Failed to read the foobar2000 import.', error);
-    owner.status = { ...(owner.status || { phase: 'not_chosen', can_manage: true }), error: String(error.message || error) };
-  }
-  owner.busy = false;
-  show();
-  const status = owner.status;
-  const working = ['reading', 'removing'].includes(status.phase) || (status.phase === 'preview' && status.imported);
-  if (section()?.offsetParent && (working || Number(status.write_back_waiting))) {
-    owner.timer = setTimeout(loadFoobarSource, working ? 2000 : 30000);
   }
 }
 
@@ -73205,44 +73569,10 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
-  const foobarSection = event.target.closest('[data-foobar-source]');
-  if (foobarSection) {
-    const owner = state.utility.foobarSource = state.utility.foobarSource || {};
-    const field = name => String(foobarSection.querySelector(`[data-foobar-source-field="${name}"]`)?.value || '').trim();
-    const sync = event.target.closest('#foobar-source-sync');
-    const backward = event.target.closest('[data-foobar-source-backward]');
-    if (event.target.closest('[data-foobar-source-browse]')) {
-      event.preventDefault();
-      const onError = error => { if (foobarSection.isConnected) showToast(error.message || 'Folder picker unavailable.', 'error'); };
-      try {
-        const chosen = await window.AlbumHavenPathInput.choose({
-          title: 'Choose the foobar2000 folder', isCurrent: () => foobarSection.isConnected, onError,
-        });
-        if (chosen) foobarSection.querySelector('[data-foobar-source-field="location"]').value = chosen;
-      } catch (error) { onError(error); }
-    } else if (event.target.closest('[data-foobar-source-choose]')) {
-      event.preventDefault();
-      owner.draft = { location: field('location'), zone: field('zone') };
-      await loadFoobarSource({ action: 'choose', body: owner.draft });
-    } else if (event.target.closest('[data-foobar-source-import]')) {
-      event.preventDefault();
-      await loadFoobarSource({ action: 'import' });
-    } else if (event.target.closest('[data-foobar-source-remove]')) {
-      event.preventDefault();
-      // A preview holds nothing of the account's yet; an import does.
-      if (!owner.status?.imported || await showAppConfirmDialog({
-        title: 'Remove the foobar2000 import?',
-        message: 'Its plays leave your counts, and ratings and loved songs it set are taken back where you have not changed them since. foobar2000 itself is not touched.',
-        cancelLabel: 'Cancel',
-        acceptLabel: 'Remove import',
-        danger: true,
-      })) await loadFoobarSource({ action: 'remove' });
-    } else if (sync) {
-      event.preventDefault();
-      await loadFoobarSource({ action: 'sync', body: { sync_enabled: sync.getAttribute('aria-checked') !== 'true' } });
-    } else if (backward) {
-      await loadFoobarSource({ action: 'sync', body: { write_back_enabled: backward.checked } });
-    }
+  if (event.target.closest('[data-foobar-source]')) {
+    // The hidden file field's own click opens the computer's file window: it goes through.
+    if (event.target.closest('button')) event.preventDefault();
+    await handleFoobarSourceClick(event);
     return;
   }
 
@@ -73991,6 +74321,9 @@ function handleUtilityBootstrapInput(event) {
     syncCoverLookupManualControlsUi();
     return;
   }
+  if (handleFoobarSourceInput(event)) {
+    return;
+  }
   if (handleLibrarySettingsInput(event)) {
     return;
   }
@@ -74182,6 +74515,9 @@ function handleUtilityBootstrapChange(event) {
   const coverLookupFiles = event.target.closest('[data-cover-lookup-file-input]');
   if (coverLookupFiles) {
     void stageCoverLookupFiles(coverLookupFiles);
+    return;
+  }
+  if (handleFoobarSourceChange(event)) {
     return;
   }
   if (handleLibrarySettingsChange(event)) {

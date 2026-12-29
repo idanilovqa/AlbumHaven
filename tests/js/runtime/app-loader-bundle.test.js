@@ -105,6 +105,7 @@ const expectedRuntimeOrder = [
   'utility-list-builders.js',
   'problem-exclusion-mutations.js',
   'library-settings.js',
+  'foobar-source.js',
   'cover-lookup-notification-helpers.js',
   'appearance-backgrounds-bridge.js',
   'problematic-files-virtual-list.js',

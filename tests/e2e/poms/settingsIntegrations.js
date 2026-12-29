@@ -19,10 +19,10 @@ export class SettingsIntegrations {
     this.searchEmpty = page.locator('[data-integration-search-empty]');
     this.playbackStatistics = this.detail.getByRole('heading', { name: 'Playback statistics', exact: true });
     this.importButton = this.detail.getByRole('button', { name: 'Import', exact: true });
-    this.foobarLocation = this.detail.getByLabel('Folder or export file', { exact: true });
-    this.foobarRead = this.detail.getByRole('button', { name: 'Read', exact: true });
-    this.instructions = this.detail.getByRole('button', { name: 'Read setup instructions', exact: true });
-    this.guideButtons = this.guide.getByRole('button');
+    this.foobarDatabase = this.detail.getByRole('textbox', { name: 'Database', exact: true });
+    this.foobarStatistics = this.detail.getByRole('textbox', { name: 'Playback statistics', exact: true });
+    this.instructions = this.detail.getByRole('button', { name: 'Setup instructions' });
+    this.guideFiles = this.guide.getByRole('listitem').getByRole('button');
     this.guideClose = this.guide.getByRole('button', { name: 'Close', exact: true });
     this.mobileSubsectionButton = page.locator('#mobile-settings-section-button');
     this.mobileSubsectionMenu = page.getByRole('group', { name: 'Settings subsections', exact: true });

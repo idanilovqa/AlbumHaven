@@ -178,10 +178,12 @@ def test_live_a_file_marked_missing_before_its_new_place_was_scanned_is_found_mo
     assert _not_found(fixture) == []
 
 
-@pytest.mark.parametrize("sheet_before", [True, False], ids=["sheet-moved-along", "sheet-only-at-new-place"])
-def test_live_a_moved_cue_covered_image_keeps_its_track_and_leaves_no_album_behind(library, monkeypatch, sheet_before):
-    """The image moves with its sheet, or (as an untagged image indexed as Unknown Album before sheets were read)
-    lands beside a sheet that gives it its album: either way its track carries over and no album stays missing."""
+@pytest.mark.parametrize("before", ["Dub Session", None, "Unknown Album"],
+                         ids=["sheet-moved-along", "sheet-only-at-new-place", "stored-as-unknown-album"])
+def test_live_a_moved_cue_covered_image_keeps_its_track_and_leaves_no_album_behind(library, monkeypatch, before):
+    """The image moves with its sheet, or lands beside a sheet that gives it its album: an untagged image is a loose
+    track until then, or still on the Unknown Album an earlier version stored. Its track carries over each time and no
+    album stays missing."""
     from music_app.services import cache, gallery_projection_postgres
     from music_app.services.library_indexing import discover_cue_sources
 
@@ -222,17 +224,28 @@ def test_live_a_moved_cue_covered_image_keeps_its_track_and_leaves_no_album_behi
     image = _entry(fixture, "Dub Session/image.flac", album="Dub Session")
     image["duration_seconds"] = 20
     sheet = _SHEET.format(title="Dub Session")
-    if sheet_before:
+    if before == "Dub Session":
         Path(image["path"]).with_name("image.cue").write_text(sheet, encoding="utf-8")
     else:
         image.update(album="Unknown Album", album_artist="Unknown Artist", artist="Unknown Artist")
     image = _read(image)
     fixture.seed(image)
     publish_scan([image])
+    if before == "Unknown Album":
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            assert connection.execute("""
+                with placeholder as (
+                  insert into library.local_albums (library_id, artist_id, album_key, title)
+                  select library_id, id, 'unknown artist::unknown album', 'Unknown Album'
+                  from library.local_artists where artist_key = 'unknown artist'
+                  returning id, library_id
+                )
+                update library.local_tracks tracks set album_id = placeholder.id from placeholder
+                where tracks.library_id = placeholder.library_id""").rowcount == 1
     fixture.ready_index()
     stored = _files(fixture)[image["path"]]
     tracks_before = cue_tracks()
-    assert _albums(fixture) == ["Dub Session" if sheet_before else "Unknown Album"]
+    assert _albums(fixture) == ([before] if before else []) and bool(stored[2]) is bool(before)
 
     # The whole folder moves to the hoard root.
     target = Path(fixture.roots[1]["path"]) / ARTIST / "Dub Session"
@@ -247,7 +260,7 @@ def test_live_a_moved_cue_covered_image_keeps_its_track_and_leaves_no_album_behi
     assert image["path"] not in files
     assert files[moved["path"]][:2] == (False, None) and files[moved["path"]][3] == stored[3], "the track carries over"
     assert [row[1:] for row in cue_tracks()] == [("First", "Dub Session"), ("Second", "Dub Session")]
-    if sheet_before:
+    if before == "Dub Session":
         assert cue_tracks() == tracks_before, "the sheet's tracks keep their ids"
     assert _albums(fixture) == ["Dub Session"], "an album the move emptied is retired"
     assert _not_found(fixture) == []

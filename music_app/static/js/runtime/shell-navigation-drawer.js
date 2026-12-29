@@ -27,7 +27,6 @@ function setDesktopLibraryModeRailVisible(visible) {
   desktopLibraryModeRailHideTimer = null;
   desktopLibraryModeRailHideHeld = false;
   if (show && canHide) {
-    installDesktopLibraryModeRailOverlayWatch();
     if (isBackgroundOverlayOpen()) desktopLibraryModeRailHideHeld = true;
     else startDesktopLibraryModeRailHideTimer(rail);
   }
@@ -62,9 +61,10 @@ const BACKGROUND_OVERLAY_IDS = [
   'track-modal', 'tag-editor-modal', 'utility-modal', 'cover-lookup-modal', 'non-album-modal', 'image-lightbox',
   'app-confirm-modal', 'app-form-modal', 'cover-lookup-delete-confirm-modal', 'loop-delete-confirm-modal',
   'loop-name-modal', 'repair-confirm-modal', 'repair-progress-overlay', 'tag-edit-confirm-modal',
+  'musicbrainz-lookup-results-modal',
 ];
 let desktopLibraryModeRailHideHeld = false;
-let desktopLibraryModeRailOverlayWatch = null;
+let backgroundOverlayWatch = null;
 
 function isBackgroundOverlayOpen() {
   return BACKGROUND_OVERLAY_IDS.some((id) => {
@@ -73,9 +73,23 @@ function isBackgroundOverlayOpen() {
   });
 }
 
-function installDesktopLibraryModeRailOverlayWatch() {
-  if (desktopLibraryModeRailOverlayWatch || typeof MutationObserver !== 'function') return;
-  desktopLibraryModeRailOverlayWatch = new MutationObserver(() => {
+// The gallery behind a big overlay does not scroll, by any input, until the last overlay is closed; the app can still
+// place it. Its scroll bar's room stays, so its grid keeps its width. A form anchored to its control is not one of them.
+function holdGalleryBehindOverlays() {
+  const gallery = document.getElementById('albums-scroll');
+  const anchoredForm = document.getElementById('app-form-modal')?.classList?.contains('app-form-anchored');
+  const held = BACKGROUND_OVERLAY_IDS.some((id) => (
+    document.getElementById(id)?.hidden === false && !(anchoredForm && id === 'app-form-modal')
+  ));
+  if (!gallery?.classList || gallery.classList.contains('is-behind-overlay') === held) return;
+  if (held) gallery.classList.toggle('has-scroll-bar', gallery.offsetWidth > gallery.clientWidth);
+  gallery.classList.toggle('is-behind-overlay', held);
+}
+
+function installBackgroundOverlayWatch() {
+  if (backgroundOverlayWatch || typeof MutationObserver !== 'function') return;
+  backgroundOverlayWatch = new MutationObserver(() => {
+    holdGalleryBehindOverlays();
     const rail = document.getElementById('shell-navigation-rail');
     if (isBackgroundOverlayOpen()) {
       if (desktopLibraryModeRailHideTimer === null) return;
@@ -89,8 +103,9 @@ function installDesktopLibraryModeRailOverlayWatch() {
   });
   BACKGROUND_OVERLAY_IDS.forEach((id) => {
     const overlay = document.getElementById(id);
-    if (overlay) desktopLibraryModeRailOverlayWatch.observe(overlay, { attributes: true, attributeFilter: ['hidden'] });
+    if (overlay) backgroundOverlayWatch.observe(overlay, { attributes: true, attributeFilter: ['hidden'] });
   });
+  holdGalleryBehindOverlays();
 }
 
 function setMobileLibraryModeRailVisible() {
@@ -708,6 +723,7 @@ function syncArtistsDrawerVisibility() {
 
   document.body?.classList?.toggle('artists-drawer-open', isOpen);
   installMobileLibraryModeRailGestures();
+  installBackgroundOverlayWatch();
   syncArtistTreeFoldVisibility();
   // Owner 2026-12-05: a redraw never brings the auto-hidden view rail back; only the left edge, a fold change or
   // entering the desktop layout does.

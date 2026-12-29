@@ -2285,6 +2285,18 @@ export class GalleryActions {
     });
   }
 
+  // The album at the gallery's top once the gallery stands still.
+  async readSettledGalleryTopAlbum() {
+    let last = null;
+    await expect(async () => {
+      const now = await this.galleryPage.readGalleryTopAlbum();
+      const same = JSON.stringify(now) === JSON.stringify(last);
+      last = now;
+      expect(same, 'the gallery stands still').toBe(true);
+    }).toPass({ timeout: 10000, intervals: [200] });
+    return last;
+  }
+
   async scrollGalleryBy(deltaY, options = {}) {
     if (!Number.isFinite(deltaY) || Math.abs(deltaY) < 1) return;
     await this.galleryPage.galleryScroll.hover(options);

@@ -385,6 +385,8 @@ export class GalleryPage extends BasePage {
     // Owner (2026-12-01): the genres group draws the one fat dot before its first shown genre.
     this.galleryContextSummaryDivider = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__artist-genres:visible');
     this.artistInfoTrigger = this.galleryContext.locator('[data-artist-info-trigger]');
+    this.pageMarkedWithWindow = page.locator('body.modal-open');
+    this.phoneAlbumPage = page.locator('#mobile-page-outlet #track-modal');
     this.artistInfoPanel = page.locator('[data-artist-info-overlay]');
     this.artistInfoHeading = this.artistInfoPanel.locator('h2');
     this.artistInfoCredit = this.artistInfoPanel.locator('[data-artist-info-credit]');
@@ -454,6 +456,20 @@ export class GalleryPage extends BasePage {
     }, over);
     await over?.dispose();
     return place;
+  }
+
+  /** The album drawn at the top of the gallery: its card key and how far its top is from the gallery's top. */
+  async readGalleryTopAlbum() {
+    // parity-check: allow-read-only-measurement-evaluate -- read which album card is drawn at the gallery's top edge
+    return this.page.evaluate(() => {
+      const scroller = document.getElementById('albums-scroll');
+      const view = scroller.getBoundingClientRect();
+      if (!view.width || !view.height) return { shown: false };
+      const card = [...scroller.querySelectorAll('.album-card[data-gallery-card-key]')]
+        .find(element => element.getBoundingClientRect().bottom >= view.top + 1);
+      return { shown: true, scrollTop: scroller.scrollTop, key: card?.getAttribute('data-gallery-card-key') || '',
+        offset: card ? Math.round(card.getBoundingClientRect().top - view.top) : null };
+    });
   }
 
   async readScrollTop() {

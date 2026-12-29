@@ -816,11 +816,16 @@ def test_live_a_broken_file_of_an_album_is_looked_at_again_when_another_album_s_
 
 
 def test_live_folders_without_a_broken_file_cost_the_broken_file_trigger_no_file_read(loose_library):
-    """Its lookup reads the index of the broken files, never the files of the changed folders."""
+    """Each folder asks the index of the broken files by its key: neither its own files are read nor the broken files
+    of other folders, however many there are."""
     fixture = loose_library
     _watcher_pass(fixture, active=[{**fixture.stray("Strays D", title="01 - Harbor"), "size": 0}])
     _assert_read_is_a_full_rebuild(fixture)
     _seed_loose_files(fixture, "Many", 400)
+    _seed_loose_files(fixture, "Elsewhere", 20)
+    _rows(fixture, "update library.local_track_files set file_size_bytes = 0"
+                   " where scan_physical_parent ilike %s", ("%/elsewhere%",))
+    assert _rows(fixture, "select count(*) as n from library.local_track_files where file_size_bytes = 0")[0]["n"] == 21
     marked = _marked_groups(fixture)  # the new folders, waiting for the background
     assert "strays d" not in marked
     read = {}
@@ -830,12 +835,14 @@ def test_live_folders_without_a_broken_file_cost_the_broken_file_trigger_no_file
             folders = connection.execute("""
                 select array_agg(library_root_id) as roots, array_agg(scan_physical_parent) as names
                 from library.local_track_files where scan_physical_parent ilike '%%/' || %s""", (named,)).fetchone()
-            rows = """select coalesce(sum(seq_tup_read + idx_tup_fetch), 0) as n from pg_stat_xact_user_tables
-                      where relid = 'library.local_track_files'::regclass"""
+            # The files, and the songs of the broken ones among them.
+            rows = """select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::integer as n
+                      from pg_stat_xact_user_tables
+                      where relid in ('library.local_track_files'::regclass, 'library.local_tracks'::regclass)"""
             before = connection.execute(rows).fetchone()["n"]
             connection.execute("select library.mark_broken_files_of_folders(%s, %s)", (folders["roots"], folders["names"]))
             read[len(folders["names"])] = connection.execute(rows).fetchone()["n"] - before
-    assert read == {400: 0, 1: 1}
+    assert read == {400: 0, 1: 2}, "one broken file and its song"
     assert _marked_groups(fixture) - marked == _named("Strays D")
 
 

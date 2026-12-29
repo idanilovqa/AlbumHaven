@@ -530,6 +530,44 @@ def test_live_undo_from_log_history_puts_the_songs_back_at_once_and_they_stay_ap
         assert _stored(connection, library_id, bonus)["reason"] == "user_apart"
 
 
+@pytest.mark.parametrize("lost", [False, True], ids=["the scan keeps its credits", "an earlier scan took them"])
+def test_live_undo_after_a_full_scan_puts_the_album_back_on_its_artist(watcher_repair_inventory, lost):
+    """A full scan names only the albums that hold files. The joined album holds none, and lost its credits: after
+    Undo it had its songs and was on no artist in the Gallery."""
+    from music_app.services import gallery_membership_catch_up, relation_projection_postgres
+    from tests.py.live_route_scans import settle_background_writes
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+
+    def credits(connection):
+        return {(row["artist_id"], row["featured_kind"]) for row in connection.execute(
+            "select artist_id, featured_kind from library.local_album_featured_artists where album_id = %s",
+            (bonus["id"],)).fetchall()}
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        before = credits(connection)
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        assert before
+    _rescan(fixture)
+    relation_projection_postgres.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert credits(connection) == before, "the scan leaves the joined album's credits"
+        if lost:
+            connection.execute("delete from library.local_album_featured_artists where album_id = %s", (bonus["id"],))
+            connection.commit()
+
+    assert _undo(fixture, joined["undo_ref"]) == {"undone": True}
+    settle_background_writes()
+    gallery_membership_catch_up.wait_for_background_work()
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert credits(connection) == before
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {
+            main["album_key"], bonus["album_key"]}
+
+
 def test_live_undo_of_a_join_whose_songs_already_left_says_that_nothing_moved(watcher_repair_inventory):
     """The bonus songs' tracks are gone while the join still reads applied: Undo takes the join apart, the record
     stops being applied, and its Log History line counts no song as put back."""

@@ -31,7 +31,8 @@ MINUTE = timedelta(minutes=1)
 @pytest.fixture
 def foobar(library, tmp_path, monkeypatch):  # noqa: F811
     """A library album with files, and a foobar2000 folder that knows the same files."""
-    monkeypatch.setattr(foobar_import, "QUIET_SECONDS", 0)
+    # A file just saved counts as quiet, also one that Windows dates a little ahead of the clock.
+    monkeypatch.setattr(foobar_import, "QUIET_SECONDS", -3600)
     folder = tmp_path / "foobar"
     folder.mkdir()
     profile = Profile(folder)
@@ -461,8 +462,6 @@ def test_a_synced_export_folder_reads_a_newer_file_once(foobar, monkeypatch):
     import time
     newer = text_export(foobar, "2026-01-02 export.tsv", {"path": foobar.paths[0], "play_count": 4})
     os.utime(newer, (time.time() + 60, time.time() + 60))
-    # The files below are dated up to two minutes ahead; they still count as quiet.
-    monkeypatch.setattr(foobar_import, "QUIET_SECONDS", -3600)
     run(foobar)
     assert shown(foobar)[0]["foobar"]["foobar_plays"] == 4
     # A copy of the same content under another name is not read as something new.
@@ -544,7 +543,7 @@ def test_a_run_that_stopped_after_writing_foobar_confirms_the_play_instead_of_wr
     with pytest.raises(KeyboardInterrupt):
         run(foobar)
     monkeypatch.undo()
-    monkeypatch.setattr(foobar_import, "QUIET_SECONDS", 0)
+    monkeypatch.setattr(foobar_import, "QUIET_SECONDS", -3600)
     assert rows(foobar, "select state from integration.foobar_write_back where account_id = %s") == [{"state": "writing"}]
 
     run(foobar)

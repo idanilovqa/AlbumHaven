@@ -1,7 +1,8 @@
 """An album's song sets that its matched MusicBrainz release lacks (Delivery 2, migration 0288).
 
 The matcher searches the artist's other releases for each set (a folder's songs) and records where it
-belongs. A set found nowhere stays in its album under the "LOCAL EXTRAS" section and gives the album
+belongs. A folder can hold several sets, numbered from 1 (0971): a joined bonus album's songs are a set apart from
+the others beside them. A set found nowhere stays in its album under the "LOCAL EXTRAS" section and gives the album
 the Problematic Files label "MBID: Extra local tracks". Display data only.
 
 Every statement is keyed by the given albums: one write is at most one upsert and one delete, on the
@@ -9,6 +10,7 @@ caller's connection and transaction, and a repeat of the same answer changes not
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 
 from psycopg.rows import dict_row
@@ -29,18 +31,18 @@ _FIELDS = ("folder", "outcome", "track_ids", "release_mbid", "release_group_mbid
 _WRITE_SQL = """
 with given as (
   select * from jsonb_to_recordset(%(rows)s) as given(
-    album_key text, folder text, outcome text, track_ids bigint[], release_mbid uuid, release_group_mbid uuid,
-    disc_position integer, signals jsonb, diagnostic text, edition_tracks jsonb, discogs_release_id bigint,
-    observed_at timestamptz)
+    album_key text, folder text, set_number smallint, outcome text, track_ids bigint[], release_mbid uuid,
+    release_group_mbid uuid, disc_position integer, signals jsonb, diagnostic text, edition_tracks jsonb,
+    discogs_release_id bigint, observed_at timestamptz)
 ), upserted as (
   insert into library.local_album_musicbrainz_leftovers as stored (
-    library_id, album_key, folder, outcome, track_ids, release_mbid, release_group_mbid, disc_position, signals,
-    diagnostic, edition_tracks, discogs_release_id, observed_at, updated_at)
-  select %(library_id)s, album_key, folder, outcome, track_ids, release_mbid, release_group_mbid, disc_position,
-         coalesce(signals, '[]'::jsonb), diagnostic, coalesce(edition_tracks, '[]'::jsonb), discogs_release_id,
-         observed_at, now()
+    library_id, album_key, folder, set_number, outcome, track_ids, release_mbid, release_group_mbid, disc_position,
+    signals, diagnostic, edition_tracks, discogs_release_id, observed_at, updated_at)
+  select %(library_id)s, album_key, folder, set_number, outcome, track_ids, release_mbid, release_group_mbid,
+         disc_position, coalesce(signals, '[]'::jsonb), diagnostic, coalesce(edition_tracks, '[]'::jsonb),
+         discogs_release_id, observed_at, now()
   from given
-  on conflict (library_id, album_key, folder) do update set
+  on conflict (library_id, album_key, folder, set_number) do update set
     outcome = excluded.outcome, track_ids = excluded.track_ids, release_mbid = excluded.release_mbid,
     release_group_mbid = excluded.release_group_mbid, disc_position = excluded.disc_position,
     signals = excluded.signals, diagnostic = excluded.diagnostic, edition_tracks = excluded.edition_tracks,
@@ -55,7 +57,8 @@ with given as (
 ), deleted as (
   delete from library.local_album_musicbrainz_leftovers stored
   where stored.library_id = %(library_id)s and stored.album_key = any(%(album_keys)s)
-    and not exists (select 1 from given where given.album_key = stored.album_key and given.folder = stored.folder)
+    and not exists (select 1 from given where given.album_key = stored.album_key and given.folder = stored.folder
+                      and given.set_number = stored.set_number)
   returning album_key
 )
 select album_key from upserted union select album_key from deleted order by album_key
@@ -66,7 +69,7 @@ select album_key, folder, outcome, track_ids, release_mbid::text, release_group_
        diagnostic, edition_tracks, discogs_release_id, observed_at
 from library.local_album_musicbrainz_leftovers
 where library_id = %(library_id)s and album_key = any(%(album_keys)s)
-order by album_key, folder
+order by album_key, folder, set_number
 """
 
 
@@ -79,11 +82,15 @@ def write_album_leftovers(connection, library_id: int,
         return ()
     rows = []
     for album_key in album_keys:
+        sets_of_folder: Counter[object] = Counter()
         for entry in leftovers_by_album[album_key]:
             if entry.get("outcome") not in OUTCOMES:
                 raise ValueError(f"Unknown leftover outcome: {entry.get('outcome')!r}")
             observed = entry.get("observed_at")
+            folder = entry.get("folder")
+            sets_of_folder[folder] += 1
             rows.append({"album_key": album_key, **{field: entry.get(field) for field in _FIELDS},
+                         "set_number": sets_of_folder[folder],
                          "track_ids": sorted(int(track_id) for track_id in entry.get("track_ids") or []),
                          "signals": list(entry.get("signals") or []),
                          "edition_tracks": list(entry.get("edition_tracks") or []),

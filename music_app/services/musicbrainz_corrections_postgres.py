@@ -52,6 +52,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 )
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
+from music_app.services.musicbrainz_tag_edit_choice import apply_song_answers, waiting_song_answers
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
 from music_app.services.postgres_connections import pooled_connection
@@ -2975,6 +2976,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             if not ids:
                 return 0
             with self._connect(self._database_url) as connection:
+                self._apply_song_answers(connection, now)
                 with _transaction(connection):
                     connection.execute(_LOCK_SQL)
                     compared, synced = self._refresh_albums(connection, ids, now)
@@ -2986,6 +2988,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         handed: set[int] = set()
         try:
             with self._connect(self._database_url) as connection:
+                self._apply_song_answers(connection, now)
                 while True:
                     # Between batches, the corrections lock released: a request in flight goes first.
                     foreground_requests.step_aside()
@@ -3016,6 +3019,22 @@ class MusicBrainzCorrectionsPostgresRepository:
         finally:
             # Batches committed before a failure changed values too.
             self._changed(tuple(synced))
+
+    @staticmethod
+    def _apply_song_answers(connection: Any, now: datetime) -> None:
+        """What finished saves said of their songs' artists, before the albums are compared. One that fails waits for
+        the next refresh and holds back no other."""
+        with _transaction(connection):
+            waiting = waiting_song_answers(connection, REFRESH_BATCH_MARKS)
+        for intent_id in waiting:
+            try:
+                with _transaction(connection):
+                    connection.execute(_LOCK_SQL)
+                    apply_song_answers(connection, intent_id, now)
+            except Exception as exc:
+                if not _album_data_error(exc):
+                    raise
+                _logger.warning("The answers of tag edit %s could not be applied: %s.", intent_id, _cause(exc))
 
     def _refresh_marked(self, connection: Any, marks: list[dict[str, object]],
                         now: datetime) -> tuple[int, tuple[str, ...]]:

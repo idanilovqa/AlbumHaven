@@ -913,6 +913,9 @@
     "app.saved_list_items": {
       "owner": [["track_id", "track"]]
     },
+    "app.saved_list_left_out": {
+      "kind": "global"
+    },
     "app.playlist_imports": {
       "account": "account_id"
     }

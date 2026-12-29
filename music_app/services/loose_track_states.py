@@ -6,6 +6,7 @@ A key has a letter for each thing the state is read from: (c)ertain or (r)eview;
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack
 from functools import partial
@@ -94,6 +95,7 @@ def write_many(connection: Any, statement: str, params: Mapping[str, object], *,
     """The one row of many_changes_sql's ``statement``, whose changes are told to the totals once. The setting ends with
     the statement; an error ends it with the transaction, or with the savepoint that ``first`` sets. All are sent
     together and answered in one trip."""
+    handled = sys.exc_info()[1]
     try:
         with connection.pipeline():
             if first is not None:
@@ -102,9 +104,10 @@ def write_many(connection: Any, statement: str, params: Mapping[str, object], *,
             answer = connection.cursor(row_factory=dict_row).execute(statement, params)
             connection.execute(f"select set_config('{_COUNTS}', '', true)")
     except Error as raised:
-        # What failed comes first. The end of the pipeline can raise over it that the rest was not run.
+        # What failed comes first. The end of the pipeline can raise over it that the rest was not run. An error the
+        # caller was handling already stands before both and is not this write's.
         failed = raised
-        while isinstance(failed.__context__, Error):
+        while isinstance(failed.__context__, Error) and failed.__context__ is not handled:
             failed = failed.__context__
         raise failed from None
     return answer.fetchone()

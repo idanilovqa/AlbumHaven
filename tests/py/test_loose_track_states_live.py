@@ -96,6 +96,36 @@ def test_live_consecutive_pages_hold_every_listed_change_in_the_queues_order(wat
     assert read == expected
 
 
+def _reads_of(plan, table):
+    """Every node of the plan that reads the table."""
+    found = [plan] if plan.get("Relation Name") == table else []
+    return found + [node for part in plan.get("Plans", []) for node in _reads_of(part, table)]
+
+
+def test_live_a_page_and_the_writers_list_read_each_tracks_match_by_its_key(watcher_repair_inventory):
+    """However many tracks the planner expects: with nested loops priced out of the plan, a match is still read for
+    its own track alone, never all of the library's."""
+    from music_app.services.edits_queue_flat_pages import _LOOSE_SQL
+    from music_app.services.musicbrainz_loose_track_edits_postgres import _DUE_SQL, _PAGE_SQL, loose_params
+
+    fixture = watcher_repair_inventory
+    _seeded(fixture, *["review"] * 6)
+    params = {"now": NOW, "limit": 50, "section": "review", "after_title": None, "after_track": None, **loose_params(None)}
+    statements = {
+        "grouped page": (_PAGE_SQL, params),
+        "flat page": (_LOOSE_SQL, {**params, "after_artist": "", "after_title": "", "after_key": ""}),
+        "writer's list": (_DUE_SQL, {"after": 0, "limit": 50, "may_write": True, "track_ids": None, "fields": None,
+                                     "put_backs_only": False})}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("set local enable_nestloop = off")
+        connection.execute("set local enable_seqscan = off")
+        for name, (statement, values) in statements.items():
+            (answer,) = connection.execute("explain (format json) " + statement, values).fetchall()
+            reads = _reads_of(next(iter(answer.values()))[0]["Plan"], "local_track_musicbrainz_matches")
+            assert reads, name
+            assert all("track_id =" in node.get("Index Cond", "") for node in reads), (name, reads)
+
+
 def _approval(tracks):
     picked = [_picked(track) for track in tracks]
     return {"decision": "approved", "from_states": ["pending"], "account_id": None, "now": NOW,

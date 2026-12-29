@@ -56,6 +56,15 @@ def next_tracks_sql(order: tuple[str, ...], after: str, *, section: bool) -> str
       limit %(limit)s"""
 
 
+def match_of_sql(source: str) -> str:
+    """The stored match of each of ``source``'s tracks, read by its key: a plain join may read every match of the
+    library for a few tracks, as the planner guesses how many there are."""
+    return f"""cross join lateral (
+      select * from library.local_track_musicbrainz_matches stored
+      where stored.library_id = {source}.library_id and stored.track_id = {source}.track_id offset 0
+    ) matches"""
+
+
 # What Write to files writes: an approved change, and a certain one where the library writes automatic changes.
 _WRITTEN_NOW = f"(changes.pending_write = 'approved' or (changes.pending_write = 'auto' and {_WRITES_AUTOMATIC_SQL}))"
 _COUNTS_SQL = _active_library_cte() + f"""
@@ -80,8 +89,7 @@ _PAGE_SQL = _active_library_cte() + f"""
     select page.library_id, page.track_id, page.sort_title, matches.compared_title, matches.compared_artist,
            matches.compared_album, matches.observed_at as asked_at, listed.changes
     from page
-    join library.local_track_musicbrainz_matches matches
-      on matches.library_id = page.library_id and matches.track_id = page.track_id
+    {match_of_sql("page")}
     cross join lateral (
       select jsonb_agg(jsonb_build_object(
                'field', changes.field, 'current_value', changes.current_value,
@@ -223,8 +231,7 @@ _DUE_SQL = _active_library_cte() + f"""
     select owed.library_id, owed.track_id, owed.changes, matches.compared_title, matches.compared_artist,
            matches.compared_album, file.id as file_id, file.private_path as path
     from owed
-    join library.local_track_musicbrainz_matches matches
-      on matches.library_id = owed.library_id and matches.track_id = owed.track_id
+    {match_of_sql("owed")}
     left join lateral (
       select files.id, files.private_path from library.local_track_files files
       where files.track_id = owed.track_id and files.scan_cache_stale is false

@@ -355,7 +355,38 @@ def test_live_a_save_during_a_quick_scans_catch_up_does_not_lose_the_scans_album
     assert _headers(library)[behind] == _generation(library)
 
 
-def test_live_a_catch_up_no_save_disturbs_runs_once(library, monkeypatch):
+def _move_the_generation(fixture):
+    """What a writer that journals nothing leaves: a newer generation, and no drain that follows."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.gallery_projection_state set generation = generation + 1")
+        connection.commit()
+
+
+def test_live_a_catch_up_refused_each_time_is_the_next_relation_drains(library, monkeypatch, caplog):
+    """Three tries and no more; then the drain it queued brings the scan's albums, though no album is journaled."""
+    from music_app.services import gallery_projection_postgres as gallery
+
+    _publish_custom_scopes(library)
+    behind, found = _found_by_a_scan(library, "Found By A Busy Scan")
+    waiting = _save_during_the_catch_up(monkeypatch, *[lambda: _move_the_generation(library)] * 4)
+    queued = []
+    monkeypatch.setattr(gallery, "_queue", lambda _config, key, action, **_options: queued.append((key, action)))
+
+    result = gallery.refresh_gallery_after_quick_scan(library.config, connect=isolatedPostgres._connect)
+
+    assert result["refused"] and len(waiting) == 1, "three tries"
+    assert not _shown(library, behind, found)
+    assert "refused 3 times" in caplog.text
+    [(key, drain)] = queued
+    waiting.clear()
+    assert key == "drain" and not _journal_rows(library)
+    drain()
+    assert _shown(library, behind, found)
+    assert _headers(library)[behind] == _generation(library)
+    assert not gallery._REFUSED_CATCH_UPS
+
+
+def test_live_a_catch_up_no_save_disturbs_runs_once(library, monkeypatch, capsys):
     """Counted: a quick scan's end without a refused catch-up sends these statements and no more."""
     import psycopg
 
@@ -373,9 +404,12 @@ def test_live_a_catch_up_no_save_disturbs_runs_once(library, monkeypatch):
     result = gallery.refresh_gallery_after_quick_scan(library.config, connect=isolatedPostgres._connect)
     monkeypatch.undo()
 
-    print("undisturbed catch-up statements:", len(sent))
+    with capsys.disabled():
+        print("\nundisturbed catch-up statements:", len(sent))
     assert result["caught_up"] and result["refused"] == [] and _shown(library, behind, found)
     assert sum("library.patch_gallery_membership(" in query for query in sent) == 1
+    [log_read] = [query for query in sent if "from library.gallery_membership_change_log log" in query]
+    assert "library.local_albums" not in log_read, "the albums' current keys are read only after a refusal"
 
 
 def test_live_a_steady_quick_scan_leaves_no_header_behind(library):

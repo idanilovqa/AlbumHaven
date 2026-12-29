@@ -190,13 +190,17 @@ def test_a_batch_reads_its_own_tracks_by_key_and_no_stored_entry_of_the_others(l
     library.add("zeros.mp3", bytes(5_000))
     with isolatedPostgres._connect(library.setup_url) as connection:
         connection.execute("set enable_seqscan = off")
-        plan = "\n".join(row["QUERY PLAN"] for row in connection.execute(
-            "explain " + pass_module._BATCH_SQL, {"library_id": library.library_id, "after": 0, "limit": 10}))
+        plans = []
+        for nested in ("on", "off"):  # off: tables joined as sets are read whole
+            connection.execute(f"set enable_nestloop = {nested}")
+            plans.append("\n".join(row["QUERY PLAN"] for row in connection.execute(
+                "explain " + pass_module._BATCH_SQL, {"library_id": library.library_id, "after": 0, "limit": 10})))
         rows = connection.execute(
             pass_module._BATCH_SQL, {"library_id": library.library_id, "after": 0, "limit": 10}).fetchall()
     # Either index on a file's song serves the read.
-    assert "Index Cond: (track_id = batch.id)" in plan and "Seq Scan on local_tracks" not in plan \
-        and "Seq Scan on local_track_files" not in plan, plan
+    for plan in plans:
+        assert "Index Cond: (track_id = batch.id)" in plan and "Seq Scan on local_tracks" not in plan \
+            and "Seq Scan on local_track_files" not in plan, plan
     assert rows[0]["tracks"] <= 10
 
 

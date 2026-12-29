@@ -1,6 +1,6 @@
 """The "matcher is done with this album" condition, as text: its aliases and its keyed shape."""
 from music_app.services import musicbrainz_matching_done as done
-from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
+from music_app.services.musicbrainz_release_identity_postgres import last_scoped
 
 
 def test_the_condition_reads_the_callers_aliases_and_takes_no_parameters():
@@ -8,7 +8,8 @@ def test_the_condition_reads_the_callers_aliases_and_takes_no_parameters():
 
     assert "listed.library_id" in sql and "tracks.album_id = listed.id" in sql
     assert "stored.decision_source = 'manual'" in sql and "stored.state in ('release', 'release_group')" in sql
-    assert f"stored.matcher_version < {RELEASE_MATCHER_VERSION}" in sql
+    # A version that re-checks named albums only leaves the others done.
+    assert f"stored.matcher_version < {last_scoped('uncertain')}" in sql
     assert "%(" not in sql, "a caller joins it into its own statement without new parameters"
     assert " albums." not in sql and "decision." not in sql.replace("stored.decision_source", "")
 

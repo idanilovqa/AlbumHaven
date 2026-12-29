@@ -1185,9 +1185,29 @@ def _translated(album: dict[str, object], trial: dict[str, object]) -> bool:
         and not _alternate(trial, album)
 
 
+# From this many songs, every title at its place names a release titled otherwise.
+_SONGS_NAME_A_RELEASE = 4
+
+
+def _songs_in_place(album: dict[str, object], trial: dict[str, object]) -> int:
+    """How many lengths fit (within a title pair's tolerance) of an artist's release that lists every one of the
+    album's songs at its own place, no more and no fewer; 0 when fewer than half do, or a title is another, is
+    repeated or names no song ("Track 1")."""
+    local, remote = album.get("tracks") or [], trial["remote"].get("tracks") or []
+    titles = {fold(track.get("title")) for track in local if not is_placeholder("title", track.get("title"))}
+    if len(local) != len(remote) or len(titles) != len(local) or len(local) < _SONGS_NAME_A_RELEASE \
+            or _alternate(trial, album) \
+            or not all(same_track_title(track.get("title"), listed.get("title")) for track, listed in zip(local, remote)):
+        return 0
+    apart = [(_seconds_apart(track, listed), float(listed.get("length") or 0) / 1000) for track, listed in zip(local, remote)]
+    near = sum(seconds is not None and seconds <= max(3, 0.03 * length) for seconds, length in apart)
+    return near if 2 * near >= len(local) else 0
+
+
 def _match_tracks_alone(candidate, albums, mirror) -> None:
     """For the artist named like the tag, albums still without evidence against its
-    releases of the same length, by their tracks alone (Тампль's "finrod-song")."""
+    releases of the same length, by their tracks alone (Тампль's "finrod-song"). A release titled otherwise that
+    lists every song at its place, but not every length, is only the closest one: it waits for approval."""
     releases = _artist_releases(candidate, mirror)
     if not releases:
         return
@@ -1205,6 +1225,7 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
                               and _audio_track_count_may_be(release, count)),
                              key=lambda release: abs((year_of(release.get("date")) or 0) - year) if year else 0)
         seen: set[str] = set()
+        closest, fitting = None, 0
         for release in same_length:
             if release["release_group_id"] in seen or len(seen) >= _MAX_TRACK_ONLY_PER_ALBUM:
                 continue
@@ -1222,7 +1243,13 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
             if trial["level"] and _better_than(trial, evidence):
                 candidate["albums"][index] = trial
                 break
+            if not trial["level"] and "tracks_differ" not in trial["signals"] and (near := _songs_in_place(album, trial)) > fitting:
+                closest, fitting = trial, near
         evidence = candidate["albums"][index]
+        if closest and _open_to_other_releases(evidence):
+            closest.update(level="strong", signals=closest["signals"] | {"closest_edition"})
+            candidate["albums"][index] = closest
+            continue
         if not _open_to_other_releases(evidence):
             continue
         # One disc of a larger release (a bonus disc, a second CD) with as many tracks, compared

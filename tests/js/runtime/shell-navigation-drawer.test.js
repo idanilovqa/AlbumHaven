@@ -158,6 +158,7 @@ function loadHelper({ isMobile = false, artistTreeFolded = false, savedArtistTre
       ui: {
         artistsDrawerOpen: false,
         artistTreeFolded,
+        libraryNavigationMode: 'artists',
         shellLayoutPreferences: {
           contextualPaneWidthPx: 320,
           infoDrawerWidthPx: 360,

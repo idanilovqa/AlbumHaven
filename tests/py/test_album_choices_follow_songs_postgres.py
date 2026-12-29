@@ -1,0 +1,334 @@
+"""What a person decided about an album stays with the album's songs, on real isolated PostgreSQL.
+
+The songs' album title or album artist changes outside the app (or in Edit Tags), so all of them move to another
+album row and the row they left is removed. Each kind of choice is stored on the album first, as its own service
+stores it, and is looked for on the album the songs are on afterwards. Files that are only absent for a while move
+nothing: every choice is still there when they come back.
+"""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (fixture)
+from tests.py.test_missing_album_auto_removal_postgres import (  # noqa: F401 (fixture)
+    ARRIVALS, _delete_by_watcher, _entry as _entry_in, inventory,
+)
+from tests.py.test_missing_album_reachability_postgres import _files, _scan
+from tests.py.test_moved_album_cover_path_postgres import _reconcile
+
+ARTIST_MBID = "00000000-0000-4000-8000-0000000000a1"
+GROUP_MBID = "00000000-0000-4000-8000-0000000000b1"
+RELEASE_MBID = "00000000-0000-4000-8000-0000000000c1"
+TITLES = {"title": {"album": "Lantern Fields"},
+          "artist": {"album_artist": "Marrow Coast", "artist": "Marrow Coast"}}
+
+# One kind of choice: the statement that stores it on an album, and the one that finds it for an album.
+_BY_KEY = "library_id = %(library_id)s and album_key = %(album_key)s"
+_CHOICES = {
+    "album rating": (
+        """insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+           values (%(account_id)s, %(library_id)s, %(album_key)s, 8, 'user')""",
+        f"select 1 from app.album_ratings where {_BY_KEY} and rating = 8"),
+    "disc rating": (
+        """insert into app.album_disc_ratings (account_id, library_id, album_key, disc_key, rating, provenance)
+           values (%(account_id)s, %(library_id)s, %(album_key)s, '1', 6, 'user')""",
+        f"select 1 from app.album_disc_ratings where {_BY_KEY} and disc_key = '1' and rating = 6"),
+    "artist picked by hand": (
+        """insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, decision_source,
+             matcher_version, decided_by_account_id, decided_at)
+           values (%(library_id)s, %(album_key)s, %(artist_mbid)s, 'manual', 4, %(account_id)s, now())""",
+        f"""select 1 from library.local_album_artist_identities where {_BY_KEY}
+            and decision_source = 'manual'"""),
+    "who picked the artist": (
+        None,
+        f"""select 1 from library.local_album_artist_identities where {_BY_KEY}
+            and decided_by_account_id = %(account_id)s and decided_at is not null"""),
+    "release picked by hand": (
+        """insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,
+             release_mbid, decision_source, matcher_version, observed_at, decided_by_account_id, decided_at)
+           values (%(library_id)s, %(album_key)s, 'release', %(group_mbid)s, %(release_mbid)s, 'manual', 1, now(),
+             %(account_id)s, now())""",
+        f"""select 1 from library.local_album_musicbrainz_releases where {_BY_KEY}
+            and decision_source = 'manual' and release_mbid = %(release_mbid)s"""),
+    "release unlinked": (
+        """insert into library.local_album_release_unlinks (library_id, album_key, unlinked_release_group_mbid,
+             unlinked_release_mbid, unlinked_by_account_id, unlinked_at)
+           values (%(library_id)s, %(album_key)s, %(group_mbid)s, %(release_mbid)s, %(account_id)s, now())""",
+        f"select 1 from library.local_album_release_unlinks where {_BY_KEY}"),
+    "tag exception on the album": (
+        """insert into library.local_album_tag_exceptions (library_id, album_key, field, user_value,
+             musicbrainz_value, release_mbid, created_by_account_id, created_at, origin)
+           values (%(library_id)s, %(album_key)s, 'year', '2026', '2025', %(release_mbid)s, %(account_id)s, now(),
+             'confirmed_edit')""",
+        f"select 1 from library.local_album_tag_exceptions where {_BY_KEY} and field = 'year'"),
+    "tag exception on a song": (
+        """insert into library.local_album_tag_exceptions (library_id, album_key, field, local_track_id, user_value,
+             musicbrainz_value, release_mbid, created_by_account_id, created_at, origin)
+           select %(library_id)s, %(album_key)s, 'title', min(id), '01', 'First Light', %(release_mbid)s::uuid,
+             %(account_id)s, now(), 'removed_correction'
+           from library.local_tracks where album_id = %(album_id)s""",
+        f"select 1 from library.local_album_tag_exceptions where {_BY_KEY} and field = 'title'"),
+    "Edits Queue decision": (
+        """insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,
+             current_value, proposed_value, decision, decided_by_account_id, decided_at)
+           values (%(library_id)s, %(album_key)s, 'year', '2026', '2024', 'undone', %(account_id)s, now())""",
+        f"""select 1 from library.local_album_musicbrainz_correction_decisions where {_BY_KEY}
+            and field = 'year' and decision = 'undone'"""),
+    "Edits Queue row cleared": (
+        """insert into library.local_album_musicbrainz_correction_clears (library_id, album_key, field, disc_number,
+             track_number, current_value, proposed_value, cleared_at, cleared_by_account_id)
+           values (%(library_id)s, %(album_key)s, 'year', 0, 0, '2026', '2024', now(), %(account_id)s)""",
+        f"select 1 from library.local_album_musicbrainz_correction_clears where {_BY_KEY}"),
+    "folder named for a move": (
+        """insert into library.local_album_musicbrainz_move_targets (library_id, album_key, local_track_id,
+             parent_path, folder_name, folder_name_custom, saved_by_account_id, saved_at)
+           select %(library_id)s, %(album_key)s, min(id), 'Owner', 'Named by hand', true, %(account_id)s, now()
+           from library.local_tracks where album_id = %(album_id)s""",
+        f"select 1 from library.local_album_musicbrainz_move_targets where {_BY_KEY}"),
+    "MusicBrainz lacks it": (
+        """insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)
+           values (%(library_id)s, 'album', %(album_key)s, 'manual', 'owner_marked')""",
+        f"select 1 from library.musicbrainz_contribution_flags where {_BY_KEY} and source = 'manual'"),
+    "kept together": (
+        """insert into library.album_keep_together (library_id, album_key, folder, account_id)
+           values (%(library_id)s, %(album_key)s, '1/owner/quiet harbour', %(account_id)s)""",
+        f"select 1 from library.album_keep_together where {_BY_KEY}"),
+    "version of another album": (
+        """insert into library.manual_versions (library_id, child_key, parent_key)
+           values (%(library_id)s, %(album_key)s, 'owner::parent')""",
+        """select 1 from library.manual_versions where library_id = %(library_id)s and child_key = %(album_key)s
+           and parent_key = 'owner::parent'"""),
+    "another album is its version": (
+        """insert into library.manual_versions (library_id, child_key, parent_key)
+           values (%(library_id)s, 'owner::child', %(album_key)s)""",
+        """select 1 from library.manual_versions where library_id = %(library_id)s and child_key = 'owner::child'
+           and parent_key = %(album_key)s"""),
+    "not a version": (
+        "insert into library.ignored_versions (library_id, version_key) values (%(library_id)s, %(album_key)s)",
+        """select 1 from library.ignored_versions where library_id = %(library_id)s
+           and version_key = %(album_key)s"""),
+    "separate release": (
+        "insert into library.separate_releases (library_id, release_key) values (%(library_id)s, %(album_key)s)",
+        """select 1 from library.separate_releases where library_id = %(library_id)s
+           and release_key = %(album_key)s"""),
+    "ignored problem": (
+        """insert into library.ignored_repairs (library_id, repair_key, metadata)
+           values (%(library_id)s, %(album_key)s::text || '::problem-album::missing-year',
+                   jsonb_build_object('album_key', %(album_key)s::text))""",
+        """select 1 from library.ignored_repairs where library_id = %(library_id)s
+           and repair_key = %(album_key)s::text || '::problem-album::missing-year'"""),
+    "additional artwork": (
+        """insert into library.local_album_additional_artworks (album_id, slot, source_kind, remote_url,
+             selected_by_account_id)
+           values (%(album_id)s, 1, 'remote', 'https://covers.example/back.jpg', %(account_id)s)""",
+        """select 1 from library.local_album_additional_artworks where album_id = %(album_id)s
+           and remote_url = 'https://covers.example/back.jpg'"""),
+    "cover from the web": (
+        """update library.local_albums set metadata = metadata || jsonb_build_object(
+             'cover_selection_origin', 'user', 'cover_selection_provenance', 'explicit', 'cover_revision', 'web-1',
+             'remote_cover_url', 'https://covers.example/front.jpg', 'remote_cover_source', 'web')
+           where id = %(album_id)s""",
+        """select 1 from library.local_albums where id = %(album_id)s
+           and metadata ->> 'cover_selection_origin' = 'user'
+           and metadata ->> 'remote_cover_url' = 'https://covers.example/front.jpg'"""),
+    "cover from the folder": (
+        """update library.local_albums set cover_path = %(picture)s, metadata = metadata || jsonb_build_object(
+             'cover_selection_origin', 'user', 'cover_selection_provenance', 'explicit', 'cover_revision', 'file-1')
+           where id = %(album_id)s""",
+        """select 1 from library.local_albums where id = %(album_id)s and cover_path = %(picture)s
+           and metadata ->> 'cover_selection_origin' = 'user'"""),
+}
+# An album holds one front cover, and an unlinked one has no release: two sets hold every kind between them.
+_SECOND_SET = {"release unlinked", "cover from the folder"}
+_NOT_WITH_SECOND_SET = {"release picked by hand", "artist picked by hand", "who picked the artist",
+                        "cover from the web"}
+SETS = {"matched": [kind for kind in _CHOICES if kind not in _SECOND_SET],
+        "unlinked": [kind for kind in _CHOICES if kind not in _NOT_WITH_SECOND_SET]}
+sets = pytest.mark.parametrize("held", sorted(SETS))
+
+
+def test_every_kind_of_choice_is_in_a_set():
+    assert set().union(*SETS.values()) == set(_CHOICES)
+
+
+def _songs(fixture):
+    entries = [{**fixture.entry(f"Owner/Quiet Harbour/0{number}.flac", album="Quiet Harbour"),
+                "track_number": number} for number in (1, 2)]
+    (Path(entries[0]["path"]).parent / "chosen.jpg").write_bytes(b"picture fixture")
+    return entries
+
+
+def _album_of(fixture, path):
+    """The album the song at ``path`` is on now, as the parameters of the statements above."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        row = connection.execute(
+            """select albums.id as album_id, albums.album_key, albums.library_id, owners.account_id
+               from library.local_track_files files
+               join library.local_tracks tracks on tracks.id = files.track_id
+               join library.local_albums albums on albums.id = tracks.album_id
+               join library.libraries libraries on libraries.id = albums.library_id
+               join app.bootstrap_owners owners on owners.account_id = libraries.owner_account_id
+               where files.private_path = %s""", (str(path),)).fetchone()
+    return {**row, "artist_mbid": ARTIST_MBID, "group_mbid": GROUP_MBID, "release_mbid": RELEASE_MBID,
+            "picture": str(Path(path).parent / "chosen.jpg")}
+
+
+def _store(fixture, album, kinds):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                           " values (%s, 'Marrow Coast', now())", (ARTIST_MBID,))
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Quiet Harbour', now())", (GROUP_MBID,))
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title,"
+                           " refreshed_at) values (%s, %s, 'Quiet Harbour', now())", (RELEASE_MBID, GROUP_MBID))
+        for kind in kinds:
+            if _CHOICES[kind][0]:
+                connection.execute(_CHOICES[kind][0], album)
+    assert _lost(fixture, album, kinds) == [], "each choice is stored before the change"
+
+
+def _lost(fixture, album, kinds):
+    """The kinds of choice the album does not hold."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return [kind for kind in kinds if connection.execute(_CHOICES[kind][1], album).fetchone() is None]
+
+
+def _with_choices(fixture, held):
+    """An album of two songs that holds a set's choices."""
+    songs = _songs(fixture)
+    fixture.seed(*songs)
+    album = _album_of(fixture, songs[0]["path"])
+    _store(fixture, album, SETS[held])
+    return songs, album
+
+
+def _retagged(songs, tags):
+    """The songs as another program leaves them: other tags, and files with another size."""
+    entries = []
+    for song in songs:
+        path = Path(song["path"])
+        path.write_bytes(path.read_bytes() + b" tagged elsewhere")
+        entries.append({**song, **tags, "mtime": path.stat().st_mtime, "size": path.stat().st_size})
+    return entries
+
+
+def _watch(fixture, entries):
+    by_path = {entry["path"]: entry for entry in entries}
+    _reconcile(fixture, SimpleNamespace(root_id="repair-main", paths=tuple(Path(path) for path in by_path),
+                                        deleted_paths=(), deleted_subtrees=(), moves=()),
+               lambda path: dict(by_path[str(path)]))
+
+
+def _assert_all_followed(fixture, songs, album, held):
+    successor = _album_of(fixture, songs[0]["path"])
+    assert successor["album_key"] != album["album_key"], "the songs are on another album"
+    assert _album_of(fixture, songs[1]["path"])["album_id"] == successor["album_id"]
+    assert _lost(fixture, successor, SETS[held]) == [], "choices that did not go along with the songs"
+
+
+@sets
+@pytest.mark.parametrize("change", sorted(TITLES))
+@pytest.mark.parametrize("publication", ["full_scan", "watcher"])
+def test_live_every_choice_goes_along_when_the_tags_change_outside_the_app(
+        watcher_repair_inventory, held, change, publication):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs, album = _with_choices(fixture, held)
+
+    retagged = _retagged(songs, TITLES[change])
+    if publication == "full_scan":
+        fixture.seed(*retagged)
+    else:
+        _watch(fixture, retagged)
+
+    _assert_all_followed(fixture, songs, album, held)
+
+
+@sets
+@pytest.mark.parametrize("destination", ["new", "existing"])
+def test_live_every_choice_goes_along_when_edit_tags_renames_the_album(
+        watcher_repair_inventory, held, destination):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs, album = _with_choices(fixture, held)
+    if destination == "existing":
+        third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
+        fixture.seed(*songs, third)
+
+    fixture.adapter.persist_structural_tag_edit(
+        changed_paths={song["path"] for song in songs},
+        previous_file_entries={song["path"]: dict(song) for song in songs},
+        updated_file_entries={song["path"]: {**song, **TITLES["title"]} for song in songs},
+        changed_field_names={"album"}, rebuild_relation_projection=True,
+    )
+
+    _assert_all_followed(fixture, songs, album, held)
+
+
+@sets
+def test_live_a_drive_that_is_off_for_a_while_takes_no_choice_away(watcher_repair_inventory, held):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs, album = _with_choices(fixture, held)
+
+    for _ in range(2):
+        _scan(fixture, [], unreachable_root_ids=["repair-main"])
+        away = _files(fixture)
+        assert {away[song["path"]][:2] for song in songs} == {(True, "unreachable")}
+        assert _album_of(fixture, songs[0]["path"])["album_id"] == album["album_id"]
+        assert _lost(fixture, album, SETS[held]) == [], "choices gone while the drive was off"
+    _scan(fixture, songs)
+
+    assert {_files(fixture)[song["path"]][0] for song in songs} == {False}, "the files are back"
+    assert _album_of(fixture, songs[0]["path"])["album_id"] == album["album_id"]
+    assert _lost(fixture, album, SETS[held]) == [], "choices gone after the drive came back"
+
+
+@sets
+def test_live_files_deleted_and_put_back_find_every_choice(watcher_repair_inventory, held):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs, album = _with_choices(fixture, held)
+
+    folder = Path(songs[0]["path"]).parent
+    away = shutil.move(folder, folder.with_name("Elsewhere"))
+    _scan(fixture, [])
+    assert {_files(fixture)[song["path"]][:2] for song in songs} == {(True, "deleted")}
+    assert _lost(fixture, album, SETS[held]) == [], "choices gone while the files were away"
+    shutil.move(away, folder)
+    _scan(fixture, songs)
+
+    assert _album_of(fixture, songs[0]["path"])["album_id"] == album["album_id"]
+    assert _lost(fixture, album, SETS[held]) == [], "choices gone after the files came back"
+
+
+@sets
+@pytest.mark.parametrize("change", sorted(TITLES))
+def test_live_every_choice_goes_along_when_the_tags_changed_while_the_drive_was_off(
+        watcher_repair_inventory, held, change):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs, album = _with_choices(fixture, held)
+    _scan(fixture, [], unreachable_root_ids=["repair-main"])
+
+    _scan(fixture, _retagged(songs, TITLES[change]))
+
+    _assert_all_followed(fixture, songs, album, held)
+
+
+# An album of New Arrivals is removed by itself once its files are deleted, unless the user did something to it.
+@pytest.mark.parametrize("kind", [kind for kind in _CHOICES if kind not in {
+    "cover from the web", "cover from the folder", "additional artwork",  # a picture never counts there
+    "who picked the artist"}])
+def test_live_a_new_arrivals_album_with_a_choice_stays_when_its_files_are_deleted(inventory, kind):  # noqa: F811
+    song = _entry_in(inventory, "Owner/Quiet Harbour/01.flac", album="Quiet Harbour")
+    inventory.seed(song)
+    album = _album_of(inventory, song["path"])
+    _store(inventory, album, [kind])
+
+    _delete_by_watcher(inventory, SimpleNamespace(root_id=ARRIVALS, folder=Path(song["path"]).parent))
+
+    assert _lost(inventory, album, [kind]) == [], "the choice went with the album"
+    with isolatedPostgres._connect(inventory.setup_url) as connection:
+        assert connection.execute("select 1 from library.local_albums where id = %s",
+                                  (album["album_id"],)).fetchone(), "the album was removed by itself"

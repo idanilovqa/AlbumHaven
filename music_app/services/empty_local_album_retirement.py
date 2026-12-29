@@ -22,7 +22,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from music_app.services.edit_tag_timings import persistence_stage
-from music_app.services.emptied_album_choices import HOLDS_SQL, carry_choices
+from music_app.services.emptied_album_choices import HOLDS_SQL, UNUSED_MARKS_SQL, carry_choices
 
 # Every table whose foreign key to library.local_albums cascades with the row. Retiring an empty album deletes
 # them all, the choices a person made on it included; a move carries those to the
@@ -254,8 +254,14 @@ def retire_vacated_local_albums(
             """,
             parameters,
         )
+    marks = ""
+    if any(row.get("holds_separate_release") for row in emptied):
+        marks = (f"with vacated as (select album.id, album.library_id, album.album_key {_VACATED_ALBUMS_SQL}),"
+                 f" {UNUSED_MARKS_SQL}")
+        parameters["emptied_ids"] = [row["id"] for row in emptied]
     connection.execute(
         f"""
+        {marks}
         delete from library.local_albums as retired
         using (select album.id {_VACATED_ALBUMS_SQL}) as vacated
         where retired.id = vacated.id

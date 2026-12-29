@@ -15,6 +15,7 @@ from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.metadata import (
     EASY_TAG_NAMES, TagVerificationError, editable_tag_value, open_tag_file, requested_disc_number,
 )
+from music_app.services.opened_tags import OpenedTagsOfOneSave, exact_stamp
 
 
 class HeldTags(NamedTuple):
@@ -38,10 +39,12 @@ def _assign(audio, name: str, values: list[str]) -> None:
         pass
 
 
-def read_file_tags(path: str, repairs: Mapping[str, str]) -> HeldTags:
-    """The file's own values of the tags the repairs write. One open."""
+def read_file_tags(path: str, repairs: Mapping[str, str], opened: OpenedTagsOfOneSave) -> HeldTags:
+    """The file's own values of the tags the repairs write. One open, which ``opened`` keeps for the write."""
     with file_write_step("open_tags"):
+        stamp = exact_stamp(path)
         audio = open_tag_file(Path(path), easy=True)
+    opened.keep(path, audio, stamp)
     names = {EASY_TAG_NAMES[field] for field in repairs if field in EASY_TAG_NAMES}
     # A file mutagen does not know has no tags to put back: its write refuses it.
     return HeldTags({} if audio is None else {name: _values(audio, name) for name in sorted(names)}, dict(repairs))

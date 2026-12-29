@@ -1,9 +1,11 @@
-"""Evidence only, never merged: which part of 0961 a loose track's decision and save pay for. The stored state, its
-indexes and its totals' trigger are taken away and put back in one database, round by round, and each operation is
-timed on a kept connection; the bare table is timed twice, which shows the noise."""
+"""Evidence only, never merged: what a loose track's decision and save pay for the stored state as 0961 makes it, and
+for a cheaper form: a short stored key, its indexes in the place of the old ones, and totals counted once a row, or
+once for a statement that asks for it. The forms change in one database, round by round, and each operation is timed
+on a kept connection; the bare table is timed twice, which shows the noise."""
 
 from __future__ import annotations
 
+import contextlib
 import statistics
 import time
 
@@ -15,47 +17,71 @@ from tests.py.test_musicbrainz_loose_tracks_live import DUE, _seeded, _title
 
 CHANGES = "library.local_track_musicbrainz_corrections"
 COUNTS = "library.musicbrainz_correction_state_counts"
-INDEXES = ("local_track_musicbrainz_corrections_state_idx", "local_track_musicbrainz_corrections_flat_state_idx",
-           "local_track_musicbrainz_corrections_leaving_idx")
+OLD_INDEXES = ("local_track_musicbrainz_corrections_queue_idx", "local_track_musicbrainz_corrections_flat_idx")
+STATE_INDEXES = ("local_track_musicbrainz_corrections_state_idx", "local_track_musicbrainz_corrections_flat_state_idx",
+                 "local_track_musicbrainz_corrections_leaving_idx")
 ROUNDS, COUNT = 12, 40
-# The stored state, which of its indexes, and how its totals follow an update.
+# A short stored key of the same columns the stored state is read from: a letter for each.
+KEY = ("left(state, 1) || coalesce(left(decision, 1), '-') || case when written_at is null then '-' else 'w' end"
+       " || case when write_failed_at is null then '-' else 'f' end"
+       " || case when leaves_at = '-infinity' then 'l' else '-' end")
+# The indexes that order the queue and Flat, with the key before the order: they take the old ones' place.
+KEY_INDEXES = (
+    f"create index evidence_key_idx on {CHANGES} (library_id, queue_section, state_key, sort_title, track_id, field)",
+    f"create index evidence_flat_key_idx on {CHANGES} (library_id, state_key, flat_artist, flat_title,"
+    " (('loose-track:' || track_id::text) collate \"C\"), track_id, leaves_at)")
+ONCE = "album_haven.loose_counts"
+# What stands in the table beside the bare one, and whether many decisions ask to be counted once.
 PARTS = {
-    "bare": (False, (), None),
-    "column": (True, (), None),
-    "column, Grouped's index": (True, INDEXES[:1], None),
-    "column, indexes": (True, INDEXES, None),
-    "column, trigger a row": (True, (), "row"),
-    "all, trigger a row (now)": (True, INDEXES, "row"),
-    "all, one insert a row": (True, INDEXES, "row once"),
-    "all, trigger a statement": (True, INDEXES, "statement"),
-    "bare again": (False, (), None),
+    "bare": ("", False),
+    "now (state, its indexes, a trigger a row)": ("now", False),
+    "key": ("key", False),
+    "key, its indexes for the old ones": ("key indexes", False),
+    "key, indexes, a trigger a row": ("key indexes row", False),
+    "key, indexes, both triggers, many counted once": ("key indexes row statement", True),
+    "bare again": ("", False),
 }
-_ONCE_A_ROW = f"""
+_SECTION = """case
+  when substr({key}, 5, 1) = 'l' then case
+    when substr({key}, 2, 1) = 'u' or substr({key}, 3, 1) = 'w' then 'state_gone'
+    when {key} like 'r-%' then 'state_gone'
+    else 'state_left_' || case when substr({key}, 4, 1) = 'f' then 'failed_' else '' end
+      || case when substr({key}, 2, 1) = '-' then 'applied' when left({key}, 1) = 'c' then 'chosen' else 'approved' end end
+  when substr({key}, 2, 1) = 'u' then 'state_undone'
+  when substr({key}, 3, 1) = 'w' then 'state_written'
+  when {key} like 'r-%' then 'state_pending'
+  else 'state_' || case when substr({key}, 4, 1) = 'f' then 'failed_' else '' end
+    || case when substr({key}, 2, 1) = '-' then 'applied' when left({key}, 1) = 'c' then 'chosen' else 'approved' end end"""
+_COUNT_A_ROW = f"""
 create or replace function library.evidence_count_row() returns trigger language plpgsql security definer
 set search_path = pg_catalog as $$
 begin
   insert into {COUNTS} (library_id, section, grouping, leaves_at, album_count, row_count)
-  values (old.library_id, old.stored_state, 'loose_track', old.leaves_at, -1, -1),
-         (new.library_id, new.stored_state, 'loose_track', new.leaves_at, 1, 1);
+  select library_id, section, 'loose_track', leaves_at, moved, moved
+  from (values (old.library_id, {_SECTION.format(key="old.state_key")}, old.leaves_at, -1),
+               (new.library_id, {_SECTION.format(key="new.state_key")}, new.leaves_at, 1))
+    as changed(library_id, section, leaves_at, moved)
+  where section <> 'state_gone';
   return null;
 end; $$"""
-_ONCE_A_STATEMENT = f"""
+_COUNT_A_STATEMENT = f"""
 create or replace function library.evidence_count_statement() returns trigger language plpgsql security definer
 set search_path = pg_catalog as $$
 begin
   insert into {COUNTS} (library_id, section, grouping, leaves_at, album_count, row_count)
-  select library_id, stored_state, 'loose_track', leaves_at, sum(moved), sum(moved)
-  from (select library_id, stored_state, leaves_at, -1 as moved from removed
-        union all select library_id, stored_state, leaves_at, 1 from added) changed
-  where stored_state <> 'state_gone'
-  group by library_id, stored_state, leaves_at having sum(moved) <> 0;
+  select library_id, section, 'loose_track', leaves_at, sum(moved), sum(moved)
+  from (select library_id, {_SECTION.format(key="state_key")} as section, leaves_at, moved
+        from (select library_id, state_key, leaves_at, -count(*) as moved from removed group by 1, 2, 3
+              union all select library_id, state_key, leaves_at, count(*) from added group by 1, 2, 3) keys) changed
+  where section <> 'state_gone'
+  group by library_id, section, leaves_at having sum(moved) <> 0;
   return null;
 end; $$"""
-_WHEN = ("when (old.stored_state is distinct from new.stored_state or old.leaves_at is distinct from new.leaves_at)")
+_MOVED = "(old.state_key is distinct from new.state_key or old.leaves_at is distinct from new.leaves_at)"
 
 
 class _Table:
-    """The loose changes' table with the parts of 0961 a variant names, from the database's own definitions."""
+    """The loose changes' table with the parts a variant names; what 0961 made, from the database's own definitions."""
 
     def __init__(self, setup_url):
         self._url = setup_url
@@ -65,37 +91,45 @@ class _Table:
                 " on attrelid = adrelid and attnum = adnum where adrelid = %s::regclass and attname = 'stored_state'",
                 (CHANGES,)).fetchone()["made"]
             self._indexes = {name: connection.execute("select pg_get_indexdef(%s::regclass) as made",
-                                                      (f"library.{name}",)).fetchone()["made"] for name in INDEXES}
+                                                      (f"library.{name}",)).fetchone()["made"]
+                             for name in (*OLD_INDEXES, *STATE_INDEXES)}
             self._triggers = [row["made"] for row in connection.execute(
                 "select pg_get_triggerdef(oid) as made from pg_trigger where tgrelid = %s::regclass and not tgisinternal"
-                " and tgname like 'loose_track_correction_states_%%' and tgname not like '%%update' order by tgname",
-                (CHANGES,)).fetchall()]
-            assert len(self._triggers) == 2
-            connection.execute(_ONCE_A_ROW)
-            connection.execute(_ONCE_A_STATEMENT)
+                " and tgname like 'loose_track_correction_states_%%' order by tgname", (CHANGES,)).fetchall()]
+            assert len(self._triggers) == 3
+            connection.execute(_COUNT_A_ROW)
+            connection.execute(_COUNT_A_STATEMENT)
 
     def become(self, part, reset):
-        column, indexes, counted = PARTS[part]
+        parts = PARTS[part][0].split()
         with isolatedPostgres._connect(self._url) as connection:
-            connection.execute(f"alter table {CHANGES} drop column if exists stored_state cascade")
-            # Its statement trigger names no column, so the cascade above leaves it.
-            connection.execute(f"drop trigger if exists evidence_states_update on {CHANGES}")
-            connection.execute(f"drop index if exists library.{INDEXES[2]}")
+            for name in ("evidence_row", "evidence_statement"):
+                connection.execute(f"drop trigger if exists {name} on {CHANGES}")
+            connection.execute(f"alter table {CHANGES} drop column if exists stored_state cascade,"
+                               " drop column if exists state_key cascade")
+            for name in (*OLD_INDEXES, *STATE_INDEXES):
+                connection.execute(f"drop index if exists library.{name}")
             for statement, params in reset:
                 connection.execute(statement, params)
-            if column:
+            if "now" in parts:
                 connection.execute(f"alter table {CHANGES} add column stored_state text generated always as"
                                    f" ({self._expression}) stored")
-            for name in indexes:
-                connection.execute(self._indexes[name])
-            if counted:
-                for made in self._triggers:
+                for made in (*(self._indexes[name] for name in STATE_INDEXES), *self._triggers):
                     connection.execute(made)
-                changes = {"row": f"for each row {_WHEN} execute function library.count_loose_track_correction_states()",
-                           "row once": f"for each row {_WHEN} execute function library.evidence_count_row()",
-                           "statement": "referencing old table as removed new table as added for each statement"
-                                        " execute function library.evidence_count_statement()"}[counted]
-                connection.execute(f"create trigger evidence_states_update after update on {CHANGES} {changes}")
+            if "key" in parts:
+                connection.execute(f"alter table {CHANGES} add column state_key text collate \"C\" generated always as"
+                                   f" ({KEY}) stored")
+            for made in KEY_INDEXES if "indexes" in parts else [self._indexes[name] for name in OLD_INDEXES]:
+                connection.execute(made)
+            asked = f"current_setting('{ONCE}', true) = 'statement'"
+            if "row" in parts:
+                connection.execute(f"create trigger evidence_row after update on {CHANGES} for each row"
+                                   f" when ({_MOVED} and ({asked}) is not true)"
+                                   " execute function library.evidence_count_row()")
+            if "statement" in parts:
+                connection.execute(f"create trigger evidence_statement after update on {CHANGES}"
+                                   " referencing old table as removed new table as added for each statement"
+                                   f" when ({asked}) execute function library.evidence_count_statement()")
             connection.execute(f"truncate {COUNTS}")
         connection = isolatedPostgres._connect(self._url)
         try:
@@ -104,6 +138,12 @@ class _Table:
                 connection.execute(f"vacuum (full, analyze) {table}")
         finally:
             connection.close()
+
+    def counted(self):
+        """The totals an update left, by state: what came less what went."""
+        with isolatedPostgres._connect(self._url) as connection:
+            return {row["section"]: int(row["rows"]) for row in connection.execute(
+                f"select section, sum(row_count) as rows from {COUNTS} group by section").fetchall()}
 
 
 def _told(capsys, name, rounds, unit):
@@ -127,11 +167,16 @@ def _rounds(table, reset, timed):
             table.become(part, reset)
             kept = _Kept()
             try:
-                seen[part] = timed(kept)
+                seen[part] = timed(kept, part)
             finally:
                 kept.close()
         taken.append(seen)
     return taken
+
+
+def _joined(edits, connection):
+    """The same service inside the transaction ``connection`` already has open."""
+    return type(edits)({"ALBUM_HAVEN_APP_DATABASE_URL": "kept"}, connect=lambda _url: contextlib.nullcontext(connection))
 
 
 def _median(taken):
@@ -153,7 +198,7 @@ def test_live_what_a_loose_tracks_decision_pays_for_is_printed(watcher_repair_in
             f"select track_id, field, current_value, proposed_value from {CHANGES} where field <> 'title'").fetchall()]
     decide = dict(decision="approved", from_states=("pending",), actor_account_id=None, now=NOW)
 
-    def timed(kept):
+    def timed(kept, part):
         edits = LooseTrackEdits(fixture.config, connect=kept)
         taken = []
         for track in tracks[:COUNT + 8]:
@@ -161,10 +206,20 @@ def test_live_what_a_loose_tracks_decision_pays_for_is_printed(watcher_repair_in
             assert edits.decide(picked=[_picked(track)], **decide) == 1
             taken.append(time.perf_counter() - started)
         started = time.perf_counter()
-        assert edits.decide(picked=many, **decide) == len(many)
-        return _median(taken[8:]), (time.perf_counter() - started) * 1000
+        if PARTS[part][1]:
+            with kept(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]) as connection:
+                connection.execute(f"select set_config('{ONCE}', 'statement', true)")
+                assert _joined(edits, connection).decide(picked=many, **decide) == len(many)
+        else:
+            assert edits.decide(picked=many, **decide) == len(many)
+        taken_together = (time.perf_counter() - started) * 1000
+        if "row" in PARTS[part][0] or PARTS[part][0] == "now":
+            decided = COUNT + 8 + len(many)
+            assert table.counted() == {"state_pending": -decided, "state_approved": decided}, part
+        return _median(taken[8:]), taken_together
 
-    rounds = _rounds(_Table(fixture.setup_url),
+    table = _Table(fixture.setup_url)
+    rounds = _rounds(table,
                      [(f"update {CHANGES} set decision = null, decided_at = null", ())], timed)
     for at, name in enumerate(("one decision", f"{len(many)} decisions in one statement")):
         _told(capsys, name, [{part: values[at] for part, values in taken.items()} for taken in rounds], "ms")
@@ -180,7 +235,7 @@ def test_live_what_a_loose_tracks_stored_match_pays_for_is_printed(watcher_repai
         connection.execute(f"create table library.evidence_first as select library_id, track_id, field, state, current_value,"
                            f" proposed_value, sort_title from {CHANGES}")
 
-    def timed(kept):
+    def timed(kept, _part):
         jobs = LooseTrackJobs(fixture.config, connect=kept)
         medians = []
         for _round in range(2):

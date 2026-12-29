@@ -13,10 +13,12 @@ from datetime import date
 from music_app.services.release_identity import release_identity_key
 from music_app.services.release_mentions import plain_text
 
-_QUOTED_REVIEW = re.compile(r"^(.{2,60}?)\s+[-–—:]\s+[‘“'\"](.{1,80}?)[’”'\"]\s+(?:album\s+)?review\b", re.I)
+_QUOTED_REVIEW = re.compile(r"^(.{2,60}?)\s+[-–—:]\s+[‘“'\"](.{1,80}?)[’”'\"]\s+(?:(?:album|ep)\s+)?review\b", re.I)
 _LEAD = re.compile(r"^(?:album\s+)?review\s*[:–—-]\s*", re.I)
 # A concert review names a date and a venue where an album would stand.
 _CONCERT = re.compile(r"^(?:live|concert|gig|show|festival)\s+reviews?\b", re.I)
+# "Artist finds a new voice on 'Title'": what stands before the album is a sentence, not a name.
+_SENTENCE = re.compile(r"\s(?:on|with|in|for|from|to|at|by|about)\s+[‘“\"«]", re.I)
 _TAIL = re.compile(r"\s*(?:[(\[][^)\]]*review[^)\]]*[)\]]|[-–—|:]?\s*\b(?:album\s+)?review)\s*$", re.I)
 _YEAR = re.compile(r"\s*[(\[]\s*(?:19|20)\d\d\s*[)\]]\s*$")
 _QUOTED = re.compile(r"^(.{2,60}?)\s*[-–—:]?\s+[‘“\"«](.{1,90}?)[’”\"»]$")
@@ -64,14 +66,14 @@ def review_subject(headline: str) -> tuple[str, str, bool] | None:
     dated = bool(_YEAR.search(line))
     line = _YEAR.sub("", line).strip()
     named = _QUOTED.match(line) or _DASHED.match(line)
-    if not named or (_NEWS.search(line) and not said) or _LIST.search(line):
+    if not named or (_NEWS.search(line) and not said) or _LIST.search(line) or _SENTENCE.search(line):
         return None
     # A column's name before the artist ("Some Column: Artist") is not part of the name.
     artist = named[1].rsplit(": ", 1)[-1].strip(" -–—:")
     # A sentence about the album ("Artist finds a new voice on 'Title'") names no artist that can be trusted.
     if not artist or len(artist.split()) > ARTIST_WORDS or re.search(r"\breviews?\b", artist, re.I):
         return None
-    return artist, named[2].strip(" '\"‘’“”"), said or dated
+    return artist, named[2].strip(" '\"‘’“”-–—"), said or dated
 
 
 def review_verdict(text: str) -> str:

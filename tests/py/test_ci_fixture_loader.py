@@ -2413,7 +2413,7 @@ def test_bootstrap_teardown_rejects_unowned_pgpass_before_filesystem_deletion(tm
             "-Mode",
             "Teardown",
             "-Pgbin",
-            r"C:\Program Files\PostgreSQL\17\bin",
+            r"C:\Program Files\PostgreSQL\18\bin",
             "-DatabaseSuffix",
             "run_123_attempt_2_python_windows",
             "-RepositoryRoot",

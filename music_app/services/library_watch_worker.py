@@ -21,6 +21,8 @@ from typing import Any, Mapping
 
 _LOGGER = logging.getLogger("music_app")
 
+# The watcher's recovery after a full rescan (worker mode): queued by the scan, run by the worker that watches.
+WATCH_RECOVER_JOB_KIND = "library.watch.recover"
 WATCH_COMMIT_ANNOUNCEMENT = "watch_commit"
 WATCH_COVER_PATHS_ANNOUNCEMENT = "watch_cover_paths"
 WATCH_FOLDER_CHECK_ANNOUNCEMENT = "watch_folder_check"
@@ -99,6 +101,7 @@ class WorkerLibraryWatch:
         self.retry_seconds = float(retry_seconds)
         self.logger = logger or _LOGGER
         self.host = None
+        self._host_lock = threading.Lock()  # the host is not stopped in the middle of a recovery
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="albumhaven-library-watch", daemon=True)
         self.watching = threading.Event()
@@ -141,10 +144,12 @@ class WorkerLibraryWatch:
         """Runs the host while the lock's connection lives (a lost connection releases the lock: the host stops
         so that another worker may watch). Each round also reads the configured roots (one settings row): a
         root saved in Settings, which web reconciles itself, reaches this watcher within a round."""
+        global _WATCHING
         self.host = self._build_host()
         try:
             self.host.start(supervise=True)
             self.watching.set()
+            _WATCHING = self
             self.logger.info("Library watcher started in the worker.")
             roots = self._configured_roots()
             while not self._stop.wait(self.retry_seconds):
@@ -172,8 +177,12 @@ class WorkerLibraryWatch:
         }
 
     def _stop_host(self) -> None:
+        global _WATCHING
+        if _WATCHING is self:
+            _WATCHING = None
         self.watching.clear()
-        host, self.host = self.host, None
+        with self._host_lock:
+            host, self.host = self.host, None
         if host is None:
             return
         for stop in (host.stop_supervisor, host.stop_folder_check, host.stop_watcher):
@@ -181,6 +190,25 @@ class WorkerLibraryWatch:
                 stop()
             except Exception:
                 self.logger.warning("Stopping the library watcher failed.", exc_info=True)
+
+    def recover_after_scan(self, *, scan_mode: object, scan_started_at: object, observed_root_ids) -> bool:
+        """Re-arms the watcher after a full rescan, then clears the problems that scan resolved; False when this
+        watcher has stopped. A re-arm that fails, or leaves the watcher not running, raises and clears nothing.
+        Only problems detected before the scan started are cleared, so a late recovery leaves newer ones."""
+        with self._host_lock:
+            host = self.host
+            if host is None:
+                return False
+            roots = tuple(self._configured_roots())
+            service = host.runtime.library_watch_service
+            host.targeted_reconciler.replace_roots(roots)
+            service.replace_roots(roots)
+            if not service.is_alive:
+                raise RuntimeError("The library watcher is not running after its recovery.")
+            host.runtime.library_watch_health_service.clear_after_scan(
+                scan_mode=scan_mode, scan_started_at=scan_started_at, observed_root_ids=set(observed_root_ids or ()),
+            )
+            return True
 
     # -- the host -----------------------------------------------------------------------------------------
     def _build_host(self):
@@ -234,11 +262,57 @@ class WorkerLibraryWatch:
         return bool(row and (row["running"] if isinstance(row, Mapping) else row[0]))
 
 
+# This process's watcher while it holds the watcher lock and watches.
+_WATCHING: WorkerLibraryWatch | None = None
+
+
+def watching_here() -> bool:
+    return _WATCHING is not None
+
+
+def watcher_configured(config: Mapping[str, object]) -> bool:
+    """Whether a worker with the watch lane hosts a watcher for this configuration: not without a database,
+    and not in a browse-only install. It says what is meant to run, not whether a worker runs it right now."""
+    return bool(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()) and not config.get(
+        "SHARED_LIBRARY_BROWSE_ONLY")
+
+
+def recover_after_scan(config: Mapping[str, object], *, scan_mode: object, scan_started_at: object,
+                       observed_root_ids) -> None:
+    """The scan's end in worker mode. Where a watcher is configured: one row for the worker that watches (one
+    statement; two scans ending close together leave one waiting row, with the later scan's fields), and the
+    problems stay until that worker has re-armed. Where none is configured there is nothing to re-arm and no
+    worker would ever claim the row: the problems the scan resolved are cleared here, as in process."""
+    if not watcher_configured(config):
+        from music_app.services.library_watch_health import LibraryWatchHealthService, PostgresLibraryWatchHealthStore
+
+        LibraryWatchHealthService(PostgresLibraryWatchHealthStore(config)).clear_after_scan(
+            scan_mode=scan_mode, scan_started_at=scan_started_at, observed_root_ids=set(observed_root_ids or ()))
+        return
+    from music_app.worker import enqueue
+
+    enqueue(config, WATCH_RECOVER_JOB_KIND, dedupe_key="recover", payload={
+        "scan_mode": str(scan_mode or ""), "scan_started_at": float(scan_started_at or 0),
+        "observed_root_ids": sorted(map(str, observed_root_ids or ())),
+    })
+
+
+def run_recover_job(context: Any) -> None:
+    """The recovery job: this process's watcher re-arms itself (`WorkerLibraryWatch.recover_after_scan`), so the
+    page turns healthy only after the watcher runs again. A failed recovery fails the job, which is retried,
+    and the stored problems stay. A process that does not watch (any more), or is stopping, hands the job back
+    without spending an attempt."""
+    from music_app.worker.runner import JobStopped
+
+    watch = _WATCHING
+    payload = context.job.payload
+    if watch is None or context.stop_requested() or not watch.recover_after_scan(
+            scan_mode=payload.get("scan_mode"), scan_started_at=payload.get("scan_started_at"),
+            observed_root_ids=payload.get("observed_root_ids")):
+        raise JobStopped()
+
+
 def build_worker_library_watch(runner) -> WorkerLibraryWatch | None:
-    """The hosted service's factory: none without a database, or in a browse-only install."""
+    """The hosted service's factory: none where no watcher is meant to run."""
     config = runner.config
-    if not str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
-        return None
-    if config.get("SHARED_LIBRARY_BROWSE_ONLY"):
-        return None
-    return WorkerLibraryWatch(config, logger=runner.logger)
+    return WorkerLibraryWatch(config, logger=runner.logger) if watcher_configured(config) else None

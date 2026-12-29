@@ -1082,7 +1082,8 @@ async function confirmManualTagEdit() {
   );
   closeTagEditConfirmModal();
   if (typeof claimLocalViewStateNavigation === 'function') {
-    claimLocalViewStateNavigation();
+    // A view still loading when the save starts is never shown: the page stays the one on screen.
+    claimLocalViewStateNavigation({ restoreInterruptedNavigation: true });
   }
   const originatingViewStateRevision = readTagEditOriginViewStateRevision();
   const originatingViewRequestUrl = typeof buildApiUrl === 'function'

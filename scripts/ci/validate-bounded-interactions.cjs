@@ -17,7 +17,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { analyzeJavaScriptRepository, normalizeEndpoint } = require('./bounded-interaction-discovery.cjs');
 const { syncRegistry } = require('./bounded-interaction-registry-sync.cjs');
@@ -90,6 +90,8 @@ async function discoverRepository({ root = REPO_ROOT, registry, jsOverrides = {}
   return {
     entrypoints: [...js.entrypoints, ...py.entrypoints],
     hazards: [...js.hazards, ...py.hazards],
+    sqlText: py.sqlText,
+    reached: { ...js.reached, ...py.reached },
   };
 }
 
@@ -353,14 +355,64 @@ async function validateRepository({ root = REPO_ROOT, registry = loadRegistry(ro
 // Contracts to rerun for a change: an entry is selected when a changed path is
 // one of its owners or hosts any hazard reachable from its entrypoints, so a
 // helper change reruns every contract that reaches it without listing helpers.
-function interactionsForPaths(registry, changedPaths, discovery = { hazards: [] }) {
+// So does a change to SQL text that another module runs.
+function interactionsForPaths(registry, changedPaths, discovery) {
+  return entriesForPaths(registry, changedPaths, discovery).filter(entry => entry.proof === 'contract').map(entry => entry.id);
+}
+
+function entriesForPaths(registry, changedPaths, discovery = { hazards: [] }) {
   const changed = new Set((changedPaths || []).map(normalizePath));
   const reached = new Set(discovery.hazards.filter(hazard => changed.has(hazard.path)).map(hazard => hazard.entrypoint));
-  return (registry.interactions || [])
-    .filter(entry => entry.proof === 'contract' && (
-      entry.owners.some(owner => changed.has(owner)) || entry.entrypoints.some(key => reached.has(key))
-    ))
-    .map(entry => entry.id);
+  for (const file of changed) for (const key of discovery.sqlText?.[file]?.entrypoints || []) reached.add(key);
+  return (registry.interactions || []).filter(entry => (
+    entry.owners.some(owner => changed.has(owner)) || entry.entrypoints.some(key => reached.has(key))
+  ));
+}
+
+// The paths a --changed-paths file lists, one per line. A line git does not know (tracked, new, or deleted on this
+// branch or in the worktree) refuses the file: read as paths, a source file selects nothing and proves nothing.
+function readChangedPaths(file, root = REPO_ROOT) {
+  if (!file) throw new Error('--changed-paths needs a file listing the changed paths, one per line');
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).split('\0');
+  let base = 'HEAD';
+  // A clone without main's history (a shallow checkout) knows only the worktree's own deletions.
+  try { base = git('merge-base', 'HEAD', 'origin/main')[0].trim(); } catch { /* base stays HEAD */ }
+  const known = new Set([
+    ...git('ls-files', '-z', '--cached', '--others', '--exclude-standard'),
+    ...git('diff', '-z', '--name-only', '--no-renames', '--diff-filter=D', base),
+  ]);
+  const paths = [];
+  fs.readFileSync(file, 'utf8').split(/\r?\n/).forEach((line, index) => {
+    const changed = normalizePath(line.trim());
+    if (!changed) return;
+    if (!known.has(changed)) {
+      throw new Error(`${file} must list the changed paths, one per line: line ${index + 1} is not a path git knows: ${changed.slice(0, 120)}`);
+    }
+    paths.push(changed);
+  });
+  if (!paths.length) throw new Error(`${file} names no path: it must list the changed paths, one per line`);
+  return paths;
+}
+
+// What a run with these paths proves: per path the contracts it selected, or why it selected none.
+function describeSelection(registry, changedPaths, discovery) {
+  const selected = interactionsForPaths(registry, changedPaths, discovery);
+  const lines = changedPaths.map((changed) => {
+    const contracts = interactionsForPaths(registry, [changed], discovery);
+    const ids = entriesForPaths(registry, [changed], discovery).map(entry => entry.id);
+    const reason = ids.length ? `has registry entries, all proven statically (${ids.join(', ')})` : 'no registry entry';
+    const runners = discovery.sqlText?.[normalizePath(changed)]?.runners || [];
+    return `${changed}: ${contracts.join(', ') || reason}${runners.length ? `; its SQL text is run by ${runners.join(', ')}` : ''}`;
+  });
+  const changedSet = new Set(changedPaths.map(normalizePath));
+  const left = (registry.interactions || []).filter(entry => entry.proof === 'contract' && !selected.includes(entry.id)
+    && entry.entrypoints.some(key => discovery.reached?.[key]?.some(file => changedSet.has(file)))).map(entry => entry.id);
+  if (left.length) {
+    lines.push(`NOT RUN: ${left.length} more ${left.length === 1 ? 'contract reaches' : 'contracts reach'} a changed file `
+      + `without a measured operation in it or its SQL text, so this run does not cover ${left.length === 1 ? 'it' : 'them'}: ${left.join(', ')}`);
+  }
+  lines.push('SQL text kept in a class attribute, or returned by a method, is not followed to the modules that run it; nor is a JavaScript callback stored for later.');
+  return [`changed paths read: ${changedPaths.length}; contracts selected: ${selected.length}`, ...lines, ''].join('\n');
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -375,10 +427,9 @@ async function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (argv.includes('--changed-paths')) {
-    const file = argv[argv.indexOf('--changed-paths') + 1];
-    const changed = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
+    const changed = readChangedPaths(argv[argv.indexOf('--changed-paths') + 1]);
     const discovery = await discoverRepository({ registry });
-    process.stdout.write(`${interactionsForPaths(registry, changed, discovery).join('\n')}\n`);
+    process.stdout.write(describeSelection(registry, changed, discovery));
     return 0;
   }
   const { errors, discovery } = await validateRepository({ registry });
@@ -403,12 +454,14 @@ if (require.main === module) {
 
 module.exports = {
   WORK_CLASSES,
+  describeSelection,
   discoverRepository,
   endpointMatches,
   interactionsForPaths,
   isBareWildcard,
   loadRegistry,
   normalizeEndpoint,
+  readChangedPaths,
   validateInventory,
   validateRepository,
   validateSchema,

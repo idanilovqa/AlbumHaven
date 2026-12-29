@@ -7,7 +7,7 @@ const EXPECTED = Object.freeze({
   python: '3.11',
   componentChrome: '151.0.7922.138',
   windowsChrome: '151.0.7922.138',
-  postgresMajor: 17,
+  postgresMajor: 18,
   imageioFfmpeg: '0.8.2',
   ffmpeg: '9.0.2-essentials_build-www.gyan.dev',
 });
@@ -84,6 +84,8 @@ function collectVersions(profile, options = {}) {
     imageioFfmpeg: ffmpeg.package,
     ffmpeg: ffmpeg.version,
     ffmpegExecutable: ffmpeg.executable,
+    // GitHub's name for the runner image family, such as win25; absent off its runners.
+    runnerImage: env.ImageOS,
   };
 }
 

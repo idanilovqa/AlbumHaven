@@ -253,6 +253,13 @@
       15.6,
       18.9
     ],
+    "performance:presses-during-scan-worker": [
+      34.2,
+      16.8,
+      22.7,
+      22.6,
+      22.3
+    ],
     "performance:search-during-scan": [
       34.2,
       16.8,

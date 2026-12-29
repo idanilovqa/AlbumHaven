@@ -46,12 +46,13 @@ const STYLES = ['css/runtime/base-layout.css', 'css/button-component.css', 'css/
 const PRE_BUNDLE = ['js/app-copy.js', 'js/button-component.js', 'js/navigation-tree.js'];
 
 // A page-side fetch: list pages past the first, Artist pages and unrelated reads answer at once; first pages,
-// filter queries and details wait in window.pf until the test releases them. A released answer can hold its body
+// filter queries and details wait in window.pf until the test releases them (Artist pages too, once
+// window.pf.holdArtists is set). A released answer can hold its body
 // back (gate) so the test acts between the answer's arrival and its drawing.
 function installServer() {
   const REASONS = ['Missing year', 'Album not found'];
   const album = (key, reason) => ({ key, name: `Album ${key}`, album_artist: `Artist ${key}`, problem_reasons: [reason], detail_loaded: false });
-  const shown = Array.from({ length: 300 }, (_value, index) => album(`shown-${String(index).padStart(3, '0')}`, 'Missing year'));
+  let shown = Array.from({ length: 300 }, (_value, index) => album(`shown-${String(index).padStart(3, '0')}`, 'Missing year'));
   const owned = ['missing-a', 'missing-b', 'missing-c'].map(key => album(key, 'Album not found'));
   const respond = (body, gate = Promise.resolve()) => {
     const text = JSON.stringify(body);
@@ -64,21 +65,23 @@ function installServer() {
     const next = from + items.length;
     return { complete: next >= shown.length, has_more: next < shown.length, next_cursor: String(next), items, problem_reason_types: REASONS };
   };
-  window.pf = { requests: [], held: [], listPage };
+  window.pf = { requests: [], held: [], listPage, listOnly: (count) => { shown = shown.slice(0, count); } };
   window.fetch = async (input) => {
     const url = new URL(String(input?.url || input), location.href);
     const params = url.searchParams;
     const record = { path: url.pathname, query: url.search, at: performance.now() };
     window.pf.requests.push(record);
     if (url.pathname === '/utilities/problematic-files') {
-      if (params.get('artists') === 'true') return respond({ complete: true, has_more: false, items: [] });
-      if (!params.has('q') && !params.has('reason') && params.has('cursor')) return respond(listPage(Number(params.get('cursor')), 50));
+      const artists = params.get('artists') === 'true';
+      if (artists && !window.pf.holdArtists) return respond({ complete: true, has_more: false, items: [] });
+      if (!artists && !params.has('q') && !params.has('reason') && params.has('cursor')) return respond(listPage(Number(params.get('cursor')), 50));
     }
     if (url.pathname !== '/utilities/problematic-files' && url.pathname !== '/utilities/problematic-files/detail') return respond({});
     return new Promise(resolve => window.pf.held.push({ ...record, kind: kindOf(url), arrive: (body, gate) => resolve(respond(body, gate)) }));
   };
   function kindOf(url) {
     if (url.pathname.endsWith('/detail')) return 'detail';
+    if (url.searchParams.get('artists') === 'true') return 'artists';
     return url.searchParams.has('q') || url.searchParams.has('reason') ? 'query' : 'first-page';
   }
   // The body each held request gets: the first page re-reads its rows, a query answers the three albums.
@@ -89,6 +92,7 @@ function installServer() {
       const item = [...shown, ...owned].find(entry => entry.key === key);
       return { ...item, detail_loaded: true, tracks: [], repair_preview_rows: [], track_problem_rows: [], problematic_track_paths: [] };
     }
+    if (held.kind === 'artists') return { complete: true, has_more: false, items: [] };
     if (held.kind === 'query') return { complete: true, has_more: false, items: owned, problem_reason_types: REASONS };
     const page = listPage(0, Number(params.get('limit') || 50));
     // A refresh read after the albums went missing can already list them among its rows.
@@ -212,6 +216,66 @@ for (const order of ORDERS) {
       .filter(request => request.at > at && /[?&]cursor=/.test(request.query) && !/[?&](q|reason|artists)=/.test(request.query)).length, answeredAt);
     expect(pagedAfter, 'the near-end paging asks for the next page of the list').toBeGreaterThan(0);
     expect(await page.evaluate(() => state.utility.problematicServerSearchPendingQuery)).toBe('');
+    expect(errors).toEqual([]);
+  });
+}
+
+// FTC-UTIL-PROBLEMS-007 (run 52165436730): a repaired album left a list scrolled to its end while a refresh had
+// "Loading more results…" under the last row. That line counted as height the list keeps, so its end one moment
+// later moved the rows above the repaired album.
+for (const accepted of ['while the refresh still loads', 'before the refresh answers']) {
+  test(`a repaired album leaves a list at its end without moving it, its save accepted ${accepted}`, async ({ page }) => {
+    const errors = await mountProblematicFiles(page);
+    await page.evaluate(() => {
+      window.pf.listOnly(24);
+      state.utility.activeTab = 'problematic-files';
+      openUtilityModal({ forceLoad: true });
+    });
+    await expect.poll(() => held(page, 'first-page')).toBe(1);
+    await page.evaluate(() => window.pfRelease('first-page'));
+    await expect(listRow(page, 'shown-000')).toBeVisible();
+    await quiesce(page);
+    const list = page.locator('#utility-problematic-list');
+    await list.evaluate(element => element.scrollTo(0, element.scrollHeight));
+    await settle(page);
+    await listRow(page, 'shown-023').click();
+    await expect.poll(() => held(page, 'detail')).toBe(1);
+    await quiesce(page);
+    await list.evaluate(element => element.scrollTo(0, element.scrollHeight));
+    await settle(page);
+    // parity-check: allow-read-only-measurement-evaluate -- read the list's offset and one row's place in it
+    const place = () => list.evaluate(element => ({
+      scrollTop: element.scrollTop,
+      previousTop: element.querySelector('[data-problematic-album-key="shown-022"]').getBoundingClientRect().top
+        - element.getBoundingClientRect().top,
+    }));
+    const before = await place();
+    expect(before.scrollTop).toBeGreaterThan(100);
+
+    await page.evaluate(() => {
+      window.pf.holdArtists = true;
+      claimProblematicSaveTaskMutation('repair', findProblematicItemByKey('shown-023'), 'shown-023');
+      void loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+    });
+    await expect.poll(() => held(page, 'first-page')).toBe(1);
+    const acceptSave = () => page.evaluate(async () => {
+      window.pf.listOnly(23);
+      await settleProblematicSaveTaskMutation('repair', { reconcileSelection: true, problematicAlbum: null });
+    });
+    if (accepted === 'before the refresh answers') await acceptSave();
+    await page.evaluate(() => window.pfRelease('first-page'));
+    await expect.poll(() => held(page, 'artists')).toBe(1);
+    if (accepted === 'while the refresh still loads') await acceptSave();
+    await settle(page);
+    await expect(list.locator('[data-problematic-list-footer]')).toHaveCount(1);
+    await quiesce(page);
+
+    await expect(list.locator('[data-problematic-list-footer]')).toHaveCount(0);
+    await expect(listRow(page, 'shown-023')).toHaveCount(0);
+    await expect(list.locator('.is-active')).toHaveCount(0);
+    const after = await place();
+    expect(Math.abs(after.scrollTop - before.scrollTop)).toBeLessThanOrEqual(1);
+    expect(Math.abs(after.previousTop - before.previousTop)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   });
 }

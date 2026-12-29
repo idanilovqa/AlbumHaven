@@ -68,6 +68,7 @@ from music_app.services.library_roots import (
     get_library_roots,
     library_root_cache_identity,
     load_library_root_settings,
+    refuse_new_roots_outside,
     resolve_media_path_within_roots,
 )
 from music_app.services.library_settings import save_library_settings_and_start_refresh
@@ -780,6 +781,9 @@ async def library_settings_write(request: Request) -> JSONResponse:
             return _json_response(({"ok": False, "error": "Writing corrections in tags needs permission to edit tags."}, 403))
 
     try:
+        if bases := _app_config(request).get("ALBUM_HAVEN_LIBRARY_BROWSE_BASES"):
+            saved = await run_in_threadpool(load_library_root_settings, _app_config(request), **scope)
+            await run_in_threadpool(refuse_new_roots_outside, bases, saved, settings_payload)
         replace_live_watch_roots = getattr(
             request.app.state,
             "replace_library_watch_roots",

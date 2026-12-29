@@ -323,11 +323,11 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
         _name_files_left_alone(config, replaced, {})
         unsaved_paths.extend(replaced)
     if unsaved_paths and len(unsaved_paths) == len(changes):
+        # The record keeps its files: one without any is not a record the database takes.
         repository.mark_terminal(
             str(claimed_intent.get("id") or "").strip(),
             status="rolled_back",
             last_error="Every file of this tag edit is missing or has another file in its place.",
-            unsaved_paths=unsaved_paths,
         )
         return {"completed": 0, "rolled_back": 1, "reconciled_external": 0, "failed": 0}
     # The record drops them in the statement that finishes it.

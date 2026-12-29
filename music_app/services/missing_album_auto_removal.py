@@ -35,28 +35,35 @@ class AutoRemoval(NamedTuple):
 
 def remove_untouched_deleted(connection: Any, file_ids: Iterable[int]) -> AutoRemoval:
     """Remove the albums and loose tracks of these missing files that qualify."""
-    ids = sorted({int(file_id) for file_id in file_ids})
-    if not ids:
-        return AutoRemoval([], [])
     album_keys = []
     track_ids = []
-    # One set-based read for every candidate: it runs inside the publication transaction (PR #159 review H3).
-    for row in connection.execute(_UNTOUCHED_DELETED_SQL, {"file_ids": ids}).fetchall():
-        album_key = _value(row, "album_key")
-        if album_key is not None:
-            removed = connection.execute(
-                "select * from library.confirm_missing_album_removal(%(album_key)s)", {"album_key": str(album_key)},
-            ).fetchone()
-            if int(_value(removed, "removed_album_count") or 0) == 1:
-                album_keys.append(str(album_key))
-            continue
-        track_id = int(_value(row, "track_id"))
+    qualifying = untouched_deleted(connection, file_ids)
+    for album_key in qualifying.album_keys:
+        removed = connection.execute(
+            "select * from library.confirm_missing_album_removal(%(album_key)s)", {"album_key": album_key},
+        ).fetchone()
+        if int(_value(removed, "removed_album_count") or 0) == 1:
+            album_keys.append(album_key)
+    for track_id in qualifying.loose_track_ids:
         removed = connection.execute(
             "select * from library.remove_deleted_loose_track(%(track_id)s)", {"track_id": track_id},
         ).fetchone()
         if int(_value(removed, "removed_track_count") or 0) == 1:
             track_ids.append(track_id)
     return AutoRemoval(album_keys, track_ids)
+
+
+def untouched_deleted(connection: Any, file_ids: Iterable[int]) -> AutoRemoval:
+    """The albums and loose tracks of these missing files that qualify. Nothing is removed."""
+    ids = sorted({int(file_id) for file_id in file_ids})
+    if not ids:
+        return AutoRemoval([], [])
+    # One set-based read for every candidate: it runs inside the publication transaction (PR #159 review H3).
+    rows = connection.execute(_UNTOUCHED_DELETED_SQL, {"file_ids": ids}).fetchall()
+    return AutoRemoval(
+        [str(key) for row in rows if (key := _value(row, "album_key")) is not None],
+        [int(_value(row, "track_id")) for row in rows if _value(row, "album_key") is None],
+    )
 
 
 def _value(row: object, key: str) -> object:

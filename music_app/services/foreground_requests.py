@@ -24,7 +24,8 @@ from time import monotonic, perf_counter, process_time, sleep, thread_time
 from typing import TypeVar
 
 import anyio.to_thread
-from starlette.routing import Match
+
+from music_app.services.route_templates import matched_route_path
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -58,6 +59,8 @@ YIELD_SECONDS = 0.001
 YIELD_WORK_RATIO = 9
 _gives_up: ContextVar[bool] = ContextVar("album_haven_gives_the_interpreter_up", default=False)
 _yielded = local()
+# Inside `holding_a_lock` nothing steps aside: a request in flight can be waiting for that very lock.
+_holds_a_lock: ContextVar[bool] = ContextVar("album_haven_holds_a_lock", default=False)
 # A request whose response starts later than this after its arrival is logged with the time of each step
 # (FTC-GALLERY-NAV-032: a gallery page waited 3.07 s before its handler ran, and nothing said where).
 SLOW_REQUEST_LOG_SECONDS = 1.0
@@ -92,10 +95,9 @@ def current_request():
 def request_route(scope) -> str:
     """A request's method and route template for a log line. Its path is not for one: it can carry an album's
     key, which names the album or its folder, or a download token."""
-    for route in getattr(scope.get("app"), "routes", ()):
-        if route.matches(scope)[0] is Match.FULL:
-            return f"{scope.get('method')} {route.path}"
-    return f"{scope.get('method')} (no route)"
+    app, method = scope.get("app"), scope.get("method")
+    template = matched_route_path(app, method, scope["path"]) if hasattr(app, "routes") else None
+    return f"{method} {template or '(no route)'}"
 
 
 def _log_slow_request(scope, steps: dict, status: int) -> None:
@@ -187,7 +189,7 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
     competing with it for the interpreter and the database. Request code never waits here (11-29: a search
     during a full rescan was twice as slow while the scan loaded and grouped its whole file cache).
     Returns the seconds it waited."""
-    if _handling_request.get() or not busy():
+    if _handling_request.get() or _holds_a_lock.get() or not busy():
         return 0.0
     started = monotonic()
     wait_until_idle(max_wait_seconds)
@@ -257,6 +259,17 @@ def giving_the_interpreter_up() -> Iterator[None]:
         yield
     finally:
         _gives_up.reset(token)
+
+
+@contextmanager
+def holding_a_lock() -> Iterator[None]:
+    """For a transaction that holds a lock requests can wait for: `pause` no longer steps aside for them, which only
+    made both wait. In `giving_the_interpreter_up` it still gives way, a quarter of its work at most."""
+    token = _holds_a_lock.set(True)
+    try:
+        yield
+    finally:
+        _holds_a_lock.reset(token)
 
 
 @contextmanager

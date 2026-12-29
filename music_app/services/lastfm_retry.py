@@ -286,7 +286,7 @@ def retry_pending_lastfm_scrobbles(
                         and (library_ids is None or item.library_id in library_ids)
                     ),
                 )
-                sessions = load_saved_lastfm_sessions(connection, {item.account_id for item in loaded})
+                sessions = load_saved_lastfm_sessions(config, connection, {item.account_id for item in loaded})
                 loaded = [item for item in loaded if item.account_id in sessions]
                 pending = [item for item in loaded if is_pending_scrobble_entry(item.entry)]
                 summary["pending_before"] = summary["pending_after"] = len(pending)

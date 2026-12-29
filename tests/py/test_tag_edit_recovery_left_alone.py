@@ -52,7 +52,7 @@ class _Library:
                 library.calls.append((kwargs["status"], kwargs.get("unsaved_paths")))
 
             def mark_terminal(self, _intent_id, **kwargs):
-                library.calls.append((kwargs["status"], kwargs["unsaved_paths"]))
+                library.calls.append((kwargs["status"], kwargs.get("unsaved_paths")))
 
             def mark_recovery_failed(self, _intent_id, error, **_kwargs):
                 library.calls.append(("recovery_failed", type(error).__name__))

@@ -1367,6 +1367,32 @@ def _build_postgres_home_payload(request: Request) -> dict[str, object]:
     return payload
 
 
+# The albums one covers request may name. An id has at most 19 digits, so with its comma 100 of them are at most
+# 2,000 characters: the whole request stays under 4 KB, far below the 8 KB many proxies allow. A page with more
+# changed albums loads its whole view (ALBUM_COVERS_LIMIT in gallery-refresh-and-status.js).
+ALBUM_COVERS_LIMIT = 100
+_LARGEST_ALBUM_ID = 2**63 - 1
+
+
+@router.get("/album-covers")
+def album_covers(request: Request) -> JSONResponse:
+    """The covers of the albums a page names, after a cover run changed them: no view, no tracks."""
+    asked = str(request.query_params.get("ids") or "").split(",", ALBUM_COVERS_LIMIT)
+    if len(asked) > ALBUM_COVERS_LIMIT or not all(
+        text.isascii() and text.isdigit() and len(text) <= 19 and 0 < int(text) <= _LARGEST_ALBUM_ID for text in asked
+    ):
+        return JSONResponse({"ok": False, "error": "Invalid album ids"}, status_code=400)
+    covers = PostgresLibraryBrowseRepository(_app_config(request)).load_album_covers(
+        sorted({int(text) for text in asked}), library_id=request.state.current_actor.current_library_id,
+    )
+    # A session revoked during the read gets no cover.
+    reauthorize_action(request, "library.browse.read")
+    return JSONResponse(
+        {"ok": True, "covers": project_ordered_covers_for_request(request, covers)},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
 @router.get("/album-details")
 def album_details(request: Request) -> JSONResponse:
     # One worker serves the whole request: its reads, the authority re-check and the projections.

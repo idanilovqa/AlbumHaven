@@ -26,7 +26,7 @@ from music_app.services.musicbrainz_evidence import (
     collaboration_participants, mojibake_repair, name_keys, near_title, part_numbers)
 from music_app.services.musicbrainz_file_conversion import conversion_rows
 from music_app.services.musicbrainz_one_file import one_file_rows
-from music_app.services.musicbrainz_release_identity import credit_text
+from music_app.services.musicbrainz_release_identity import credit_text, names_no_artist
 from music_app.services.musicbrainz_track_order import lengths_agree_in_place, same_track_title, track_length_agrees
 from music_app.services.musicbrainz_waiting_values import shows_waiting
 from music_app.services.release_versions import (
@@ -1522,6 +1522,15 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         row["field"] in ("album", "album_artist") and row["kind"] != "placeholder"
         and is_drastic(row["current_value"], row["proposed_value"]) for row in rows))
     partial = album.get("partial_match")
+    # A song tagged "Various" names nobody: it takes its own artist as an empty tag does, where its pair is in no
+    # doubt, whatever another song of the album is called.
+    nameless = [row for row in rows if row["field"] == "artist" and names_no_artist(row["current_value"])]
+    if nameless:
+        proven = _proven_places(quality, pairs, own, partial == "closest")
+        whole = _proves_new_names(album, quality, pairs)
+        for row in nameless:
+            if whole or (row["disc_number"], row["track_number"], int(row.get("local_track_id") or 0)) in proven:
+                row["kind"] = "placeholder"
     automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if perfect or partial and _every_pair_agrees(quality, pairs)
                               else frozenset())
     if partial and not review_whole:

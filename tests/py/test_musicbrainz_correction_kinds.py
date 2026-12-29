@@ -2235,3 +2235,21 @@ def test_one_tagged_song_makes_the_albums_own_tags_real_ones():
     rows = compare_album(album)["rows"]
     assert not [row for row in rows if row["field"] in ("album", "album_artist") and row["current_value"] == ""]
     assert {row["track_number"] for row in rows if row["field"] == "title"} == {2, 3}
+
+
+@pytest.mark.parametrize("tagged,seconds,kind,mode", [
+    ("Various", 184, "placeholder", "auto"), ("Various Artists", 184, "placeholder", "auto"),
+    ("VA", 184, "placeholder", "auto"), ("Soundtrack", 184, "placeholder", "auto"),
+    ("Morgan Placeholder", 184, "track_artist_renamed", "review"),  # a name of somebody is no placeholder
+    ("Various", 260, "track_artist_renamed", "review"),  # nor is another recording's artist this song's
+])
+def test_a_song_tagged_as_nobody_takes_the_artists_of_the_track_it_pairs_with(tagged, seconds, kind, mode):
+    """Its title written another way ("$10 Solo") changes nothing: the release is certain and the pair with it."""
+    titles = ["Sail Out", "Harbour Song", "Last Light", "Paper Coat"]
+    album = _perfect(_album([*titles, "$10 Solo"], [*titles, "Ten Dollar Solo"], pairing=ORDER_EXACT,
+                            release_credit="Various Artists", certain_match=True), 180)
+    solo, listed = album["tracks"][-1], album["media"][0]["tracks"][-1]
+    solo["artist"], listed["length"] = tagged, seconds * 1000
+    listed["artist_credit"] = [{"name": "Robin Example", "join_phrase": " & "}, {"name": "Casey Sample"}]
+
+    assert [row for row in _rows(album) if row[0] == "artist"] == [("artist", 5, "Robin Example & Casey Sample", kind, mode)]

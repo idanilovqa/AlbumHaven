@@ -32,9 +32,10 @@ export const BONUS_JOIN_NAMED = { title: 'Night Ferry Tapes', songs: ['Ferry Son
 export const BONUS_JOIN_CONTINUED = { title: 'Quiet Engines Extras', songs: ['Late Song 1', 'Late Song 2', 'Late Song 3', 'Late Song 4'], firstNumber: 12 };
 
 // Two folders tagged as the parts of one album under a cut title, each a whole disc of one release: the release's
-// title is longer, its discs have names, and one song of the second disc is misspelt in its tag.
-export const WHOLE_DISC_ONE = { title: 'Copper Lanterns and the Quiet (CD 1)', songs: ['Dawn Song', 'Ferry Song', 'Noon Song'] };
-export const WHOLE_DISC_TWO = { title: 'Copper Lanterns and the Quiet (CD 2)', songs: ['Dusk Song', 'Lamplight Sogn'] };
+// title is longer, its discs have names, and one song of the second disc is misspelt in its tag. The folders' names
+// say no disc: folders named after their disc are one album from the first scan, before any match.
+export const WHOLE_DISC_ONE = { title: 'Copper Lanterns and the Quiet (CD 1)', folder: 'Copper Lanterns Early', songs: ['Dawn Song', 'Ferry Song', 'Noon Song'] };
+export const WHOLE_DISC_TWO = { title: 'Copper Lanterns and the Quiet (CD 2)', folder: 'Copper Lanterns Late', songs: ['Dusk Song', 'Lamplight Sogn'] };
 export const WHOLE_DISC_RELEASE = {
   title: 'Copper Lanterns and the Quiet Shore',
   discs: [{ title: 'Morning Shift', songs: WHOLE_DISC_ONE.songs }, { title: 'Night Shift', songs: ['Dusk Song', 'Lamplight Song'] }],
@@ -53,11 +54,11 @@ if owner.exists():
 source = next(root.rglob("*.mp3"), None)
 long_source = next((path for path in sorted((root / "Album Haven Last.fm Fixture" / "Signed Scrobble Journey").glob("*.mp3"))
                     if MP3(path).info.length > 31), None)
-if source is None or (long_source is None and any(album[4] for album in json.loads(sys.argv[3]))):
+if source is None or (long_source is None and any(album[5] for album in json.loads(sys.argv[3]))):
     raise RuntimeError("The bonus join fixture requires one generated MP3 source")
 owner.mkdir()
-for album, songs, first, color, long, no_artist in json.loads(sys.argv[3]):
-    folder = owner / album
+for album, folder_name, songs, first, color, long, no_artist in json.loads(sys.argv[3]):
+    folder = owner / folder_name
     folder.mkdir()
     for number, title in enumerate(songs, start=first):
         destination = folder / f"{number:02d}.mp3"
@@ -77,7 +78,7 @@ export async function createBonusJoinFixture(artist, { main = BONUS_JOIN_MAIN, b
   if (!OWNER_NAME.test(artist)) throw new Error('Invalid fixture ownership name');
   const mediaRoot = resolveWritableFixtureMediaRoot();
   const albums = [[main, 'teal'], [bonus, 'navy']].map(([album, color]) => (
-    [album.title, album.songs, album.firstNumber || 1, color, Boolean(album.long), album.noArtist || []]));
+    [album.title, album.folder || album.title, album.songs, album.firstNumber || 1, color, Boolean(album.long), album.noArtist || []]));
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env),
     ['-c', GENERATE, mediaRoot, artist, JSON.stringify(albums)], { encoding: 'utf8', windowsHide: true });
   return { ...JSON.parse(stdout), artist, mediaRoot, main, bonus };
@@ -113,7 +114,7 @@ def album(connection, title):
         join library.local_tracks tracks on tracks.album_id = albums.id
         join library.local_track_files files on files.track_id = tracks.id
         where starts_with(files.private_path, %s) and albums.title = %s
-    """, (str(owner / title) + os.sep, title)).fetchall()
+    """, (str(owner) + os.sep, title)).fetchall()
     if len(rows) != 1:
         raise RuntimeError(f"Expected one scanned fixture album named {title}, found {len(rows)}")
     songs = connection.execute(

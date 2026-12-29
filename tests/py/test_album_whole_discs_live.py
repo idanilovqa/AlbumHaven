@@ -97,9 +97,10 @@ def test_live_two_cut_titled_folders_are_one_album_of_two_named_discs_under_the_
             assert _headings(connection, first) == ({DISCS[1]}, {1: [DISCS[0]]}), step
             assert _corrected(connection, first) == (
                 TITLE, set(DISCS), {("disc_number", track_id, "2") for track_id in second["track_ids"]}), step
-        _rescan(fixture)
-        drain(fixture.config, connect=isolatedPostgres._connect)
-        corrections.refresh(album_ids=[first["id"], second["id"]])
+        if step == "the join":
+            _rescan(fixture)
+            drain(fixture.config, connect=isolatedPostgres._connect)
+            corrections.refresh(album_ids=[first["id"], second["id"]])
 
     _undo_join(fixture, library_id, "album_disc_join")
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
@@ -176,9 +177,9 @@ def test_live_the_stored_changes_of_joined_albums_are_compared_again_once_by_the
         assert numbered_on(connection) == 0
         # As stored before: the change, a signature of that comparison, and no run of the joined albums yet.
         connection.execute("""insert into library.local_album_musicbrainz_correction_rows
-              (library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, source,
+              (library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode,
                local_track_id)
-            values (%s, %s, 'track_number', 1, 1, '1', '5', 'disc_track_number', 'auto', 'musicbrainz', %s)""",
+            values (%s, %s, 'track_number', 1, 1, '1', '5', 'disc_track_number', 'auto', %s)""",
             (first["library_id"], first["album_key"], second["track_ids"][0]))
         connection.execute("update library.local_album_musicbrainz_corrections set signature = 'before'"
                            " where library_id = %s and album_key = %s", (first["library_id"], first["album_key"]))

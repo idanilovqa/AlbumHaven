@@ -170,6 +170,16 @@ test('SCROLL-BAR-HELD: rows that came above the screen while the bar was held ar
   await page.waitForTimeout(200);
   expect(await seen(), 'let go, the seven rows are listed above and the same row stands where it stood')
     .toEqual({ ...held, length: held.length + 7 * 68 });
+
+  // Read again right after the release, the list has more rows above the screen.
+  await page.evaluate(() => {
+    const came = Array.from({ length: 3 }, (_, index) => ({ key: `later-${index}` }));
+    window.list.render([...came, ...Array.from({ length: 7 }, (_, index) => ({ key: `new-${index}` })), ...window.items], '',
+      { ahead: true, pushes: false });
+  });
+  await page.waitForTimeout(150);
+  expect(await seen(), 'three more rows come above, and the same row still stands where it stood')
+    .toEqual({ ...held, length: held.length + 10 * 68 });
 });
 
 test('SCROLL-BAR-HELD: last rows taller than the held list are clipped at its top, and none of them is squeezed', async ({ page }) => {

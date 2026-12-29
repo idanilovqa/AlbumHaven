@@ -155,6 +155,25 @@ def test_live_a_folder_that_is_a_whole_release_becomes_its_album_and_no_other_fo
     assert len(library.musicbrainz.asked) == asked, "nothing changed, so MusicBrainz is not asked again"
 
 
+def _places(library):
+    return [(row["disc_number"], row["track_number"], row["title"]) for row in library.run(
+        "select tracks.disc_number, tracks.track_number, tracks.title from library.local_tracks tracks"
+        " where tracks.album_id is not null order by tracks.disc_number, tracks.track_number")]
+
+
+def test_live_songs_without_a_number_stand_in_their_releases_order(library):
+    library.add("New/Harbour rip", HARBOUR, name="{title}.flac", track_number=None)
+    library.scan()
+    library.match()
+    placed = [(None, place, title) for place, title in enumerate(HARBOUR, start=1)]
+    assert _places(library) == placed
+    library.scan()
+    assert _places(library) == placed, "a scan keeps it"
+    library.entries[0]["track_number"] = 9
+    library.scan()
+    assert _places(library)[-1] == (None, 9, HARBOUR[0]), "a number of its own comes first"
+
+
 def test_live_undo_of_one_song_takes_the_whole_folder_apart_and_redo_puts_it_back(library):
     library.add("New/Harbour rip", HARBOUR, step=10)
     library.scan()
@@ -369,6 +388,8 @@ def test_live_folders_of_one_box_are_each_its_discs_once_all_were_asked(library)
     library.match()
     assert {album for name, _songs_of in works for album in library.albums_of(name)} == {
         ("Collected Works", "Ada North")}
+    assert {(disc, title) for disc, _number, title in _places(library)} == {
+        (disc, title) for disc, (_name, songs) in enumerate(works, start=1) for title in songs}
 
 
 def test_live_nothing_is_regrouped_while_a_scan_runs(library):

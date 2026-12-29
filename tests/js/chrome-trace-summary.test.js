@@ -14,7 +14,7 @@ const TRACE = JSON.stringify({
     { ph: 'X', pid: 1, tid: 7, ts: 1000, dur: 1525000, cat: 'toplevel', name: 'ThreadPool_RunTask', args: { src_file: 'components/some/database_service.cc', src_func: 'LoadDatabase', url: 'https://example.invalid/page?who=someone' } },
     { ph: 'X', pid: 2, tid: 9, ts: 2000, dur: 4000, cat: 'devtools.timeline', name: 'ParseHTML', args: { src_file: 'C:\\Users\\secret\\place.cc', src_func: 'secret call', data: { url: 'https://example.invalid/' } } },
     { ph: 'X', pid: 2, tid: 9, ts: 9000, dur: 6000, cat: 'devtools.timeline', name: 'ParseHTML', args: { chrome_mojo_event_info: { mojo_interface_tag: 'storage.mojom.Directory', data_num_bytes: 328 } } },
-    { ph: 'B', pid: 2, tid: 9, ts: 20000, cat: 'v8', name: 'V8.GC' },
+    { ph: 'B', pid: 2, tid: 9, ts: 20000, cat: 'v8', name: 'V8.GC', args: { src_file: '/home/secret/place.cc' } },
     { ph: 'E', pid: 2, tid: 9, ts: 23500 },
     { ph: 'I', pid: 2, tid: 9, ts: 30000, cat: 'loading', name: 'firstPaint' },
   ],

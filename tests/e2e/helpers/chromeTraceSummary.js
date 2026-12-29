@@ -9,7 +9,7 @@ const LONGEST_LIMIT = 40;
 // Only names of that shape are kept: they are Chrome's constants, never anything of a page.
 function sourceOf(event) {
   const shaped = (value, shape) => (shape.test(String(value ?? '')) ? String(value) : '');
-  const file = shaped(event.args?.src_file, /^[\w./-]+\.(?:cc|h|mm)$/u);
+  const file = shaped(event.args?.src_file, /^\w[\w./-]*\.(?:cc|h|mm)$/u);
   const name = shaped(event.args?.src_func, /^[\w:~]+(?:\(\))?$/u);
   if (file) return name ? `${file} ${name}` : file;
   return shaped(event.args?.chrome_mojo_event_info?.mojo_interface_tag, /^\w+(?:\.\w+)+$/u);

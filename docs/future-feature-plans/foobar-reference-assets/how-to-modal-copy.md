@@ -1,45 +1,52 @@
 # Foobar2000 Setup Help
 
-## What Album Haven does
+## Which file to choose
 
-Foobar2000 history import is unavailable in this build. Album Haven provides setup instructions and export references. Opening this help page or downloading a reference file does not read your Foobar profile, change Foobar settings, or register a scheduled task.
+- **metadb.sqlite** is all most people need. It holds play counts, exact play times and star ratings.
+- **customdb_sqlite.db** adds loved songs, and plays from before a song was renamed or retagged. Choose it together with metadb.sqlite.
+- **A playback statistics file** is for what the database no longer has: an older XML or text export, or the file from foobar2000 1.x. If you give both, a play in both is counted once.
 
-Manual exports are snapshots. Export a new file when you want to capture later Foobar activity. A future continuous-sync feature, when explicitly enabled, will have its own limited authorization contract.
+You find the two databases here:
 
-## Components and export formats
+1. Open foobar2000 and choose `File → Preferences`.
+2. Portable installation: they are in the same folder as `foobar2000.exe`.
+3. Normal installation: paste `%APPDATA%\foobar2000-v2` into the address bar of File Explorer.
 
-Playback Statistics (`foo_playcount`) records aggregate fields such as play count, first played, last played, rating, and added time. Text Tools produces readable rows from a Header, Body, and Footer template. Enhanced Playback Statistics (`foo_enhanced_playcount`) can expose richer history arrays.
+## Import
 
-Prefer Text Tools for a readable, track-addressable manual export. Older Playback Statistics XML files may contain hashed identities that cannot be mapped reliably without matching Foobar state.
+1. Press the folder button beside **Database** and choose the file.
+2. Add a playback statistics file if you have one.
+3. Album Haven reads each file as soon as you choose it. Nothing changes yet.
+4. Look at the numbers, then press **Import**.
 
-## Standard Text Tools setup
+## Keep both in step
 
-1. Open `File -> Preferences -> Tools -> Text tools` in Foobar2000.
-2. Copy the Header and Body from `text-tools-standard-preset.txt` into the matching fields.
-3. Leave Footer empty and select Apply.
-4. Select the tracks to export.
-5. Choose `Legacy commands -> Save Text...` and save the file to a location you control.
+- **Sync** adds what foobar2000 has and Album Haven lacks. What you set in Album Haven always wins. It needs the file on the computer Album Haven runs on.
+- **Backward sync** writes your Album Haven plays into foobar2000 while it is closed, after saving a copy of its database.
 
-The standard preset exports path, artist, album, date, disc and track numbers, title, rating, aggregate play count, first and last played times, and added time as tab-separated columns.
+## Make a text export
 
-## Enhanced Text Tools setup
+Only needed if you cannot use the database.
 
-Use `text-tools-enhanced-preset.txt` only when `foo_enhanced_playcount` is installed and you need its richer history fields. Follow the same setup and export steps as the standard preset. Keep the standard preset as the default when aggregate playback fields are enough.
+1. In foobar2000 open `File → Preferences → Tools → Text Tools`.
+2. Copy the Header and the Body from the [standard preset](/utilities/integrations/foobar/assets/text-tools-standard-preset) into their fields and leave Footer empty.
+3. If you use Enhanced Playback Statistics, take the [enhanced preset](/utilities/integrations/foobar/assets/text-tools-enhanced-preset) instead: it also exports the exact play times.
+4. Press **Apply** and select your songs in a playlist.
+5. Right-click them, choose `Legacy commands → Save Text...` and save the file.
 
-## Playback Statistics XML
+## Make an XML export
 
-Choose `Library -> Playback Statistics -> Export statistics to XML...` to create a manual XML snapshot. Inspect the result before relying on it. Hashed-only track identities may not contain enough information for a later import.
+1. In foobar2000 choose `Library → Playback Statistics → Export statistics to XML...`.
+2. Choose metadb.sqlite as well when you import it: the XML names songs by number only.
 
-## Portable profiles and backups
+## foobar2000 1.x
 
-Portable installations keep profile state beside `foobar2000.exe` when `portable_mode_enabled` is present. Review `foobar-internal-setup-summary-2026-05-28.md` for the sanitized observed file categories.
+Its statistics are in the `index-data` folder, in the file named `C653739F-14B3-4EF2-819B-A3E2883230AE`. Choose it as playback statistics, together with a metadb.sqlite that knows the same songs.
 
-The optional `backup_foobar_db.ps1` helper copies selected Foobar state into a new timestamped directory. It requires explicit source and destination paths and never deletes older backups. Keep Foobar2000 closed throughout the copy. The helper refuses a running Foobar process or non-empty SQLite WAL files; it does not stop Foobar or modify/checkpoint its databases. `register_foobar_db_task.ps1` can register that helper with Windows Task Scheduler after you review both files.
+## Back up foobar2000
 
-## Optional export normalizer
+1. Close foobar2000.
+2. Run the [backup script](/utilities/integrations/foobar/assets/backup-foobar-db-script) with your foobar2000 folder and a folder for the copies.
+3. To do it on a schedule, use the [scheduled task script](/utilities/integrations/foobar/assets/register-foobar-db-task-script).
 
-`export_text_tools_stats.py` converts a standard or enhanced tab-separated Text Tools export into JSON Lines. It requires explicit input and output paths, refuses to overwrite an existing output file, and does not connect to Album Haven or Foobar2000.
-
-## Safety boundaries
-
-These scripts run outside Album Haven under your Windows account. Review them first, use paths you own, and protect exports because they may disclose local media paths and listening history. Album Haven does not launch the scripts, retain their command lines, or manage their output.
+Read a script before you run it. Album Haven never runs them itself.

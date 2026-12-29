@@ -305,6 +305,15 @@ function getProblematicAlbumNavigationOptions(album, selected) {
       attributes: { 'data-problematic-album-key': album.key },
     };
   }
+  if (album?.entity_kind === 'foobar_missing') {
+    return {
+      variant: 'wide', action: true, key: album.key, selected, label: album.name,
+      subtitle: `${Number(album.song_count).toLocaleString('en-US')} songs · Not in your library`,
+      artworkHtml: buildAlbumArtboxHtml({ state: 'missing', label: album.name }), artworkLabel: album.name,
+      count: null, countHidden: true,
+      attributes: { 'data-problematic-album-key': album.key },
+    };
+  }
   if (album?.entity_kind === 'cue_sheet') {
     const sheetName = String(album.name || '').trim() || 'CUE sheet';
     const artworkLabel = `CUE sheet ${sheetName}`;

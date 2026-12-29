@@ -15,7 +15,7 @@ function load(overrides = {}) {
     showRepairAlert(){}, showToast(){}, closeTagEditorExceptionMenu(){},
     getTagEditorElements: () => ({ form: null }), getUtilityModalElements: () => ({}), document: { querySelector: () => null }, console, setTimeout, clearTimeout, ...overrides };
   context.window = context; vm.createContext(context);
-  for (const file of ['button-component.js','path-input.js','runtime/utility-loop-playback.js','runtime/library-settings.js','runtime/utility-list-builders.js','runtime/utility-renderers-and-actions.js'])
+  for (const file of ['button-component.js','path-input.js','runtime/utility-loop-playback.js','runtime/library-settings.js','runtime/utility-list-builders.js','runtime/foobar-source.js','runtime/utility-renderers-and-actions.js'])
     vm.runInContext(fs.readFileSync(path.join(root,'music_app/static/js',file),'utf8'),context);
   context.renderUtilityModalContent = overrides.renderUtilityModalContent || (() => {});
   return context;
@@ -89,11 +89,11 @@ test('the Last.fm history section follows the import from start to ready and off
  assert.match(shown(),/>Match again</);
  assert.equal(timers.length,1);
  // The choice appears once an import exists, starts off, and a tick saves only itself.
- assert.match(shown(),/data-lastfm-unlove-removed="1"> <span>Unlove tracks unloved on Last\.fm</);
+ assert.match(shown(),/data-lastfm-unlove-removed="1">[\s\S]*Unlove tracks unloved on Last\.fm</);
  answers.push({ok:true,phase:'ready',plays_stored:225745,plays_expected:225745,error:'',can_import:true,unlove_removed:true});
  await c.loadLastfmHistoryImport({unloveRemoved:true});
  assert.deepEqual(requests.at(-1),['/utilities/integrations/lastfm/history-import','POST','{"unlove_removed":true}']);
- assert.match(shown(),/data-lastfm-unlove-removed="1" checked>/);
+ assert.match(shown(),/checked data-lastfm-unlove-removed="1">/);
 });
 
 test('a failed import shows its message and the section is absent while Last.fm is disconnected', async () => {
@@ -530,8 +530,8 @@ test('playlist integration exposes only one disabled Import control',()=>{
 
 test('Foobar shows its import section and the left guide action',()=>{
  const html=load().buildUtilityIntegrationDetail({key:'foobar',help_route:'/utilities/integrations/foobar/help'});
- assert.match(html,/data-foobar-source/);assert.match(html,/Checking the import/);
- assert.match(html,/Read setup instructions/);assert.doesNotMatch(html,/unavailable in this build|<select|<iframe/i);
+ assert.match(html,/data-foobar-source/);assert.match(html,/Loading…/);
+ assert.match(html,/data-foobar-help="1"[\s\S]*Setup instructions/);assert.doesNotMatch(html,/unavailable in this build|<select|<iframe/i);
 });
 
 test('root path rows keep browse and destructive remove inside one accessible input shell',()=>{

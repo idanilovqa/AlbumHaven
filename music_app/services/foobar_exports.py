@@ -18,7 +18,7 @@ _LOVE_COLUMNS = ("favorite", "favorites", "liked", "like", "loved", "love")
 # Anything else, such as a formula foobar2000 could not run, is no love.
 _LOVED = {"1", "♥", "❤"}
 _TAG_COLUMNS = ("artist", "album_artist", "album", "date", "discnumber", "tracknumber", "title")
-_RECORD_ID = re.compile(r"[0-9a-f]{16}")
+RECORD_ID = re.compile(r"[0-9a-f]{16}")
 # Only a file written with quoted fields starts a list of times this way.
 _QUOTED_TIMES = '\t"[""'
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -38,7 +38,7 @@ def read_xml_export(path: Path) -> FoobarSource:
 
 def _xml_song(entry: Mapping[str, str]) -> FoobarSong:
     record_id = entry.get("ID", "")
-    if not _RECORD_ID.fullmatch(record_id):
+    if not RECORD_ID.fullmatch(record_id):
         raise FoobarFormatError(f"Playback Statistics entry {record_id!r} has no valid ID.")
     try:
         count, first, last, rating = (

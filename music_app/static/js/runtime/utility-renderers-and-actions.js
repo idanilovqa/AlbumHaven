@@ -259,6 +259,11 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     }
     return;
   }
+  if (selectedEntityKind === 'foobar_missing') {
+    els.detail.innerHTML = buildFoobarMissingDetail(selectedAlbum);
+    if (!selectedAlbum.foobar_songs && !selectedAlbum.foobar_songs_failed) void loadFoobarMissingSongs(selectedAlbum);
+    return;
+  }
   if (selectedEntityKind === 'cue_sheet') {
     els.detail.innerHTML = buildCueSheetProblemDetail(selectedAlbum);
     return;

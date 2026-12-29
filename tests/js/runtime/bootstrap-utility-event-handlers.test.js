@@ -240,6 +240,8 @@ function createContext(stateOverrides = {}) {
     handleLibrarySettingsClick() {
       return false;
     },
+    handleFoobarSourceInput: () => false,
+    handleFoobarSourceChange: () => false,
     handleLibrarySettingsInput() {
       return false;
     },

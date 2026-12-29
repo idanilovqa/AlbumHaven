@@ -28,7 +28,7 @@ function createContext(overrides = {}) {
     document: { getElementById: () => null, querySelector: () => null },
     getUtilityModalElements: () => ({ overlay: { hidden: true } }),
     buildMissingAlbumMarkHtml: () => '',
-    renderUtilityLogHistory() {},
+    renderUtilityLogHistory() {}, loadFoobarSource() {},
     FormData: class FormData {
       constructor() {
         this.fields = [];

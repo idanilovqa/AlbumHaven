@@ -2875,23 +2875,22 @@ def _refresh_artist_sql() -> str:
 # again. By key: this artist's albums, and those of which it is the identity.
 _MARK_RENAMED_ALBUMS_SQL = """
     insert into library.musicbrainz_correction_refresh_marks (album_id)
-    select albums.id
-    from (select matched.id
+    select found.id
+    from (select matched.id, matched.library_id, matched.album_key
           from library.local_artist_musicbrainz_matches matches
           join library.local_albums matched
             on matched.artist_id = matches.local_artist_id and matched.library_id = matches.library_id
           where matches.local_artist_id = %(local_artist_id)s and matches.artist_mbid = %(artist_mbid)s::uuid
             and matches.credit_name is not null and matches.decision_source <> 'manual'
           union
-          select identified.id
+          select identified.id, identified.library_id, identified.album_key
           from library.local_album_artist_identities identity
           join library.local_albums identified
             on identified.library_id = identity.library_id and identified.album_key = identity.album_key
           where identity.artist_mbid = %(artist_mbid)s::uuid and identity.tag_differs
             and identity.decision_source <> 'manual') found
-    join library.local_albums albums on albums.id = found.id
     where exists (select 1 from library.local_album_musicbrainz_correction_rows correction
-                  where correction.library_id = albums.library_id and correction.album_key = albums.album_key
+                  where correction.library_id = found.library_id and correction.album_key = found.album_key
                     and correction.field = 'album_artist')
 """
 

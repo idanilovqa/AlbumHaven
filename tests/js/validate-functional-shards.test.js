@@ -36,7 +36,7 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 173],
+  ['gallery-search-visual', 174],
   ['cover-providers', 76],
   ['metadata-mutations', 103],
   ['playback-utilities', 136],

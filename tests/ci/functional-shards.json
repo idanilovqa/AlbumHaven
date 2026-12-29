@@ -3335,6 +3335,14 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
+      "case": "FTC-MBID-074 the gallery stands at the same album after the window has been as narrow as a phone and is wide again",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
       "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
       "area": "gallery-search",
       "suite": "gallery-search-visual"

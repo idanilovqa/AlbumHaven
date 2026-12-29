@@ -1108,6 +1108,42 @@ test('FTC-MBID-060 the open search suggestions stay at the search box while the 
   });
 });
 
+test('FTC-MBID-074 the gallery stands at the same album after the window has been as narrow as a phone and is wide again', { tag: '@area:gallery-search' }, async ({
+  galleryActions,
+  page,
+  stepLogger,
+}) => {
+  const { phoneHome } = galleryActions.galleryPage;
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  let before = null;
+
+  await stepLogger.step('Scroll the library\'s gallery down on a wide window and note the album at its top', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.scrollGalleryBy(1500);
+    await expect.poll(async () => (await galleryActions.readSettledGalleryTopAlbum()).scrollTop).toBeGreaterThan(700);
+    before = await galleryActions.readSettledGalleryTopAlbum();
+    expect(before.key, 'an album is at the top').not.toBe('');
+  });
+
+  await stepLogger.step('As narrow as a phone, the library\'s start is the phone\'s home page', async () => {
+    await page.setViewportSize({ width: 800, height: 760 });
+    await expect(phoneHome).toBeVisible();
+  });
+
+  await stepLogger.step('Wide again: the same album is at the gallery\'s top, where it was', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    await expect(phoneHome).toBeHidden();
+    const after = await galleryActions.readSettledGalleryTopAlbum();
+    expect({ shown: after.shown, key: after.key }, 'the album at the top').toEqual({ shown: true, key: before.key });
+    expect(Math.abs(after.offset - before.offset), `its top, ${after.offset} px from the gallery's against ${before.offset} px before`).toBeLessThanOrEqual(2);
+  });
+
+  expect(errors).toEqual([]);
+});
+
 // Album cards only. A track's right-click menu opens inside the album window or the loose-songs window; while one of
 // those is open the side bar neither hides its view buttons nor can be folded, so the page does not move under such a
 // menu. That is read from the code and has no case of its own.

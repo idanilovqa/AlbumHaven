@@ -92,6 +92,21 @@ select count(*) from library.local_album_musicbrainz_correction_rows where album
   if (added !== '1') throw new Error(`Expected one later change; stored ${added || 'none'}.`);
 }
 
+// The later change is stored here without the text a search reads; the app writes it when it next compares the album.
+// A search sent before that cannot list the change, and the page does not send its search again by itself.
+export async function waitForLaterShiftClickChangeSearchable(fixture, number, { timeout = 60000 } = {}) {
+  const key = `shift-${fixture.token}::${number3(number)}b`;
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const state = await runIsolatedSetupStatement(`
+      select coalesce(string_agg(case when search_text is null then 'no search text' else 'searchable' end, ', '), 'no row')
+      from library.local_album_musicbrainz_correction_rows where album_key = '${key}'`);
+    if (state === 'searchable') return;
+    if (Date.now() > deadline) throw new Error(`Expected the later change to be searchable; its row has: ${state}.`);
+    await new Promise((resolve) => { setTimeout(resolve, 250); });
+  }
+}
+
 export async function countShiftClickUndone({ token }) {
   return Number(await runIsolatedSetupStatement(`
     select count(*) from library.local_album_musicbrainz_correction_decisions

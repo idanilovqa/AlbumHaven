@@ -2,6 +2,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import {
   addLaterShiftClickChange,
   countShiftClickUndone,
+  waitForLaterShiftClickChangeSearchable,
   createShiftClickFixture,
   removeShiftClickFixture,
   seedShiftClickChanges,
@@ -93,6 +94,7 @@ test('FTC-MBID-052 a Shift-click across two kinds takes the changes the page has
     await expectState('case', fixture.capitals(FIRST - 1), 'Applied');
     await expectState('case', fixture.capitals(FIRST), 'Undone');
     await expectState('case', fixture.capitals(DESELECTED), 'Applied');
+    await waitForLaterShiftClickChangeSearchable(fixture, UNREAD);
     await queue.search(fixture.capitals(UNREAD).album);
     await expectState('case', fixture.capitals(UNREAD), 'Undone');
     await expectState('case', fixture.later(UNREAD), 'Applied');

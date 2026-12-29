@@ -211,6 +211,36 @@ def test_live_other_albums_are_never_looked_at(emptied, monkeypatch):
         assert _album(fixture) == before
 
 
+@pytest.mark.parametrize("cleared", ["single_cover", "ordered_selection", "no_recorded_bytes"])
+def test_live_a_cover_cleared_on_purpose_is_not_brought_back(emptied, cleared):
+    """Cleared before the look, through the app's own writes; the picture is still in the album's folder. A choice
+    without recorded bytes proves nothing and is left alone too."""
+    from music_app.routes.api_cover_helpers import persist_cover_selection_for_tracks
+    from music_app.services.ordered_cover_selection import primary_projection
+    from music_app.services.scan_cache_persistence import _jsonb, _persist_ordered_cover_selection_sql
+
+    fixture, folder = emptied
+    chosen = folder / "chosen.jpg"
+    chosen.write_bytes(CHOSEN)
+    if cleared == "single_cover":
+        persist_cover_selection_for_tracks(
+            {str(folder / "01.flac")}, None, config=fixture.config, cover_selection_origin=None, clear_selection=True)
+    elif cleared == "ordered_selection":
+        _empty(fixture, ordered_at=chosen)
+        path, projection = primary_projection([])
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            assert connection.execute(_persist_ordered_cover_selection_sql(), {
+                "album_id": _album(fixture)["id"], "expected_revision": 1, "cover_path": path,
+                "metadata": _jsonb({**projection, "selected_covers": [], "selected_covers_revision": 2}),
+            }).fetchone()
+    else:
+        _write(fixture, "Emptied Album", None, {}, without=("cover_revision",))
+    before = _album(fixture)
+
+    assert _look(fixture) is None
+    assert _album(fixture) == before
+
+
 def test_live_the_look_waits_while_a_scan_runs(emptied):
     fixture, folder = emptied
     (folder / "chosen.jpg").write_bytes(CHOSEN)

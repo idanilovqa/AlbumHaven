@@ -295,7 +295,7 @@ def choices_conflict(row, covering: tuple[str, str] | None) -> bool:
                for item in decisions)
 
 
-def _joined(also: str = "") -> str:
+def joined_parts_sql(also: str = "") -> str:
     """Each emptied part (alias `part`) with the album its tracks joined (alias `base`), and ``also`` joined."""
     return f"""unnest(%(album_ids)s::bigint[], %(base_keys)s::text[]) as joined(album_id, base_key)
       join library.local_albums as part on part.id = joined.album_id
@@ -309,40 +309,45 @@ _MANUAL_DECISION = """join library.local_album_musicbrainz_releases chosen
       on chosen.library_id = part.library_id and chosen.album_key = part.album_key and chosen.decision_source = 'manual'"""
 _COVER_KEYS = ("cover_selection_origin", "cover_selection_provenance", "selected_local_cover_source_path",
                "cover_revision", "remote_cover_url", "remote_cover_thumbnail_url", "remote_cover_source",
-               "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height")
+               "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height",
+               "local_cover_width", "local_cover_height", "cover_selection_repair_previous", "absent_cover",
+               "followed_cover", "selected_covers", "selected_covers_revision", "selected_covers_last_request")
 _COVER_ARRAY = "array[" + ", ".join(f"'{key}'" for key in _COVER_KEYS) + "]::text[]"
-_COVER_OBJECT = "jsonb_strip_nulls(jsonb_build_object(" + ", ".join(
-    f"'{key}', part.metadata -> '{key}'" for key in _COVER_KEYS) + "))"
+# The fields as they are stored: a saved order of covers keeps its empty values.
+_COVER_OBJECT = f"""(select coalesce(jsonb_object_agg(field.key, field.value), '{{}}'::jsonb)
+           from jsonb_each(part.metadata) as field where field.key = any({_COVER_ARRAY}))"""
 
+ARTWORK_ON_JOIN_SQL = f"""insert into library.local_album_additional_artworks
+    select (jsonb_populate_record(null::library.local_album_additional_artworks,
+                                  to_jsonb(art) || jsonb_build_object('album_id', base.id))).*
+    from {joined_parts_sql("join library.local_album_additional_artworks art on art.album_id = part.id")}
+      and not exists (select 1 from library.local_album_additional_artworks own where own.album_id = base.id)
+    on conflict do nothing"""
+COVER_ON_JOIN_SQL = f"""update library.local_albums as target
+    set cover_path = chosen.cover_path, metadata = (target.metadata - {_COVER_ARRAY}) || chosen.cover
+    from (select distinct on (base.id) base.id, part.cover_path, {_COVER_OBJECT} as cover
+          from {joined_parts_sql()} and part.metadata ->> 'cover_selection_origin' = 'user'
+            and base.metadata ->> 'cover_selection_origin' is distinct from 'user'
+          order by base.id, part.id) as chosen
+    where target.id = chosen.id"""
 _JOIN_STATEMENTS = (
     f"""insert into library.musicbrainz_contribution_flags
         (library_id, target_kind, album_key, source, reason, created_at, updated_at)
     select flags.library_id, 'album', base.album_key, flags.source, flags.reason, flags.created_at, flags.updated_at
-    from {_joined("join library.musicbrainz_contribution_flags flags on flags.library_id = part.library_id"
+    from {joined_parts_sql("join library.musicbrainz_contribution_flags flags on flags.library_id = part.library_id"
                   " and flags.target_kind = 'album' and flags.album_key = part.album_key")}
     on conflict do nothing""",
-    f"""insert into library.local_album_additional_artworks
-    select (jsonb_populate_record(null::library.local_album_additional_artworks,
-                                  to_jsonb(art) || jsonb_build_object('album_id', base.id))).*
-    from {_joined("join library.local_album_additional_artworks art on art.album_id = part.id")}
-      and not exists (select 1 from library.local_album_additional_artworks own where own.album_id = base.id)
-    on conflict do nothing""",
-    f"""update library.local_albums as target
-    set cover_path = chosen.cover_path, metadata = (target.metadata - {_COVER_ARRAY}) || chosen.cover
-    from (select distinct on (base.id) base.id, part.cover_path, {_COVER_OBJECT} as cover
-          from {_joined()} and part.metadata ->> 'cover_selection_origin' = 'user'
-            and base.metadata ->> 'cover_selection_origin' is distinct from 'user'
-          order by base.id, part.id) as chosen
-    where target.id = chosen.id""",
+    ARTWORK_ON_JOIN_SQL,
+    COVER_ON_JOIN_SQL,
     f"""delete from library.local_album_musicbrainz_releases as automatic
-    using (select distinct base.library_id, base.album_key from {_joined(_MANUAL_DECISION)}) as decided
+    using (select distinct base.library_id, base.album_key from {joined_parts_sql(_MANUAL_DECISION)}) as decided
     where automatic.library_id = decided.library_id and automatic.album_key = decided.album_key
       and automatic.decision_source = 'automatic'""",
     f"""insert into library.local_album_musicbrainz_releases
     select (jsonb_populate_record(null::library.local_album_musicbrainz_releases,
                                   picked.chosen || jsonb_build_object('album_key', picked.album_key))).*
     from (select distinct on (base.id) base.album_key, to_jsonb(chosen) as chosen
-          from {_joined(_MANUAL_DECISION)}
+          from {joined_parts_sql(_MANUAL_DECISION)}
           order by base.id, part.id) as picked
     on conflict do nothing""",
 )

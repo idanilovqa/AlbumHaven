@@ -792,6 +792,7 @@ function openArtistInfoThroughResize({ mobile = false, sheet = false, fits = tru
   const classes = new Set(sheet ? ['is-mobile-artist-dialog'] : ['trigger-anchor-surface']);
   const surface = {
     matches: selector => selector === '.artist-info-overlay',
+    dataset: {},
     classList: { contains: name => classes.has(name) },
     querySelector: selector => (selector === '.artist-info-overlay__body' ? body
       : selector === ':scope > header' ? { getBoundingClientRect: () => ({ height: 90 }) } : null),
@@ -819,13 +820,14 @@ function openArtistInfoThroughResize({ mobile = false, sheet = false, fits = tru
   };
   context.clearTriggerAnchor = (target) => { calls.push(['unjoined', target === surface]); classes.delete('trigger-anchor-surface'); };
   context.activateTriggerSurface = target => calls.push(['kept the open one', target === surface]);
+  const place = context.positionGalleryAnchoredSurface;
   context.positionGalleryAnchoredSurface = (target, placedAt) => calls.push(['placed', target === surface && placedAt === anchor]);
   vm.runInContext(
     "galleryMainSurfaceController = createAnchoredSurfaceController(); galleryMainSurfaceController.activate({ key: 'artist:Fable Quartet', anchor: testAnchor, surface: testSurface });",
     context,
   );
   const isOpen = () => vm.runInContext('galleryMainSurfaceController.current()?.surface === testSurface', context);
-  return { context, calls, scroll, body, limits, isOpen, keep: requireContract(context, 'keepGalleryArtistInfoThroughResize') };
+  return { context, calls, scroll, body, limits, isOpen, place, keep: requireContract(context, 'keepGalleryArtistInfoThroughResize') };
 }
 
 test('a resized window leaves the gallery where it is and the open artist panel read where it was read', () => {
@@ -839,6 +841,20 @@ test('a resized window leaves the gallery where it is and the open artist panel 
     // Too tall for the window now, it is fitted above its bottom where it hangs.
     assert.deepEqual(Object.keys(limits), fits ? [] : ['--artist-info-panel-max-height', '--artist-info-body-max-height']);
   }
+});
+
+test('after a resize the panel is fitted wherever the gallery then moves its "i", until the user scrolls', () => {
+  const { context, limits, keep, place } = openArtistInfoThroughResize({ fits: false });
+  let userScrolls = 3;
+  context.virtualGrid = { getUserScrollIntentGeneration: () => userScrolls };
+  const heights = () => ['--artist-info-panel-max-height', '--artist-info-body-max-height'].map(name => limits[name]);
+  const again = () => { for (const name of Object.keys(limits)) delete limits[name]; place(context.testSurface, context.testAnchor, 'left'); return heights(); };
+  assert.deepEqual(again(), [undefined, undefined], 'no resize yet');
+  keep();
+  const fitted = again();
+  assert.ok(fitted.every(value => /^\d+px$/.test(value)), `fitted again: ${fitted}`);
+  userScrolls += 1;
+  assert.deepEqual(again(), [undefined, undefined], 'the user scrolled: the panel follows its "i"');
 });
 
 test('the open artist panel closes on a resized wide window only when no "i" of its artist is on screen', () => {

@@ -77,7 +77,13 @@ function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
     placeGalleryAnchoredSurface(surface, anchor, align);
     return;
   }
-  const place = () => placeGalleryAnchoredSurface(surface, anchor, align);
+  const place = () => {
+    placeGalleryAnchoredSurface(surface, anchor, align);
+    const active = galleryMainSurfaceController?.current?.();
+    if (active?.surface === surface && keepsGalleryArtistInfoResizeFit(active)) {
+      constrainGalleryArtistInfoSurface(surface, anchor, getGalleryArtistInfoViewportBottom());
+    }
+  };
   if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor, { place });
   else place();
 }
@@ -252,6 +258,17 @@ function revealGalleryArtistInfoSurface(surface, anchor) {
   return offset;
 }
 
+// How often the user has scrolled the gallery; the gallery's own scrolls, as when it draws its rows anew, do not count.
+function galleryUserScrolls() {
+  return typeof virtualGrid !== 'undefined' ? virtualGrid?.getUserScrollIntentGeneration?.() : undefined;
+}
+
+// After a change of the window the gallery draws its rows anew, which moves the "i" and can scroll the gallery: until
+// the user scrolls it, the panel is fitted above the player wherever its "i" then stands.
+function keepsGalleryArtistInfoResizeFit(active) {
+  return Number.isSafeInteger(active?.resizedAtScroll) && active.resizedAtScroll === galleryUserScrolls();
+}
+
 // The window changed with the artist's panel open. The panel stays open with what it shows, read where it was read:
 // the phone's sheet on a phone-wide window, at the artist's "i" on a wider one, fitted above the player where it hangs.
 // The gallery is not scrolled for it. It closes only on a wide window with no "i" of its artist on screen.
@@ -266,6 +283,7 @@ function keepGalleryArtistInfoThroughResize({ layoutChanged = false } = {}) {
   const body = surface.querySelector?.('.artist-info-overlay__body');
   const read = Number(body?.scrollTop || 0);
   if (sheets) syncMobileArtistInfoDialog(surface, true);
+  active.resizedAtScroll = mobile ? undefined : galleryUserScrolls();
   if (mobile) {
     // A sheet hangs from no trigger: the join to the "i" goes, and the panel stays the open one.
     if (surface.classList.contains('trigger-anchor-surface') && typeof clearTriggerAnchor === 'function') {
@@ -1832,9 +1850,9 @@ function initGalleryMain() {
         if (String(settled.anchor?.dataset?.artist || '') === artist
             && isGalleryArtistInfoAnchorVisible(settled.anchor, scroll)) {
           // A panel following its divider "i" may pass behind the player, except on the reveal's
-          // own scroll. The header "i" does not move, so a panel it owns keeps fitting above the player.
+          // own scroll and on the gallery's own after a change of the window. The header "i" does not move, so a panel it owns keeps fitting above the player.
           const followsGallery = !settled.anchor.closest?.('[data-gallery-bar-instance="gallery"]');
-          if (!followsGallery || settled.revealScrollTop !== scroll.scrollTop) {
+          if (!followsGallery || (settled.revealScrollTop !== scroll.scrollTop && !keepsGalleryArtistInfoResizeFit(settled))) {
             settled.revealScrollTop = null;
             settled.surface.style?.removeProperty?.('--artist-info-panel-max-height');
             settled.surface.style?.removeProperty?.('--artist-info-body-max-height');

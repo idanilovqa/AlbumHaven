@@ -197,31 +197,23 @@ create index if not exists local_track_musicbrainz_corrections_leaving_idx
   on library.local_track_musicbrainz_corrections (leaves_at)
   where leaves_at > '-infinity' and leaves_at < 'infinity';
 
--- Their totals stand in the states' totals, as the kind 'loose_track': each statement that changes these rows adds one
--- row for each total it moves, and none when it moves no change to another state or hour.
+-- Their totals stand in the states' totals, as the kind 'loose_track'. Each change that comes, goes or moves to another
+-- state or leaving hour adds its rows there, whatever statement did it (a cascade from its track or its match too), and
+-- two writers of one change can never leave a total wrong: each row tells of itself. The triggers' WHEN is the whole
+-- gate: a row that keeps its state and its hour (a save that finds the same match, a change of its sort names) calls
+-- no function.
 create or replace function library.count_loose_track_correction_states()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
-  if TG_OP = 'INSERT' then
+  if TG_OP <> 'INSERT' and old.stored_state <> 'state_gone' then
     insert into library.musicbrainz_correction_state_counts
       (library_id, section, grouping, leaves_at, album_count, row_count)
-    select library_id, stored_state, 'loose_track', leaves_at, count(*), count(*) from added
-    where stored_state <> 'state_gone' group by library_id, stored_state, leaves_at;
-  elsif TG_OP = 'DELETE' then
+    values (old.library_id, old.stored_state, 'loose_track', old.leaves_at, -1, -1);
+  end if;
+  if TG_OP <> 'DELETE' and new.stored_state <> 'state_gone' then
     insert into library.musicbrainz_correction_state_counts
       (library_id, section, grouping, leaves_at, album_count, row_count)
-    select library_id, stored_state, 'loose_track', leaves_at, -count(*), -count(*) from removed
-    where stored_state <> 'state_gone' group by library_id, stored_state, leaves_at;
-  else
-    insert into library.musicbrainz_correction_state_counts
-      (library_id, section, grouping, leaves_at, album_count, row_count)
-    select library_id, stored_state, 'loose_track', leaves_at, sum(change), sum(change)
-    from (select library_id, stored_state, leaves_at, 1 as change from added
-          union all
-          select library_id, stored_state, leaves_at, -1 from removed) moved
-    where stored_state <> 'state_gone'
-    group by library_id, stored_state, leaves_at
-    having sum(change) <> 0;
+    values (new.library_id, new.stored_state, 'loose_track', new.leaves_at, 1, 1);
   end if;
   return null;
 end;
@@ -229,16 +221,16 @@ $$;
 revoke all on function library.count_loose_track_correction_states() from public;
 drop trigger if exists loose_track_correction_states_insert on library.local_track_musicbrainz_corrections;
 create trigger loose_track_correction_states_insert after insert on library.local_track_musicbrainz_corrections
-  referencing new table as added
-  for each statement execute function library.count_loose_track_correction_states();
+  for each row when (new.stored_state <> 'state_gone')
+  execute function library.count_loose_track_correction_states();
 drop trigger if exists loose_track_correction_states_delete on library.local_track_musicbrainz_corrections;
 create trigger loose_track_correction_states_delete after delete on library.local_track_musicbrainz_corrections
-  referencing old table as removed
-  for each statement execute function library.count_loose_track_correction_states();
+  for each row when (old.stored_state <> 'state_gone')
+  execute function library.count_loose_track_correction_states();
 drop trigger if exists loose_track_correction_states_update on library.local_track_musicbrainz_corrections;
 create trigger loose_track_correction_states_update after update on library.local_track_musicbrainz_corrections
-  referencing old table as removed new table as added
-  for each statement execute function library.count_loose_track_correction_states();
+  for each row when (old.stored_state is distinct from new.stored_state or old.leaves_at is distinct from new.leaves_at)
+  execute function library.count_loose_track_correction_states();
 
 -- The totals of the changes stored before, from the table this migration has just rewritten and in its transaction, so
 -- that no change is counted twice or missed: one pass over that table, never repeated.

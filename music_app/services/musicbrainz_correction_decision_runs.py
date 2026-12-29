@@ -46,7 +46,7 @@ _COUNTS_SQL = "(" + " union all ".join(
 
 def _loose_changes_sql(sections: str) -> str:
     """How many loose tracks' changes stand in the stored states ``sections`` names: from the states' totals, where
-    each statement that changes one keeps them (0961), never from their table."""
+    each change that comes, goes or moves keeps them (0961), never from their table."""
     return f"""(select coalesce(sum(counts.row_count), 0) from library.musicbrainz_correction_state_counts counts
           where counts.library_id = (select library_id from active_library) and counts.grouping = %(loose_kind)s
             and counts.section {sections} and {in_queue_sql("counts")})"""

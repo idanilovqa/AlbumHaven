@@ -170,6 +170,10 @@ dependencies {
     // The WebView hands a page's passkey requests to these.
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play)
+    constraints {
+        // The Play services library brings a Fragment too old for ComponentActivity's result callbacks.
+        implementation(libs.androidx.fragment)
+    }
     implementation(libs.media3.session)
     implementation(libs.okhttp)
 

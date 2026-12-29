@@ -108,7 +108,7 @@ def matched(monkeypatch):
             stored = album_leftovers(connection, library_id, ["rel-cedar"]).get("rel-cedar", [])
             page = {item["path"].rsplit("/", 1)[1].removesuffix(".flac"): item["section"]
                     for item in _album_release_pages(connection, albums["cedar"])[0] if item.get("section")}
-            labels = _album_labels(connection, library_id, albums["cedar"])
+            labels = _album_labels(connection, library_id, albums["cedar"])["labels"]
         assert {row["folder"] for row in stored} == {EXTRAS}, "one folder"
         for row in stored:
             assert row["outcome"] != "other_edition" or {

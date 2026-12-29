@@ -137,10 +137,11 @@ def load_tag_editor_folder_files(
     tracks: list[dict[str, object]] = []
     for candidate in candidates:
         try:
+            # The number before the tags: a file swapped in between then refuses the save, never takes it.
+            number = file_number(file_identity(candidate, candidate.stat()))
             values = read_editable_tag_values(candidate, set(_EDITABLE_PHYSICAL_FIELDS))
         except (OSError, RuntimeError, ValueError):
             continue
-        number = file_number(file_identity(candidate, candidate.stat()))
         tracks.append({"path": str(candidate), **shown_file_mark({"file_number": number}, candidate), **values})
 
     return {"folder_path": str(folder), "tracks": tracks}

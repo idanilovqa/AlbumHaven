@@ -147,7 +147,7 @@ def test_live_a_title_corrected_otherwise_is_kept_and_read_again(edit_route, rea
 
     assert Path(first).read_bytes() == before, "the repair wrote over the title the user had corrected"
     assert (status, payload["ok"]) == (409, False), (status, payload)
-    assert read_again == [first]
+    assert read_again == [first], (status, payload)
     _publish(edit_route, first)
     assert _scanned(edit_route, first, "title") == _persisted_title(edit_route, first) == "Corrected Elsewhere"
     assert build_text_repairs_for_entry({"title": _scanned(edit_route, first, "title")}) == {}

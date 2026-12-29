@@ -203,6 +203,9 @@ _OWNER_CHECK_EVIDENCE = frozenset({"artist_differs"})
 # and at whatever speed (matcher 16). Lengths and count carry it: titles alone never do.
 _WHOLE_TRACKLIST = frozenset({"track_list", "track_count", "durations"})
 _CERTAIN_WITH_WHOLE_TRACKLIST = frozenset({"artist_differs", "renamed_track", "speed_shifted"})
+# Under another title and another credit, fewer songs than this without the year prove no release by themselves: it
+# waits for approval ("few_songs", matcher 19).
+_SONGS_ALONE = 5
 
 
 def certainty_marker(state: object, signals) -> tuple[str | None, list[str] | None]:
@@ -217,7 +220,8 @@ def certainty_marker(state: object, signals) -> tuple[str | None, list[str] | No
     short = found & (_CAUTIOUS_EVIDENCE | _OWNER_CHECK_EVIDENCE)
     if state == "release":
         if _WHOLE_TRACKLIST <= found:
-            short -= _CERTAIN_WITH_WHOLE_TRACKLIST - ({"artist_differs"} if "headed_works" in found else set())
+            short -= _CERTAIN_WITH_WHOLE_TRACKLIST - (
+                {"artist_differs"} if found & {"headed_works", "few_songs"} else set())
         if "renamed_track" not in found:
             short -= {"bonus_extras"}
         if "numbered_gaps" in found:
@@ -2100,7 +2104,9 @@ def _sample_unresolved(albums: list[dict[str, object]], results: list[dict[str, 
                 "incomplete" in signals or not signals & {"durations", "lengths_unknown"}):
             continue
         if not own:
-            found["signals"] = sorted(set(found["signals"]) | {"artist_differs"})
+            few = found.get("title_agreement") == "tracks" and "year" not in signals \
+                and len(albums[index].get("tracks") or []) < _SONGS_ALONE
+            found["signals"] = sorted(signals | {"artist_differs"} | ({"few_songs"} if few else set()))
         results[index] = found
         releases[release["id"]] = release
     for index in {*unresolved[_MAX_SAMPLED_ALBUMS:], *unasked}:

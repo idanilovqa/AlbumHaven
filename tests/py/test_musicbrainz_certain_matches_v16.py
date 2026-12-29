@@ -46,6 +46,12 @@ def test_another_artist_s_credit_stays_to_check_without_agreeing_lengths_or_coun
     assert certainty_marker("release_group", WHOLE | {"artist_differs"}) == ("owner_check", ["artist_differs"])
 
 
+def test_few_songs_under_another_title_and_credit_stay_to_check():
+    signals = WHOLE | {"artist_differs", "recording_sample"}
+    assert certainty_marker("release", signals) == (None, None)
+    assert certainty_marker("release", signals | {"few_songs"}) == ("owner_check", ["artist_differs"])
+
+
 def test_another_credit_on_titles_headed_by_their_work_stays_to_check():
     # A concerto's movements credited to the composer against the performers' tag: the songs cannot tell.
     movements = [f"Harbour Concerto: {part}" for part in ("I. Allegro", "II. Largo", "III. Presto")] \

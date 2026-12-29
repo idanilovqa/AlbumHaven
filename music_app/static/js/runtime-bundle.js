@@ -3530,6 +3530,14 @@ function showBrowserConfirm(message) {
   return Boolean(target.confirm(String(message || '')));
 }
 
+
+function markWindowOpen() {
+  const classes = document.body?.classList;
+  const marked = classes?.contains?.('modal-open');
+  classes?.add?.('modal-open');
+  return () => { if (!marked) classes?.remove?.('modal-open'); };
+}
+
 let activeAppConfirmDialog = null;
 
 function showAppConfirmDialog(options = {}) {
@@ -3551,11 +3559,13 @@ function showAppConfirmDialog(options = {}) {
   let resolveDialog;
   const promise = new Promise(resolve => { resolveDialog = resolve; });
   activeAppConfirmDialog = { promise };
+  let releaseWindowMark = () => {};
   const finish = accepted => {
     if (activeAppConfirmDialog?.promise !== promise) return;
     listeners.forEach(([element, name, handler]) => element?.removeEventListener?.(name, handler));
     modal.hidden = true;
     activeAppConfirmDialog = null;
+    releaseWindowMark();
     resolveDialog(Boolean(accepted));
     previousFocus?.focus?.();
   };
@@ -3590,7 +3600,7 @@ function showAppConfirmDialog(options = {}) {
   acceptButton.classList?.toggle?.('ui-button--destructive', Boolean(options.danger));
   modal.style.zIndex = '140';
   modal.hidden = false;
-  document.body?.classList?.add?.('modal-open');
+  releaseWindowMark = markWindowOpen();
   cancelButton.focus?.();
   return promise;
 }
@@ -3717,6 +3727,7 @@ function showLoopDeleteConfirmDialog(loopName = '') {
     resolveDialog = resolve;
   });
   activeLoopDeleteConfirmDialog = { promise };
+  let releaseWindowMark = () => {};
 
   const finish = (accepted) => {
     if (activeLoopDeleteConfirmDialog?.promise !== promise) return;
@@ -3725,6 +3736,7 @@ function showLoopDeleteConfirmDialog(loopName = '') {
     });
     modal.hidden = true;
     activeLoopDeleteConfirmDialog = null;
+    releaseWindowMark();
     resolveDialog(Boolean(accepted));
     previousFocus?.focus?.();
   };
@@ -3758,7 +3770,7 @@ function showLoopDeleteConfirmDialog(loopName = '') {
   text.textContent = `Remove "${name}"? This will delete the saved loop file.`;
   modal.style.zIndex = '125';
   modal.hidden = false;
-  document.body?.classList?.add?.('modal-open');
+  releaseWindowMark = markWindowOpen();
   cancelButton.focus?.();
   return promise;
 }
@@ -19038,7 +19050,6 @@ function setDesktopLibraryModeRailVisible(visible) {
   desktopLibraryModeRailHideTimer = null;
   desktopLibraryModeRailHideHeld = false;
   if (show && canHide) {
-    installDesktopLibraryModeRailOverlayWatch();
     if (isBackgroundOverlayOpen()) desktopLibraryModeRailHideHeld = true;
     else startDesktopLibraryModeRailHideTimer(rail);
   }
@@ -19073,9 +19084,10 @@ const BACKGROUND_OVERLAY_IDS = [
   'track-modal', 'tag-editor-modal', 'utility-modal', 'cover-lookup-modal', 'non-album-modal', 'image-lightbox',
   'app-confirm-modal', 'app-form-modal', 'cover-lookup-delete-confirm-modal', 'loop-delete-confirm-modal',
   'loop-name-modal', 'repair-confirm-modal', 'repair-progress-overlay', 'tag-edit-confirm-modal',
+  'musicbrainz-lookup-results-modal',
 ];
 let desktopLibraryModeRailHideHeld = false;
-let desktopLibraryModeRailOverlayWatch = null;
+let backgroundOverlayWatch = null;
 
 function isBackgroundOverlayOpen() {
   return BACKGROUND_OVERLAY_IDS.some((id) => {
@@ -19084,9 +19096,23 @@ function isBackgroundOverlayOpen() {
   });
 }
 
-function installDesktopLibraryModeRailOverlayWatch() {
-  if (desktopLibraryModeRailOverlayWatch || typeof MutationObserver !== 'function') return;
-  desktopLibraryModeRailOverlayWatch = new MutationObserver(() => {
+
+
+function holdGalleryBehindOverlays() {
+  const gallery = document.getElementById('albums-scroll');
+  const anchoredForm = document.getElementById('app-form-modal')?.classList?.contains('app-form-anchored');
+  const held = BACKGROUND_OVERLAY_IDS.some((id) => (
+    document.getElementById(id)?.hidden === false && !(anchoredForm && id === 'app-form-modal')
+  ));
+  if (!gallery?.classList || gallery.classList.contains('is-behind-overlay') === held) return;
+  if (held) gallery.classList.toggle('has-scroll-bar', gallery.offsetWidth > gallery.clientWidth);
+  gallery.classList.toggle('is-behind-overlay', held);
+}
+
+function installBackgroundOverlayWatch() {
+  if (backgroundOverlayWatch || typeof MutationObserver !== 'function') return;
+  backgroundOverlayWatch = new MutationObserver(() => {
+    holdGalleryBehindOverlays();
     const rail = document.getElementById('shell-navigation-rail');
     if (isBackgroundOverlayOpen()) {
       if (desktopLibraryModeRailHideTimer === null) return;
@@ -19100,8 +19126,9 @@ function installDesktopLibraryModeRailOverlayWatch() {
   });
   BACKGROUND_OVERLAY_IDS.forEach((id) => {
     const overlay = document.getElementById(id);
-    if (overlay) desktopLibraryModeRailOverlayWatch.observe(overlay, { attributes: true, attributeFilter: ['hidden'] });
+    if (overlay) backgroundOverlayWatch.observe(overlay, { attributes: true, attributeFilter: ['hidden'] });
   });
+  holdGalleryBehindOverlays();
 }
 
 function setMobileLibraryModeRailVisible() {
@@ -19719,6 +19746,7 @@ function syncArtistsDrawerVisibility() {
 
   document.body?.classList?.toggle('artists-drawer-open', isOpen);
   installMobileLibraryModeRailGestures();
+  installBackgroundOverlayWatch();
   syncArtistTreeFoldVisibility();
 
 

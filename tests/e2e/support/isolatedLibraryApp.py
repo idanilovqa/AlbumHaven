@@ -228,6 +228,8 @@ MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000057": ("Linden Quarry", "IS"),
     # The band of MUSICBRAINZ_OTHER_TITLE_RELEASES.
     "0e2e0001-0000-4000-8000-000000000068": ("Corvane Hollow", "FI"),
+    # The artist of MUSICBRAINZ_OTHER_ARTIST_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000084": ("Tamsin Orrel", "IE"),
     # The artist of MUSICBRAINZ_CORRECTED_RELEASES.
     "0e2e0001-0000-4000-8000-000000000080": ("Imre Pellworth", "HU"),
 }
@@ -272,6 +274,12 @@ MUSICBRAINZ_OTHER_TITLE_RELEASES = {
         ("Lamplighter Reel", 20), ("Seven Tin Swallows", 25), ("The Orchard Tide", 30), ("Marrow and Pine", 35),
         ("Widow of the Weir", 28), ("Last Boat to Ansgar", 33))),
 }
+# A release whose album is tagged with another artist altogether (FTC-MBID-016): a search by the album's title finds it.
+MUSICBRAINZ_OTHER_ARTIST_RELEASES = {
+    84: ("Tamsin Orrel", "Cartwheel Meridian", (
+        ("Bellfounder's Waltz", 21), ("Nine Grey Herons", 26), ("The Paper Lighthouse", 31), ("Quarry Lane", 24),
+        ("Salt for the Ferryman", 29))),
+}
 # The releases of albums whose tags differ from them (FTC-MBID-010); the songs are those of
 # tests/e2e/helpers/correctedAlbumsFixture.js. 82 is the first recording of 83's album.
 MUSICBRAINZ_CORRECTED_RELEASES = {
@@ -294,7 +302,8 @@ MUSICBRAINZ_SONG_RELEASE_DETAILS = {
 }
 # The releases an artist's own list names.
 MUSICBRAINZ_LISTED_RELEASES = {**MUSICBRAINZ_OTHER_TITLE_RELEASES, **MUSICBRAINZ_CORRECTED_RELEASES}
-MUSICBRAINZ_SONG_RELEASES = {**MUSICBRAINZ_UNTAGGED_RELEASES, **MUSICBRAINZ_LISTED_RELEASES}
+MUSICBRAINZ_SONG_RELEASES = {**MUSICBRAINZ_UNTAGGED_RELEASES, **MUSICBRAINZ_OTHER_ARTIST_RELEASES,
+                             **MUSICBRAINZ_LISTED_RELEASES}
 MUSICBRAINZ_HYDRATION_HEARTBEAT_SECONDS = 5.0
 
 

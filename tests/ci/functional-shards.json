@@ -3750,7 +3750,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/albumOtherTitle.functional.spec.js",
-      "case": "FTC-MBID-068 an album MusicBrainz has only under another title is found by its songs, and its new title waits for approval: Write to files leaves it out of the files until then",
+      "case": "FTC-MBID-068 / FTC-MBID-016 an album MusicBrainz has only under another title is found by its songs, and its new title waits for approval, as a completely different album artist does even on a perfect match: Write to files leaves both out of the files until then",
       "area": "tag-edit",
       "suite": "metadata-mutations",
       "appEnvironment": {

@@ -90374,7 +90374,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumOtherTitle.functional.spec.js",
-    "case": "FTC-MBID-068 an album MusicBrainz has only under another title is found by its songs, and its new title waits for approval: Write to files leaves it out of the files until then",
+    "case": "FTC-MBID-068 / FTC-MBID-016 an album MusicBrainz has only under another title is found by its songs, and its new title waits for approval, as a completely different album artist does even on a perfect match: Write to files leaves both out of the files until then",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -90389,7 +90389,8 @@
     "expectedContracts": [
       "other-title-release-found-by-songs-named-in-musicbrainz-info",
       "other-title-waits-in-edits-queue-old-and-new",
-      "other-title-written-only-once-approved"
+      "other-title-written-only-once-approved",
+      "different-album-artist-waits-on-a-perfect-match-and-is-written-only-once-approved"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:album-other-title",

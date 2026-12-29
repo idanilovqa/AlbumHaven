@@ -1277,7 +1277,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueSearch.spec.js|FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else": [
       16.6
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/albumOtherTitle.functional.spec.js|FTC-MBID-068 an album MusicBrainz has only under another title is found by its songs, and its new title waits for approval: Write to files leaves it out of the files until then": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumOtherTitle.functional.spec.js|FTC-MBID-068 / FTC-MBID-016 an album MusicBrainz has only under another title is found by its songs, and its new title waits for approval, as a completely different album artist does even on a perfect match: Write to files leaves both out of the files until then": [
       150
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueWriteClearUndo.spec.js|FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file": [

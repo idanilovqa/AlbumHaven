@@ -107,6 +107,17 @@ export async function waitForLaterShiftClickChangeSearchable(fixture, number, { 
   }
 }
 
+// What the library holds of one album's change, for a failure's message: its rows with their search text and decision.
+export const describeShiftClickChange = (fixture, album) => runIsolatedSetupStatement(`
+  select coalesce(string_agg(stored.kind || ' ' || stored.field || ': search text ' || coalesce(stored.search_text, 'none')
+      || ', decision ' || coalesce((select string_agg(decided.decision, '+')
+        from library.local_album_musicbrainz_correction_decisions decided
+        where decided.library_id = stored.library_id and decided.album_key = stored.album_key
+          and decided.field = stored.field), 'none'), ' | '), 'no row')
+  from library.local_album_musicbrainz_correction_rows stored
+  where starts_with(stored.album_key, 'shift-${fixture.token}::')
+    and stored.album_key in (select albums.album_key from library.local_albums albums where albums.title = '${album}')`);
+
 export async function countShiftClickUndone({ token }) {
   return Number(await runIsolatedSetupStatement(`
     select count(*) from library.local_album_musicbrainz_correction_decisions

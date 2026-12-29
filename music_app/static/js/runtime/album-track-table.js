@@ -141,13 +141,14 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
-  if (secondary || (config.songColumns && track.album)) classes.push('album-track-table__row--secondary');
+  const songAlbum = config.songColumns ? [track.album, track.year].filter(Boolean).join(' • ') : '';
+  if (secondary || songAlbum) classes.push('album-track-table__row--secondary');
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')
     : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary, config.songColumns ? track.album : '')}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary, songAlbum)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -169,7 +170,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   ]));
   const songCells = config.songColumns ? {
     cover: { content: buildUtilityAlbumArtbox({ cover_ref: track.coverRef }, { label: `Cover of ${track.album || track.title || 'this song'}`, interactive: true, loading: 'lazy' }) },
-    album: { content: escapeHtml(track.album || '') },
+    album: { content: escapeHtml(songAlbum) },
   } : {};
   const preferenceCells = config.preferences ? {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title, foobarTaste: track.foobarTaste }) },

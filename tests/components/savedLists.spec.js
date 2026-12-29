@@ -33,7 +33,7 @@ const pageHtml = `<!doctype html><html><body><div id="app-shell">
 // As the server sends them: `song_id` is the library's own, `track_id` its file's reference.
 const fileRef = (number) => `SongFile${String(number).padStart(14, '0')}`;
 const songs = Array.from({ length: 130 }, (_, index) => ({
-  song_id: index + 1, track_id: fileRef(index + 1), path: `song-${index + 1}`, title: `Song ${index + 1}`, artist: 'Orlo', album: 'Static Bloom', cover_ref: 'cover-1',
+  song_id: index + 1, track_id: fileRef(index + 1), path: `song-${index + 1}`, title: `Song ${index + 1}`, artist: 'Orlo', album: 'Static Bloom', year: 1998, year_label: '1998', cover_ref: 'cover-1',
   duration_seconds: 200, exception_type: 'Custom Collection',
 }));
 const albums = ['Dawn', 'Hearth'].map((name, index) => ({
@@ -382,7 +382,7 @@ test('a playlist song names its artist under the title and its cover opens full 
   const first = songTitles(page).first();
   await expect(first.locator('.album-track-table__secondary')).toContainText('Orlo');
   await expect(first.locator('.album-track-table__secondary-album')).toBeHidden();
-  await expect(first.locator('[data-cdt-column="album"]')).toHaveText('Static Bloom');
+  await expect(first.locator('[data-cdt-column="album"]')).toHaveText('Static Bloom • 1998');
   await first.getByRole('button', { name: 'Enlarge Cover of Static Bloom' }).click();
   await expect(page.locator('#image-lightbox')).toBeVisible();
 });
@@ -428,7 +428,7 @@ test('songs are sent to a playlist from the right-click menu, and the open playl
   await tree(page).getByText('Late night').click();
   await expect(songTitles(page)).toHaveCount(100);
   const first = songTitles(page).first();
-  await expect(first.locator('[data-cdt-column="album"]')).toHaveText('Static Bloom');
+  await expect(first.locator('[data-cdt-column="album"]')).toHaveText('Static Bloom • 1998');
   await expect(first.locator('.album-track-table__secondary-album')).toBeHidden();
 
   for (const row of [1, 2, 3]) {
@@ -480,7 +480,7 @@ test('a narrow playlist table names the artist and album under the title', async
   await page.getByRole('button', { name: 'Playlists', exact: true }).click();
   await tree(page).getByText('Late night').click();
   const first = songTitles(page).first();
-  await expect(first.locator('.album-track-table__secondary')).toHaveText('Orlo • Static Bloom');
+  await expect(first.locator('.album-track-table__secondary')).toHaveText('Orlo • Static Bloom • 1998');
   await expect(first.locator('[data-cdt-column="album"]')).toBeHidden();
   // On a phone the narrow Plays column leaves the line under the title its room, and still holds a big number.
   await page.setViewportSize({ width: 430, height: 800 });
@@ -489,7 +489,7 @@ test('a narrow playlist table names the artist and album under the title', async
   const fits = (locator) => locator.evaluate((box) => box.scrollWidth <= box.clientWidth);
   expect(await fits(plays)).toBe(true);
   const line = first.locator('.album-track-table__secondary');
-  await line.locator(':scope > span').evaluate((text) => { text.textContent = 'Opeth • My Arms, Your Hearse'; });
+  await line.locator(':scope > span').evaluate((text) => { text.textContent = 'Opeth • My Arms, Your Hearse • 1998'; });
   expect(await fits(line)).toBe(true);
 });
 

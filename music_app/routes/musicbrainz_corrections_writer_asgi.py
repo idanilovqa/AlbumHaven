@@ -139,6 +139,8 @@ class MusicBrainzCorrectionsWriter:
         # What each album's sheet was last tried for (its row and file): a refresh after a failed try hands the
         # album over again, and it is not tried again until one of them changes.
         self._sheet_tried: dict[tuple[str, int], tuple] = {}
+        # The album being written, for the log.
+        self._album_id: object = None
 
     @property
     def _config(self):
@@ -257,7 +259,11 @@ class MusicBrainzCorrectionsWriter:
         after anything else asked for meanwhile."""
         if not file_writes_enabled(self._config):
             with self._sheets_lock:
+                handed = len(self._sheets)
                 self._sheets.clear()  # The catch-up of the next start with writing on finds them.
+            if handed:
+                _LOGGER.info("The corrections writer skips %d albums handed over for a CUE sheet: writing to files "
+                             "is off.", handed)
             return
         while True:
             with self._sheets_lock:
@@ -321,22 +327,33 @@ class MusicBrainzCorrectionsWriter:
         repository = _repository(self._config)
         album = repository.album_write(album_key=album_key, picked=True)
         rows = []
+        skipped: list[str] = []
         for row in album["rows"]:
             if row.get("kind") != CUE_KIND:
                 continue
             part = int(row.get("track_number") or 0)
             plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key, part=part)
-            if plan is None or not OneFileSteps(self._config).song_starts(plan, list(plan["tracks"])).starts:
+            if plan is None:
+                skipped.append("no plan for its file")
+                continue
+            if not OneFileSteps(self._config).song_starts(plan, list(plan["tracks"])).starts:
+                skipped.append("its songs cannot be placed yet")
                 continue
             try:
                 identity = tuple(file_identity(Path(str(plan["path"]))).values())
             except OSError:
+                skipped.append("its file could not be read")
                 continue
             tried = (row_identity(row), identity)
             if self._sheet_tried.get((album_key, part)) == tried:
+                skipped.append("tried as it is now")
                 continue
             self._sheet_tried[(album_key, part)] = tried
             rows.append(row)
+        if not rows:
+            # By the album's id: its key holds its names.
+            _LOGGER.info("The corrections writer skips the CUE sheet of album %s: %s.", album.get("album_id"),
+                         "; ".join(sorted(set(skipped))) or "no CUE sheet row to write")
         return rows
 
     async def _write_tag_job(self, job, actor_account_id: int, library_id: int, albums) -> None:
@@ -473,7 +490,11 @@ class MusicBrainzCorrectionsWriter:
         """Write one album's rows; how many were written, or None when it failed (tried again at the next run). An
         Undo from Log History of the same album waits for it, and it for an Undo."""
         async with album_lock(album_key):
-            return await self._write_album_rows(album_key, picked, actor_account_id)
+            self._album_id = None
+            written = await self._write_album_rows(album_key, picked, actor_account_id)
+            _LOGGER.info("The corrections writer finished album %s: %s.", self._album_id,
+                         "not written" if written is None else f"{written} rows written")
+            return written
 
     async def _write_album_rows(self, album_key: str, picked, actor_account_id: int) -> int | None:
         repository = _repository(self._config)
@@ -485,8 +506,14 @@ class MusicBrainzCorrectionsWriter:
             # is another change after it has lost its approval, and a pick of the old one finds none.
             await run_in_threadpool(repository.refresh, album_ids=[int(album["album_id"])])
             album = await run_in_threadpool(repository.album_write, album_key=album_key, picked=picked is not None)
+        # The log names the album by its id: its key holds its names.
+        self._album_id = album.get("album_id")
         if not album["rows"]:
+            _LOGGER.info("The corrections writer skips album %s: no row left to write.", self._album_id)
             return 0  # Written or undone since the run listed it.
+        _LOGGER.info("The corrections writer starts on album %s: %d rows (%s), %s.", self._album_id, len(album["rows"]),
+                     ", ".join(sorted({str(row.get("kind")) for row in album["rows"]})),
+                     "the rows picked" if picked is not None else "every row to write")
         known = [file for row in album["rows"] for file in row.pop("known_files", None) or ()]
         cue: dict[int, dict[str, object]] = {}
         picked = with_edition_rows(album, picked)

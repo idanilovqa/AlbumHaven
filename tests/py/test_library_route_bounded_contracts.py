@@ -18,6 +18,7 @@ import pytest
 
 from music_app.services import library_roots as library_roots_module
 from music_app.services.library_roots import normalize_library_root_settings
+from tests.py.made_up_song_files import use_made_up_song_files
 from tests.py.asgi_testing import InMemoryTrackReferences, create_test_asgi_app, decode_json, run_asgi_request
 from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_in_process_proof, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
@@ -666,6 +667,7 @@ def test_repair_album_route_contract_reads_only_the_repaired_album_at_production
         api_wave_a_asgi_routes, "_apply_repairs_worker",
         lambda path, repairs: written.append((path, dict(repairs))) or (path, True, sorted(repairs)),
     )
+    use_made_up_song_files(monkeypatch)
     finalized: list[dict[str, object]] = []
     # The save task finalizes on its own registered worker.
     monkeypatch.setattr(api_wave_a_asgi_routes, "queue_finalize_save_task", lambda **kwargs: finalized.append(kwargs))
@@ -872,6 +874,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
     monkeypatch.setattr(api_wave_a_asgi_routes, "library_root_cache_identity", lambda _config: "contract-root")
     # The tag writer is media I/O outside this contract; it reports the fields it wrote.
     monkeypatch.setattr(api_wave_a_asgi_routes, "_apply_repairs_worker", lambda path, repairs: (path, True, sorted(repairs)))
+    use_made_up_song_files(monkeypatch)
     real_builder = edit_state.build_albums_from_file_cache
     builder_counts: list[OperationCounts] = []
 
@@ -1075,6 +1078,7 @@ def _measure_corrections_writer(library_app, tmp_path, monkeypatch, track_count:
     monkeypatch.setattr(ignored_repairs, "load_ignored_repair_keys", lambda _config: set())
     monkeypatch.setattr(api_wave_a_asgi_routes, "library_root_cache_identity", lambda _config: "contract-root")
     monkeypatch.setattr(api_wave_a_asgi_routes, "_apply_repairs_worker", lambda path, repairs: (path, True, sorted(repairs)))
+    use_made_up_song_files(monkeypatch)
     database, counts = _correction_library(library_app, tmp_path / f"corrections-{track_count}-{pending_albums}", track_count, pending_albums)
     # The real builder even when an earlier size of the same test counted it: each size counts its own calls.
     real_builder = getattr(edit_state.build_albums_from_file_cache, "__wrapped__", edit_state.build_albums_from_file_cache)

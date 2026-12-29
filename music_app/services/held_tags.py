@@ -7,7 +7,6 @@ record is written. The record keeps them too: a start after a stop puts back the
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
@@ -39,30 +38,19 @@ def _assign(audio, name: str, values: list[str]) -> None:
         pass
 
 
-def read_held_tags(jobs: Iterable[tuple[str, object, Mapping[str, str]]], workers: int) -> dict[str, HeldTags]:
-    """The edited tags of each (path, entry, repairs) job's file: one open per file, on the save's own workers. A file
-    that cannot be read now is left out: its write reports it, and a put-back goes by the library's entry."""
-    def read(job) -> HeldTags | None:
-        path, _entry, repairs = job
-        try:
-            audio = open_tag_file(Path(path), easy=True)
-            if audio is None:
-                return None
-            names = {EASY_TAG_NAMES[field] for field in repairs if field in EASY_TAG_NAMES}
-            return HeldTags({name: _values(audio, name) for name in sorted(names)}, dict(repairs))
-        except Exception:
-            return None
-
-    jobs = list(jobs)
-    if not jobs:
-        return {}
-    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(jobs)))) as pool:
-        return {job[0]: held for job, held in zip(jobs, pool.map(read, jobs)) if held is not None}
+def read_file_tags(path: str, repairs: Mapping[str, str]) -> HeldTags:
+    """The file's own values of the tags the repairs write. One open."""
+    with file_write_step("open_tags"):
+        audio = open_tag_file(Path(path), easy=True)
+    names = {EASY_TAG_NAMES[field] for field in repairs if field in EASY_TAG_NAMES}
+    # A file mutagen does not know has no tags to put back: its write refuses it.
+    return HeldTags({} if audio is None else {name: _values(audio, name) for name in sorted(names)}, dict(repairs))
 
 
-def recorded_tags(held: HeldTags | None) -> dict[str, list[str]] | None:
-    """The tags as the save's record keeps them; None when it cannot (Postgres takes no NUL and no half character)."""
-    if held is None or not held.tags:
+def recorded_tags(held: object) -> dict[str, list[str]] | None:
+    """The tags as the save's record keeps them; None when there are none, or when it cannot keep them (Postgres takes
+    no NUL and no half character): then only the running save can put the file back exactly."""
+    if not isinstance(held, HeldTags) or not held.tags:
         return None
     text = "".join(value for values in held.tags.values() for value in values)
     try:

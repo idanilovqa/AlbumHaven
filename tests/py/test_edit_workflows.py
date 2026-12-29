@@ -14,7 +14,13 @@ from music_app.services.metadata import TagVerificationError
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
 )
+from tests.py.made_up_song_files import use_made_up_song_files
 from tests.py.runtime_testing import configure_test_app_paths
+
+
+@pytest.fixture(autouse=True)
+def _made_up_song_files(monkeypatch):
+    use_made_up_song_files(monkeypatch)
 
 
 @pytest.fixture

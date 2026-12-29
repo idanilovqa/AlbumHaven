@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.made_up_song_files import use_made_up_song_files
 from tests.py.bounded_interactions import OperationCounts
 from tests.py.live_library_contracts import counting_library_sql, live_app, measure_live_scans, seed_scaled_library
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
@@ -93,6 +94,7 @@ def test_live_edit_tags_saves_only_the_edited_album(watcher_repair_inventory, tm
     tracks = _album(fixture, "I Found the F", "Black Cat")
     # The tag writer is media I/O outside this measure; it reports the fields it wrote.
     monkeypatch.setattr(api_wave_a_asgi_routes, "_apply_repairs_worker", lambda path, repairs: (path, True, sorted(repairs)))
+    use_made_up_song_files(monkeypatch)
 
     def run(album_count: int) -> OperationCounts:
         seed_scaled_library(fixture, album_count, tracks)

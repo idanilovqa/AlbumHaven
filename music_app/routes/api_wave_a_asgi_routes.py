@@ -1265,13 +1265,13 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
                 exception_rollbacks[path] = normalize_exception_value(
                     previous_entry.get("exception_type")
                 )
-            media_fields = path_field_names & _MEDIA_TAG_EDIT_FIELDS
-            if not media_fields:
+            if path not in held_tags:
+                if path_field_names & _MEDIA_TAG_EDIT_FIELDS:
+                    failures.append(f"{path}: the file's own tags were not read")
                 continue
             try:
                 put_back_media_tags(
-                    _apply_repairs_worker, path, previous_entry, media_fields, held_tags.get(path),
-                    patience=restore_patience, verified_media_write=verified_media_write,
+                    path, held_tags[path], patience=restore_patience, verified_media_write=verified_media_write,
                 )
             except Exception as exc:
                 failures.append(f"{path}: {exc}")

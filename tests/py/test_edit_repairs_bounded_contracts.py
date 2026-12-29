@@ -44,7 +44,7 @@ def _repair_one_file(tmp_path, monkeypatch, in_flight: int, *, resolve_every_ent
         counts = OperationCounts()
         with count_filesystem_and_media(monkeypatch, counts):
             result = edit_workflows._write_media_tags(
-                edit_state.apply_repairs_worker, None, str(target), {}, {"title": "Repaired"},
+                edit_state.apply_repairs_worker, None, str(target), {}, {"title": "Repaired"}, None,
             )
     assert result == (str(target), True, ["title"]) and written == [target], "the one file is written once"
     return counts

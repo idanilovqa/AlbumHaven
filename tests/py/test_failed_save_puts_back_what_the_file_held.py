@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from mutagen.easyid3 import EasyID3
 
+from music_app.routes import api_wave_a_asgi_routes
 from music_app.services import (
     cache, edit_workflows, held_tags, library_roots, metadata, scan_cache_persistence, tag_edit_recovery,
 )
@@ -59,7 +60,7 @@ def _failed_save(tmp_path, entry, first, repairs, *, meanwhile=lambda: None, ver
         action_name="Edit tags",
         failure_prefix="Failed to edit tags for",
         edit_write_workers=1,
-        held_tags=held_tags.read_held_tags(jobs, 1),
+        held_tags=edit_workflows.read_held_tags(jobs, 1),
         verified_media_write=verified_media_write,
     )
     assert writes and writes[0] == repairs, "the first file was written before the save failed"
@@ -151,7 +152,7 @@ def test_another_song_that_took_the_files_place_gets_no_tag_of_the_failed_save(t
 def test_a_year_the_file_keeps_in_another_form_is_put_back(tmp_path):
     """ID3 stores the year 200 as "0200": the save's own value, not another program's."""
     first = _mp3(tmp_path / "01.mp3", _FULL)
-    held = held_tags.read_held_tags([(str(first), {}, {"year": "200"})], 1)[str(first)]
+    held = edit_workflows.read_held_tags([(str(first), {}, {"year": "200"})], 1)[str(first)]
     with pytest.raises(metadata.TagVerificationError):
         metadata.apply_text_repairs_to_file(first, {"year": "200"})
 
@@ -196,7 +197,7 @@ def test_a_start_after_a_stop_between_two_files_puts_back_the_tags_the_first_fil
     paths = [str(first), str(second)]
     entries = {path: metadata._read_metadata_for_file(Path(path)) for path in paths}
     repairs = {"album": "New"}
-    held = held_tags.read_held_tags([(path, entries[path], repairs) for path in paths], 1)
+    held = edit_workflows.read_held_tags([(path, entries[path], repairs) for path in paths], 1)
     changes = _validate_changes([
         {
             "path": path, "old_values": {"album": "Album"}, "requested_values": repairs,
@@ -220,7 +221,7 @@ def test_a_start_knows_a_file_without_the_edited_tag_as_unchanged(monkeypatch, t
     paths = [str(first), str(second)]
     entries = {path: metadata._read_metadata_for_file(Path(path)) for path in paths}
     repairs = {"album_artist": "New"}
-    held = held_tags.read_held_tags([(path, entries[path], repairs) for path in paths], 1)
+    held = edit_workflows.read_held_tags([(path, entries[path], repairs) for path in paths], 1)
     changes = _validate_changes([
         {"path": path, "old_values": {"album_artist": "Artist"}, "requested_values": repairs,
          "held_tags": held_tags.recorded_tags(held[path])}
@@ -232,3 +233,42 @@ def test_a_start_knows_a_file_without_the_edited_tag_as_unchanged(monkeypatch, t
 
     assert summary["rolled_back"] == 1
     assert _held(first) == _held(second) == tags
+
+
+def test_a_repair_the_database_refused_gives_the_file_its_own_tags_back(monkeypatch, tmp_path):
+    first = _mp3(tmp_path / "01.mp3", {**_FULL, "artist": ["One", "Two"]})
+    path, before, captured = str(first), _held(first), {}
+    monkeypatch.setattr(
+        api_wave_a_asgi_routes, "_selected_postgres_media_write_queue_finalize_save_task",
+        lambda **kwargs: captured.update(kwargs))
+    held = edit_workflows.read_held_tags([(path, {}, {"artist": "New"})], 1)
+    metadata.apply_text_repairs_to_file(first, {"artist": "New"})
+
+    api_wave_a_asgi_routes._asgi_selected_postgres_media_write_queue_finalize_save_task_builder(
+        SimpleNamespace(state=SimpleNamespace(history_scope=None)))(config={}, held_tags=held)
+    captured["compensate_save_task"](
+        changed_paths={path}, previous_file_entries={path: {"artist": "One & Two"}},
+        updated_file_entries={path: {"artist": "New"}}, changed_field_names={"artist"})
+
+    assert _held(first) == before
+
+
+def test_a_save_opens_each_file_once_more_than_its_write_does(monkeypatch, tmp_path):
+    """The write opens a file and reads it back; what the file held before costs one open more, however many files."""
+    songs = [_mp3(tmp_path / f"{index:02}.mp3", _FULL) for index in range(1, 7)]
+    opened, open_file = [], metadata.MutagenFile
+
+    def counted(path, *args, **kwargs):
+        opened.append(str(path))
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(metadata, "MutagenFile", counted)
+    jobs = [(str(song), {"path": str(song)}, {"title": "New", "genre": "Jazz"}) for song in songs]
+    held = edit_workflows.read_held_tags(jobs, 4)
+    assert sorted(opened) == sorted(map(str, songs))
+
+    for path, _entry, repairs in jobs:
+        metadata.apply_text_repairs_to_file(Path(path), repairs)
+
+    assert sorted(opened) == sorted(str(song) for song in songs for _open in range(3))
+    assert all(values.tags == {"genre": ["Rock"], "title": ["Song"]} for values in held.values())

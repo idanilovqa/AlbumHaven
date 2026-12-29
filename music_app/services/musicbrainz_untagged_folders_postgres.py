@@ -13,7 +13,7 @@ from music_app.services.loose_track_states import CHANGES
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_tracks import JOB_KIND as LOOSE_TRACK_JOB_KIND
-from music_app.services.musicbrainz_loose_tracks import LOOSE_TRACK_MATCHER_VERSION, tag_changes
+from music_app.services.musicbrainz_loose_tracks import LOOSE_TRACK_MATCHER_VERSION, held_values, tag_changes
 from music_app.services.musicbrainz_loose_tracks_postgres import (
     _DROP_CHANGES_SQL,
     _SORT_CHANGES_SQL,
@@ -139,7 +139,7 @@ _MOVED_TO_SQL = """
     where matches.untagged_folder_id = %(id)s and folders.id <> %(id)s
 """
 # A song no longer of the folder's release is a loose track again, compared by itself. A change that was written or
-# undone stays for its Undo and its days in the queue.
+# undone stays for its Undo and its days in the queue, and an approved one until the song is compared by itself.
 _LEAVE_FOLDER_SQL = f"""
     with left_songs as (
       update library.local_track_musicbrainz_matches
@@ -163,7 +163,7 @@ _LEAVE_FOLDER_SQL = f"""
     delete from library.local_track_musicbrainz_corrections changes
     using left_songs
     where changes.library_id = left_songs.library_id and changes.track_id = left_songs.track_id
-      and changes.written_at is null and changes.decision is distinct from 'undone'
+      and changes.written_at is null and changes.decision is null
 """
 _STORE_SONG_SQL = """
     insert into library.local_track_musicbrainz_matches (
@@ -375,7 +375,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
             "album": album,
             "fields": [change["field"] for change in changes], "states": [change["state"] for change in changes],
             "current_values": [change["current_value"] for change in changes],
-            "proposed_values": [change["proposed_value"] for change in changes]}
+            "proposed_values": [change["proposed_value"] for change in changes], "held": json.dumps(held_values(song))}
         connection.execute(_STORE_SONG_SQL, params)
         connection.execute(_DROP_CHANGES_SQL, params)
         connection.execute(_SORT_CHANGES_SQL, params)

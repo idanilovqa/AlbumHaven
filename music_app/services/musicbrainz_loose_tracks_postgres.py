@@ -9,7 +9,7 @@ from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.loose_track_states import HELD_SQL, HOLD_TRACK_SQL
 from music_app.services.musicbrainz_corrections_postgres import leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _positive_id
-from music_app.services.musicbrainz_loose_tracks import JOB_KIND, LOOSE_TRACK_MATCHER_VERSION
+from music_app.services.musicbrainz_loose_tracks import JOB_KIND, LOOSE_TRACK_MATCHER_VERSION, held_values
 from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue
 
 _ENTRY = "files.metadata #>> '{scan_cache,file_entry,%s}'"
@@ -118,11 +118,14 @@ _STORE_SQL = """
     returning track_id
 """
 # A change no longer found goes, unless it was written or undone: those stay for their Undo and their days in the queue.
-# One found by the song's sound (0955) goes only for a certain match.
+# One found by the song's sound (0955) goes only for a certain match. An approved one stays to be written while the tag
+# is still the one it was approved over (%(held)s): the approval is the user's, and a look-up takes none back.
 _DROP_CHANGES_SQL = f"""{HOLD_TRACK_SQL}
     delete from library.local_track_musicbrainz_corrections
     where library_id = %(library_id)s and track_id = %(track_id)s and field <> all(%(fields)s::text[])
-      and written_at is null and decision is distinct from 'undone' and (found_by = 'names' or %(state)s = 'certain')
+      and written_at is null and decision is distinct from 'undone'
+      and (decision is distinct from 'approved' or current_value is distinct from %(held)s::jsonb ->> field)
+      and (found_by = 'names' or %(state)s = 'certain')
       and {HELD_SQL}
 """
 # A track is one item of the queue, so all its changes sort alike.
@@ -162,9 +165,12 @@ _STORE_CHANGES_SQL = f"""
           decided_by_account_id = null, written_at = null, put_back_at = null, write_failed_at = null
       -- The same change found again keeps its decision and its time in the queue; an undone one is not proposed again,
       -- a written one the file shows stays for its Undo, and an old value still owed to the file is put back first.
+      -- An approved one stays to be written, however certain it is now and whatever else is found for the same tag.
       where not (
         (kept.current_value, kept.proposed_value) = (excluded.current_value, excluded.proposed_value)
           and (kept.state = excluded.state or kept.after_undo or kept.decision is not distinct from 'undone')
+        or kept.decision is not distinct from 'approved' and kept.written_at is null
+          and kept.current_value = excluded.current_value
         or kept.written_at is not null and kept.decision is distinct from 'undone'
           and kept.proposed_value = excluded.current_value
         or kept.pending_write is not distinct from 'put_back')
@@ -271,7 +277,7 @@ class LooseTrackJobs(EnrichmentJobQueue):
             "observed_at": observed_at, "fields": [change["field"] for change in changes],
             "states": [change["state"] for change in changes],
             "current_values": [change["current_value"] for change in changes],
-            "proposed_values": [change["proposed_value"] for change in changes]}
+            "proposed_values": [change["proposed_value"] for change in changes], "held": json.dumps(held_values(track))}
         with self._connect(self._database_url) as connection:
             if not connection.execute(_STORE_SQL, params).fetchone():
                 return

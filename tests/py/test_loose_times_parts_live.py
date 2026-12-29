@@ -1,6 +1,6 @@
 """Evidence only, never merged: what a loose track's decision and save pay for the stored state as 0961 makes it, and
 for a cheaper form: a short stored key, its indexes in the place of the old ones, and totals counted once a row, or
-once for a statement that asks for it. The forms change in one database, round by round, and each operation is timed
+once for a statement of many: by a second trigger, or by that statement itself. The forms change in one database, round by round, and each operation is timed
 on a kept connection; the bare table is timed twice, which shows the noise."""
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ COUNTS = "library.musicbrainz_correction_state_counts"
 OLD_INDEXES = ("local_track_musicbrainz_corrections_queue_idx", "local_track_musicbrainz_corrections_flat_idx")
 STATE_INDEXES = ("local_track_musicbrainz_corrections_state_idx", "local_track_musicbrainz_corrections_flat_state_idx",
                  "local_track_musicbrainz_corrections_leaving_idx")
-ROUNDS, COUNT = 12, 40
+ROUNDS, COUNT = 20, 200
 # A short stored key of the same columns the stored state is read from: a letter for each.
 KEY = ("left(state, 1) || coalesce(left(decision, 1), '-') || case when written_at is null then '-' else 'w' end"
        " || case when write_failed_at is null then '-' else 'f' end"
@@ -31,15 +31,13 @@ KEY_INDEXES = (
     f"create index evidence_flat_key_idx on {CHANGES} (library_id, state_key, flat_artist, flat_title,"
     " (('loose-track:' || track_id::text) collate \"C\"), track_id, leaves_at)")
 ONCE = "album_haven.loose_counts"
-# What stands in the table beside the bare one, and whether many decisions ask to be counted once.
+# What stands in the table beside the bare one, and who counts many decisions once: nobody, the statement, a trigger.
 PARTS = {
-    "bare": ("", False),
-    "now (state, its indexes, a trigger a row)": ("now", False),
-    "key": ("key", False),
-    "key, its indexes for the old ones": ("key indexes", False),
-    "key, indexes, a trigger a row": ("key indexes row", False),
-    "key, indexes, both triggers, many counted once": ("key indexes row statement", True),
-    "bare again": ("", False),
+    "bare": ("", ""),
+    "a trigger a row that knows no setting": ("key indexes row plain", ""),
+    "key, indexes, a trigger a row": ("key indexes row", "itself"),
+    "a trigger a row and one a statement": ("key indexes row statement", "trigger"),
+    "bare again": ("", ""),
 }
 _SECTION = """case
   when substr({key}, 5, 1) = 'l' then case
@@ -124,7 +122,7 @@ class _Table:
             asked = f"current_setting('{ONCE}', true) = 'statement'"
             if "row" in parts:
                 connection.execute(f"create trigger evidence_row after update on {CHANGES} for each row"
-                                   f" when ({_MOVED} and ({asked}) is not true)"
+                                   f" when ({_MOVED}{'' if 'plain' in parts else f' and ({asked}) is not true'})"
                                    " execute function library.evidence_count_row()")
             if "statement" in parts:
                 connection.execute(f"create trigger evidence_statement after update on {CHANGES}"
@@ -179,6 +177,51 @@ def _joined(edits, connection):
     return type(edits)({"ALBUM_HAVEN_APP_DATABASE_URL": "kept"}, connect=lambda _url: contextlib.nullcontext(connection))
 
 
+# The decision of the picked changes that counts them itself: the rows are locked first, so the key each one leaves is
+# the one it has when it is decided, whoever wrote it last.
+_COUNTED_ITSELF = """, held as materialized (
+      select changes.library_id, changes.track_id, changes.field, changes.state_key, changes.leaves_at
+      from active_library, picked, {changes} changes
+      where changes.library_id = active_library.library_id and changes.track_id = picked.track_id
+        and changes.field = picked.field
+        and changes.current_value = picked.current_value and changes.proposed_value = picked.proposed_value
+        and changes.leaves_at > %(now)s and {state} = any(%(from_states)s::text[])
+      for no key update of changes
+    ), decided as (
+      {decide}
+      from held
+      where changes.library_id = held.library_id and changes.track_id = held.track_id and changes.field = held.field
+      returning changes.library_id, changes.track_id, changes.state_key, changes.leaves_at,
+                held.state_key as key_before, held.leaves_at as leaves_before
+    ), counted as (
+      insert into {counts} (library_id, section, grouping, leaves_at, album_count, row_count)
+      select library_id, section, 'loose_track', leaves_at, sum(moved), sum(moved)
+      from (select library_id, {section} as section, leaves_at, moved
+            from (select library_id, key_before as state_key, leaves_before as leaves_at, -count(*) as moved
+                  from decided group by 1, 2, 3
+                  union all select library_id, state_key, leaves_at, count(*) from decided group by 1, 2, 3) keys) changed
+      where section <> 'state_gone'
+      group by library_id, section, leaves_at having sum(moved) <> 0
+    )
+    select track_id from decided
+"""
+
+
+@contextlib.contextmanager
+def _counting_itself():
+    from music_app.services import musicbrainz_loose_track_edits_postgres as edits
+
+    plain = edits._DECIDE_PICKED_SQL
+    named = plain[:plain.index(edits._DECIDE)].rstrip()
+    edits._DECIDE_PICKED_SQL = named + _COUNTED_ITSELF.format(
+        changes=CHANGES, counts=COUNTS, state=edits._STATE_SQL, decide=edits._DECIDE,
+        section=_SECTION.format(key="state_key").replace("%", "%%"))
+    try:
+        yield
+    finally:
+        edits._DECIDE_PICKED_SQL = plain
+
+
 def _median(taken):
     return statistics.median(taken) * 1000
 
@@ -200,28 +243,35 @@ def test_live_what_a_loose_tracks_decision_pays_for_is_printed(watcher_repair_in
 
     def timed(kept, part):
         edits = LooseTrackEdits(fixture.config, connect=kept)
-        taken = []
-        for track in tracks[:COUNT + 8]:
-            started = time.perf_counter()
-            assert edits.decide(picked=[_picked(track)], **decide) == 1
-            taken.append(time.perf_counter() - started)
+        one = []
+        for decided in (decide, {**decide, "decision": "undone", "from_states": ("approved",)}):
+            taken = []
+            for track in tracks[:COUNT + 8]:
+                started = time.perf_counter()
+                assert edits.decide(picked=[_picked(track)], **decided) == 1
+                taken.append(time.perf_counter() - started)
+            one.append(_median(taken[8:]))
         started = time.perf_counter()
         if PARTS[part][1]:
             with kept(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]) as connection:
                 connection.execute(f"select set_config('{ONCE}', 'statement', true)")
-                assert _joined(edits, connection).decide(picked=many, **decide) == len(many)
+                with contextlib.ExitStack() as own:
+                    if PARTS[part][1] == "itself":
+                        own.enter_context(_counting_itself())
+                    assert _joined(edits, connection).decide(picked=many, **decide) == len(many)
         else:
             assert edits.decide(picked=many, **decide) == len(many)
         taken_together = (time.perf_counter() - started) * 1000
-        if "row" in PARTS[part][0] or PARTS[part][0] == "now":
-            decided = COUNT + 8 + len(many)
-            assert table.counted() == {"state_pending": -decided, "state_approved": decided}, part
-        return _median(taken[8:]), taken_together
+        if "row" in PARTS[part][0]:
+            undone = COUNT + 8
+            assert table.counted() == {"state_pending": -undone - len(many), "state_approved": len(many),
+                                       "state_undone": undone}, part
+        return *one, taken_together
 
     table = _Table(fixture.setup_url)
     rounds = _rounds(table,
-                     [(f"update {CHANGES} set decision = null, decided_at = null", ())], timed)
-    for at, name in enumerate(("one decision", f"{len(many)} decisions in one statement")):
+                     [(f"update {CHANGES} set decision = null, decided_at = null, leaves_at = 'infinity'", ())], timed)
+    for at, name in enumerate(("one decision", "one undo", f"{len(many)} decisions in one statement")):
         _told(capsys, name, [{part: values[at] for part, values in taken.items()} for taken in rounds], "ms")
 
 
@@ -248,12 +298,13 @@ def test_live_what_a_loose_tracks_stored_match_pays_for_is_printed(watcher_repai
                             "artist": "Copper Tide", "album": "", "year": "", "duration_seconds": 200},
                            {"state": "certain"}, [change], reason="matched", observed_at=DUE)
                 taken.append(time.perf_counter() - started)
-            medians.append(_median(taken[8:]))
+            medians += [_median(taken[8:]), sum(taken) * 1000]
         return medians
 
     rounds = _rounds(_Table(fixture.setup_url), [
         (f"delete from {CHANGES}", ()),
         (f"insert into {CHANGES} (library_id, track_id, field, state, current_value, proposed_value, sort_title)"
          " select * from library.evidence_first", ())], timed)
-    for at, name in enumerate(("save, changed match", "save, same match again")):
+    for at, name in enumerate(("save, changed match", f"a run of {len(tracks)} saves, every match changed",
+                              "save, same match again", f"a run of {len(tracks)} saves, no match changed")):
         _told(capsys, name, [{part: values[at] for part, values in taken.items()} for taken in rounds], "ms")

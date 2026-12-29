@@ -23,7 +23,7 @@ from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
 from music_app.services.musicbrainz_evidence import (
-    collaboration_participants, mojibake_repair, name_keys, near_title, part_numbers)
+    collaboration_participants, mojibake_repair, name_keys, near_title, part_numbers, with_latin_letters)
 from music_app.services.musicbrainz_file_conversion import conversion_rows
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text, names_no_artist
@@ -149,19 +149,48 @@ def _placeholder(field: str, value: str) -> bool:
 
 # Marks of another script drawn like a Latin one, by the Latin mark each looks like.
 _LOOKALIKE_MARKS = {"\u05be": "-", "\u058a": "-", "\u1400": "-", "\u05f3": "'", "\u055a": "'", "\u05f4": '"',
-                    "\u05c3": ":", "\u0589": ":", "\u060c": ",", "\u061b": ";", "\u061f": "?", "\u066a": "%"}
+                    "\u05c3": ":", "\u0589": ":", "\ua789": ":", "\u060c": ",", "\u061b": ";", "\u061f": "?",
+                    "\u066a": "%"}
 LOOKALIKE_MARKS = "".join(_LOOKALIKE_MARKS)
 
 
-def _own_marks(current: object, proposed: str) -> str:
-    """``proposed`` with the marks of a script it has no letter of ("Lantern\u05beGate", its hyphen Hebrew) as the Latin
+def in_own_letters(current: object, proposed: str) -> str:
+    """``proposed`` with letters of another script in a Latin word as the Latin ones they look like
+    (with_latin_letters), and with the marks of a script it has no letter of ("Lantern\u05beGate", its hyphen Hebrew) as the Latin
     ones they look like, so that such a mark alone is no change. One the tag itself has stays."""
     def plain(match: re.Match[str]) -> str:
         script = unicodedata.name(match[0]).split()[0]
         return match[0] if match[0] in str(current or "") or any(
             char.isalpha() and unicodedata.name(char, "").startswith(script) for char in proposed
         ) else _LOOKALIKE_MARKS[match[0]]
+    proposed = with_latin_letters(proposed, current)
     return re.sub(f"[{LOOKALIKE_MARKS}]", plain, proposed)
+
+
+# Scripts that write a word with one sign, or no space between words.
+_UNSPACED = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "LAO", "KHMER", "MYANMAR")
+
+
+def _other_script(char: str) -> bool:
+    """A letter that is not Latin in any style: no "\u00ba", no "\u02bb", which are written in Latin words."""
+    return char.isalpha() and unicodedata.category(char) != "Lm" and not any(
+        unicodedata.name(plain, "").startswith("LATIN") for plain in unicodedata.normalize("NFKC", char))
+
+
+def puts_symbols(current: object, proposed: object) -> bool:
+    """Whether a proposed value writes a word of a Latin tag with a letter of another script as a symbol ("\u03a9mega",
+    "the \u03c0"): inside a Latin word, or alone beside other words. A name wholly in its original script is none."""
+    current = str(current or "")
+    if not _letters(current) or any(map(_other_script, current)):
+        return False
+    words = "".join(char if char.isalnum() or unicodedata.category(char)[0] == "M" else " "
+                    for char in str(proposed or "")).split()
+    letters = {word: [char for char in word if char.isalpha()] for word in words}
+    foreign = [word for word in words if any(map(_other_script, word))]
+    mixed = [word for word in foreign if not all(map(_other_script, letters[word]))]
+    return bool(foreign) and (len(words) > 1 or bool(mixed)) and all(
+        (word in mixed or len(word) == 1) and not any(
+            unicodedata.name(char, "").startswith(_UNSPACED) for char in letters[word]) for word in foreign)
 
 
 def comparable(value: object) -> str:
@@ -597,7 +626,7 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
                     suite: bool = False) -> str | None:
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
     is no change outside a suite (whose bare number reads Roman, ``suite_title``), nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it. An album title is proposed as the release has it, series words or not."""
-    proposed = _own_marks(current, str(proposed or "").strip())
+    proposed = in_own_letters(current, str(proposed or "").strip())
     if field in ("album", "title") and (repaired := mojibake_repair(current, proposed)):
         # Letters misread in another code page ("Prelśdio"): repaired, a richer local title kept whole
         # ("Prelúdio - Vidro" for the release's "Prelúdio", matcher 12).
@@ -1293,6 +1322,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                         return
                     proposed = read
                 change = (field, disc, track, str(current or ""), proposed)
+            elif field in _TAG_FIELDS:  # The matcher's own: a title the release has at another place.
+                proposed = in_own_letters(current, str(proposed or "").strip())
+                change = (field, disc, track, str(current or ""), proposed)
         # Copies with different titles can still share an artist change: it is one change.
         if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
                 and (is_proposable(field, current, proposed) or change in exceptions or change in approved)
@@ -1540,8 +1572,15 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                                                         int(row.get("local_track_id") or 0)) in proven:
                 row["pair_proven"] = True
     replaced_by = None
+    # A symbol for a plain word is a styling, which waits; an album title's edition waits with it.
+    styled = {row["field"] for row in rows if row["field"] in ("album", "album_artist")
+              and row["kind"] != "placeholder" and puts_symbols(row["current_value"], row["proposed_value"])}
+    if "album" in styled:
+        styled.add("edition")
     for row in rows:
         kept, marker = row.pop("kept"), row.pop("marker")
+        symbols = row["field"] in styled or row["field"] in ("title", "artist") and row["kind"] != "placeholder" \
+            and puts_symbols(row["current_value"], row["proposed_value"])
         if row["field"] in ALBUM_OWN_FIELDS:
             # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier. A small
             # fix is the same name on any of them.
@@ -1551,16 +1590,17 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             # Another artist's name is never written without approval, however certain the match; it is shown meanwhile.
             replaced = row["kind"] == "album_artist_renamed" and not _credits_own_artist(album) \
                 and names_another_artist(row["current_value"], row["proposed_value"])
-            row["mode"] = "auto" if not kept and (chosen or not review_whole and not replaced and (
+            row["mode"] = "auto" if not kept and (chosen or not review_whole and not replaced and not symbols and (
                 certain_names or row["field"] == "year" and album.get("group_known")) or _is_small_fix(row)) else "review"
             if replaced and not chosen and not kept:
                 replaced_by = (row["current_value"], row["proposed_value"])
-        elif marker and certain and not review_whole and not kept:
+        elif marker and certain and not review_whole and not kept and not symbols:
             row.update(kind="edition_suffix", mode="auto")
         else:
             # An ambiguous pairing does not tell which song a song's change is for.
-            row["mode"] = "auto" if not kept and (row["kind"] in automatic and not review_whole or _is_small_fix(row)
-                                                  and quality != "ambiguous") else "review"
+            row["mode"] = "auto" if not kept and not symbols and (
+                row["kind"] in automatic and not review_whole
+                or _is_small_fix(row) and quality != "ambiguous") else "review"
     if replaced_by:
         # The songs' same change is one with it, and waits with it; a song by a third artist keeps its own rule.
         for row in rows:

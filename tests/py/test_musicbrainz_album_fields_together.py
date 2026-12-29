@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from music_app.services.musicbrainz_correction_kinds import ALBUM_OWN_FIELDS, compare_album
+from music_app.services.musicbrainz_evidence import fold, name_keys, with_latin_letters
 from tests.py.test_musicbrainz_correction_kinds import ORDER_EXACT, _album, _perfect, _proposal
 
 _YEAR = _proposal("year", "1994", "1977", "original_year")
@@ -141,11 +142,80 @@ def test_a_title_that_names_an_edition_still_waits_with_its_edition():
     ("Low-Lantern", "Low\u05beLantern", None),               # a Hebrew hyphen in a Latin title
     ("low-lantern", "Low\u05beLantern", "Low-Lantern"),       # the rest of the change stays
     ("Low\u05beLantern", "Low\u05beLantern", None),           # the tag's own
+    ("Lantern: Ash", "Lantern\ua789 Ash", None),             # a letter-like colon
     ("\u05d0-\u05d1", "\u05d0\u05be\u05d1", "\u05d0\u05be\u05d1"),  # a Hebrew title's own mark
 ])
 def test_a_mark_of_another_script_that_only_looks_like_the_tags_is_not_proposed(tag, released, proposed):
     album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title=tag, release_title=released)
     assert [row["proposed_value"] for row in compare_album(album)["rows"]] == ([proposed] if proposed else [])
+
+
+# Cyrillic: \u0421 is drawn like C, \u043e like o, \u043a like k, \u041c like M, \u0411 like B, \u0423 like Y.
+@pytest.mark.parametrize("tag,released,proposed", [
+    ("Candle Hill", "\u0421andle Hill", None),
+    ("candle hill", "\u0421andle Hill", "Candle Hill"),                          # the rest of the change stays
+    ("Koloko", "K\u043el\u043e\u043a\u043e", None),                           # most of the word is not Latin
+    ("The Best Lamp", "The \u0411est Lamp", None),
+    ("M41", "\u041c41", None),                                                  # no Latin letter in the word
+    ("\u0421andle Hill", "\u0421andle Hill", None),                             # the tag's own
+    ("Rok", "\u0420\u043e\u043a", "\u0420\u043e\u043a"),                       # wholly in its own script
+    ("Nash rok", "\u041d\u0430\u0448 \u0440\u043e\u043a", "\u041d\u0430\u0448 \u0440\u043e\u043a"),
+])
+def test_a_letter_of_another_script_that_only_looks_like_the_tags_is_not_proposed(tag, released, proposed):
+    names = {"title": tag, "release_title": released, "artist_name": tag, "release_credit": released}
+    album = _perfect(_album([tag], [released], pairing=ORDER_EXACT, **names))
+    album["media"][0]["tracks"][0]["artist_credit"] = [{"name": released}]
+    album["tracks"][0]["artist"] = tag
+    rows = compare_album(album)["rows"]
+    assert {(row["field"], row["proposed_value"]) for row in rows} == {
+        (field, proposed) for field in ("album", "album_artist", "title", "artist") if proposed}
+
+
+def test_the_matchers_own_proposal_of_a_title_takes_the_tags_letters_too():
+    moved = [_proposal("title", "Candle Hill", "\u0421andle\u05beHill", disc=1, track=1),
+             _proposal("title", "Low-Lamp", "Low\u05beLamp", disc=1, track=2)]
+    album = _album(["Candle Hill", "Low-Lamp"], ["Candle Hill", "Low-Lamp"], pairing=ORDER_EXACT, proposals=moved)
+    assert [row["proposed_value"] for row in compare_album(album)["rows"]] == ["Candle-Hill"]
+
+
+@pytest.mark.parametrize("text,latin", [
+    ("\u0421andle", "Candle"), ("H\u0430rb\u043eur", "Harbour"),
+    ("\u041c\u0410\u0421\u041a\u0410net", "\u041c\u0410\u0421\u041a\u0410net"),   # a Cyrillic word before a Latin one
+    ("\u0412o\u0441\u0442\u043e\u043a", "\u0412o\u0441\u0442\u043e\u043a"),       # one Latin slip in a Cyrillic word
+    ("P\u0438k", "P\u0438k"), ("\u0420i\u043a", "\u0420i\u043a"),
+    ("\u03a9mega", "\u03a9mega"), ("\u03b5psilon", "\u03b5psilon"),
+])
+def test_a_word_is_latin_by_itself_only_where_most_of_its_letters_are(text, latin):
+    assert with_latin_letters(text) == latin
+
+
+def test_the_matcher_reads_such_a_word_as_the_latin_one():
+    assert fold("\u0421andle Hill") == "candle hill"
+    assert name_keys("\u0421andle Hill") >= name_keys("Candle Hill")
+    assert fold("\u0421\u0430\u0434") == "sad"
+
+
+@pytest.mark.parametrize("tag,released,mode", [
+    ("Omega Lamp", "\u03a9mega Lamp", "review"),
+    ("Low epsilon", "Low \u03b5psilon", "review"),
+    ("The Pi", "The \u03c0", "review"),
+    ("1/Om", "1/\u0950", "review"),
+    ("Lamp e Harbour", "Lamp \u0423 Harbour", "review"),
+    # A title in its original script is no styling, whatever its words' lengths.
+    ("Ya i ty", "\u042f \u0438 \u0442\u044b", "auto"),
+    ("Git", "\u0917\u0940\u0924", "auto"),
+    ("Ai Lamp", "\u611b Lamp", "auto"),
+    ("Lampai Harbour", "Lamp\u02bbai Harbour", "auto"),
+])
+def test_a_symbol_for_a_plain_word_waits_even_on_a_certain_match(tag, released, mode):
+    album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title=tag, release_title=released))
+    assert [(row["proposed_value"], row["mode"]) for row in compare_album(album)["rows"]] == [(released, mode)]
+
+
+def test_an_edition_waits_with_the_styled_title_it_leaves():
+    album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title="Omega Lamp (Deluxe Edition)",
+                            release_title="\u03a9mega Lamp"))
+    assert _modes(album) == {("album", 0): "review", ("edition", 0): "review"}
 
 
 def test_a_songs_small_fix_still_applies_on_an_uncertain_match():

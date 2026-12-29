@@ -6,7 +6,10 @@ match, a named track's beside its place. All are stored as an album is compared 
 albums with a waiting change of a name, a year or a place are marked once per library, as a run (0456): the refresh
 takes the marks ten albums at a time, counts them in the run, and compares an album that fails again by itself.
 
-A second run marks the albums with an applied joined disc: their stored changes were made while the disc's songs were
+Rules 23 read letters of another script in a Latin word as the ones they look like, and let a symbol for a plain word
+wait: the albums with a change to a value with such letters, or with such a mark, are marked by a run of their own.
+
+Another run marks the albums with an applied joined disc: their stored changes were made while the disc's songs were
 read as the album's own, and numbered them after its last song.
 """
 from __future__ import annotations
@@ -14,10 +17,11 @@ from __future__ import annotations
 from music_app.services.musicbrainz_correction_kinds import LOOKALIKE_MARKS
 
 REASON = "rules-21"
+LETTERS_REASON = "rules-23"
 JOINED_DISCS_REASON = "joined-disc-numbers"
 _ANY_DUE_SQL = f"""
     select libraries.id from library.libraries
-    cross join (values ('{REASON}'), ('{JOINED_DISCS_REASON}')) as wanted(reason)
+    cross join (values ('{REASON}'), ('{LETTERS_REASON}'), ('{JOINED_DISCS_REASON}')) as wanted(reason)
     where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
                       where earlier.library_id = libraries.id and earlier.reason = wanted.reason)
     limit 1;
@@ -31,6 +35,15 @@ _WAITING_SQL = """
                ('album', 'album_artist', 'edition', 'year', 'title', 'artist', 'track_number', 'disc_number')
              or correction.field = 'disc_number' and correction.current_value in ('', '0')
              or correction.proposed_value ~ %(marks)s)
+"""
+# Letters from Greek up to the Japanese scripts: no Latin one, and none of a script that writes a word with one sign.
+_LETTERS_SQL = """
+      select distinct correction.library_id, correction.album_key
+      from library.local_album_musicbrainz_correction_rows correction
+      where correction.library_id in (select id from due)
+        and correction.field in ('album', 'album_artist', 'title', 'artist')
+        and (correction.proposed_value ~ %(marks)s or correction.proposed_value ~ '[\\u0370-\\u1cff]'
+             and correction.current_value !~ '[\\u0370-\\u1cff]')
 """
 _JOINED_DISCS_SQL = """
       select distinct joins.library_id, joins.main_album_key as album_key
@@ -69,6 +82,8 @@ def libraries_due(connection: object) -> bool:
 
 def mark_albums(connection: object) -> int:
     """Mark them, in the caller's transaction and under the corrections lock. Returns how many albums were marked."""
-    runs = ((REASON, _WAITING_SQL, {"marks": f"[{LOOKALIKE_MARKS}]"}), (JOINED_DISCS_REASON, _JOINED_DISCS_SQL, {}))
+    marks = {"marks": f"[{LOOKALIKE_MARKS}]"}
+    runs = ((REASON, _WAITING_SQL, marks), (LETTERS_REASON, _LETTERS_SQL, marks),
+            (JOINED_DISCS_REASON, _JOINED_DISCS_SQL, {}))
     return sum(connection.execute(_mark_sql(picked), {"reason": reason, **values}).rowcount
                for reason, picked, values in runs)

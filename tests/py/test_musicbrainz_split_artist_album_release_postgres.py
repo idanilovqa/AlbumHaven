@@ -315,9 +315,11 @@ def test_being_looked_up_again_changes_nothing_a_person_chose_or_approved(monkey
         for decision, title in (("approved", "Song One"), ("undone", "Song Uno")):
             connection.execute(
                 "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
-                " disc_number, track_number, current_value, proposed_value, decision, decided_at)"
-                " select library_id, album_key, 'title', 1, 1, 'Song 1', %s, %s, %s from library.local_albums"
-                " where album_key = 'rel-else'", (title, decision, NOW))
+                " disc_number, track_number, current_value, proposed_value, decision, decided_at, local_track_id)"
+                " select albums.library_id, albums.album_key, 'title', 1, 1, 'Song 1', %s, %s, %s, tracks.id"
+                " from library.local_albums albums join library.local_tracks tracks"
+                " on tracks.album_id = albums.id and tracks.track_number = 1"
+                " where albums.album_key = 'rel-else'", (title, decision, NOW))
         connection.commit()
     before = chosen()
     assert [len(rows) for rows in before] == [1, 1, 2]

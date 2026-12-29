@@ -140,3 +140,55 @@ def test_albums_without_a_valid_proof_never_multiply_the_checks_under_the_lock(
     for size in (200, 1_000):
         locked = _publish(watcher_repair_inventory, monkeypatch, size, proofs_are=proofs_are)
         assert (locked.stat_calls, locked.open_calls, locked.filesystem_enumerations) == (checks, 0, 0), size
+
+
+def test_absent_choices_above_the_checks_under_the_lock_stay_until_the_next_scan(watcher_repair_inventory):
+    """A save writes 25 albums whose chosen pictures are all gone: 20 are asked about and shown as absent, the other
+    choices stay exactly as they are, and the next scan, which asks before the lock, shows those as absent too."""
+    from music_app.services.publication_cancellation import NO_CANCELLATION
+    from music_app.services.scan_cache_persistence import _prove_covers_of_snapshot, _publish_album_credits
+
+    fixture = watcher_repair_inventory
+    entries = [fixture.entry(f"Owner/Gone {index:02d}/01.flac", album=f"Gone {index:02d}") for index in range(25)]
+    fixture.seed(*entries)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for entry in entries:
+            folder = Path(entry["path"]).parent
+            folder.mkdir(parents=True, exist_ok=True)
+            connection.execute(
+                """
+                update library.local_albums
+                set cover_path = %s, metadata = metadata || jsonb_build_object(
+                  'cover_selection_origin', 'user', 'cover_selection_provenance', 'explicit',
+                  'cover_revision', %s::text)
+                where title = %s
+                """, (str(folder / "chosen.jpg"), hashlib.sha256(b"chosen").hexdigest(), entry["album"]))
+
+    def albums():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return {row["album_key"]: row for row in connection.execute(
+                "select album_key, title, cover_path, metadata from library.local_albums where title like 'Gone %'")}
+
+    def publish(*, proves):
+        with fixture.adapter._connect_to_database() as connection:
+            proofs = _prove_covers_of_snapshot(connection, paths, NO_CANCELLATION) if proves else None
+            _publish_album_credits(connection, fixture.adapter._build_albums, set(), set(paths),
+                                   with_cover_and_year=True, cover_proofs=proofs)
+
+    before = albums()
+    track_paths = {entry["album"]: [entry["path"]] for entry in entries}
+    paths = {key: track_paths[row["title"]] for key, row in before.items()}
+    assert len(before) == 25
+
+    publish(proves=False)
+    saved = albums()
+    unasked = {key for key, row in saved.items() if row["cover_path"]}
+    assert len(unasked) == 5
+    for key in unasked:
+        assert saved[key]["cover_path"] == before[key]["cover_path"]
+        assert saved[key]["metadata"]["cover_revision"] == before[key]["metadata"]["cover_revision"]
+        assert "absent_cover" not in saved[key]["metadata"]
+
+    publish(proves=True)
+    assert [key for key, row in albums().items() if row["cover_path"]] == []
+    assert all(row["metadata"]["cover_selection_origin"] == "user" for row in albums().values()), "still the user's choice"

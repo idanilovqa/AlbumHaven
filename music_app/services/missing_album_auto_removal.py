@@ -10,8 +10,8 @@ confirmation": New Arrivals files added by mistake and deleted again leave no tr
 3. Nothing user-owned refers to it: no user rating of the album or a disc, play, play preference, loop, scrobble
    or love, MusicBrainz/Discogs link, tag edit or text correction, version/split/merge marking, Problematic
    Files ignore, or "Keep" of a missing album, and nothing else a person can decide about an album
-   (emptied_album_choices.KINDS: an artist or release picked or unlinked, tag exceptions, Edits Queue decisions). Artwork never counts: neither the cover, found in the folder
-   or chosen in the app, nor Additional Artwork.
+   (emptied_album_choices.KINDS: an artist or release picked or unlinked, tag exceptions, Edits Queue decisions).
+   Artwork never counts: neither the cover, found in the folder or chosen in the app, nor Additional Artwork.
 
 A touched New Arrivals album stays "Files missing" like any other source.
 
@@ -82,7 +82,8 @@ _KEY_RELATED = "({key} = albums.album_key or starts_with({key}, albums.album_key
 
 # What a person decided about the album (alias `album`), pictures left out: a cover never counts.
 _DECIDED_SQL = " or ".join(f"exists (select 1 from {kind.held})" for kind in KINDS
-                           if kind.holds not in {"holds_additional_artwork", "holds_chosen_cover"})
+                           if kind.holds not in {"holds_additional_artwork", "holds_chosen_cover",
+                                                 "holds_separate_release"})  # its own check is below
 
 # The candidates are every track of an album with a deleted file, and each loose track with one, read once.
 # A track is touched when any of its files is present or not "deleted" (an unreachable file never removes

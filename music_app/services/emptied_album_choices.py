@@ -11,8 +11,9 @@ automatic join of parts already uses (album_part_carry_over) are used here too.
 * An approval in the Edits Queue is for one exact change, found by its field, place and both values. It goes along
   as it is, so it holds only while the same change is proposed. An approval of a song's change that does not name
   its song stays behind: at the new album another song may be in that place.
-* A separate-release mark is about a title and is never put on another one. Cover Look Up's pasted pictures and
-  the queue's own rows are no choices.
+* A separate-release mark is about a title and is never put on another one: it is dropped, and named. A mark an
+  edit of the year made is no choice. Cover Look Up's pasted pictures and the queue's own rows are none either.
+* A version mark between the album and the one its songs joined has nothing left to say, and is not named.
 
 ``carry_choices`` costs one statement for each kind an emptied album holds and one that finds what is dropped,
 however many albums were emptied. The caller knows which kinds are held from the read it makes anyway.
@@ -31,6 +32,10 @@ class Kind(NamedTuple):
     holds: str  # the column that says an emptied album holds one
     held: str  # the rows of the album (alias `album`) that are one: "<table> <alias> where ..."
     carry: tuple[str, ...]
+    # What is lost of it, by the name Log History gives it: true when, after the carry, `part` holds one that its
+    # songs' album (`base`, all null when no single album took them) does not hold alike. Every kind says it, so
+    # that nothing goes without a word.
+    lost: tuple[tuple[str, str], ...]
 
 
 _KEY = "{0}.library_id = album.library_id and {0}.album_key = album.album_key"
@@ -105,6 +110,32 @@ def _take_place(table: str, chosen: str, unless: str) -> tuple[str, str]:
         on conflict do nothing""")
 
 
+_PART_KEY = "held.library_id = part.library_id and held.album_key = part.album_key"
+_APPROVAL_LABEL = "approved change"
+_SEPARATE_LABEL = "separate release mark"
+
+
+def _without_alike(table: str, *columns: str, held: str = "true", by_song: bool = False) -> str:
+    """True when `part` holds a row of ``table`` and its songs' album none with the same ``columns``. ``by_song``:
+    a row that names its song is looked for on the album of that song."""
+    album = """case when held.local_track_id is null then base.album_key else (
+                  select album.album_key from library.local_tracks song
+                  join library.local_albums album on album.id = song.album_id where song.id = held.local_track_id) end"""
+    alike = "".join(f" and own.{column} is not distinct from held.{column}" for column in columns)
+    return f"""exists (
+            select 1 from {table} held where {_PART_KEY} and {held} and not exists (
+              select 1 from {table} own where own.library_id = held.library_id
+                and own.album_key = {album if by_song else "base.album_key"}{alike}))"""
+
+
+# The key a separate-release mark names an album by: its own without the year and the part (library._album_key).
+_MARK_KEY = "split_part(split_part({0}.album_key, '::part::', 1), '::year::', 1)"
+EDIT_SPLIT_SOURCE = "runtime_scan_cache"  # as scan_cache_persistence writes it
+# Only a mark a person made: a year edit that splits an album writes its own with the edit's source, or none.
+_MARKED = f"""library.separate_releases held
+        where held.library_id = {{0}}.library_id and held.release_key = {_MARK_KEY}
+          and coalesce(held.metadata ->> 'source', '') not in ('', '{EDIT_SPLIT_SOURCE}')"""
+
 KINDS = (
     Kind("holds_manual_artist",
          f"library.local_album_artist_identities held where {_KEY.format('held')} and held.decision_source = 'manual'",
@@ -119,13 +150,20 @@ KINDS = (
                 matcher_version = excluded.matcher_version, created_at = excluded.created_at,
                 updated_at = excluded.updated_at, decided_by_account_id = excluded.decided_by_account_id,
                 decided_at = excluded.decided_at
-            where local_album_artist_identities.decision_source = 'automatic'""",)),
+            where local_album_artist_identities.decision_source = 'automatic'""",),
+         (("MusicBrainz artist", _without_alike(
+             "library.local_album_artist_identities", "decision_source", "artist_mbid",
+             held="held.decision_source = 'manual'")),)),
     Kind("holds_manual_release",
          f"{_RELEASES} held where {_KEY.format('held')} and held.decision_source = 'manual'",
-         _take_place(_RELEASES, _PICKED, _OWN_RELEASE)),
+         _take_place(_RELEASES, _PICKED, _OWN_RELEASE),
+         (("MusicBrainz release", _without_alike(
+             _RELEASES, "decision_source", "state", "release_group_mbid", "release_mbid",
+             held="held.decision_source = 'manual'")),)),
     Kind("holds_release_unlink", f"{_UNLINKS} held where {_KEY.format('held')}",
          ("with automatic as ({}) {}".format(
-             *_take_place(_UNLINKS, _UNLINKED, f"{_OWN_RELEASE} or {_OTHER_RELEASE}")),)),
+             *_take_place(_UNLINKS, _UNLINKED, f"{_OWN_RELEASE} or {_OTHER_RELEASE}")),),
+         (("MusicBrainz unlink", _without_alike(_UNLINKS)),)),
     # The artist whose page lists the album, from the release a person saved: it goes with that release alone.
     Kind("holds_filing", f"{_CREDITS} held where held.album_id = album.id and held.metadata ? '{FILED}'",
          (f"""with filed as (
@@ -157,7 +195,12 @@ KINDS = (
                    filed.metadata || jsonb_build_object('{FILED}', coalesce(owners.kept, '[]'::jsonb))
             from filed left join owners on owners.album_id = filed.album_id
             on conflict (library_id, album_id, artist_id, featured_kind) do update set metadata = excluded.metadata""",
-          )),
+          ),
+         # A release that was not carried is named itself; the page went with it.
+         (("artist page", f"""exists (
+            select 1 from {_CREDITS} held join {_CREDITS} own on own.album_id = base.id
+             and own.featured_kind = 'owner' and own.metadata ? '{FILED}' and own.artist_id <> held.artist_id
+            where held.album_id = part.id and held.featured_kind = 'owner' and held.metadata ? '{FILED}')"""),)),
     Kind("holds_tag_exception", f"{_EXCEPTIONS} held where {_KEY.format('held')}",
          (f"""insert into {_EXCEPTIONS} (library_id, album_key, field, local_track_id, user_value, musicbrainz_value,
                 release_mbid, created_by_account_id, created_at, origin)
@@ -165,12 +208,19 @@ KINDS = (
                    held.musicbrainz_value, held.release_mbid, held.created_by_account_id, held.created_at, held.origin
             from {_held_rows(_EXCEPTIONS)}
             order by part.id
-            on conflict do nothing""",)),
+            on conflict do nothing""",),
+         (("tag exception", _without_alike(
+             _EXCEPTIONS, "field", "local_track_id", "user_value", "musicbrainz_value", by_song=True)),)),
     Kind("holds_correction_decision", f"{_DECISIONS} held where {_KEY.format('held')}",
          (f"""insert into {_DECISIONS} {_moved_rows(_DECISIONS)}
             where not {_UNPLACED_APPROVAL}
             order by part.id
-            on conflict do nothing""",)),
+            on conflict do nothing""",),
+         (("Edits Queue decision", _without_alike(
+             _DECISIONS, "field", "disc_number", "track_number", "current_value", "proposed_value", "decision",
+             held=f"not {_UNPLACED_APPROVAL}", by_song=True)),
+          (_APPROVAL_LABEL, f"""exists (
+            select 1 from {_DECISIONS} held where {_PART_KEY} and {_UNPLACED_APPROVAL})"""))),
     Kind("holds_contribution_flag",
          f"library.musicbrainz_contribution_flags held where {_KEY.format('held')} and held.target_kind = 'album'"
          " and held.source = 'manual'",
@@ -181,7 +231,10 @@ KINDS = (
             from {joined_parts_sql('''join library.musicbrainz_contribution_flags flags
               on flags.library_id = part.library_id and flags.target_kind = 'album'
              and flags.album_key = part.album_key and flags.source = 'manual' ''')}
-            on conflict do nothing""",)),
+            on conflict do nothing""",),
+         (('"missing from MusicBrainz" mark', _without_alike(
+             "library.musicbrainz_contribution_flags", "target_kind", "source",
+             held="held.target_kind = 'album' and held.source = 'manual'")),)),
     Kind("holds_keep_together", f"library.album_keep_together held where {_KEY.format('held')}",
          (f"""insert into library.album_keep_together (library_id, album_key, folder, decided_by, account_id, decided_at)
             select kept.library_id, family.album_key, kept.folder, kept.decided_by, kept.account_id, kept.decided_at
@@ -189,7 +242,11 @@ KINDS = (
               on kept.library_id = part.library_id and kept.album_key = part.album_key
               join library.local_albums family on family.library_id = base.library_id
                and family.album_key = split_part(base.album_key, '::part::', 1)''')}
-            on conflict do nothing""",)),
+            on conflict do nothing""",),
+         (('"keep together" mark', f"""exists (
+            select 1 from library.album_keep_together held where {_PART_KEY} and not exists (
+              select 1 from library.album_keep_together own where own.library_id = base.library_id
+                and own.album_key = split_part(base.album_key, '::part::', 1)))"""),)),
     Kind("holds_version_mark", """(
            select 1 from library.manual_versions linked
            where linked.library_id = album.library_id and linked.child_key = album.album_key
@@ -220,7 +277,20 @@ KINDS = (
             select ignored.library_id, moved.album_key, ignored.created_at, ignored.metadata
             from moved join library.ignored_versions ignored
               on ignored.library_id = moved.library_id and ignored.version_key = moved.left_key
-            on conflict do nothing""",)),
+            on conflict do nothing""",),
+         (("version mark", """(exists (
+            select 1 from library.manual_versions held where held.library_id = part.library_id
+              and held.child_key = part.album_key and held.parent_key is distinct from base.album_key
+              and not exists (select 1 from library.manual_versions own where own.library_id = base.library_id
+                              and own.child_key = base.album_key and own.parent_key = held.parent_key))
+            or exists (
+              select 1 from library.manual_versions held where held.library_id = part.library_id
+                and held.parent_key = part.album_key and held.child_key is distinct from base.album_key)
+            or exists (
+              select 1 from library.ignored_versions held where held.library_id = part.library_id
+                and held.version_key = part.album_key
+                and not exists (select 1 from library.ignored_versions own where own.library_id = base.library_id
+                                and own.version_key = base.album_key)))"""),)),
     # The rows below name the album by its key alone: nothing would take them away with it.
     Kind("holds_ignored_problem", "library.ignored_repairs held where held.library_id = album.library_id"
          " and held.metadata ->> 'album_key' = album.album_key",
@@ -237,31 +307,59 @@ KINDS = (
             select library_id, base_key || substr(repair_key, length(left_key) + 1), created_at,
                    jsonb_set(metadata, '{{album_key}}', to_jsonb(base_key))
             from moved
-            on conflict do nothing""",)),
+            on conflict do nothing""",),
+         (("ignored problem", """exists (
+            select 1 from library.ignored_repairs held where held.library_id = part.library_id
+              and held.metadata ->> 'album_key' = part.album_key and starts_with(held.repair_key, part.album_key || '::')
+              and not starts_with(held.repair_key, part.album_key || '::part::'))"""),)),
     Kind("holds_cleared_row", f"{_CLEARS} held where {_KEY.format('held')}",
          (f"""with moved as (
               delete from {_CLEARS} held using {_EMPTIED}
               where held.library_id = part.library_id and held.album_key = part.album_key
+                and joined.base_key is not null
               returning held.*, joined.base_key
             )
             insert into {_CLEARS} (library_id, album_key, field, disc_number, track_number, current_value,
               proposed_value, cleared_at, cleared_by_account_id)
             select library_id, base_key, field, disc_number, track_number, current_value, proposed_value, cleared_at,
                    cleared_by_account_id
-            from moved where base_key is not null
-            on conflict do nothing""",)),
+            from moved
+            on conflict do nothing""",),
+         (("cleared Edits Queue row", f"exists (select 1 from {_CLEARS} held where {_PART_KEY})"),)),
     Kind("holds_named_folder", f"{_TARGETS} held where {_KEY.format('held')}",
          (f"""with left_rows as (
               delete from {_TARGETS} held using {_EMPTIED}
               where held.library_id = part.library_id and held.album_key = part.album_key
+                and exists (select 1 from library.local_tracks song
+                            where song.id = held.local_track_id and song.album_id is not null)
             )
             insert into {_TARGETS} {_moved_rows(_TARGETS)}
-            on conflict do nothing""",)),
+            on conflict do nothing""",),
+         (("folder named for a move", f"exists (select 1 from {_TARGETS} held where {_PART_KEY})"),)),
     Kind("holds_additional_artwork",
-         "library.local_album_additional_artworks held where held.album_id = album.id", (ARTWORK_ON_JOIN_SQL,)),
+         "library.local_album_additional_artworks held where held.album_id = album.id", (ARTWORK_ON_JOIN_SQL,),
+         (("additional artwork", """exists (
+            select 1 from library.local_album_additional_artworks held where held.album_id = part.id and not exists (
+              select 1 from library.local_album_additional_artworks own where own.album_id = base.id
+                and (own.cover_path, own.remote_url) is not distinct from (held.cover_path, held.remote_url)))"""),)),
     Kind("holds_chosen_cover",
          "(select album.metadata ->> 'cover_selection_origin' as origin) held where held.origin = 'user'",
-         (COVER_ON_JOIN_SQL,)),
+         (COVER_ON_JOIN_SQL,),
+         (("cover", """part.metadata ->> 'cover_selection_origin' = 'user'
+        and (base.metadata ->> 'cover_selection_origin' = 'user'
+             and (base.cover_path, base.metadata ->> 'remote_cover_url', base.metadata -> 'selected_covers')
+                 is not distinct from
+                 (part.cover_path, part.metadata ->> 'remote_cover_url', part.metadata -> 'selected_covers'))
+            is not true"""),)),
+    # Never carried. Without a single successor it is lost when no other album is left under it.
+    Kind("holds_separate_release", _MARKED.format("album"), (),
+         ((_SEPARATE_LABEL, f"""exists (
+            select 1 from {_MARKED.format('part')}
+              and case when base.id is null then not exists (
+                    select 1 from library.local_albums other where other.library_id = part.library_id
+                      and other.id <> all(%(album_ids)s::bigint[])
+                      and (other.album_key = held.release_key or starts_with(other.album_key, held.release_key || '::')))
+                  else {_MARK_KEY.format('base')} <> held.release_key end)"""),)),
 )
 
 # For the read that finds the emptied albums (alias `album`): one column for each kind.
@@ -269,91 +367,25 @@ HOLDS_SQL = ", ".join(f"exists (select 1 from {kind.held}) as {kind.holds}" for 
 
 
 # What does not go along: each choice of an emptied album that no single album took, or that the album its songs
-# joined has its own of. One row for each, named as Log History names it. What is the same on both is no loss.
-_NO_SUCCESSOR = "base.id is null"
+# joined has its own of (Kind.lost). One row for each, named as Log History names it. Read after the carry and
+# before the emptied rows go, so it sees what each album ended up with.
+_LOST_SQL = "\n      union all\n      ".join(
+    f"select {place} as place, '{label}' as label where {lost}"
+    for place, (label, lost) in enumerate(lost for kind in KINDS for lost in kind.lost))
 _DROPPED_SQL = f"""
     select part.library_id, part.id as album_id, part.title, artists.name as artist, lost.label,
-           lost.label = 'approved change' as unplaced, base.id is null as several
+           base.id is null as several
     from {_EMPTIED}
     left join library.local_albums base on base.library_id = part.library_id and base.album_key = joined.base_key
     left join library.local_artists artists on artists.id = part.artist_id
     cross join lateral (
-      select 1 as place, 'cover' as label
-      where part.metadata ->> 'cover_selection_origin' = 'user'
-        and ({_NO_SUCCESSOR} or base.metadata ->> 'cover_selection_origin' = 'user'
-             and (base.cover_path, base.metadata ->> 'remote_cover_url', base.metadata -> 'selected_covers')
-                 is distinct from
-                 (part.cover_path, part.metadata ->> 'remote_cover_url', part.metadata -> 'selected_covers'))
-      union all
-      select 2, 'additional artwork' from library.local_album_additional_artworks held
-      left join library.local_album_additional_artworks own on own.album_id = base.id and own.slot = held.slot
-      where held.album_id = part.id
-        and ({_NO_SUCCESSOR} or (own.cover_path, own.remote_url) is distinct from (held.cover_path, held.remote_url)
-             and own.album_id is not null)
-      union all
-      select 3, 'MusicBrainz artist' from library.local_album_artist_identities held
-      left join library.local_album_artist_identities own on own.library_id = base.library_id
-       and own.album_key = base.album_key and own.decision_source = 'manual'
-      where held.library_id = part.library_id and held.album_key = part.album_key and held.decision_source = 'manual'
-        and ({_NO_SUCCESSOR} or own.artist_mbid <> held.artist_mbid)
-      union all
-      select 4, 'MusicBrainz release' from {_RELEASES} held
-      left join {_RELEASES} own on own.library_id = base.library_id and own.album_key = base.album_key
-       and own.decision_source = 'manual'
-      where held.library_id = part.library_id and held.album_key = part.album_key and held.decision_source = 'manual'
-        and ({_NO_SUCCESSOR}
-             or own.album_key is not null and (own.state, own.release_group_mbid, own.release_mbid)
-                is distinct from (held.state, held.release_group_mbid, held.release_mbid)
-             or exists (select 1 from {_UNLINKS} unlinked where unlinked.library_id = base.library_id
-                        and unlinked.album_key = base.album_key))
-      union all
-      select 5, 'MusicBrainz unlink' from {_UNLINKS} chosen
-      where chosen.library_id = part.library_id and chosen.album_key = part.album_key
-        and ({_NO_SUCCESSOR} or {_OTHER_RELEASE}
-             or exists (select 1 from {_RELEASES} own where own.library_id = base.library_id
-                        and own.album_key = base.album_key and own.decision_source = 'manual'))
-      union all
-      select 6, 'tag exception' where exists (
-        select 1 from {_EXCEPTIONS} held
-        left join {_EXCEPTIONS} own on own.library_id = base.library_id and own.album_key = base.album_key
-         and own.field = held.field and own.local_track_id is null
-        where held.library_id = part.library_id and held.album_key = part.album_key and held.local_track_id is null
-          and ({_NO_SUCCESSOR} or (own.user_value, own.musicbrainz_value)
-                                  is distinct from (held.user_value, held.musicbrainz_value) and own.id is not null))
-      union all
-      select 7, 'Edits Queue decision' where {_NO_SUCCESSOR} and exists (
-        select 1 from {_DECISIONS} held where held.library_id = part.library_id and held.album_key = part.album_key
-          and held.local_track_id is null and not {_UNPLACED_APPROVAL})
-      union all
-      select 8, '"missing from MusicBrainz" mark' where {_NO_SUCCESSOR} and exists (
-        select 1 from library.musicbrainz_contribution_flags held where held.library_id = part.library_id
-          and held.target_kind = 'album' and held.album_key = part.album_key and held.source = 'manual')
-      union all
-      select 9, 'version mark' where exists (
-        select 1 from library.manual_versions held
-        left join library.manual_versions own on own.library_id = base.library_id and own.child_key = base.album_key
-        where held.library_id = part.library_id and held.child_key = part.album_key
-          and ({_NO_SUCCESSOR} or own.parent_key <> held.parent_key))
-        or {_NO_SUCCESSOR} and (
-          exists (select 1 from library.manual_versions held where held.library_id = part.library_id
-                  and held.parent_key = part.album_key)
-          or exists (select 1 from library.ignored_versions held where held.library_id = part.library_id
-                     and held.version_key = part.album_key))
-      union all
-      select 10, 'ignored problem' where {_NO_SUCCESSOR} and exists (
-        select 1 from library.ignored_repairs held where held.library_id = part.library_id
-          and held.metadata ->> 'album_key' = part.album_key)
-      union all
-      select 11, '"keep together" mark' where {_NO_SUCCESSOR} and exists (
-        select 1 from library.album_keep_together held where held.library_id = part.library_id
-          and held.album_key = part.album_key)
-      union all
-      select 12, 'approved change' where exists (
-        select 1 from {_DECISIONS} held where held.library_id = part.library_id and held.album_key = part.album_key
-          and {_UNPLACED_APPROVAL})
+      {_LOST_SQL}
     ) as lost
     order by part.library_id, part.title, part.id, lost.place
 """
+
+
+SEPARATE_RELEASE_DROPPED = "Separate release mark dropped: the album's name changed."
 
 
 def carry_choices(connection: Any, emptied: Sequence[Mapping[str, object]],
@@ -372,10 +404,15 @@ def carry_choices(connection: Any, emptied: Sequence[Mapping[str, object]],
     rows: list[tuple[int, str | None]] = [*pairs, *(
         (album_id, None) for album_id in sorted({int(row["id"]) for row in emptied} - named))]
     parameters = {"album_ids": [album_id for album_id, _key in rows], "base_keys": [key for _id, key in rows]}
-    _log_dropped(connection, parameters)
     for kind in held:
         for statement in kind.carry:
             connection.execute(statement, parameters)
+    _log_dropped(connection, parameters)
+
+
+def _entry(row: Mapping[str, object]) -> dict[str, object]:
+    return {"action": "Choice dropped", "event_type": "album_choice_dropped", "source": "library",
+            "album": str(row["title"] or ""), "artist": str(row["artist"] or ""), "level": "info"}
 
 
 def _log_dropped(connection: Any, parameters: Mapping[str, object]) -> None:
@@ -387,15 +424,17 @@ def _log_dropped(connection: Any, parameters: Mapping[str, object]) -> None:
         albums.setdefault((int(row["library_id"]), int(row["album_id"])), []).append(row)
     entries: dict[int, list[dict[str, object]]] = {}
     for (library_id, _album_id), rows in albums.items():
-        entry = {"action": "Choice dropped", "event_type": "album_choice_dropped", "source": "library",
-                 "album": str(rows[0]["title"] or ""), "artist": str(rows[0]["artist"] or ""), "level": "info"}
-        labels = ", ".join(dict.fromkeys(str(row["label"]) for row in rows if not row["unplaced"]))
+        entry = _entry(rows[0])
+        lost = [str(row["label"]) for row in rows]
+        labels = ", ".join(label for label in lost if label not in (_APPROVAL_LABEL, _SEPARATE_LABEL))
         logged = entries.setdefault(library_id, [])
         if labels:
             stayed = ("no single album took its files" if rows[0]["several"]
                       else "the album its files joined has its own")
             logged.append({**entry, "message": f"{labels[0].upper()}{labels[1:]} dropped: {stayed}."})
-        if any(row["unplaced"] for row in rows):
+        if _SEPARATE_LABEL in lost:
+            logged.append({**entry, "message": SEPARATE_RELEASE_DROPPED})
+        if _APPROVAL_LABEL in lost:
             logged.append({**entry, "message": "Approved change not written: the album's tags changed."
                                                " It waits for approval again."})
     for library_id, logged in entries.items():
@@ -405,12 +444,13 @@ def _log_dropped(connection: Any, parameters: Mapping[str, object]) -> None:
 # The album (alias `album`) has a choice stored under its key alone: a rename in place has something to move.
 HOLDS_KEYED_CHOICE_SQL = "(" + " or ".join(
     f"exists (select 1 from {kind.held})" for kind in KINDS
-    if kind.holds in {"holds_version_mark", "holds_ignored_problem", "holds_cleared_row", "holds_named_folder"}) + ")"
+    if kind.holds in {"holds_version_mark", "holds_ignored_problem", "holds_cleared_row", "holds_named_folder",
+                      "holds_separate_release"}) + ")"
 # An album renamed in place keeps its row and what hangs on it; the rows that name it by its key alone follow here.
 # What a row at the new key already says stays.
 _RENAMED_SQL = f"""
     with renamed as (
-      select library_id, album_key, %(left_key)s::text as left_key from library.local_albums
+      select library_id, album_key, title, artist_id, %(left_key)s::text as left_key from library.local_albums
       where id = %(album_id)s and album_key <> %(left_key)s::text
     ), versions as (
       update library.manual_versions as linked
@@ -442,15 +482,26 @@ _RENAMED_SQL = f"""
       from renamed where clears.library_id = renamed.library_id and clears.album_key = renamed.left_key
         and not exists (select 1 from {_CLEARS} own where own.library_id = renamed.library_id
                           and own.album_key = renamed.album_key)
+    ), folders as (
+      update {_TARGETS} as targets set album_key = renamed.album_key
+      from renamed where targets.library_id = renamed.library_id and targets.album_key = renamed.left_key
+        and not exists (select 1 from {_TARGETS} own where own.library_id = renamed.library_id
+                          and own.album_key = renamed.album_key and own.local_track_id = targets.local_track_id)
     )
-    update {_TARGETS} as targets set album_key = renamed.album_key
-    from renamed where targets.library_id = renamed.library_id and targets.album_key = renamed.left_key
-      and not exists (select 1 from {_TARGETS} own where own.library_id = renamed.library_id
-                        and own.album_key = renamed.album_key and own.local_track_id = targets.local_track_id)
+    -- A separate-release mark stays with the name the album had.
+    select renamed.library_id, renamed.title, artists.name as artist from renamed
+    left join library.local_artists artists on artists.id = renamed.artist_id
+    cross join lateral (select renamed.library_id, renamed.left_key as album_key) as former
+    where exists (select 1 from {_MARKED.format('former')} and held.release_key <> {_MARK_KEY.format('renamed')})
 """
 
 
 def follow_renamed_album(connection: Any, album_id: int, left_key: str) -> None:
     """The choices stored under an album's old key alone follow the album renamed in place; nothing when its key
-    did not change. One statement, sent only for an album that holds one (HOLDS_KEYED_CHOICE_SQL)."""
-    connection.execute(_RENAMED_SQL, {"album_id": int(album_id), "left_key": left_key})
+    did not change. One statement, sent only for an album that holds one (HOLDS_KEYED_CHOICE_SQL), and a Log
+    History entry when the new name leaves a separate-release mark behind."""
+    row = connection.execute(_RENAMED_SQL, {"album_id": int(album_id), "left_key": left_key}).fetchone()
+    if row is not None:
+        from music_app.services.log_history_postgres import append_many
+
+        append_many(connection, int(row["library_id"]), [{**_entry(row), "message": SEPARATE_RELEASE_DROPPED}])

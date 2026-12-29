@@ -1129,7 +1129,7 @@ class NativePlaybackControllerTest {
 
     @Test
     fun everyPositionNamesTheMomentItWasRead() {
-        val harness = ControllerHarness(first)
+        val harness = ControllerHarness(first, outputModel = true)
         harness.load(1, first)
         harness.runUntil { harness.events.count { it is NativePlaybackEvent.Position } >= 2 }
 

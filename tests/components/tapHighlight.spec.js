@@ -1,15 +1,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { expandTemplate } = require('./templateSource');
 
 const appRoot = path.join(__dirname, '..', '..', 'music_app');
 const templates = path.join(appRoot, 'templates');
-
-// The template with everything it includes, as the server sends it.
-function pageSource(name) {
-  return fs.readFileSync(path.join(templates, name), 'utf8')
-    .replace(/\{%-?\s*include\s+["']([^"']+)["'][^%]*%\}/g, (_, included) => pageSource(included));
-}
 
 function pageStylesheets(source) {
   const links = source.match(/<link\b[^>]*rel="stylesheet"[^>]*>/g) || [];
@@ -21,7 +16,7 @@ test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 // Nothing in the app flashes the browser's own colour on a tap, whatever kind of control it is.
 test("no control of any page flashes the browser's tap colour", async ({ page }) => {
   const pages = fs.readdirSync(templates).filter((name) => name.endsWith('.html'))
-    .map((name) => ({ name, source: pageSource(name) })).filter(({ source }) => /<html\b/i.test(source));
+    .map((name) => ({ name, source: expandTemplate(name) })).filter(({ source }) => /<html\b/i.test(source));
   expect(pages.map(({ name }) => name))
     .toEqual(expect.arrayContaining(['index.html', 'login.html', 'account.html', 'admin-members.html', 'password-recovery.html']));
   for (const { name, source } of pages) {

@@ -298,6 +298,7 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
     read no track and no file from the stored rows. The live statement's reads are printed beside them."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     from music_app.services import library_browse_postgres as browse
+    from music_app.services import relation_projection_postgres as relations
     from music_app.services import search_index
 
     isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
@@ -379,29 +380,6 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
         def median_ms(samples):
             return round(statistics.median(samples) * 1000, 1)
 
-        # Where the time of a search that matches every album goes, from the stored rows.
-        sql, params, plan = every_album
-        sorts = _sort_times(plan["Plan"])
-        with isolatedPostgres._connect(runtime_url) as connection:
-            started = time.perf_counter()
-            cursor = connection.execute(sql, params)
-            at_client = time.perf_counter()
-            rows = cursor.fetchall()
-            as_rows = time.perf_counter()
-        started_answer = time.perf_counter()
-        payload = repository.build_search_payload(query_params={"q": "song", "surface": "albums"})
-        built = time.perf_counter()
-        body = json.dumps(payload, default=str)
-        written = time.perf_counter()
-        with capsys.disabled():
-            print(
-                f"every-album search, stored rows: server {plan['Execution Time']:.0f} ms under EXPLAIN ANALYZE "
-                f"(sort nodes, each with what is below it: {sorts}); statement until its result is at the client "
-                f"{(at_client - started) * 1000:.0f} ms; making {len(rows)} rows of it {(as_rows - at_client) * 1000:.0f} ms; "
-                f"the whole answer built {(built - started_answer) * 1000:.0f} ms; written as JSON "
-                f"{(written - built) * 1000:.0f} ms, {len(body.encode('utf-8'))} bytes"
-            )
-
         # A save's part in the database with and without the search mark: one album's tracks renamed in one
         # transaction, each album once, the two arms taking turns.
         with isolatedPostgres._connect(setup_url) as owner:
@@ -454,6 +432,33 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
             print(
                 f"catching up {albums} marked albums: {catch_up:.1f} s, so about {catch_up / albums * 15000:.1f} s "
                 f"for 15,000 at the same rate"
+            )
+
+        # Where the time of a search that matches every album goes, from the stored rows.
+        sql, params, plan = every_album
+        sorts = _sort_times(plan["Plan"])
+        with isolatedPostgres._connect(runtime_url) as connection:
+            started = time.perf_counter()
+            cursor = connection.execute(sql, params)
+            at_client = time.perf_counter()
+            rows = cursor.fetchall()
+            as_rows = time.perf_counter()
+        # The whole answer needs the artist relations, which start-up builds; this seed has none until here.
+        assert relations.ensure_relation_projection_ready(repository._config, connect=isolatedPostgres._connect).get("ready")
+        with isolatedPostgres._connect(runtime_url) as connection:
+            assert search_index.usable(connection), "the answer timed below comes from the stored rows"
+        started_answer = time.perf_counter()
+        payload = repository.build_search_payload(query_params={"q": "song", "surface": "albums"})
+        built = time.perf_counter()
+        body = json.dumps(payload, default=str)
+        written = time.perf_counter()
+        with capsys.disabled():
+            print(
+                f"every-album search, stored rows: server {plan['Execution Time']:.0f} ms under EXPLAIN ANALYZE "
+                f"(sort nodes, each with what is below it: {sorts}); statement until its result is at the client "
+                f"{(at_client - started) * 1000:.0f} ms; making {len(rows)} rows of it {(as_rows - at_client) * 1000:.0f} ms; "
+                f"the whole answer built {(built - started_answer) * 1000:.0f} ms; written as JSON "
+                f"{(written - built) * 1000:.0f} ms, {len(body.encode('utf-8'))} bytes"
             )
     finally:
         isolatedPostgres.reset_application_tables(setup_url)

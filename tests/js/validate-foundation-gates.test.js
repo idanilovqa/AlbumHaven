@@ -428,7 +428,7 @@ test('the Python shards carry the total of their units, not the job-total of the
   const { jobSource } = require('../../scripts/ci/workflow-source.cjs');
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const total = unitsOf('test_python').length;
-  assert.equal(total, 8);
+  assert.equal(total, 10);
   for (const definition of ['test_python', 'test_python_wave2']) {
     const job = jobSource(workflow, definition);
     assert.match(job, new RegExp(`name: "Python Tests: \\$\\{\\{ matrix\\.shard \\}\\}/${total}"`), definition);

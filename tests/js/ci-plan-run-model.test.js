@@ -220,7 +220,7 @@ test('review_scope writes the lists even when the run made no plan', () => {
   assert.deepEqual(lines.map((line) => line.split('=')[0]).sort(), split.map(ciWaves.listOutput).sort());
   assert.ok(lines.includes('e2e_performance_ci_wave1_json=["scan-library"]') && lines.includes('e2e_performance_ci_wave3_json=[]'));
   assert.ok(lines.includes('e2e_functional_wave1_json=[{"name":"functional-job-1","lanes":["a"]}]') && lines.includes('e2e_mobile_wave1_json=["1"]'));
-  assert.ok(lines.includes('test_python_wave1_json=[1,2,3,4,5,6,7,8]') && lines.includes('test_python_wave2_json=[]'));
+  assert.ok(lines.includes('test_python_wave1_json=[1,2,3,4,5,6,7,8,9,10]') && lines.includes('test_python_wave2_json=[]'));
   // review_scope hands the step every run input the lists are cut to.
   const workflow = readPrGates().replace(/\r\n/g, '\n');
   const step = workflow.slice(workflow.indexOf('- name: Split the plan\'s units over the waves\n')).split('\n      - name: ', 1)[0];

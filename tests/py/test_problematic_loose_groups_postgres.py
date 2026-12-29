@@ -774,6 +774,9 @@ def test_live_a_broken_file_is_a_duplicate_while_one_good_copy_lies_beside_it(lo
         return "strays d" in marked, "Duplicate files" in reasons
 
     assert settle(broken) == (True, False), "No good file lies beside it."
+    other = fixture.entry("Owner/Strays D/02 - Lantern.flac", album="Other Album")
+    assert settle(other) == (False, False), "Another song's file is no copy: nothing changed for this entry."
+    assert settle({**other, "size": 0}) == (False, False), "Nor when it breaks."
     assert settle(good) == (True, True), "The good copy arrived."
 
     detail = browse.PostgresLibraryBrowseRepository({
@@ -840,7 +843,8 @@ def test_live_folders_without_a_broken_file_cost_the_broken_file_trigger_no_file
                       from pg_stat_xact_user_tables
                       where relid in ('library.local_track_files'::regclass, 'library.local_tracks'::regclass)"""
             before = connection.execute(rows).fetchone()["n"]
-            connection.execute("select library.mark_broken_files_of_folders(%s, %s)", (folders["roots"], folders["names"]))
+            connection.execute("select library.mark_broken_files_of_folders(%s, %s, %s)", (
+                folders["roots"], folders["names"], [f"{name}/1. Harbor.flac" for name in folders["names"]]))
             read[len(folders["names"])] = connection.execute(rows).fetchone()["n"] - before
     assert read == {400: 0, 1: 2}, "one broken file and its song"
     assert _marked_groups(fixture) - marked == _named("Strays D")

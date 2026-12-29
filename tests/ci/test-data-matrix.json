@@ -127135,6 +127135,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: a scroll bar held by the mouse and stopped is still held, until the button is let go",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scroll-bar-held-until-released"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/tagEditorAlbumChanged.spec.js",
     "case": "TAG-EDITOR-CHANGED: an album changed under the open editor is told in its footer with Reload, and Apply stays off until the reload",
     "profile": null,

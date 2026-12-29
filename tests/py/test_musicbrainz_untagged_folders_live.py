@@ -377,6 +377,29 @@ def test_live_a_decision_that_meets_the_folders_background_work_ends_and_is_kept
     assert {row["decision"] for row in library.changes("album", "artist")} == {"undone"}
 
 
+def test_live_a_songs_own_answer_that_comes_after_its_folders_changes_nothing(library):
+    from music_app.services.musicbrainz_loose_tracks_postgres import LooseTrackJobs
+
+    library.add("New/Harbour rip", HARBOUR, step=10)
+    library.scan()
+    library.match()
+    library.decide("undone", "applied")
+    song = library.changes("album")[0]
+    stored = ("select to_jsonb(matches) as match, (select jsonb_agg(to_jsonb(changes) order by changes.field) from"
+              " library.local_track_musicbrainz_corrections changes where changes.track_id = matches.track_id) as changes"
+              " from library.local_track_musicbrainz_matches matches where matches.track_id = %s")
+    [before] = library.run(stored, (song["track_id"],))
+
+    LooseTrackJobs(library.fixture.config, connect=isolatedPostgres._connect).store(
+        {"library_id": before["match"]["library_id"], "track_id": song["track_id"], "title": "", "artist": "",
+         "album": "", "year": "", "duration_seconds": 200}, {"state": "certain"},
+        [{"field": "album", "state": "certain", "current_value": "", "proposed_value": "Quay Songs"}],
+        reason="matched", observed_at=library.now)
+
+    assert library.run(stored, (song["track_id"],)) == [before]
+    assert library.folder() == ("certain", "whole_release", "undone", False)
+
+
 def test_live_a_decision_that_meets_the_end_of_a_files_write_ends(library):
     """An album taken out of a file again: the write tells the file, which marks its folder, before the change."""
     from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits

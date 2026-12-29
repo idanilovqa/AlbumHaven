@@ -114,6 +114,8 @@ _STORE_SQL = """
           compared_artist = excluded.compared_artist, compared_album = excluded.compared_album,
           compared_year = excluded.compared_year, compared_seconds = excluded.compared_seconds,
           matcher_version = excluded.matcher_version, observed_at = excluded.observed_at
+      where local_track_musicbrainz_matches.untagged_folder_id is null
+    returning track_id
 """
 # A change no longer found goes, unless it was written or undone: those stay for their Undo and their days in the queue.
 # One found by the song's sound (0955) goes only for a certain match.
@@ -261,7 +263,7 @@ class LooseTrackJobs(EnrichmentJobQueue):
     def store(self, track: Mapping[str, object], decision: Mapping[str, object],
               changes: list[Mapping[str, object]], *, reason: str, observed_at: datetime) -> None:
         """The track's match for the values it was asked with, and the tags it corrects; by its key, in one
-        transaction."""
+        transaction. Nothing where its folder was matched as a whole since it was asked: the song goes with that."""
         params = {
             "library_id": track["library_id"], "track_id": track["track_id"], "state": decision["state"],
             "reason": reason, **{name: track[name] for name in ("title", "artist", "album", "year")},
@@ -271,7 +273,8 @@ class LooseTrackJobs(EnrichmentJobQueue):
             "current_values": [change["current_value"] for change in changes],
             "proposed_values": [change["proposed_value"] for change in changes]}
         with self._connect(self._database_url) as connection:
-            connection.execute(_STORE_SQL, params)
+            if not connection.execute(_STORE_SQL, params).fetchone():
+                return
             connection.execute(_DROP_CHANGES_SQL, params)
             connection.execute(_SORT_CHANGES_SQL, params)
             if changes:

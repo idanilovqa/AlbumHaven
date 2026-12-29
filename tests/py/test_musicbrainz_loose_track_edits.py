@@ -3,9 +3,11 @@ the track, never by an album."""
 from datetime import datetime, timezone
 
 import pytest
+from psycopg import Rollback
 
 from music_app.services import musicbrainz_loose_track_edits as edits
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
 
 NOW = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
 
@@ -223,6 +225,56 @@ def test_a_decision_goes_to_each_side_with_its_own_rows():
                                                     "current_value": "Harbuor Glass",
                                                     "proposed_value": "Harbour Glass"}],
                                         "actor_account_id": 3, "now": NOW})]
+
+
+class _Tried:
+    """A stand-in for the database of one decision: what is asked of it, and whether a folder is busy the first time."""
+
+    def __init__(self, folder_changes, busy=()):
+        self.folder_changes, self.busy, self.asked, self.given_back = folder_changes, list(busy), [], 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, _error, _trace):
+        self.given_back += kind is Rollback
+        return kind is Rollback
+
+    def transaction(self, **_options):
+        return self
+
+    def cursor(self, **_options):
+        return self
+
+    def execute(self, sql, _params=None):
+        self.asked.append("setting" if "set_config" in sql else "wait" if sql.startswith("select 1") else
+                          "folders of the picked" if sql.rstrip().endswith("('album', 'artist')") else
+                          "folders and changes" if "busy as materialized" in sql else "changes")
+        return self
+
+    def fetchall(self):
+        return self.folder_changes
+
+    def fetchone(self):
+        return {"written": 2, "busy": self.busy.pop(0) if self.asked[-1] == "folders and changes" and self.busy else None}
+
+
+@pytest.mark.parametrize("decision", ["approved", "undone", "redo"])
+def test_an_artist_is_decided_with_its_folder_in_one_question_and_without_one_no_folder_is_asked(decision):
+    def asked(folder_changes, busy=()):
+        tried = _Tried(folder_changes, busy)
+        decided = LooseTrackEdits({}, connect=lambda _url: tried).decide(
+            decision=decision, from_states=("pending",), actor_account_id=None, now=NOW,
+            picked=[{"track_id": 7, **_change("artist", "Coper Tide", "Copper Tide")}])
+        assert decided == 2
+        return tried.asked, tried.given_back
+
+    songs = [{"track_id": track, **_change("artist", "Coper Tide", "Copper Tide")} for track in (7, 8)]
+    decides = ["setting", "folders and changes", "setting"]
+    assert asked([]) == (["folders of the picked", "changes"], 0)
+    assert asked(songs) == (["folders of the picked", *decides], 0)
+    assert asked(songs, busy=[3]) == (["folders of the picked", *decides, "wait", *decides], 1), \
+        "a busy folder: what was taken is given back, then the wait, then all of it anew"
 
 
 def test_only_loose_rows_picked_leave_the_album_side_alone():

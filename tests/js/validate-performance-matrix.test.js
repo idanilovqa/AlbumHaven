@@ -26,7 +26,7 @@ const ARTWORK_GENERATOR_COMMIT = '38aa02ef034c6235362950946fdf15a4a9a65dc4';
 // One row per fixture profile; the CI planner (scripts/ci/plan-ci.cjs) makes each run's jobs from them.
 const EXPECTED_SHARDS = [
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,app-open-all-artists,root-album-browse,paired-search-calibration,utility-rules,album-title-search,track-title-search,gallery-source-switch' },
-  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-post-edit,cover-lookup,search-browse,search-all-artists,artist-family,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan' },
+  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-post-edit,cover-lookup,search-browse,search-all-artists,artist-family,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan,presses-during-scan-worker' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
@@ -122,9 +122,9 @@ function stepContaining(job, marker) {
   return step;
 }
 
-test('approved registry keeps 34 independently schedulable targets and 73 cases', () => {
-  assert.equal(contract.targets.length, 34);
-  assert.equal(contract.targets.flatMap((target) => target.cases).length, 73);
+test('approved registry keeps 35 independently schedulable targets and 74 cases', () => {
+  assert.equal(contract.targets.length, 35);
+  assert.equal(contract.targets.flatMap((target) => target.cases).length, 74);
   assert.deepEqual(
     contract.targets.filter((target) => target.defaultMember).map((target) => target.name),
     contract.targets.map((target) => target.name),
@@ -160,13 +160,13 @@ test('performance validator and shard runner exist', () => {
   assert.equal(fs.existsSync(shardRunnerPath), true, 'Missing scripts/ci/run-performance-shard.ps1');
 });
 
-test('workflow has six fixture profiles owning all 34 targets once, and each job reads its targets from the plan', () => {
+test('workflow has six fixture profiles owning all 35 targets once, and each job reads its targets from the plan', () => {
   const job = performanceJobSource();
   const rows = validator.parseStaticPerformanceMatrix(workflow);
   assert.deepEqual(rows, EXPECTED_SHARDS);
   const owned = rows.flatMap((row) => row.targets.split(','));
-  assert.equal(owned.length, 34);
-  assert.equal(new Set(owned).size, 34);
+  assert.equal(owned.length, 35);
+  assert.equal(new Set(owned).size, 35);
   assert.deepEqual(new Set(owned), new Set(contract.targets.map((target) => target.name)));
   assert.ok(job.includes(`\n${MATRIX}\n`));
   assert.ok(readJob(workflow, 'e2e_performance_ci_wave3').includes(`\n${COPY_MATRIX}\n`));
@@ -183,7 +183,7 @@ test('workflow has six fixture profiles owning all 34 targets once, and each job
   assert.equal(
     rows.filter((row) => row.shard === 'synthetic-production-library')
       .reduce((count, row) => count + row.targets.split(',').length, 0),
-    13,
+    14,
     'the production-size profile owns every production-calibration target',
   );
   assert.doesNotMatch(job, /timeout-minutes:/, 'a multi-target shard must not squeeze later targets into a shared wall-clock budget');
@@ -213,7 +213,7 @@ test('validator accepts selectable shards and rejects routing and case drift', (
 
   const missingCaseContract = structuredClone(contract);
   missingCaseContract.targets[0].cases.pop();
-  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /73 cases/);
+  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /74 cases/);
 
   const paidCampaign = structuredClone(contract);
   paidCampaign.calibrationPolicy.separateCampaignRequired = true;
@@ -428,9 +428,9 @@ test('the production-calibration shards restore the cached library image on a hi
   const performanceJob = validator.performanceJobSource(workflow);
   assert.deepEqual(validator.validateLibraryImage(workflow, performanceJob), []);
   const imageJob = workflow.slice(workflow.indexOf('\n  e2e_performance_library_image:'), workflow.indexOf('\n  test_android:'));
-  // The cache key is the fixture release and manifest, the migration set and the preparation code, nothing else.
+  // The cache key is the PostgreSQL major, the fixture release and manifest, the migration set and the preparation code, nothing else.
   const key = imageJob.match(/\n\s+key: (performance-library-image-.+)/)[1];
-  assert.equal(key.replace(/\r$/, ''), "performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}");
+  assert.equal(key.replace(/\r$/, ''), "performance-library-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}");
   const lf = workflow.replace(/\r\n/g, '\n');
   const broken = (from, to) => {
     assert.ok(lf.includes(from), from);
@@ -440,6 +440,7 @@ test('the production-calibration shards restore the cached library image on a hi
   for (const [from, to, message] of [
     ["-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}", '', 'cache key'],
     ['-migrations-${{', '-migrations-${{ github.sha }}-${{', 'cache key'],
+    ['key: performance-library-image-postgres-18-', 'key: performance-library-image-postgres-17-', 'PostgreSQL major'],
     ['          lookup-only: true\n', '', 'lookup-only'],
     ['  e2e_performance_ci:\n    name: "E2E Performance: ${{ matrix.shard }}"\n    needs:\n',
       '  e2e_performance_ci:\n    name: "E2E Performance: ${{ matrix.shard }}"\n    needs:\n      - e2e_performance_library_image\n',
@@ -478,11 +479,12 @@ test('an app change still finds the raw library image, which only the image job 
   };
   const imageJob = lf.slice(lf.indexOf('\n  e2e_performance_library_image:'), lf.indexOf('\n  test_android:'));
   const rawKey = validator.namedWorkflowStep(imageJob, 'Restore the cached raw library image').match(/\n\s+key: (.+)/)[1];
-  assert.ok(rawKey.startsWith('performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-'));
+  assert.ok(rawKey.startsWith('performance-library-raw-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-'));
   assert.doesNotMatch(rawKey, /music_app/);
   const shardJob = lf.slice(lf.indexOf('\n  e2e_performance_ci:'));
   assert.equal(validator.namedWorkflowStep(shardJob, 'Restore the cached raw library image').match(/\n\s+key: (.+)/)[1], rawKey);
   for (const [from, to, message] of [
+    ['key: performance-library-raw-image-postgres-18-', 'key: performance-library-raw-image-', 'PostgreSQL major'],
     // The app code in the raw key would make every app change a raw miss too.
     ["'album-haven-app/scripts/postgres/**') }}", "'album-haven-app/scripts/postgres/**', 'album-haven-app/music_app/**') }}", 'never the app code'],
     // Every input of the load must be in the key, or a changed load restores a stale raw image.

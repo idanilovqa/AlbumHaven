@@ -57,6 +57,7 @@ from music_app.services.utility_rules import invalidate_utility_rules_payload_ca
 from music_app.services.ignored_repairs import migrate_legacy_album_exclusions
 from music_app.services.startup_bootstrap import library_browse_postgres_is_effective
 from music_app.services.cache import reconcile_scan_cue_candidates, save_cache_to_disk_for_config
+from music_app.services.publication_cancellation import PublicationCancellation
 from music_app.services.library_roots import get_library_roots, iter_library_root_paths, library_root_cache_identity
 from music_app.services.local_mbid_assertions import (
     queue_post_scan_artist_mbid_assertion_follow_up,
@@ -68,7 +69,7 @@ from music_app.services.relation_state import (
     refresh_relation_views_in_state,
 )
 from music_app.services.cover_provider_cache import _BULK_NEGATIVE_CACHE_TTL_SECONDS
-from music_app.services.runtime_shutdown import create_daemon_executor
+from music_app.services.runtime_shutdown import create_daemon_executor, runtime_shutdown_requested
 from music_app.services.scan_state import QUEUED_ROOT_CHANGE_KEY, refresh_library_state
 from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 from music_app.services.relation_projection_postgres import (
@@ -313,6 +314,8 @@ class _ScanCoverLookup:
 
 
 _SCAN_COVER_LOOKUP_KEY = "_scan_cover_lookup"
+# The running scan's publication while it can still be cancelled (PublicationCancellation).
+_SCAN_PUBLICATION_KEY = "_scan_publication"
 _SCAN_COVER_LOOKUP_CHANGED = threading.Condition(_CACHE_LOCK)
 
 
@@ -386,6 +389,10 @@ def _submit_watcher_cover_refresh(
     config: dict[str, object],
     logger: object,
 ) -> None:
+    if runtime_shutdown_requested():
+        # The cover executor takes no work once the app stops: no attempt is spent on a submit that must fail.
+        logger.info("Watcher cover refresh not queued: the app is stopping.")
+        return
     while True:
         with _CACHE_LOCK:
             pending = library_state.get("_watcher_cover_refresh_pending_track_paths")
@@ -1477,6 +1484,7 @@ def refresh_relation_views_for_state(
     postgres_relation_projection = bool(
         str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     )
+    scan_publication: PublicationCancellation | None = None
     snapshot_options: dict[str, object] = {
         "separate_release_keys": set(
             target_state.get("separate_release_keys") or set()
@@ -1527,6 +1535,12 @@ def refresh_relation_views_for_state(
                 commit_action,
             )
         )
+        # The guard above refuses a cancelled scan's commit; this ends the publication's work as soon as the
+        # scan is cancelled, so a stop or a Cancel does not wait for work that is then thrown away.
+        scan_publication = PublicationCancellation(
+            lambda: int(library_state.get("scan_generation") or 0) != expected_scan_generation, ScanCancelled,
+        )
+        snapshot_options["cancellation"] = scan_publication
         snapshot_options["cue_candidates"] = tuple(
             target_state.get("_cue_source_candidates") or ()
         )
@@ -1545,13 +1559,19 @@ def refresh_relation_views_for_state(
 
     def save_relation_snapshot() -> None:
         nonlocal repaired_cover_published
-        committed_relation_state = save_cache_to_disk_for_config(
-            config,
-            dict(target_state.get("file_cache") or {}),
-            pinned_identity or library_root_cache_identity(config),
-            float(target_state.get("last_scan") or 0.0),
-            **snapshot_options,
-        )
+        if scan_publication is not None:
+            library_state[_SCAN_PUBLICATION_KEY] = scan_publication
+        try:
+            committed_relation_state = save_cache_to_disk_for_config(
+                config,
+                dict(target_state.get("file_cache") or {}),
+                pinned_identity or library_root_cache_identity(config),
+                float(target_state.get("last_scan") or 0.0),
+                **snapshot_options,
+            )
+        finally:
+            if scan_publication is not None:
+                library_state.pop(_SCAN_PUBLICATION_KEY, None)
         repaired_entries = (committed_relation_state or {}).get("repaired_cover_entries")
         if isinstance(repaired_entries, dict) and repaired_entries:
             from music_app.services.library import build_albums_from_file_cache
@@ -2233,7 +2253,12 @@ def cancel_background_refresh_for_state(library_state: dict[str, object]) -> boo
         # the owner started keeps going.
         if library_state.get("covers_run_mode") == "background":
             cancel_cover_refresh(lambda: library_state)
-        return True
+        scan_publication = library_state.get(_SCAN_PUBLICATION_KEY)
+    if scan_publication is not None:
+        # Outside the lock, which the publication's commit holds: a publication still before its commit ends
+        # its running statement; one that has committed is no longer bound and receives nothing.
+        scan_publication.request()
+    return True
 
 
 def queue_root_change_scan_for_state(

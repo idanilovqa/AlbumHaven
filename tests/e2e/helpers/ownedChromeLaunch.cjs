@@ -2,8 +2,9 @@
 
 // A Chrome that a test launches itself (at a native device scale, say) must still close within the
 // test. On Windows, Chrome's crashpad-handler can outlive the browser and keep Playwright's stdio pipe
-// open, so browser.close() never resolves. Its command line names the browser's profile folder
-// (--database=<profile>\Crashpad), which is how this helper finds the handlers of its own launch.
+// open, so browser.close() never resolves. Its command line names the browser's profile folder, which is
+// how this helper finds the handlers of its own launch: in --database=<profile>\Crashpad, or, when the launch
+// moves the crash dumps elsewhere (crashDumpLaunchOptions), only in --user-data-dir=<profile>.
 //
 // The worker's shared browser closes the same way (ownedBrowserTest.cjs): there a close that never
 // resolves holds the worker until Playwright kills it after 300 s and fails the job.
@@ -12,6 +13,7 @@
 // serving the browser and the test's timeout stays in force while they run. A query that fails or
 // times out is reported and never fails the test by itself.
 const { execFile } = require('node:child_process');
+const diagnosticsChannel = require('node:diagnostics_channel');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -29,14 +31,14 @@ const POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.e
 // OWNED_CHROME_BROWSERS. Each comes with its type and its own and its parent's start time (the parent is the
 // browser, or for a handler's self-monitor, the first handler); a parent that is gone has none.
 const FIND_HANDLERS_SCRIPT = [
-  "$markers = @($env:OWNED_CHROME_PROFILES.ToLower().Split('|') | ? { $_ } | % { '\\' + $_ + '\\' });",
+  "$markers = @($env:OWNED_CHROME_PROFILES.ToLower().Split('|') | ? { $_ } | % { '\\\\' + [regex]::Escape($_) + '(?![\\w-])' });",
   "$browsers = @($env:OWNED_CHROME_BROWSERS.Split('|') | ? { $_ } | % { [int]$_ });",
   '$records = @();',
   'foreach ($p in @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CommandLine)) {',
   '$line = ([string]$p.CommandLine).ToLower();',
   "if ($line -notmatch '--type=([a-z-]+)') { continue }",
   '$type = $Matches[1];',
-  "$ours = $type -eq 'crashpad-handler' -and @($markers | ? { $line.Contains($_) }).Count;",
+  "$ours = $type -eq 'crashpad-handler' -and @($markers | ? { $line -match $_ }).Count;",
   'if (-not $ours -and $browsers -notcontains [int]$p.ParentProcessId) { continue }',
   '$self = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue;',
   '$parent = Get-Process -Id $p.ParentProcessId -ErrorAction SilentlyContinue;',
@@ -114,19 +116,26 @@ async function launchOwnedChrome(browserType, launchOptions, options = {}) {
   const findHandlersFn = options.findHandlersFn || findCrashpadHandlers;
   const tmpdir = os.tmpdir();
   const before = new Set(listProfiles(tmpdir));
-  const browser = await browserType.launch(launchOptions);
+  const children = [];
+  const onChild = ({ process: child }) => children.push(child);
+  // Node announces every child process it creates, the browser included.
+  diagnosticsChannel.subscribe('child_process', onChild);
+  const browser = await browserType.launch(launchOptions)
+    .finally(() => diagnosticsChannel.unsubscribe('child_process', onChild));
   const profiles = listProfiles(tmpdir).filter((name) => !before.has(name))
     .map((name) => path.join(tmpdir, name));
+  const browserProcess = children.find((child) => profiles.some((profile) => (
+    child.spawnargs?.some((argument) => argument.includes(path.basename(profile))))));
   const lookUp = (browserPids) => findHandlersFn(profiles, browserPids).then((found) => ({ found }), (error) => ({ error }));
   const handlers = platform === 'win32' && profiles.length ? lookUp() : null;
-  return { browser, close: () => closeOwnedChrome(browser, handlers, { lookUp, ...options }) };
+  return { browser, close: () => closeOwnedChrome(browser, handlers, { lookUp, browserProcess, ...options }) };
 }
 
 // Closes the browser. While it has not closed after the grace period, stops the helper processes of its own
 // launch whose browser is gone and waits again. The first round uses the handlers found at launch; later ones
 // look again, because the browser may still have been exiting, or that query may have timed out. Each slow
-// round reports what it found and ended (type, id and parent), or why it could not, on stderr. A browser that
-// still has not closed at the limit fails the close.
+// round reports what it found and ended (type, id and parent), or why it could not, on stderr, and what the close
+// still waits for in the browser process itself. A browser that still has not closed at the limit fails the close.
 async function closeOwnedChrome(browser, handlers, options = {}) {
   const graceMs = options.graceMs ?? CLOSE_GRACE_MS;
   const limitMs = options.limitMs ?? CLOSE_LIMIT_MS;
@@ -135,14 +144,16 @@ async function closeOwnedChrome(browser, handlers, options = {}) {
   const closing = browser.close();
   if (!handlers) return closing;
   const startedAt = Date.now();
-  const browserPids = new Set();
+  const browserProcess = options.browserProcess;
+  const browserPids = new Set(browserProcess?.pid ? [browserProcess.pid] : []);
   let known = handlers;
   let survivors = [];
   while (await isStillClosing(closing, graceMs)) {
     if (Date.now() - startedAt >= limitMs) {
-      throw new Error(`Chrome did not close within ${limitMs} ms; still running: ${survivors.map(describe).join(', ') || 'nothing found'}`);
+      throw new Error(`Chrome did not close within ${limitMs} ms; still running: ${survivors.map(describe).join(', ') || 'nothing found'}; ${describeBrowser(browserProcess)}`);
     }
     const { found, error } = await known;
+    const waitsFor = browserProcess && describeBrowser(browserProcess);
     for (const { type, parentPid } of found || []) if (type === 'crashpad-handler') browserPids.add(parentPid);
     survivors = found || [];
     let outcome;
@@ -159,13 +170,23 @@ async function closeOwnedChrome(browser, handlers, options = {}) {
         outcome = { found: found.length, released: [], error: errorLabel(releaseError) };
       }
     }
-    warnFn(`[owned-chrome-close] ${JSON.stringify({ graceMs, ...outcome })}`);
+    warnFn(`[owned-chrome-close] ${JSON.stringify({ graceMs, ...outcome, ...(waitsFor && { browser: waitsFor }) })}`);
     if (options.lookUp) known = options.lookUp([...browserPids]);
   }
   return closing;
 }
 
 const describe = ({ pid, type, parentPid }) => `${type} ${pid} (parent ${parentPid})`;
+
+// Playwright's close waits for three things in turn: the browser's exit, the end of its pipes (a process that
+// inherited one keeps it open), and the removal of its profile folder.
+function describeBrowser(child) {
+  if (!child) return 'the browser process is not known';
+  if (child.exitCode === null && child.signalCode === null) return `browser ${child.pid} has not exited`;
+  const ended = `browser ${child.pid} exited with ${child.signalCode ?? child.exitCode}`;
+  const open = child.stdio.flatMap((pipe, index) => (pipe && !pipe.closed ? [index] : []));
+  return `${ended}, ${open.length ? `pipes still open: ${open.join(', ')}` : 'its pipes are closed, its profile folder is being removed'}`;
+}
 
 async function isStillClosing(closing, graceMs) {
   let timer;

@@ -1051,3 +1051,24 @@ def test_a_query_error_on_a_live_connection_is_never_retried(driver):
     assert only.statements == ["select pg_sleep(60)"]
     assert len(driver.connections) == 1
 
+
+def test_the_loose_tracks_build_and_the_journal_replay_are_the_maintenance_pools_users_here():
+    """A new holder there is a reviewed decision: the pool is sized for users that hold one connection each at
+    once. The job platform must never share a pool with a long holder (see the module's sizing note)."""
+    import re
+    from pathlib import Path
+
+    application = Path(postgres_connections.__file__).resolve().parents[1]
+    lease = re.compile(r"workload\s*=\s*(?:MAINTENANCE_WORKLOAD|[\"']maintenance[\"'])")
+    users = {
+        path.relative_to(application).as_posix(): len(lease.findall(path.read_text(encoding="utf-8")))
+        for path in application.rglob("*.py")
+    }
+
+    assert {path: count for path, count in users.items() if count} == {
+        "services/loose_track_store.py": 1,  # the Loose Tracks build's lock connection
+        "services/scan_cache_persistence.py": 1,  # the journal replay: a quick scan's end and the queued drains
+    }
+    assert postgres_connections._pool_max_size(postgres_connections.MAINTENANCE_WORKLOAD, 0) == 6
+    assert postgres_connections._pool_max_size(postgres_connections.MAINTENANCE_WORKLOAD, 1) == 4
+    assert postgres_connections._warm_minimum(postgres_connections.MAINTENANCE_WORKLOAD, 0) == 0

@@ -147,19 +147,17 @@ class PlayerFollowsPhoneTest {
         val barTitles: List<String>,
         val barArtists: List<String>,
         val barTime: String,
+        val length: Int,
         val playingRows: List<String>,
         val rowTime: String,
     ) {
-        val barSeconds get() = seconds(barTime)
-        val rowSeconds get() = seconds(rowTime)
+        val barSeconds get() = RealServerPhone.heardSeconds(barTime, length)
+        val rowSeconds get() = RealServerPhone.heardSeconds(rowTime, length)
 
         fun follows(title: String) =
             barTitles.isNotEmpty() && barTitles.all { title in it } &&
                 barArtists.isNotEmpty() && barArtists.all { ARTIST in it } &&
                 playingRows == listOf(title) && barSeconds != null && rowSeconds != null
-
-        private fun seconds(time: String) =
-            Regex("""^(\d+):(\d{2})""").find(time)?.destructured?.let { (m, s) -> m.toInt() * 60 + s.toInt() }
     }
 
     /** What the page shows: every shown bar's title and artist, its time, and the rows offering Pause. */
@@ -176,13 +174,14 @@ class PlayerFollowsPhoneTest {
                 barTitles: texts(['#player-title', '[data-compact-player-title-text]']),
                 barArtists: texts(['#player-artist', '[data-compact-player-artist-text]']),
                 barTime: texts(['#player-time'])[0] || '',
+                length: Math.round(Number(document.querySelector('#player-timeline')?.max) || 0),
                 playingRows: rows.map((row) => row.querySelector('.album-track-table__play').getAttribute('data-track-title')),
                 rowTime: String(rows[0]?.querySelector('[data-track-duration-path]')?.textContent || '').trim(),
               };
             })()""",
         ) as JSONObject
         fun list(name: String) = shown.getJSONArray(name).let { array: JSONArray -> List(array.length()) { array.getString(it) } }
-        return Shown(list("barTitles"), list("barArtists"), shown.getString("barTime"), list("playingRows"), shown.getString("rowTime"))
+        return Shown(list("barTitles"), list("barArtists"), shown.getString("barTime"), shown.getInt("length"), list("playingRows"), shown.getString("rowTime"))
     }
 
     private companion object {

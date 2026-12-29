@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  buildCommands, evidenceErrors, keepReports, nodeReportErrors, pytestReportErrors, runCommands,
+  buildCommands, evidenceErrors, keepReports, nodeReportErrors, provenanceLines, pytestReportErrors, runCommands,
 } = require('../../scripts/run-bounded-interactions.cjs');
 
 const registry = {
@@ -248,4 +248,61 @@ test('the hosted gate keeps the stages\' JUnit files, so its tests\' times can b
   assert.match(gate, /\$env:BOUNDED_INTERACTION_REPORTS = Join-Path \$repositoryRoot 'test-results\\regression-gates\\bounded-interactions'\n    Invoke-Checked \{ & npm run test:bounded-interactions \}/);
   const workflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/heavy-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(workflow, /- name: Upload gate results\n(?: .*\n)*? {12}test-results\/regression-gates\n/);
+});
+
+// What the hosted gate takes over from a PR Gates run (scripts/ci/heavy-gate-proof.cjs accept).
+const takenOver = (overrides = {}) => ({
+  run: 100,
+  tests: [{ test: 'tests/py/test_b.py::test_route', jobs: ['Python Tests: 1/8'] }],
+  files: {},
+  evidence: [{ id: 'route', test: 'test_route', counts: { 20: {}, 5000: {} }, job: 'Python Tests: 1/8' }],
+  ...overrides,
+});
+const routeRegistry = {
+  interactions: [
+    { id: 'route', proof: 'contract', owners: [], entrypoints: [], testIdentity: 'test_route', budgets: { sql_statements: 3 },
+      cardinalities: { small: 20, production: 5000 }, command: 'python -m pytest tests/py/test_b.py::test_route' },
+    { id: 'other', proof: 'contract', owners: [], entrypoints: [], testIdentity: 'test_other', budgets: { sql_statements: 3 },
+      cardinalities: { small: 20, production: 5000 }, command: 'python -m pytest tests/py/test_b.py::test_other' },
+  ],
+};
+const counted = (id, name) => ({ id, test: name, counts: { 20: { sql_statements: 1 }, 5000: { sql_statements: 1 } } });
+
+test('a test taken over from PR Gates is left out of pytest, and every other selection, the guard\'s own tests and the validation run', () => {
+  const commands = buildCommands({ registry: routeRegistry, python: 'py', reportDir: REPORTS, takenOver: takenOver() });
+  assert.equal(args(commands)[0], 'scripts/ci/validate-bounded-interactions.cjs');
+  assert.match(args(commands)[1], /tests\/js\/bounded-interaction-seeded-defects\.test\.js/);
+  assert.deepEqual(pytestOf(commands)[1].slice(5), [
+    'tests/py/test_b.py::test_other', 'tests/py/test_bounded_interaction_counter.py', 'tests/py/test_bounded_interaction_discovery.py',
+  ]);
+  // A selected whole file runs the tests of it that were not taken over; without its list it runs whole.
+  const whole = { interactions: [{ id: 'all-b', proof: 'contract', owners: [], entrypoints: [], command: 'python -m pytest tests/py/test_b.py' }] };
+  const files = { 'tests/py/test_b.py': ['tests/py/test_b.py::test_route', 'tests/py/test_b.py::TestB::test_cap'] };
+  const selected = proof => pytestOf(buildCommands({ registry: whole, reportDir: REPORTS, takenOver: proof }))[1].slice(5, 6);
+  assert.deepEqual(selected(takenOver({ files })), ['tests/py/test_b.py::TestB::test_cap']);
+  assert.deepEqual(selected(takenOver()), ['tests/py/test_b.py']);
+  // The guard's own tests always run, whatever a proof lists.
+  const guard = ['tests/py/test_bounded_interaction_counter.py', 'tests/py/test_bounded_interaction_discovery.py'];
+  const everything = takenOver({ tests: [...takenOver().tests, { test: 'tests/py/test_b.py::test_other', jobs: [] }, ...guard.map(file => ({ test: file, jobs: [] }))] });
+  assert.deepEqual(pytestOf(buildCommands({ registry: routeRegistry, reportDir: REPORTS, takenOver: everything }))[1].slice(5), guard);
+});
+
+test('the final check demands every contract, and reads a taken-over measurement exactly as one made here', (t) => {
+  const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-taken-'));
+  t.after(() => fs.rmSync(reportDir, { recursive: true, force: true }));
+  const write = lines => fs.writeFileSync(path.join(reportDir, 'bounded-interactions-evidence.jsonl'), lines.map(line => JSON.stringify(line)).join('\n'));
+  const final = proof => buildCommands({ registry: routeRegistry, reportDir, takenOver: proof }).at(-1)[2]();
+  write([counted('other', 'test_other')]);
+  assert.deepEqual(final(takenOver({ evidence: [counted('route', 'test_route')] })), []);
+  assert.match(final(takenOver()).join(), /route: its test "test_route" recorded no count of sql_statements at 20/);
+  assert.match(final(takenOver({ evidence: [] })).join(), /route: its test "test_route" did not measure route/);
+  // A line of a test that was not taken over proves nothing: its contract runs, and is measured, here.
+  write([]);
+  assert.match(final(takenOver({ evidence: [counted('route', 'test_route'), counted('other', 'test_other')] })).join(), /other: its test "test_other" did not measure other/);
+});
+
+test('the gate says how many contracts each side proved, naming those only PR Gates proved', () => {
+  const lines = provenanceLines(routeRegistry.interactions, takenOver());
+  assert.match(lines[0], /1 of 2 contracts measured here; 1 proven only by PR Gates run 100, in its layout of three test workers/);
+  assert.deepEqual(lines.slice(1), ['  taken over from run 100, Python Tests: 1/8: route (tests/py/test_b.py::test_route)']);
 });

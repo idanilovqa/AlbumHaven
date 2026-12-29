@@ -453,6 +453,44 @@ contractTest('rejects support decorators, arbitrary app state injection, and pos
   }
 });
 
+contractTest('allows the exact production worker launcher call and no other worker start', () => {
+  const scanWorkerApp = (body, importLine = 'from music_app.worker.supervisor import start_worker_supervisor') => (
+    scanSnippet('tests/e2e/support/workerModeApp.py', `${importLine}\napp = create_asgi_app()\n${body}`)
+  );
+  const exact = 'worker_supervisor = start_worker_supervisor(app.state.config, source=ROOT)';
+  assert.deepEqual(scanWorkerApp(exact).violations, []);
+  assert.deepEqual(scanWorkerApp(
+    'worker_supervisor = start_worker_supervisor(app.state.config, source=ROOT, stderr_path=worker_log_path)',
+  ).violations, []);
+
+  for (const augmentation of [
+    'start_worker_supervisor_fixture(app)',
+    'start_fixture_worker(app)',
+    'install_worker_supervisor(app)',
+    'start_worker_supervisor(fixture_config, source=ROOT)',
+    'start_worker_supervisor(app.state.config, source=ROOT, command=[sys.executable, "fixture_worker.py"])',
+    'start_worker_supervisor(app.state.config, source=ROOT, extra_arguments=["--fixture"])',
+    'start_worker_supervisor(app.state.config, source=ROOT, environment={"FIXTURE": "1"})',
+    'start_worker_supervisor(app.state.config, source=ROOT, python=fixture_python)',
+    'start_worker_supervisor(app.state.config, source=ROOT, identity_marker="fixture")',
+    'start_worker_supervisor(app.state.config, source=ROOT, **fixture_options)',
+    'start_worker_supervisor(app.state.config, source=ROOT, stderr_path=worker_log_path, command=fixture)',
+  ]) {
+    assertRejected(scanWorkerApp(augmentation), ['production-app-augmentation']);
+  }
+
+  // The exempt call must be the production function: imported from its module and bound to nothing else.
+  for (const importLine of [
+    '',
+    'from fixture_workers import start_worker_supervisor',
+    'from fixture_workers import start_fixture as start_worker_supervisor',
+    'from music_app.worker.supervisor import start_worker_supervisor\ndef start_worker_supervisor(config, source): pass',
+    'from music_app.worker.supervisor import start_worker_supervisor\nstart_worker_supervisor = start_fixture',
+  ]) {
+    assertRejected(scanWorkerApp(exact, importLine), ['production-app-augmentation']);
+  }
+});
+
 contractTest('rejects general Playwright and E2E observation in production but ignores harmless TESTING prose', () => {
   for (const [filePath, source] of [
     ['app.py', 'port = os.getenv("PLAYWRIGHT_PORT")'],

@@ -84,7 +84,7 @@ async function mountGallery(page, { width = 1440, height = 900, playerHeight = 6
       albums: Array.from({ length: counts[artistIndex] }, (_, index) => ({ key: `${artist}-${index}`, name: `${artist} ${index}` })) }));
     virtualGrid.setGroups([], [], groups, { showArtistSectionHeaders: true }, {
       mode: 'cards', cardMinWidth: 300,
-      renderAlbumHtml: album => `<article class="album-card" style="height:260px">${album.name}</article>`,
+      renderAlbumHtml: album => `<article class="album-card" data-gallery-card-key="${album.key}" style="height:260px">${album.name}</article>`,
     });
     window.updateGalleryMainChrome = () => {};
     window.observeArtistFamilyPanelBounds = () => ({ disconnect() {}, refresh() {} });
@@ -277,3 +277,46 @@ test('the header-owned panel closes once its artist\'s albums have left the gall
   expect(panel.header).toBe(ARTISTS[0]);
   expect(panel.open, 'the panel closes with its artist').toBe(false);
 });
+
+// The grid draws its rows again while the panel is open, through its own entry points and without a scroll.
+const REDRAWS = {
+  'a library update that adds an album to another artist': page => updateLibrary(page, ARTISTS[2]),
+  'a library update that adds an album to the panel\'s own artist': page => updateLibrary(page, ARTISTS[1]),
+  'a narrower window': page => page.setViewportSize({ width: 1240, height: 900 }),
+};
+
+const updateLibrary = (page, artist) => page.evaluate(name => {
+  const groups = virtualGrid.sections.map(({ group }) => (group.artist !== name ? group
+    : { ...group, albums: [...group.albums, { key: `${name}-new`, name: `${name} new` }] }));
+  virtualGrid.setGroups([], [], groups, { showArtistSectionHeaders: true, preserveScroll: true }, {
+    mode: 'cards', cardMinWidth: 300,
+    renderAlbumHtml: album => `<article class="album-card" data-gallery-card-key="${album.key}" style="height:260px">${album.name}</article>`,
+  });
+}, artist);
+
+for (const [cause, redraw] of Object.entries(REDRAWS)) {
+  test(`${cause} leaves the open panel on its divider "i", which still closes it`, async ({ page }) => {
+    await scrollGallery(page, 40);
+    // The grid's own work after the scroll is over: only the cause below draws the rows again.
+    await expect.poll(() => page.evaluate(() => virtualGrid.isScrollSettled && !virtualGrid._raf && !virtualGrid._measureRaf)).toBe(true);
+    await openFromDivider(page, ARTISTS[1]);
+    expect(await readPanel(page)).toMatchObject({ anchorArtist: ARTISTS[1], joined: true });
+    const scrollTop = await page.evaluate(() => {
+      const patch = virtualGrid.patchRenderedSections;
+      window.redraws = 0;
+      virtualGrid.patchRenderedSections = function (...given) { window.redraws += 1; return patch.apply(this, given); };
+      return document.getElementById('albums-scroll').scrollTop;
+    });
+    await redraw(page);
+    await expect.poll(() => page.evaluate(() => window.redraws), 'the grid drew its rows again').toBeGreaterThan(0);
+    await page.evaluate(() => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200)));
+    expect(await page.locator('#albums-scroll').evaluate(scroll => scroll.scrollTop)).toBe(scrollTop);
+    expect(await readPanel(page)).toMatchObject({ open: true, panelArtist: ARTISTS[1], anchorArtist: ARTISTS[1],
+      anchorInHeader: false, joined: true, anchorVisible: true });
+    const trigger = page.locator(`.family-artist-header[data-scroll-artist="${ARTISTS[1]}"] [data-artist-info-trigger]`);
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await trigger.click();
+    await expect.poll(async () => (await readPanel(page)).open).toBe(false);
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  });
+}

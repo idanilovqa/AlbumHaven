@@ -29,10 +29,13 @@ const PLANNER = path.join(__dirname, 'plan-ci.cjs');
 
 const outputKey = (gate) => gate.replace(/-/g, '_');
 
-function planGate(gate, out) {
-  const planned = JSON.parse(execFileSync(process.execPath, [PLANNER, 'local', ...SPLIT_GATES[gate], '--out', out], { encoding: 'utf8' }));
+// The gate's whole selection, or the one given: the cases a PR Gates run left to run (heavy-gate-proof.cjs).
+function planGate(gate, out, selection = SPLIT_GATES[gate]) {
+  const planned = JSON.parse(execFileSync(process.execPath, [PLANNER, 'local', ...selection, '--out', out], { encoding: 'utf8' }));
   return { sha256: planned.sha256, lanes: planned.lanes };
 }
+
+const laneMatrix = (gate, { sha256, lanes }) => lanes.map((lane) => ({ gate, part: 'lane', lane, sha256 }));
 
 function gateMatrix(gates, directory, plan = planGate) {
   const matrix = { whole: [], split: [], ...Object.fromEntries(Object.keys(SPLIT_GATES).map((gate) => [outputKey(gate), []])) };
@@ -43,9 +46,8 @@ function gateMatrix(gates, directory, plan = planGate) {
       matrix.whole.push({ gate });
       continue;
     }
-    const { sha256, lanes } = plan(gate, path.join(directory, gate, 'ci-plan.json'));
     matrix.split.push(gate);
-    matrix[outputKey(gate)] = [{ gate, part: 'checks' }, ...lanes.map((lane) => ({ gate, part: 'lane', lane, sha256 }))];
+    matrix[outputKey(gate)] = [{ gate, part: 'checks' }, ...laneMatrix(gate, plan(gate, path.join(directory, gate, 'ci-plan.json')))];
   }
   return matrix;
 }
@@ -97,6 +99,6 @@ function main(argv = process.argv.slice(2)) {
   throw new Error(`Unknown command: ${command}`);
 }
 
-module.exports = { MAX_PARALLEL, SPLIT_GATES, gateJobs, gateMatrix, planGate, verdict };
+module.exports = { MAX_PARALLEL, SPLIT_GATES, gateJobs, gateMatrix, laneMatrix, outputKey, planGate, verdict };
 
 if (require.main === module) process.exitCode = main();

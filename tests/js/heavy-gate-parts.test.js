@@ -119,7 +119,7 @@ test('a plan job plans the split gates once, after validating the selection, and
   assert.match(plan, /^ {4}if: \$\{\{ inputs\.gates != '\["android-update"\]' \}\}\n {4}runs-on: ubuntu-latest/m);
   assert.ok(plan.includes('    steps:\n      # Every job checks the whole selection'), 'validation is the first step');
   assert.match(plan, /^ {6}- &validate-selection\n {8}name: Validate gate selection/m);
-  assert.match(plan, /node scripts\/ci\/heavy-gate-parts\.cjs matrix --gates "\$GATES" --plans "\$RUNNER_TEMP\/gate-plan" --github-output "\$GITHUB_OUTPUT"/);
+  assert.match(plan, /node scripts\/ci\/heavy-gate-parts\.cjs matrix --gates "\$GATES" --plans "\$RUNNER_TEMP\/gate-plan" --github-output "\$RUNNER_TEMP\/matrix"/);
   for (const key of ['whole', 'split', 'search', 'problematic_files', 'edit_tags']) {
     assert.ok(plan.includes(`      ${key}: \${{ steps.matrix.outputs.${key} }}\n`), key);
   }
@@ -129,22 +129,72 @@ test('a plan job plans the split gates once, after validating the selection, and
   assert.match(plan, /if \[ -f scripts\/ci\/heavy-gate-parts\.cjs \]; then/);
 });
 
-test('whole gates run in the gate job; each split gate has a lane matrix from the plan with the same steps', () => {
+test('the plan job hands on the lanes and the whole gates; checks and bounded-interactions have jobs of their own', {
+  skip: spawnSync('bash', ['-c', 'command -v jq']).status !== 0 && 'needs bash and jq',
+}, (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-matrix-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const plan = job('plan');
+  const loop = plan.slice(plan.indexOf("          while IFS='='"), plan.indexOf('>> "$GITHUB_OUTPUT"') + 20).split('\n').map((line) => line.slice(10)).join('\n');
+  const lane = { gate: 'search', part: 'lane', lane: 'functional-1', sha256: 'a' };
+  fs.writeFileSync(path.join(directory, 'matrix'), ['whole=[{"gate":"html-reload"},{"gate":"bounded-interactions"}]', 'split=["search"]',
+    `search=${JSON.stringify([{ gate: 'search', part: 'checks' }, lane])}`, 'problematic_files=[]', 'edit_tags=[]', ''].join('\n'));
+  const out = path.join(directory, 'out');
+  const result = spawnSync('bash', ['-c', loop], { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: directory, GITHUB_OUTPUT: out } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readFileSync(out, 'utf8').trim().split(/\r?\n/), [
+    'whole=[{"gate":"html-reload"}]', 'split=["search"]', `search=${JSON.stringify([lane])}`, 'problematic_files=[]', 'edit_tags=[]']);
+});
+
+test('the remainder job plans with the trusted code, reads the tested ref as data, and only with a proof run', () => {
+  const remainder = job('remainder');
+  assert.match(remainder, /\n {4}needs: plan\n {4}if: \$\{\{ inputs\.proof_run != '' \}\}\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 70\n/);
+  assert.ok(remainder.includes('    steps:\n      - *validate-selection\n'));
+  assert.match(remainder, /ref: \$\{\{ inputs\.ref \}\}\n {10}path: tested\n {10}persist-credentials: false/);
+  assert.match(remainder, /with: &trusted-planner\n {10}ref: \$\{\{ github\.sha \}\}\n {10}path: \.trusted-proof\n/);
+  // Nothing of the tested checkout is run: git reads it, and the planner gets its path.
+  assert.doesNotMatch(remainder, /node (?!\.trusted-proof\/)(?!-e )|working-directory|npm |tested\/scripts/);
+  assert.match(remainder, /node \.trusted-proof\/scripts\/ci\/heavy-gate-proof\.cjs remainder --gates "\$GATES" --run "\$PROOF_RUN" --ref "\$REF" --tested tested /);
+  // An input or an output reaches a script only through the environment.
+  const script = remainder.slice(remainder.indexOf('- name: Plan what is left to run')).split('run: |')[1].split('\n\n')[0];
+  assert.doesNotMatch(script, /\$\{\{/);
+  assert.equal(workflow.match(/^permissions:\n(?: {2}.*\n)+/m)[0].replace(/ {2}#.*\n/g, ''), 'permissions:\n  contents: read\n  actions: read\n');
+  assert.doesNotMatch(workflow, /^ {4}permissions:/m);
+});
+
+test('bounded-interactions waits for the remainder and takes over only through the trusted reader; without it, it runs whole', () => {
+  const gate = job('bounded-interactions');
+  assert.match(gate, /name: "Gate: bounded-interactions"\n {4}needs: \[plan, remainder\]\n {4}if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\(inputs\.gates\), 'bounded-interactions'\) \}\}/);
+  assert.match(gate, /- gate: bounded-interactions\n {12}proven: "\$\{\{ needs\.remainder\.outputs\.bounded \}\}"\n {4}steps: \*gate-steps\n/);
+  const steps = job('gate');
+  for (const name of ['Checkout the trusted proof reader', 'Download what PR Gates proved', 'Take over what PR Gates proved on the same PostgreSQL and image']) {
+    assert.ok(steps.includes(`      - name: ${name}\n        if: \${{ matrix.proven == 'true' }}\n`), name);
+  }
+  assert.ok(steps.indexOf('heavy-gate-proof.cjs accept') < steps.indexOf('- name: Run ${{ matrix.gate }} gate'));
+  assert.match(steps, /node \.trusted-proof\/scripts\/ci\/write-foundation-version-manifest\.cjs --profile=windows/);
+});
+
+test('whole gates run in the gate job; each split gate has its checks job and a lane matrix from the plans, with the same steps', () => {
   const gate = job('gate');
   assert.match(gate, /^ {4}needs: plan\n {4}if: \$\{\{ needs\.plan\.outputs\.whole != '\[\]' \}\}\n {4}runs-on: windows-2025/m);
   assert.match(gate, /include: \$\{\{ fromJSON\(needs\.plan\.outputs\.whole\) \}\}/);
   assert.match(gate, /^ {4}steps: &gate-steps\n/m);
   for (const [id, key] of [['search', 'search'], ['problematic-files', 'problematic_files'], ['edit-tags', 'edit_tags']]) {
+    // The checks and measured targets wait for the plan alone, never for a proof.
+    const checks = job(`${id}-checks`);
+    assert.ok(checks.includes(`\n    name: "${id}: checks and measured targets"\n    needs: plan\n    if: \${{ contains(fromJSON(needs.plan.outputs.split), '${id}') }}\n    runs-on: windows-2025\n`), id);
+    assert.ok(checks.includes(`\n          - gate: ${id}\n            part: checks\n    steps: *gate-steps\n`), id);
     const part = job(id);
-    assert.match(part, new RegExp(`^ {4}needs: plan\\n {4}if: \\$\\{\\{ needs\\.plan\\.outputs\\.${key} != '\\[\\]' \\}\\}\\n {4}runs-on: windows-2025`, 'm'), id);
-    assert.match(part, new RegExp(`fail-fast: false\\n {6}max-parallel: ${MAX_PARALLEL}\\n {6}matrix:\\n {8}include: \\$\\{\\{ fromJSON\\(needs\\.plan\\.outputs\\.${key}\\) \\}\\}`), id);
+    // Skipped only when the remainder job says every case is proven; without its output the whole plan runs.
+    assert.ok(part.includes(`\n    needs: [plan, remainder]\n    if: \${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.${key} != '[]' && needs.remainder.outputs.${key} != '[]' }}\n    runs-on: windows-2025\n`), id);
+    assert.ok(part.includes(`\n      fail-fast: false\n      max-parallel: ${MAX_PARALLEL - 1}\n      matrix:\n        include: \${{ fromJSON(needs.remainder.outputs.${key} || needs.plan.outputs.${key}) }}\n`), id);
     assert.ok(part.trimEnd().endsWith('    steps: *gate-steps'), `${id} runs the gate job's steps, not a copy`);
   }
 });
 
 test('a lane job runs its lane of the run\'s plan, checked by its SHA-256, and publishes the lane\'s blobs', () => {
   const steps = job('gate');
-  assert.match(steps, /- name: Download the run's gate plan\n {8}if: \$\{\{ matrix\.part == 'lane' \}\}\n {8}uses: actions\/download-artifact@v4\n {8}with:\n {10}name: heavy-gate-plan\n {10}path: \$\{\{ runner\.temp \}\}\/gate-plan/);
+  assert.match(steps, /- name: Download the run's gate plan\n {8}if: \$\{\{ matrix\.part == 'lane' \}\}\n {8}uses: actions\/download-artifact@v4\n {8}with:\n {10}name: \$\{\{ matrix\.plan \|\| 'heavy-gate-plan' \}\}\n {10}path: \$\{\{ runner\.temp \}\}\/gate-plan/);
   assert.match(steps, /GATE_PART: \$\{\{ matrix\.part \}\}\n {10}GATE_LANE: \$\{\{ matrix\.lane \}\}\n {10}GATE_PLAN_SHA256: \$\{\{ matrix\.sha256 \}\}/);
   assert.match(steps, /if \(\$env:GATE_PART\) \{ \$selection\.Part = \$env:GATE_PART \}/);
   assert.match(steps, /if \(\$env:GATE_PART -eq "lane"\) \{\n\s+\$selection\.Plan = Join-Path \$env:RUNNER_TEMP "gate-plan\\\$\{\{ matrix\.gate \}\}\\ci-plan\.json"\n\s+\$selection\.Lane = \$env:GATE_LANE\n\s+\$selection\.PlanSha256 = \$env:GATE_PLAN_SHA256\n\s+\$selection\.BlobsOut = Join-Path \$env:RUNNER_TEMP "lane-blobs"/);
@@ -164,8 +214,9 @@ test('each split gate has a verdict job of its own name that waits for that gate
     // A static name: a gate the run did not select shows as a skipped job under the gate's name.
     assert.ok(verdict.includes(`\n    name: "Gate: ${gate}"\n`), gate);
     // Its own gate only, so a fast gate's verdict does not wait for the slowest gate's lanes.
-    assert.ok(verdict.includes(`\n    needs: [plan, ${gate}]\n    if: \${{ always() && needs.plan.result == 'success' && needs.plan.outputs.${output} != '[]' }}\n    runs-on: ubuntu-latest\n`), gate);
-    assert.ok(verdict.includes(`\n    env:\n      GATE: ${gate}\n      PARTS_RESULT: \${{ needs.${gate}.result }}\n`), gate);
+    assert.ok(verdict.includes(`\n    needs: [plan, remainder, ${gate}-checks, ${gate}]\n    if: \${{ always() && needs.plan.result == 'success' && needs.plan.outputs.${output} != '[]' }}\n    runs-on: ubuntu-latest\n`), gate);
+    assert.ok(verdict.includes(`\n    env:\n      GATE: ${gate}\n      CHECKS_RESULT: \${{ needs.${gate}-checks.result }}\n      LANES_RESULT: \${{ needs.${gate}.result }}\n`), gate);
+    assert.ok(verdict.includes(`\n      REMAINDER: \${{ needs.remainder.outputs.${output} }}\n`), gate);
     assert.doesNotMatch(verdict, /matrix/, gate);
     assert.match(verdict, /\n {4}steps: [&*]verdict-steps\n/, gate);
   }
@@ -174,6 +225,12 @@ test('each split gate has a verdict job of its own name that waits for that gate
   assert.equal(workflow.match(/\*verdict-steps/g).length, Object.keys(SPLIT_GATES).length - 1);
   const steps = job(`${Object.keys(SPLIT_GATES)[0]}-verdict`);
   assert.match(steps, /pattern: heavy-gate-blobs-\$\{\{ env\.GATE \}\}-\*\n {10}path: \$\{\{ runner\.temp \}\}\/blobs\n {10}merge-multiple: true/);
+  assert.ok(steps.includes("PARTS_RESULT: ${{ env.CHECKS_RESULT == 'success' && env.LANES_RESULT || env.CHECKS_RESULT }}"), 'both the checks and the lanes');
+  // With a proof the trusted check comes first; the tested ref's own proof of its lanes is left out only without lanes.
+  const trusted = steps.indexOf('node .trusted-proof/scripts/ci/heavy-gate-proof.cjs check --gate "$GATE"');
+  assert.ok(trusted > 0 && trusted < steps.indexOf('node scripts/ci/heavy-gate-parts.cjs verdict'));
+  assert.ok(steps.includes("- name: Check that every case was planned or taken over\n        if: ${{ env.REMAINDER != '' }}\n"));
+  assert.ok(steps.includes("- name: Give the gate's verdict\n        if: ${{ env.REMAINDER != '[]' }}\n"));
   assert.match(steps, /node scripts\/ci\/heavy-gate-parts\.cjs verdict --gate "\$GATE" --result "\$PARTS_RESULT" --plan "\$RUNNER_TEMP\/gate-plan\/\$GATE\/ci-plan\.json" --blobs "\$RUNNER_TEMP\/blobs"/);
 });
 
@@ -252,7 +309,7 @@ test('a planned job is checked as data before any step uses it: the plan job run
   const script = steps.slice(steps.indexOf('      - name: Validate the planned job\n')).split('run: |\n')[1].split('\n\n')[0]
     .split('\n').map((line) => line.slice(10)).join('\n');
   const check = (planned) => spawnSync('bash', ['-c', script], {
-    encoding: 'utf8', env: { ...process.env, GATES: '["search","html-reload"]', GATE: 'search', PART: '', LANE: '', SHA256: '', ...planned },
+    encoding: 'utf8', env: { ...process.env, GATES: '["search","html-reload"]', GATE: 'search', PART: '', LANE: '', SHA256: '', PLAN: '', ...planned },
   }).status;
   const sha = 'a'.repeat(64);
   assert.equal(check({ GATE: 'html-reload' }), 0);
@@ -264,8 +321,11 @@ test('a planned job is checked as data before any step uses it: the plan job run
   assert.notEqual(check({ PART: 'lane', LANE: 'functional-1; whoami', SHA256: sha }), 0);
   assert.notEqual(check({ PART: 'lane', LANE: 'functional-1', SHA256: 'abc' }), 0);
   assert.notEqual(check({ PART: 'checks', LANE: 'functional-1' }), 0);
+  assert.equal(check({ PART: 'lane', LANE: 'functional-1', SHA256: sha, PLAN: 'heavy-gate-remainder' }), 0);
+  assert.notEqual(check({ PART: 'lane', LANE: 'functional-1', SHA256: sha, PLAN: 'other-artifact' }), 0);
+  assert.notEqual(check({ PART: 'checks', PLAN: 'heavy-gate-remainder' }), 0);
   // A planned part, lane or SHA-256 reaches a script only through the environment, a condition or an artifact name.
-  for (const line of steps.split('\n').filter((text) => /matrix\.(?:part|lane|sha256)/.test(text) && !text.trim().startsWith('#'))) {
+  for (const line of steps.split('\n').filter((text) => /matrix\.(?:part|lane|sha256|plan|proven)\b/.test(text) && !text.trim().startsWith('#'))) {
     assert.match(line, /^ {8,10}(?:if|name|[A-Z0-9_]+): /, line);
   }
 });

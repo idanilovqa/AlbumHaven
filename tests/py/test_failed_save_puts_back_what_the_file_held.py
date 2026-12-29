@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mutagen import MutagenError
 from mutagen.easyid3 import EasyID3
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3
@@ -351,9 +352,31 @@ def test_reading_a_write_back_loads_no_picture_and_still_finds_a_wrong_value(mon
     metadata.apply_text_repairs_to_file(path, {"title": "New"})
     assert read == [True, False], "the write needs the picture, the check of its text does not"
 
-    monkeypatch.setattr(metadata, "open_written_tags", lambda target: {"title": ["Other"]})
+    monkeypatch.setattr(metadata, "open_written_tags", lambda *_args: {"title": ["Other"]})
     with pytest.raises(metadata.TagVerificationError):
         metadata.apply_text_repairs_to_file(path, {"title": "Newer"})
+
+
+@pytest.mark.parametrize("misreading", ["fails", "no tags", "other values"])
+def test_a_good_write_that_only_the_reading_without_pictures_misreads_is_no_failed_save(
+        monkeypatch, tmp_path, misreading):
+    path = _mp3(tmp_path / "01.mp3", _FULL)
+    open_file = metadata.MutagenFile
+    misread = []
+
+    def misreads_the_view(source, *args, **kwargs):
+        if not hasattr(source, "read"):
+            return open_file(source, *args, **kwargs)
+        misread.append(source)
+        if misreading == "fails":
+            raise MutagenError("not a file with tags")
+        return None if misreading == "no tags" else {"title": ["Other"]}
+
+    monkeypatch.setattr(metadata, "MutagenFile", misreads_the_view)
+
+    assert metadata.apply_text_repairs_to_file(path, {"title": "New"}) == (True, ["title"])
+    held_tags.put_back_held_tags(path, held_tags.HeldTags({"title": ["Song"]}, {"title": "New"}))
+    assert len(misread) == 2 and _held(path) == _FULL
 
 
 def test_opened_tags_past_the_memory_limit_are_opened_again_by_the_write(monkeypatch, tmp_path):

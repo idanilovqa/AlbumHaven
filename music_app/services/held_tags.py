@@ -99,10 +99,13 @@ def put_back_held_tags(path: Path, held: HeldTags) -> None:
         raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc
     try:
         with file_write_step("read_back", file_unchanged=False):
-            verified = open_written_tags(path)
+            def wrong_tags(audio) -> list[str]:
+                return [name for name, before in restored.items() if _values(audio, name) != before]
+
+            verified = open_written_tags(path, lambda audio: not wrong_tags(audio))
             if verified is None:
                 raise RuntimeError("the file is no longer one with tags")
-            wrong = [name for name, before in restored.items() if _values(verified, name) != before]
+            wrong = wrong_tags(verified)
     except Exception as exc:
         raise RuntimeError(f"Could not reopen tags for {path}: {exc}") from exc
     if wrong:

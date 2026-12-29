@@ -63643,12 +63643,9 @@ async function setEditsQueueAutoSubmit(on) {
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
 
-const EDITS_QUEUE_ALBUM_FIELDS = ['album', 'edition', 'year', 'album_artist'];
-
 
 const EDITS_QUEUE_TITLE_FIELDS = ['album', 'edition'];
 const EDITS_QUEUE_DECIDED_STATES = { approve: ['pending'], unapprove: ['approved'], undo: ['pending', 'approved', 'applied'], redo: ['undone'] };
-const EDITS_QUEUE_ALBUM_SET_STATES = { undo: 'applied', redo: 'undone' };
 
 
 const EDITS_QUEUE_NOT_SUGGESTED = 'This change is no longer suggested, nothing to redo.';
@@ -63658,19 +63655,15 @@ const EDITS_QUEUE_NOT_SUGGESTED = 'This change is no longer suggested, nothing t
 function editsQueueWithWholeSets(rows, action) {
   const keys = (own) => new Set(rows.filter(own).map((row) => row.album_key));
   const orders = keys((row) => row.kind === 'track_order');
-  const albumSetRow = (row) => row.mode === 'auto' && row.state === EDITS_QUEUE_ALBUM_SET_STATES[action]
-    && EDITS_QUEUE_ALBUM_FIELDS.includes(row.field);
-  const albums = keys(albumSetRow);
   const titleRow = (row) => EDITS_QUEUE_TITLE_FIELDS.includes(row.field) && !row.track_number && !row.save_id
     && EDITS_QUEUE_DECIDED_STATES[action].includes(row.state);
   const place = (row) => JSON.stringify([row.album_key, row.section]);
   const titles = new Set(rows.filter(titleRow).map(place));
-  if (!orders.size && !albums.size && !titles.size) return rows;
+  if (!orders.size && !titles.size) return rows;
   const ids = new Set(rows.map((row) => row.id));
   return [...rows, ...editsQueueListedRows().filter((row) => !ids.has(row.id)
     && ((row.kind === 'track_order' && orders.has(row.album_key))
-      || (titleRow(row) && titles.has(place(row)))
-      || (albumSetRow(row) && albums.has(row.album_key))))];
+      || (titleRow(row) && titles.has(place(row)))))];
 }
 
 

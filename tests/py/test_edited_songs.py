@@ -181,9 +181,14 @@ READ = {"title": "Harbour Glass", "artist": "Copper Tide", "album": "Low Water",
     ({"title": ""}, {"title": "Harbor Glass"}, True),
     # A file without an album tag is listed under the name its folder gives it: nothing stands there to lose.
     ({"album": ""}, {"album": "High Water"}, False),
+    ({"artist": "Copper Tide feat. Reed"}, {"artist": "Copper Tides"}, True),
 ], ids=str)
 def test_a_tag_changed_since_it_was_read_is_told_by_its_value(held, written, changed):
     assert edited_songs.tags_changed({**READ, **held}, READ, written) is changed
+
+
+def test_the_readers_word_for_a_missing_artist_is_no_other_artist():
+    assert not edited_songs.tags_changed({"artist": "Unknown Artist"}, {"artist": ""}, {"artist": "Copper Tide"})
 
 
 def test_a_field_whose_reading_is_not_known_is_not_compared():

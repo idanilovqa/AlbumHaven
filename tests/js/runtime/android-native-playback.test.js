@@ -545,6 +545,47 @@ test('a hidden page shows what Android plays now, not the song changes that wait
   assert.equal(calls.at(-1)[1].trackPath, tracks[2].path);
 });
 
+// Hosted FTC-SHELL-028 on a slow phone: the first frame of the return showed the right song 2.1 s behind,
+// because the answer waited that long before the page handled it. Android names when it read a position,
+// and the page adds the time since: to the answer, and to the events that waited behind it.
+test('a position handled late on a slow phone shows where the song is now', async () => {
+  const NOW = 1_793_613_600_000;
+  const at = (payload, lateMs) => ({ ...payload, positionAtMs: NOW - lateMs });
+  let live = at(state(1, 'playing', 15000, 2), 2100);
+  const { api, bridge, context } = createHarness({ respond: answeringSnapshot(() => live) });
+  withPlayer(context);
+  vm.runInContext(`Date.now = () => ${NOW};`, context);
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 1000));
+  const shown = () => api.snapshot().currentTime;
+
+  context.resyncAndroidNativePlayback();
+  await settle();
+  assert.equal(shown(), 17.1);
+  bridge.event('playback.position', at(state(1, 'playing', 15250, 2), 1850));
+  assert.equal(shown(), 17.1, 'an event that waited behind the answer never pulls the time back');
+
+  bridge.event('playback.position', at(state(1, 'playing', 179500, 2), 2100));
+  assert.equal(shown(), 180, "never past the song's end");
+  bridge.event('playback.position', at(state(1, 'playing', 20000, 2), -5000));
+  assert.equal(shown(), 20, 'a clock set back meanwhile adds nothing');
+  bridge.event('playback.position', at(state(1, 'playing', 20250, 2), 3_600_000));
+  assert.equal(shown(), 20.25, 'nor does a clock set forward');
+  bridge.event('playback.position', state(1, 'playing', 21000, 2));
+  assert.equal(shown(), 21, 'an older app names no moment');
+
+  api.native.loop = { kind: 'long-loop', startSeconds: 10, endSeconds: 30, sentRate: 0 };
+  bridge.event('playback.position', at(state(1, 'playing', 29000, 2), 2100));
+  assert.equal(shown(), 30, "never past the loop's end");
+  api.native.loop = null;
+
+  live = at(state(1, 'paused', 40000, 2), 2100);
+  context.resyncAndroidNativePlayback();
+  await settle();
+  assert.equal(shown(), 40, 'a paused song has not gone on');
+});
+
 // The page's own Pause, pressed while the return's question is unanswered, is not undone by a state
 // Android gave before it took the pause: the page asks again after its command.
 test('a pause pressed on the returned page is kept over the state Android gave before it', async () => {

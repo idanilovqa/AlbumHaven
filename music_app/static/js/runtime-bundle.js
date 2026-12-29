@@ -20052,7 +20052,7 @@ async function adoptAndroidNativePlayback(persistedState) {
   if (live.state === 'playing') native.ownership = 'owned';
   native.mode = { playing: 'playing', paused: 'paused', loading: 'starting', buffering: 'buffering' }[live.state];
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(live.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(live),
     duration: Number(track.durationSeconds) || Math.max(0, Number(live.durationMs) || 0) / 1000,
     paused: !playing,
     ended: false,
@@ -20324,7 +20324,7 @@ function followAndroidNativeSystemStep(payload) {
   native.streamId += 1;
   native.firstFrameNotified = false;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,
@@ -20344,9 +20344,27 @@ function followAndroidNativeSystemStep(payload) {
 
 
 
+
+
+const ANDROID_NATIVE_POSITION_MAX_WAIT_MS = 10_000;
+
+function androidNativeSecondsNow(payload) {
+  const native = androidNativePlayback;
+  const read = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const readAtMs = Number(payload.positionAtMs) || 0;
+  const waitedMs = Date.now() - readAtMs;
+  if (payload.state !== 'playing' || !readAtMs
+      || waitedMs < 0 || waitedMs > ANDROID_NATIVE_POSITION_MAX_WAIT_MS) return read;
+  const loopEnd = native.loop && read <= native.loop.endSeconds ? native.loop.endSeconds : 0;
+  const end = loopEnd || Math.max(0, Number(payload.durationMs) || 0) / 1000 || Infinity;
+  return Math.max(read, Math.min(end, read + waitedMs / 1000));
+}
+
+
+
 function androidNativeReportedSeconds(payload) {
   const native = androidNativePlayback;
-  const reported = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const reported = androidNativeSecondsNow(payload);
   const hold = native.seekHold;
   if (!hold) return reported;
   if (hold.streamId !== native.streamId || performance.now() > hold.untilMs
@@ -20499,7 +20517,7 @@ function handleAndroidNativeCurrentItem(payload) {
   native.index = payload.currentIndex;
   native.streamId += 1;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,

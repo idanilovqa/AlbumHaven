@@ -510,6 +510,18 @@ class BridgeControllerTest {
     }
 
     @Test
+    fun aPositionNamesWhenItWasReadInTheAnswerAndInEveryEvent() {
+        val snapshot = NativePlaybackSnapshot(
+            playback.controller.clientId, NativePlaybackState.PLAYING, 1, 0, 1_250, 180_000, positionAtMs = 1_793_613_600_000L,
+        )
+        listOf(
+            PlaybackBridge.snapshotJson(snapshot),
+            PlaybackBridge.encode(NativePlaybackEvent.Position(snapshot)).second,
+            PlaybackBridge.encode(NativePlaybackEvent.State(snapshot)).second,
+        ).forEach { assertEquals(1_793_613_600_000L, it.getLong("positionAtMs")) }
+    }
+
+    @Test
     fun onlyChangesMadeBySystemControlsNameTheirInitiatorAndQueueMetadataNeverReachesTheWeb() {
         val item = QueueItem("opaque-ref", "T", "A", "B", null, 1_000, listenKey = "lk1-0123abcd")
         val snapshot = NativePlaybackSnapshot(

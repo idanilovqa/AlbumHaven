@@ -9632,6 +9632,31 @@ test('a problem row without a suggested edit shows its current values', () => {
   assert.ok(html.includes('data-problem-suggestion-id="y"'), 'the suggested edit still shows current -> suggested');
 });
 
+// A file nothing can be played from has no tag values to show: its row says what is wrong with it, in the server's
+// own sentence, and the label is drawn as every other file problem.
+test('a damaged or empty file\'s row says what is wrong with it', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  context.escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  context.state.utility.selectedProblemFilters = [];
+  context.state.utility.searchQuery = '';
+  const row = (path, reason, sentence) => ({
+    path, reasons: [reason], ignorable_reasons: [{ reason, field: 'problem-file', path, row_key: `${path}::key` }],
+    current_values: [], problem_sentence: sentence,
+  });
+  const html = context.buildDetectedProblemsHtml({
+    key: 'damaged', tracks: [], problem_reasons: ['Damaged audio file', 'Empty audio file'], album_problem_rows: [],
+    allowed_actions: {},
+    track_problem_rows: [
+      row('a.mp3', 'Damaged audio file', 'No sound <could> be read from this file.'),
+      row('b.mp3', 'Empty audio file', 'The file is empty.'),
+      { path: 'c.mp3', reasons: ['Missing year'], ignorable_reasons: [], current_values: [] },
+    ],
+  });
+  assert.deepEqual([...html.matchAll(/data-problem-sentence>([^<]*)</g)].map(match => match[1]),
+    ['No sound &lt;could&gt; be read from this file.', 'The file is empty.']);
+  assert.ok(html.includes('data-problem-exclusion-reason="Damaged audio file"'));
+});
+
 // Owner (2026-11-25): a mixed-folder entry lists the folder's other album after its own tracks, in one table,
 // each row with its own problems and values.
 test('a mixed folder entry lists the other album\'s tracks after its own, with their own values', () => {

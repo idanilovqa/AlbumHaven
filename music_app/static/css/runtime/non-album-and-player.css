@@ -417,11 +417,17 @@ gap: 8px;
 margin-top: 0;
 }
 /* The card's genres sit on its tracks line, between the track count and the length, so a card with genres keeps
-   the height of one without (U17); its pill list fits itself into the free width. The genre box has no height of
-   its own, its pill centred on the line: the line is as high as its text, which differs by font, and never higher
-   for a pill taller than that. */
-/* Pinned to the card's bottom, so the genres of a row's cards line up beside a taller card. */
-.chip-row.chip-row--genres { grid-template-columns: auto minmax(0, 1fr) auto; margin-top: auto; }
+   the height of one without (U17). The genre box has no height of its own, its pill centred on the line: the line is
+   as high as its text, which differs by font, and never higher for a pill taller than that. The line follows the
+   stars directly; free height is below it. */
+.chip-row.chip-row--genres { --gallery-genre-line-gap: 5px; grid-template-columns: auto minmax(0, 1fr) auto; }
+/* Set by fitGalleryCardGenres on every card of a row where one card's tracks line cannot hold its genre: the pills
+   take a line of their own below, and on a desktop further lines where the row leaves the card height. */
+.chip-row.chip-row--genres[data-gallery-genre-line] { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--gallery-genre-line-gap); }
+.chip-row[data-gallery-genre-line] > .gallery-card__genre { grid-column: 1 / -1; grid-row: 2; height: auto; }
+@media (min-width: 901px) {
+.chip-row[data-gallery-genre-line] > .gallery-card__genre > .ui-metadata-pill-list { flex-wrap: wrap; }
+}
 .gallery-card__genre {
 display: flex;
 align-items: center;

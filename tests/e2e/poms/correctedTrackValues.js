@@ -20,11 +20,6 @@ export class CorrectedTrackValues {
     return this.creditLine(row).getByRole('button', { name, exact: true });
   }
 
-  // A credited name the library has no gallery for: text with a tooltip.
-  creditOutsideLibrary(row, name) {
-    return this.creditLine(row).locator('span[title="Not in your library"]', { hasText: name });
-  }
-
   // The line's box against its title's: under the title, inside the row.
   async readCreditPlace(row) {
     // parity-check: allow-read-only-measurement-evaluate -- read one drawn track row's title and credit line boxes

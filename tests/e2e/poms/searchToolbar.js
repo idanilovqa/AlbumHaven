@@ -1,4 +1,5 @@
 import { startLooks } from '../helpers/clockScope.js';
+import { startPaintedFrames } from '../helpers/paintedFrames.js';
 import { BasePage } from './basePage.js';
 import {
   getProductionViewObserver,
@@ -110,27 +111,9 @@ export class SearchToolbar extends BasePage {
     return { input, popover };
   }
 
-  // Records the search box and its suggestions as they were painted in each frame: a message sent in a
-  // frame is answered after that frame's paint and before the next one's.
+  // Records the search box and its suggestions as they were painted in each frame.
   async startRecentSearchFrames() {
-    // parity-check: allow-read-only-measurement-evaluate -- records both boxes once per painted frame; reads only
-    return this.page.evaluateHandle(({ control, popover }) => {
-      const box = (selector) => {
-        const { left, right, bottom, top } = document.querySelector(selector).getBoundingClientRect();
-        return { left, right, bottom, top };
-      };
-      const frames = [];
-      let running = true;
-      const painted = new MessageChannel();
-      painted.port1.onmessage = () => { frames.push({ control: box(control), popover: box(popover) }); };
-      const next = () => {
-        if (!running) return;
-        painted.port2.postMessage(0);
-        requestAnimationFrame(next);
-      };
-      requestAnimationFrame(next);
-      return { stop() { running = false; painted.port1.close(); return frames; } };
-    }, { control: '#search-form .search-field-control', popover: '#recent-search-popover' });
+    return startPaintedFrames(this.page, { control: '#search-form .search-field-control', popover: '#recent-search-popover' });
   }
 
   get inputSelector() {

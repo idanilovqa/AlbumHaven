@@ -421,6 +421,9 @@
     "library.custom_collection_artwork": {
       "kind": "global"
     },
+    "library.audio_read_check_backfill": {
+      "kind": "aggregate"
+    },
     "library.empty_album_retirement_backfill": {
       "kind": "aggregate"
     },

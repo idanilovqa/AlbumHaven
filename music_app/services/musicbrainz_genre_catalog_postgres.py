@@ -42,8 +42,9 @@ class MusicBrainzGenreCatalogPostgres:
             with connection.transaction():
                 self._store_genres(connection, genres, now)
         tags = self._reclassify_tags(batch_size=max(1, int(batch_size)), now=now, report=report)
+        releases = self._rename_discogs_genres(batch_size=max(1, int(batch_size)), report=report)
         report({"phase": "done", "done": tags, "total": tags})
-        return {"genres": len(genres), "tags": tags}
+        return {"genres": len(genres), "tags": tags, "discogs_releases": releases}
 
     @staticmethod
     def _read_genre_list(client: Any, report: Progress) -> list[dict[str, object]]:
@@ -125,6 +126,36 @@ class MusicBrainzGenreCatalogPostgres:
         return done
 
 
+    def _rename_discogs_genres(self, *, batch_size: int, report: Progress) -> int:
+        """The names cards show for stored Discogs releases (0966) follow the new list: every stored release, in
+        keyed batches on one connection, one transaction each; a release whose names stay is not written."""
+        done = 0
+        after = 0
+        with self._connect(self._database_url) as connection:
+            total = int(connection.execute(
+                "select count(*) as total from integration.discogs_releases").fetchone()["total"])
+            while True:
+                with connection.transaction():
+                    row = connection.execute(_RENAME_DISCOGS_GENRES_BATCH_SQL, {
+                        "after": after, "limit": batch_size}).fetchone()
+                if not row["read"]:
+                    break
+                done += int(row["read"])
+                after = int(row["last_id"])
+                report({"phase": "discogs genres", "done": done, "total": total})
+        return done
+
+
+_RENAME_DISCOGS_GENRES_BATCH_SQL = """
+    with batch as (
+      select id, integration.discogs_genre_pill_names(genres, styles) as names
+      from integration.discogs_releases where id > %(after)s order by id limit %(limit)s
+    ), renamed as (
+      update integration.discogs_releases releases set genre_pill_names = batch.names
+      from batch where releases.id = batch.id and releases.genre_pill_names is distinct from batch.names
+    )
+    select count(*) as read, max(id) as last_id from batch
+"""
 _STORED_TAGS_SQL = """
     select tag_normalized from integration.musicbrainz_tag_classes
     union select tag_normalized from integration.musicbrainz_artist_tags

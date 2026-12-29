@@ -231,6 +231,21 @@ async function returnToGalleryPlace(attempt, place) {
     found = findReturnAlbum(place.album, place.artist);
     if (found) await alignReturnAlbum(attempt, place, found);
   }
+  // What is loaded can end before the place: a series read through its album ends at that album, with the rows that
+  // stood below it on screen still to come. The anchor then stops at the end of what is loaded, and a page arriving
+  // after the alignment has settled keeps the gallery there, short of its place. So while the gallery stands at that
+  // end with more to come, the next page is awaited (one already on its way too) and the album aligned again.
+  const scroll = document.getElementById('albums-scroll');
+  const atLoadedEnd = () => scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 2;
+  for (let page = 0; found && page < RETURN_PAGE_LIMIT; page += 1) {
+    if (!attempt.active || !isPagedRootGallery() || !state.view.gallery_page?.has_more || !atLoadedEnd()) break;
+    const onItsWay = isRootGalleryPageRequestLoading();
+    if (!await loadNextRootGalleryPage() && !onItsWay) break;
+    if (!await waitWhileReturning(attempt, isRootGalleryPageRequestLoading)) return;
+    found = findReturnAlbum(place.album, place.artist);
+    if (found) await alignReturnAlbum(attempt, place, found);
+  }
+  if (!attempt.active) return;
   // The anchor's own scrolling is not the user's, so it starts no paging by itself.
   if (attempt.active && isPagedRootGallery()) void loadNextRootGalleryPage();
 }

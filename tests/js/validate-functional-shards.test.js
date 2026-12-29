@@ -36,10 +36,10 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 171],
+  ['gallery-search-visual', 174],
   ['cover-providers', 76],
-  ['metadata-mutations', 103],
-  ['playback-utilities', 136],
+  ['metadata-mutations', 105],
+  ['playback-utilities', 137],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -643,8 +643,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 101;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 103);
+  const invocationCount = 103;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 105);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -883,7 +883,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 103);
+  assert.equal(waveByCase.size, 105);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -1160,6 +1160,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PLAYER-036 a WavPack and TTA album appears in the gallery with its tags and lengths, and both formats play',
       "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
       'FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library',
+      'FTC-MBID-057 scanned files without readable sound are listed as damaged or empty with one sentence and no missing-tag labels, until a playable file replaces them',
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [
@@ -1294,10 +1295,11 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
     .filter(({ invocation, ownedCase }) => {
       const row = matrixByCase.get(ownedCase.case);
-      return row.setupScope === 'suite' && row.stateMode === 'read-only'
+      // One with an app process of its own never shares an invocation.
+      return row.setupScope === 'suite' && row.stateMode === 'read-only' && !row.appProcessScope
         && startsOnStartedImage(lane, invocation, ownedCase);
     });
-  const sourceShard = planLanes().find((lane) => startedReaders(lane).length);
+  const sourceShard = planLanes().find((lane) => startedReaders(lane).length > 1);
   const readOnlyCases = startedReaders(sourceShard)
     // Two readers that share one invocation: the same config, project and app environment.
     .filter(({ invocation, ownedCase }, _, readers) => (

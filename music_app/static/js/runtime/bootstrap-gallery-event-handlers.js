@@ -1,8 +1,8 @@
 function handleGalleryBootstrapClick(event) {
   if (typeof handleGalleryMainClick === 'function' && handleGalleryMainClick(event)) return;
   if (typeof handleLibraryNavigationClick === 'function' && handleLibraryNavigationClick(event)) return;
-  // A genre list's "…" opens the rest over the card or header; neither it nor the open list opens the album.
-  const morePills = event.target.closest('[data-metadata-pill-more]');
+  // A genre list's "…" and a card's counted genre open the list; neither they nor the open list opens the album.
+  const morePills = event.target.closest('[data-metadata-pill-more], [data-metadata-pill-counted]');
   if (morePills) {
     event.preventDefault();
     toggleMetadataPillPopover(morePills);

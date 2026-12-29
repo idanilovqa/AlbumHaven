@@ -410,6 +410,62 @@ export class GalleryActions {
     await expect(this.galleryPage.artistInfoPanel).toBeVisible();
   }
 
+  async openFirstArtistHeadingInfoPanel() {
+    await this.galleryPage.firstArtistHeadingInfoTrigger.click();
+    await expect(this.galleryPage.artistInfoPanel).toBeVisible();
+    return String(await this.galleryPage.artistInfoHeading.textContent() || '').trim();
+  }
+
+  async readArtistInfoPlace() {
+    return this.galleryPage.readArtistInfoPlace();
+  }
+
+  // Turns the wheel over the open artist panel's text, as a reader does.
+  async wheelArtistInfoText(deltaY) {
+    await this.galleryPage.artistInfoBody.hover();
+    await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
+  // Turns the wheel over the panel's text where the text cannot scroll further, and gives the page the time to
+  // scroll anything else for it; there is no change of the text to wait for.
+  async wheelArtistInfoTextPastItsEnd(deltaY) {
+    if (deltaY) await this.wheelArtistInfoText(deltaY);
+    await this.galleryPage.page.waitForTimeout(300);
+  }
+
+  // Turns the wheel over the open artist panel's heading, a part of the panel that does not scroll.
+  async wheelOverArtistInfoHeading(deltaY) {
+    await this.galleryPage.artistInfoHeading.hover();
+    await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
+  // Turns the wheel over the gallery, at a point right of the open artist panel.
+  async wheelOverGalleryBesideArtistInfo(deltaY) {
+    const { panel, window: view } = await this.galleryPage.readArtistInfoPlace();
+    await this.galleryPage.page.mouse.move(Math.round((panel.right + view.width) / 2), Math.round((panel.top + panel.bottom) / 2));
+    await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
+  // Runs `movement` with the artist panel open and waits until the panel stands still. Returns the frames painted
+  // meanwhile and where the panel is then; the panel is still open and names the same artist.
+  async watchArtistInfoWhile(movement, heading) {
+    const recording = await this.galleryPage.startArtistInfoFrames();
+    await movement();
+    let last = null;
+    await expect.poll(async () => {
+      const { panel } = await this.galleryPage.readArtistInfoPlace();
+      const still = Boolean(last) && ['left', 'right', 'top', 'bottom'].every((side) => panel[side] === last[side]);
+      last = panel;
+      return still;
+    }, { message: 'the artist panel stands still', timeout: 5000, intervals: [250] }).toBe(true);
+    // parity-check: allow-read-only-measurement-evaluate -- stop the read-only frame recorder and return its samples
+    const frames = await recording.evaluate(current => current.stop());
+    await recording.dispose();
+    await expect(this.galleryPage.artistInfoPanel).toBeVisible();
+    await expect(this.galleryPage.artistInfoHeading).toHaveText(heading);
+    return { frames, place: await this.galleryPage.readArtistInfoPlace() };
+  }
+
   async readArtistInfoSnapshot() {
     const links = await this.galleryPage.artistInfoLinks.all();
     const identities = await this.galleryPage.artistInfoIdentities.count()
@@ -1941,6 +1997,37 @@ export class GalleryActions {
     }).toPass({ timeout: 10000 });
   }
 
+  // Right-clicks the gallery's first album `fromLeft` px inside its left edge. Returns the point, the album's card
+  // key and where the menu opened.
+  async openFirstAlbumContextMenuAt(fromLeft) {
+    const { albumCard, page } = this.galleryPage;
+    const card = albumCard.cards.first();
+    await expect(card).toBeVisible();
+    const box = await card.boundingBox();
+    const point = { x: Math.round(box.x + fromLeft), y: Math.round(box.y + box.height / 2) };
+    const key = await card.getAttribute('data-gallery-card-key');
+    await expect(async () => {
+      await page.mouse.click(point.x, point.y, { button: 'right' });
+      await expect(albumCard.contextMenu).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 10000 });
+    return { point, key, menu: await albumCard.contextMenu.boundingBox() };
+  }
+
+  // Whether the album with this card key is drawn under the point, once the gallery stands still.
+  async albumIsUnderPoint(key, point) {
+    const { albumCard } = this.galleryPage;
+    const card = albumCard.cardByKey(key);
+    let last = null;
+    await expect(async () => {
+      const box = await card.boundingBox();
+      const same = last && box && Math.abs(box.x - last.x) < 0.5 && Math.abs(box.width - last.width) < 0.5;
+      last = box;
+      expect(same, 'the gallery stands still').toBe(true);
+    }).toPass({ timeout: 10000, intervals: [150] });
+    return Boolean(last) && point.x >= last.x && point.x <= last.x + last.width
+      && point.y >= last.y && point.y <= last.y + last.height;
+  }
+
   async chooseAlbumContextMenuItem(albumName, label) {
     await this.openAlbumContextMenu(albumName);
     await this.galleryPage.albumCard.contextMenuItem(label).click();
@@ -2280,6 +2367,18 @@ export class GalleryActions {
       direction: -Number(awayState.direction || 1),
       waitAtBoundary: true,
     });
+  }
+
+  // The album at the gallery's top once the gallery stands still.
+  async readSettledGalleryTopAlbum() {
+    let last = null;
+    await expect(async () => {
+      const now = await this.galleryPage.readGalleryTopAlbum();
+      const same = JSON.stringify(now) === JSON.stringify(last);
+      last = now;
+      expect(same, 'the gallery stands still').toBe(true);
+    }).toPass({ timeout: 10000, intervals: [200] });
+    return last;
   }
 
   async scrollGalleryBy(deltaY, options = {}) {

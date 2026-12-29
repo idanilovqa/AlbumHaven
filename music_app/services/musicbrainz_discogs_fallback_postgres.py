@@ -244,17 +244,21 @@ _UPSERT_ARTIST = """
 _UPSERT_RELEASE = """
     insert into integration.discogs_releases (id, master_id, title, release_year, barcodes, tracks, artists,
                                               extraartists, genres, styles, labels, country, formats, released,
-                                              details_version, refreshed_at, created_at, updated_at)
+                                              details_version, genre_pill_names, refreshed_at, created_at,
+                                              updated_at)
     values (%(id)s, %(master_id)s, %(title)s, %(release_year)s, %(barcodes)s::text[], %(tracks)s::jsonb,
             %(artists)s::jsonb, %(extraartists)s::jsonb, %(genres)s::text[], %(styles)s::text[], %(labels)s::jsonb,
-            %(country)s, %(formats)s::jsonb, %(released)s, %(details_version)s, %(observed_at)s, %(observed_at)s,
-            %(observed_at)s)
+            %(country)s, %(formats)s::jsonb, %(released)s, %(details_version)s,
+            -- The names a card shows for the release (0966), mapped here once and read by key.
+            integration.discogs_genre_pill_names(%(genres)s::text[], %(styles)s::text[]),
+            %(observed_at)s, %(observed_at)s, %(observed_at)s)
     on conflict (id) do update
     set master_id = excluded.master_id, title = excluded.title, release_year = excluded.release_year,
         barcodes = excluded.barcodes, tracks = excluded.tracks, artists = excluded.artists,
         extraartists = excluded.extraartists, genres = excluded.genres, styles = excluded.styles,
         labels = excluded.labels, country = excluded.country, formats = excluded.formats,
         released = excluded.released, details_version = excluded.details_version,
+        genre_pill_names = excluded.genre_pill_names,
         refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
 """
 

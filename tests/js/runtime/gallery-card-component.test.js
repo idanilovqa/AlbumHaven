@@ -182,7 +182,8 @@ test('hover year omits unknown values and safely renders supplied release years'
 });
 
 // U17: the genres sit on the tracks line, between the track count and the length, so a card keeps its height.
-// A card shows one pill: the first genre and the number of the others; no "…" and no popover (only Album Details).
+// A card shows one pill, no "…": the first genre and the number of the others, a button that opens all of them
+// except on a phone.
 test('GalleryCardInfo shows the album\'s first genre and the number of the others on its tracks line (A2)', () => {
   const context = loadGalleryCard();
   const genres = ['folk', 'chamber pop', 'shoegaze', 'ambient', 'post-rock', 'drone', 'idm', 'leftfield', 'house', 'krautrock'];
@@ -195,17 +196,24 @@ test('GalleryCardInfo shows the album\'s first genre and the number of the other
   // The layout for genres goes by a class: a ":has()" rule restyles every card whenever the page changes.
   assert.match(html, /<div class="album-body gallery-card-info gallery-card-info--genres">/);
   assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: [] }), /--genres/);
-  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-tone="gold" data-metadata-pill-fit="count">/);
+  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-tone="gold" data-metadata-pill-fit="count"[^>]*>/);
   const pill = (inner) => `<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">${inner}</span>`;
   const counted = (name, rest) => pill(`<span class="ui-metadata-pill__name">${name}</span> <span class="ui-metadata-pill__count">+${rest}</span>`);
+  const opener = (name, rest) => `<button type="button" data-metadata-pill-counted aria-expanded="false" aria-label="${name} +${rest}, show all ${rest + 1} genres" ${
+    counted(name, rest).slice('<span '.length, -'</span>'.length)}</button>`;
   const pillsOf = (values) => context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: values })
-    .match(/data-metadata-pill-fit="count">(.*?)<\/div>/)[1];
-  assert.equal(pillsOf(genres), counted('folk', 9), 'the first genre and the nine others, in one label');
-  assert.equal(pillsOf(['art pop', ' ', 'idm']), counted('art pop', 1), 'a blank name is not counted');
-  assert.equal(pillsOf(['art pop']), pill('art pop'), 'one genre has no number');
-  assert.match(line, /<\/span><\/div><\/div><span class="album-length"><\/span><\/div><\/div>$/);
+    .match(/data-metadata-pill-fit="count"[^>]*>(.*?)<\/div>/)[1];
+  assert.equal(pillsOf(genres), opener('folk', 9), 'the first genre and the nine others, in one label that opens them all');
+  assert.equal(pillsOf(['art pop', ' ', 'idm']), opener('art pop', 1), 'a blank name is not counted');
+  assert.equal(pillsOf(['art pop']), pill('art pop'), 'one genre has no number and opens nothing');
+  context.usesMobilePageLayout = () => true;
+  const phone = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres });
+  assert.ok(phone.includes(counted('folk', 9)), 'a phone card\'s label is text: a tap opens the album');
+  assert.doesNotMatch(phone, /data-metadata-pill-counted|data-metadata-pill-reveal/);
+  delete context.usesMobilePageLayout;
+  assert.match(line, /<\/button><\/div><\/div><span class="album-length"><\/span><\/div><\/div>$/);
   for (const card of [html, context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop'] })]) {
-    assert.doesNotMatch(card, /data-metadata-pill-more|…|data-metadata-pill-values/, 'no "…" and nothing for a popover');
+    assert.doesNotMatch(card, /data-metadata-pill-more|…/, 'no "…"');
   }
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>'] }), /ui-metadata-pill--genre">&lt;b&gt;</);
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>', 'idm'] }), /pill__name">&lt;b&gt;</);
@@ -217,7 +225,7 @@ test('a pill list of the label size draws its pills and its "…" in that size, 
   const genres = ['folk', 'chamber pop', 'shoegaze', 'ambient', 'post-rock'];
   const labels = context.buildMetadataPillListHtml(genres, { size: 'label' });
   assert.match(labels, /data-metadata-pill-size="label"/);
-  assert.equal((labels.match(/ui-metadata-pill--label /g) || []).length, 5, 'four pills and "…"');
+  assert.equal((labels.match(/ui-metadata-pill--label /g) || []).length, 6, 'every pill, and "…" until the fit');
   assert.doesNotMatch(labels, /ui-metadata-pill--compact/);
   assert.match(labels, /<button type="button" class="ui-metadata-pill ui-metadata-pill--label ui-metadata-pill--gold ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all 5 genres">…<\/button>/);
   const compact = context.buildMetadataPillListHtml(genres);
@@ -227,47 +235,112 @@ test('a pill list of the label size draws its pills and its "…" in that size, 
   assert.doesNotMatch(context.buildMetadataPillListHtml(genres, { size: 'huge' }), /ui-metadata-pill--huge/, 'only a known size');
 });
 
-// The label gives up the number before the name, then the name before the number, and is never cut: a line too narrow
-// for either shows none. One measuring pass, whatever it ends as.
-test('a card\'s genre label drops what its line cannot hold whole: the number, then the name, then itself', () => {
+// Sizes as measured once per name and number: a name is its letters' 10 px each, a number 20 px more, 3 px between pills.
+test('a genre line holds the largest run of whole names whose last one carries the number of the rest', () => {
   const context = loadGalleryCard();
-  context.getComputedStyle = () => ({ columnGap: '3px' });
-  // The label: 6 px, the name, 4 px, the number, 6 px.
-  const fit = (lineWidth, nameWidth, rest = 0, countWidth = 14) => {
-    let reads = 0;
-    const box = (left, right) => ({ getBoundingClientRect: () => { reads += 1; return { left, right, width: right - left }; } });
-    const name = { textContent: 'folk', ...box(6, 6 + nameWidth) };
-    const count = { textContent: `+${rest}`, ...box(10 + nameWidth, 10 + nameWidth + countWidth) };
-    const pill = {
-      textContent: rest ? `folk +${rest}` : 'folk',
-      classList: { contains: (value) => value === 'ui-metadata-pill' },
-      hasAttribute: () => false,
-      querySelector: (selector) => (!rest ? null : selector.includes('__count') ? count : name),
-      ...box(0, 12 + nameWidth + (rest ? 4 + countWidth : 0)),
-      remove() { list.children = []; },
-    };
-    const list = {
-      dataset: { metadataPillFit: 'count' },
-      children: [pill],
-      ...box(0, lineWidth),
-      getClientRects: () => [{}],
-      querySelector: () => null,
-    };
-    context.fitMetadataPillLists({ querySelectorAll: () => [list] });
-    assert.ok(reads <= 4, `the line, the label and its two parts are read once each, not ${reads} times`);
-    assert.equal(list.dataset.metadataPillTruncated, undefined, 'nothing is ellipsized');
-    return list.children.map((child) => child.textContent).join();
+  const values = ['folk', 'idm', 'house', 'pop'];
+  context.values = values;
+  const shown = (width, lines = 1, shortens = true) => vm.runInContext(`
+    galleryGenrePillSizes = { font: 'x', height: 17, gap: 3, names: new Map([...values, 'a'.repeat(30)].map((name) => [name, name.length * 10])),
+      counts: new Map([1, 2, 3].map((rest) => [rest, 20])) };
+    countGalleryGenrePills(values, ${width}, ${lines}, ${shortens})`, context);
+  assert.equal(shown(160), 4, '40 + 3 + 30 + 3 + 50 + 3 + 30 = 159');
+  assert.equal(shown(158), 3, 'the fourth is 1 px too wide: folk, idm, house +1');
+  assert.equal(shown(145), 2, 'house has no room for its number: folk, idm +2');
+  assert.equal(shown(61), 1, 'folk +3');
+  assert.equal(shown(59), 0, 'the name without its number is no whole pill');
+  assert.equal(shown(94, 2), 4, 'folk, idm; house, pop');
+  context.values = ['a'.repeat(30), 'idm'];
+  assert.equal(shown(100), 1, 'wider than the line: shortened, with its number');
+  assert.equal(shown(100, 1, false), 0, 'a phone line shortens no name');
+});
+
+// A header list as drawn: pills as wide as given, 5 px between them, "…" 20 px. A list is as wide as its pills, up to
+// the room its line gives it.
+function drawnPillList(context, widths, room, counted = (items) => items) {
+  const node = (width, more) => ({
+    hidden: false,
+    getBoundingClientRect() { return { width: this.hidden ? 0 : width }; },
+    addEventListener: () => {},
+    setAttribute: () => {},
+    matches: () => more,
+  });
+  const children = [...widths.map((width) => node(width, false)), node(20, true)];
+  const header = { clientWidth: room, querySelector: () => null };
+  const list = {
+    dataset: { metadataPillValues: JSON.stringify(widths.map((_width, index) => `genre ${index}`)) },
+    children: counted(children),
+    header,
+    closest: (selector) => (selector === '.album-details-header' ? header : null),
+    addEventListener: () => {},
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => {
+      const drawn = children.filter((child) => !child.hidden).map((child) => child.getBoundingClientRect().width);
+      return { width: Math.min(header.clientWidth, drawn.reduce((sum, width) => sum + width + 5, -5)) };
+    },
+    shown: () => children.slice(0, -1).filter((child) => !child.hidden).length,
+    more: () => !children.at(-1).hidden,
   };
-  assert.equal(fit(70, 40, 5), 'folk +5', 'exactly wide enough');
-  assert.equal(fit(69, 40, 5), 'folk', 'no room for the number');
-  assert.equal(fit(52, 40, 5), 'folk');
-  assert.equal(fit(51, 40, 5), '+6', 'no room for the name: the number of all genres');
-  assert.equal(fit(26, 40, 5), '+6');
-  assert.equal(fit(25, 40, 5), '', 'no room for the number either');
-  assert.equal(fit(33, 40, 9), '+10', 'its third character is counted in');
-  assert.equal(fit(32, 40, 9), '');
-  assert.equal(fit(52, 40), 'folk', 'one genre');
-  assert.equal(fit(51, 40), '', 'one genre that does not fit leaves no number');
+  context.getComputedStyle = () => ({ columnGap: '5px' });
+  return list;
+}
+
+test('a header line shows every genre it holds, however many, and "…" only where one is left out', () => {
+  const fit = (widths, room) => {
+    const context = loadGalleryCard();
+    const list = drawnPillList(context, widths, room);
+    context.fitMetadataPillLists({ querySelectorAll: (selector) => (selector.includes('gallery-card') ? [] : [list]) });
+    return [list.shown(), list.more()];
+  };
+  const six = Array(6).fill(50);
+  assert.deepEqual(fit(six, 1000), [6, false], 'six in a wide line');
+  assert.deepEqual(fit(six, 325), [6, false], 'exactly wide enough without the "…"');
+  assert.deepEqual(fit(six, 324), [5, true], 'five and "…" are 295');
+  assert.deepEqual(fit(six, 294), [4, true], 'the "…" counts with its own 20 px');
+  assert.deepEqual(fit([200], 100), [1, true], 'a lone name wider than its line ends in "…"');
+  assert.deepEqual(fit(six, 40), [0, true]);
+});
+
+test('bounded interaction: a header whose width changes fits its own genre list again, whatever else the page holds', async () => {
+  const { createInteractionCounter, countedCollection, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  await measureScalePair({
+    id: 'js:runtime/gallery-main-components.js#watchMetadataPillLine',
+    small: 10,
+    large: 1000,
+    run: async (otherLists) => {
+      const counter = createInteractionCounter();
+      const context = loadGalleryCard();
+      const observers = [];
+      context.ResizeObserver = class {
+        constructor(callback) { counter.count('observers'); this.callback = callback; this.targets = []; observers.push(this); }
+
+        observe(target) { this.targets.push(target); }
+      };
+      // The gallery's card lists behind Album Details: reading any of them is counted.
+      const cards = countedCollection(Array.from({ length: otherLists }, () => ({})), counter);
+      context.document = { querySelectorAll: () => cards };
+      const list = drawnPillList(context, Array(6).fill(50), 1000, (items) => countedCollection(items, counter));
+      context.fitMetadataPillLists({ querySelectorAll: (selector) => (selector.includes('gallery-card') ? [] : [list]) });
+      const resize = (width) => { list.header.clientWidth = width; observers[0].callback([{ target: list.header }]); };
+      assert.deepEqual([observers.length, list.shown(), list.more()], [1, 6, false]);
+      const same = await counter.measure(() => resize(1000));
+      assert.equal(same.itemsVisited, 0, 'the width it was fitted for: nothing is read');
+      const measured = await counter.measure(() => resize(200));
+      assert.deepEqual([list.shown(), list.more()], [3, true]);
+      resize(1000);
+      assert.deepEqual([list.shown(), list.more()], [6, false], 'widening brings them back');
+      // An open rest stays until it closes.
+      list.dataset.metadataPillOpen = 'pinned';
+      resize(200);
+      assert.equal(list.shown(), 6);
+      list.querySelector = () => ({ remove() {} });
+      context.closeMetadataPillPopover(list);
+      assert.equal(list.shown(), 3);
+      return measured;
+    },
+    budgets: { itemsVisited: 14, observers: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
 });
 
 test('album cards pass the payload genres and re-render when they change', () => {

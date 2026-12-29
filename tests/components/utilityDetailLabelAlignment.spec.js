@@ -67,3 +67,44 @@ for (const variant of [
     expect(edges.label).toBeGreaterThan(edges.coverRight);
   });
 }
+
+// A file nothing can be played from: its row holds its one label and, in the values column, the sentence that says
+// what is wrong with it, whole and beside (or on a phone below) the label.
+for (const variant of [
+  { name: 'a desktop', width: 1440, modalAttributes: 'data-active-tab="problematic-files"' },
+  { name: 'a phone', width: 420, modalAttributes: 'class="is-mobile-page" data-active-tab="problematic-files"' },
+]) {
+  test(`a damaged and an empty file say what is wrong beside their label on ${variant.name}`, async ({ page }) => {
+    await mountDetail(page, variant);
+    await page.evaluate(() => {
+      const row = (name, reason, sentence) => ({
+        path: name, filename: `${name}.mp3`, file_type: 'MP3', reasons: [reason], current_values: [], problem_sentence: sentence,
+        ignorable_reasons: [{ reason, field: 'problem-file', path: name, row_key: `${name}::key` }],
+      });
+      document.getElementById('utility-problematic-detail').innerHTML = buildDetectedProblemsHtml({
+        key: 'loose', name: 'Loose Tracks', problem_reasons: [], album_problem_rows: [], allowed_actions: {},
+        tracks: [{ path: 'zeros', title: 'zeros' }, { path: 'empty', title: 'empty' }],
+        track_problem_rows: [
+          row('zeros', 'Damaged audio file', 'No sound could be read from this file.'),
+          row('empty', 'Empty audio file', 'The file is empty.'),
+        ],
+      });
+    });
+    const rows = page.locator('#utility-problematic-detail [data-problematic-track-path][data-cdt-row-key]');
+    await expect(rows).toHaveCount(2);
+    for (const [index, reason, sentence] of [
+      [0, 'Damaged audio file', 'No sound could be read from this file.'], [1, 'Empty audio file', 'The file is empty.'],
+    ]) {
+      await expect(rows.nth(index).locator('.alert-label')).toHaveText([reason]);
+      const text = rows.nth(index).locator('[data-problem-sentence]');
+      await expect(text).toBeVisible();
+      await expect(text).toHaveText(sentence);
+      const boxes = await rows.nth(index).evaluate((row) => {
+        const box = (selector) => row.querySelector(selector).getBoundingClientRect();
+        const [label, words, whole] = [box('.alert-label'), box('[data-problem-sentence]'), row.getBoundingClientRect()];
+        return { apart: words.left >= label.right || words.top >= label.bottom, inside: words.right <= whole.right + 0.5 };
+      });
+      expect(boxes).toEqual({ apart: true, inside: true });
+    }
+  });
+}

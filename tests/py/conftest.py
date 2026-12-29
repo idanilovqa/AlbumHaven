@@ -49,6 +49,7 @@ _SAFE_PYTEST_ENV = {
     # Its one-time walk of the library roots must not race other tests' database resets either.
     "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED": "0",
     "ALBUM_HAVEN_EMPTY_ALBUM_RETIREMENT_ENABLED": "0",
+    "ALBUM_HAVEN_AUDIO_READ_CHECK_ENABLED": "0",
     "ALBUM_HAVEN_GROUPING_PASSES_ENABLED": "0",
     # No test puts a file in the real Recycle Bin of the computer it runs on.
     "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0",

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import statistics
 from pathlib import Path
-import sys
 import time
 
 import pytest
@@ -23,18 +22,19 @@ pytestmark = pytest.mark.real_media_write_reservations
 ROUNDS = 30
 
 
-def _say(what, songs, times):
+def _say(shown, what, songs, times):
     middle = {way: statistics.median(values) for way, values in times.items()}
     spread = {way: statistics.quantiles(values, n=4) for way, values in times.items()}
     pairs = statistics.median(b - a for a, b in zip(times["without"], times["with"]))
-    print(f"[song-marks] {what} songs={songs} rounds={ROUNDS} without={middle['without']:.2f}ms "
-          f"with={middle['with']:.2f}ms difference-of-pairs={pairs:+.2f}ms "
-          f"quarter-spread without={spread['without'][2] - spread['without'][0]:.2f} "
-          f"with={spread['with'][2] - spread['with'][0]:.2f}", file=sys.__stderr__, flush=True)
+    with shown.disabled():  # past the capture, so that a passing run's log holds the lines
+        print(f"[song-marks] {what} songs={songs} rounds={ROUNDS} without={middle['without']:.2f}ms "
+              f"with={middle['with']:.2f}ms difference-of-pairs={pairs:+.2f}ms "
+              f"quarter-spread without={spread['without'][2] - spread['without'][0]:.2f} "
+              f"with={spread['with'][2] - spread['with'][0]:.2f}", flush=True)
 
 
 @pytest.mark.parametrize("songs", (1, 24))
-def test_measure_what_the_marks_and_the_check_cost(edit_route, monkeypatch, songs):  # noqa: F811
+def test_measure_what_the_marks_and_the_check_cost(edit_route, monkeypatch, capsys, songs):  # noqa: F811
     from music_app.services import edit_workflows, library_browse_postgres
 
     monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "a made-up key of a test, long enough to sign with")
@@ -73,15 +73,15 @@ def test_measure_what_the_marks_and_the_check_cost(edit_route, monkeypatch, song
             if turn >= 2:  # the first turns warm the connections and caches
                 opened[way].append(elapsed)
                 saved[way].append(seconds * 1000)
-    _say("album-details", len(route.entries), opened)
-    _say("save", len(paths), saved)
+    _say(capsys, "album-details", len(route.entries), opened)
+    _say(capsys, "save", len(paths), saved)
 
 
 
 WAYS = ("numbered", "no-number", "by-its-tags")
 
 
-def test_measure_a_save_that_goes_by_the_files_tags(edit_route, monkeypatch, tmp_path):  # noqa: F811
+def test_measure_a_save_that_goes_by_the_files_tags(edit_route, monkeypatch, capsys, tmp_path):  # noqa: F811
     """One song, saved in turn in three states of the library: known by its file number; known by path alone with
     its real length stored; known by path alone with a wrong length stored, so that the file's own tags decide."""
     from music_app.services import save_tasks
@@ -120,9 +120,10 @@ def test_measure_a_save_that_goes_by_the_files_tags(edit_route, monkeypatch, tmp
             assert bool(asked) == (way == "by-its-tags"), (way, asked)
             if turn >= 2:  # the first turns warm the connections and caches
                 saved[way].append(seconds * 1000)
-    for way in WAYS:
-        spread = statistics.quantiles(saved[way], n=4)
-        pairs = statistics.median(b - a for a, b in zip(saved["numbered"], saved[way]))
-        print(f"[song-marks] save {way} rounds={ROUNDS} middle={statistics.median(saved[way]):.2f}ms "
-              f"against-numbered={pairs:+.2f}ms quarter-spread={spread[2] - spread[0]:.2f}",
-              file=sys.__stderr__, flush=True)
+    with capsys.disabled():
+        for way in WAYS:
+            spread = statistics.quantiles(saved[way], n=4)
+            pairs = statistics.median(b - a for a, b in zip(saved["numbered"], saved[way]))
+            print(f"[song-marks] save {way} rounds={ROUNDS} middle={statistics.median(saved[way]):.2f}ms "
+                  f"against-numbered={pairs:+.2f}ms quarter-spread={spread[2] - spread[0]:.2f}",
+                  flush=True)

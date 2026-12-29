@@ -132,6 +132,32 @@ def test_live_the_stored_rows_answer_each_search_as_the_live_tables_do(library, 
         print(f"\nrows and missing-album rows each search finds in the small library: {found}")
 
 
+def test_live_the_performers_a_search_finds_on_an_album_are_the_same_from_the_stored_rows(library):
+    """A shared release's title finds its members, an unowned compilation's title only its members and none of its
+    track artists, and a track finds that track's artist alone."""
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        for album, member in (("Second Record", "Beta"), ("Gathering", "Amberline")):
+            assert connection.execute(
+                """insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)
+                   select albums.library_id, albums.id, artists.id, 'featured_member'
+                   from library.local_albums as albums
+                   join library.local_artists as artists
+                     on artists.library_id = albums.library_id and artists.name = %s
+                   where albums.title = %s""",
+                (member, album),
+            ).rowcount == 1, (album, member)
+    for query, album, expected in (
+        ("second record", "Second Record", {"Beta": True}),
+        ("gathering", "Gathering", {"Amberline": True, "Alpha": False, "Beta": False}),
+        ("beta tune", "Gathering", {"Amberline": False, "Alpha": False, "Beta": True}),
+    ):
+        from_rows = _search_rows(library, query, from_rows=True)
+        assert from_rows == _search_rows(library, query, from_rows=False), query
+        [row] = [row for row in json.loads(from_rows)["rows"] if row["album_title"] == album]
+        found = {credit["artist_name"]: credit["found_by_search"] for credit in row["album_featured_artists"]}
+        assert {name: found.get(name) for name in expected} == expected, (query, found)
+
+
 def test_live_a_whole_search_answer_is_the_same_from_the_stored_rows(library, monkeypatch):
     from music_app.services import search_index
 

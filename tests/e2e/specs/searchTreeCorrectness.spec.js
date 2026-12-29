@@ -1323,6 +1323,25 @@ test('FTC-MBID-074 the gallery stands at the same album after the window has bee
     expect(Math.abs(after.offset - before.offset), `its top, ${after.offset} px from the gallery's against ${before.offset} px before`).toBeLessThanOrEqual(2);
   });
 
+  await stepLogger.step('In the phone layout, an album\'s page opened and closed: the gallery is back with the same album in its top row', async () => {
+    const { phoneAlbumPage, phoneBack } = galleryActions.galleryPage;
+    await page.setViewportSize({ width: 800, height: 760 });
+    await galleryActions.readSettledGalleryTopAlbum();
+    await galleryActions.clickFirstAlbumDetailsInView();
+    await expect(phoneAlbumPage).toBeVisible();
+    await phoneBack.click();
+    await expect(phoneAlbumPage).toBeHidden();
+    expect((await galleryActions.readSettledGalleryTopAlbum()).shown, 'the gallery is shown again').toBe(true);
+    expect(await galleryActions.galleryPage.readGalleryAlbumRow(before.key), 'the noted album, after the return').toEqual({ drawn: true, inTopRow: true });
+  });
+
+  await stepLogger.step('Wide after that return: the same album is at the top, where it was', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    const after = await galleryActions.readSettledGalleryTopAlbum();
+    expect({ shown: after.shown, key: after.key }, 'the album at the top').toEqual({ shown: true, key: before.key });
+    expect(Math.abs(after.offset - before.offset), `its top, ${after.offset} px from the gallery's against ${before.offset} px before`).toBeLessThanOrEqual(2);
+  });
+
   expect(errors).toEqual([]);
 });
 

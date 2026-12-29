@@ -15,6 +15,8 @@ from music_app.services.release_mentions import plain_text
 
 _QUOTED_REVIEW = re.compile(r"^(.{2,60}?)\s+[-–—:]\s+[‘“'\"](.{1,80}?)[’”'\"]\s+(?:album\s+)?review\b", re.I)
 _LEAD = re.compile(r"^(?:album\s+)?review\s*[:–—-]\s*", re.I)
+# A concert review names a date and a venue where an album would stand.
+_CONCERT = re.compile(r"^(?:live|concert|gig|show|festival)\s+reviews?\b", re.I)
 _TAIL = re.compile(r"\s*(?:[(\[][^)\]]*review[^)\]]*[)\]]|[-–—|:]?\s*\b(?:album\s+)?review)\s*$", re.I)
 _YEAR = re.compile(r"\s*[(\[]\s*(?:19|20)\d\d\s*[)\]]\s*$")
 _QUOTED = re.compile(r"^(.{2,60}?)\s*[-–—:]?\s+[‘“\"«](.{1,90}?)[’”\"»]$")
@@ -52,6 +54,8 @@ class Review:
 def review_subject(headline: str) -> tuple[str, str, bool] | None:
     """The artist and album a headline names, and whether the headline itself marks an album review."""
     line = " ".join(plain_text(headline).split())
+    if _CONCERT.match(line):
+        return None
     quoted = _QUOTED_REVIEW.match(line)
     if quoted and len(quoted[1].split()) <= ARTIST_WORDS:
         return quoted[1].strip(), quoted[2].strip(), True

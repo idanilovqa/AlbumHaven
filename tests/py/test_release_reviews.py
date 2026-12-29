@@ -34,6 +34,9 @@ def test_a_headline_names_the_reviewed_album_and_news_names_none():
     assert review_subject("Northlight Makes a Group Effort Out of Soul-Searching on ‘Low Water’") is None
     assert review_subject("Best Of 2026 – Dave: Low Water") is None
     assert review_subject("Rave reviews for Northlight singles – “Low” and “Water”") is None
+    # A concert review is no album review; a live album's is.
+    assert review_subject("Live Review: Northlight – 12 Dec 2026, at The Old Hall, Norwich") is None
+    assert review_subject("Album Review: Northlight – Live at The Old Hall") == ("Northlight", "Live at The Old Hall", True)
 
 
 def test_the_verdict_is_the_reviewers_own_and_absent_when_none_is_given():

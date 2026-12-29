@@ -390,8 +390,12 @@ def test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_
     from music_app.services import metadata
     from music_app.services.tag_edit_recovery import _reconcile_claimed_tag_edit_intent
 
+    from music_app.services.edited_songs import file_number
+    from music_app.services.storage_devices import file_identity
+
     intent = {**recovery_runtime.intent, "changes": [
-        {"path": str(track), "old_values": {"genre": "Old"}, "requested_values": {"genre": "New"}, "file_before": [1, 1.0]}
+        {"path": str(track), "old_values": {"genre": "Old"}, "requested_values": {"genre": "New"}, "file_before": [1, 1.0],
+         "file_number": file_number(file_identity(track, track.stat()))}
         for track in recovery_runtime.tracks
     ]}
     monkeypatch.setattr(metadata, "read_editable_tag_values", lambda _path, fields: dict.fromkeys(fields, "New"))

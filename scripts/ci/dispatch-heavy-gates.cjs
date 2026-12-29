@@ -10,8 +10,8 @@
 //     stage runs as several jobs side by side (scripts/ci/heavy-gate-parts.cjs), so jobs are counted,
 //     not runs; each dispatch prints how many it asks for.
 // A dispatch therefore costs two requests of the shared 5,000/hour API budget: that read and the
-// dispatch itself, and a third to find the PR Gates run below. A refusal costs one. Each run that GitHub seems never to
-// have set up costs one more (markNeverSetUp); normally there is none.
+// dispatch itself, and a third to find the PR Gates run below. A refusal costs one. Each old queued
+// run without a title of its own costs one more (markNotSetUp); normally there is none.
 //
 // A run of a gate that can take cases over names the commit's newest PR Gates run (scripts/ci/heavy-gate-proof.cjs): the
 // gates do not repeat a functional case or a contract test it proved on its first attempt. The run's name shows it.
@@ -60,7 +60,7 @@ const WORKFLOW = 'heavy-gates.yml';
 const RUNS_ENDPOINT = `repos/{owner}/{repo}/actions/workflows/${WORKFLOW}/runs?per_page=100`;
 const proofEndpoint = (sha) => `repos/{owner}/{repo}/actions/workflows/pr-gates.yml/runs?head_sha=${sha}&event=pull_request&per_page=5`;
 const jobsEndpoint = (id) => `repos/{owner}/{repo}/actions/runs/${id}/jobs?per_page=1`;
-// A run gets its jobs and its own title within seconds; one that has neither after this long never will.
+// GitHub normally gives a run its jobs and its own title within seconds.
 const SET_UP_WITHIN_MS = 10 * 60_000;
 const ACTIVE_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
 
@@ -163,15 +163,18 @@ function runJobs(title, gateJobs) {
   }
 }
 
-// A run created while GitHub was failing can stay queued for good, without a job or its own title, and GitHub refuses to
-// cancel it (run 52456665319). It holds no slot. Without a clear answer of no jobs it counts like any other run.
-function markNeverSetUp(runs, gh) {
+// A run created while GitHub was failing can stay queued without a job or its own title, and GitHub refuses to cancel it.
+// It holds no runner, so it counts nothing meanwhile. GitHub can still set it up much later (run 52456665319 after about
+// 45 minutes); it then counts like any other run. Until enough runs end, the total can be over the limit by its jobs: new
+// starts are refused, and what the account has no runner for waits in GitHub's queue. Without a clear answer of no jobs
+// a run counts as before.
+function markNotSetUp(runs, gh) {
   return runs.map((run) => {
     const suspect = run.status === 'queued' && !run.display_title?.startsWith('Heavy gates ')
       && Date.now() - Date.parse(run.created_at) > SET_UP_WITHIN_MS;
     if (!suspect) return run;
     try {
-      return { ...run, neverSetUp: gh(['api', jobsEndpoint(run.id), '--jq', '.total_count']).trim() === '0' };
+      return { ...run, notSetUp: gh(['api', jobsEndpoint(run.id), '--jq', '.total_count']).trim() === '0' };
     } catch {
       return run;
     }
@@ -187,14 +190,14 @@ function decide(selection, runs, { limit = MAX_ACTIVE_HEAVY_JOBS, gateJobs = pla
   const duplicate = active.find((run) => run.display_title?.replace(/ proof \d+$/, '') === name);
   if (duplicate) return { dispatch: false, reason: `Already ${duplicate.status}: ${duplicate.html_url}` };
   const asked = gateJobs(selection.gates);
-  const held = active.map((run) => ({ ...run, jobs: run.neverSetUp ? 0 : runJobs(run.display_title, gateJobs) }));
+  const held = active.map((run) => ({ ...run, jobs: run.notSetUp ? 0 : runJobs(run.display_title, gateJobs) }));
   const inUse = held.reduce((sum, run) => sum + run.jobs, 0);
   if (inUse + asked > limit) {
     return {
       dispatch: false,
       reason: `This run asks for ${asked} jobs and the queued and running heavy runs hold ${inUse} (limit ${limit}); `
         + 'wait for one to finish:\n'
-        + held.map((run) => `  ${run.status} ${run.jobs} jobs ${run.neverSetUp ? '(GitHub never set it up) ' : ''}${run.display_title} ${run.html_url}`).join('\n'),
+        + held.map((run) => `  ${run.status} ${run.jobs} jobs ${run.notSetUp ? '(not set up by GitHub yet) ' : ''}${run.display_title} ${run.html_url}`).join('\n'),
     };
   }
   return { dispatch: true, reason: `Starting: ${name}\nIt asks for ${asked} jobs; the heavy runs then hold ${inUse + asked} of ${limit}.` };
@@ -288,7 +291,7 @@ function main(argv, {
     ...options, ref: resolveCommit(options.ref), installed: options.installed && resolveCommit(options.installed),
   });
   checkFocusedCases(selection.cases, approvedTitles(selection.ref));
-  const runs = markNeverSetUp(JSON.parse(gh(['api', RUNS_ENDPOINT, '--jq',
+  const runs = markNotSetUp(JSON.parse(gh(['api', RUNS_ENDPOINT, '--jq',
     '[.workflow_runs[] | {id, status, created_at, display_title, html_url}]'])), gh);
   const decision = decide(selection, runs, { gateJobs });
   log(decision.reason);

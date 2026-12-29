@@ -175,10 +175,11 @@ test(`the queued and running heavy runs hold at most ${MAX_ACTIVE_HEAVY_JOBS} ru
   assert.match(run(['--ref', SHA, '--gates', all.join(','), '--dry-run']).output, /It asks for 26 jobs; the heavy runs then hold 26 of 30\./);
 });
 
-// Run 52456665319: created while GitHub answered with server errors, never set up, and refused by both cancel calls.
-test('a run GitHub never set up holds no place, once it is old enough and GitHub itself reports no job', () => {
+// Run 52456665319: created while GitHub answered with server errors, refused by both cancel calls, and set up only after
+// about 45 minutes.
+test('a run GitHub has not set up holds no place, once it is old enough and until GitHub itself reports a job', () => {
   const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
-  const neverSetUp = { id: 700, status: 'queued', created_at: minutesAgo(11), display_title: 'Heavy Regression Gates', html_url: 'https://example.test/700' };
+  const notSetUp = { id: 700, status: 'queued', created_at: minutesAgo(11), display_title: 'Heavy Regression Gates', html_url: 'https://example.test/700' };
   const jobsCall = 'repos/{owner}/{repo}/actions/runs/700/jobs?per_page=1';
   const dispatch = (listed, jobs, argv = ['--gates', 'html-reload']) => {
     const calls = [];
@@ -196,21 +197,21 @@ test('a run GitHub never set up holds no place, once it is old enough and GitHub
   const noJob = () => '0\n';
   const counted = /the heavy runs then hold 11 of 30/;
 
-  const dead = dispatch(neverSetUp, noJob);
-  assert.deepEqual(dead.asked, [jobsCall], 'one question for the one such run');
-  assert.match(dead.output, /the heavy runs then hold 1 of 30/);
+  const waiting = dispatch(notSetUp, noJob);
+  assert.deepEqual(waiting.asked, [jobsCall], 'one question for the one such run');
+  assert.match(waiting.output, /the heavy runs then hold 1 of 30/);
 
-  // Being set up, started, or unanswered: one full gate, as before.
-  const young = dispatch({ ...neverSetUp, created_at: minutesAgo(5) }, noJob);
+  // Just created, set up late, or unanswered: it counts as before.
+  const young = dispatch({ ...notSetUp, created_at: minutesAgo(5) }, noJob);
   assert.deepEqual(young.asked, []);
   assert.match(young.output, counted);
-  assert.match(dispatch(neverSetUp, () => '1\n').output, counted);
-  assert.match(dispatch(neverSetUp, () => { throw new Error('HTTP 502'); }).output, counted);
-  assert.match(dispatch(neverSetUp, () => '').output, counted);
-  assert.match(dispatch({ ...neverSetUp, created_at: undefined }, noJob).output, counted);
+  assert.match(dispatch(notSetUp, () => '1\n').output, counted);
+  assert.match(dispatch(notSetUp, () => { throw new Error('HTTP 502'); }).output, counted);
+  assert.match(dispatch(notSetUp, () => '').output, counted);
+  assert.match(dispatch({ ...notSetUp, created_at: undefined }, noJob).output, counted);
 
   // A run that is under way, or that carries its own title, is never asked about.
-  for (const listed of [{ ...neverSetUp, status: 'in_progress' }, { ...neverSetUp, display_title: `Heavy gates ["search"] on ${'f'.repeat(40)}` }]) {
+  for (const listed of [{ ...notSetUp, status: 'in_progress' }, { ...notSetUp, display_title: `Heavy gates ["search"] on ${'f'.repeat(40)}` }]) {
     const { asked, output } = dispatch(listed, noJob);
     assert.deepEqual(asked, []);
     assert.match(output, counted);
@@ -218,10 +219,10 @@ test('a run GitHub never set up holds no place, once it is old enough and GitHub
 
   // A refusal still lists it, with the reason it counts nothing.
   const selection = buildSelection({ ref: SHA, gates: ['html-reload'] });
-  const refusal = decide(selection, [{ ...neverSetUp, neverSetUp: true }, activeRun('in_progress', { cases: ['FTC-X-1'] })], { limit: 1, gateJobs });
+  const refusal = decide(selection, [{ ...notSetUp, notSetUp: true }, activeRun('in_progress', { cases: ['FTC-X-1'] })], { limit: 1, gateJobs });
   assert.equal(refusal.dispatch, false);
   assert.match(refusal.reason, /heavy runs hold 1 \(limit 1\)/);
-  assert.match(refusal.reason, /queued 0 jobs \(GitHub never set it up\) Heavy Regression Gates https:\/\/example\.test\/700/);
+  assert.match(refusal.reason, /queued 0 jobs \(not set up by GitHub yet\) Heavy Regression Gates https:\/\/example\.test\/700/);
 });
 
 function dispatchWithProof(argv, prGates, runs = []) {

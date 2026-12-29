@@ -26,6 +26,8 @@ export class UtilityEditsQueueTab extends BasePage {
     this.filterMenu = page.getByRole('listbox', { name: 'Filters' });
     this.filteredLine = page.locator('[data-edits-queue-filtered]');
     this.filterClearButton = this.filteredLine.getByRole('button', { name: 'Clear filter', exact: true });
+    // What a search says when it lists only a part of what it found.
+    this.searchPartialNotice = page.locator('[data-edits-queue-partial]');
     this.stateBadges = page.locator(`${ROW} [data-cdt-column="actions"] .ui-status-badge`);
     this.clearAppliedButton = page.locator('[data-edits-queue-clear-applied]');
     // Undo in the controls line: the whole queue, or the selection with its number.

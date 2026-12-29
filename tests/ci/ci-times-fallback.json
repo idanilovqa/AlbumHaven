@@ -1268,6 +1268,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueFilter.spec.js|FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again, and so does a reload of the page": [
       120
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueFilterLoose.spec.js|FTC-MBID-072 the Edits Queue filter lists loose tracks' changes by their state in Grouped and Flat; To be written lists exactly the approved ones with the number Write to files shows; a search under a filter lists every change that qualifies, without the notice of a partial list": [
+      150
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueSearch.spec.js|FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else": [
       16.6
     ],
@@ -1801,6 +1804,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/problematicDetailCover.functional.spec.js|FTC-MBID-043 the cover in the detail of an album listed by a MusicBrainz label opens full size, and Escape returns to the open detail": [
       16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/problematicMoveSection.functional.spec.js|FTC-UTIL-PROBLEMS-051 the Move Album section of a New Arrivals album has its chevron left of its name, and closes and opens by mouse and keyboard without moving its header": [
+      60
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js|FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filtered and unselected and in place": [
       43.4

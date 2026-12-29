@@ -124,8 +124,8 @@ export class UtilityEditsQueueActions {
   async openTrackOrder(album, changes) {
     const row = this.changeRow('track_order', album, '');
     await expect(row).toHaveCount(1);
-    await row.locator('.edits-queue-order > summary').filter({ visible: true }).click();
-    const moves = row.locator('.edits-queue-order__moves > li').filter({ visible: true });
+    await this.utilityEditsQueueTab.trackOrderSummary(row).click();
+    const moves = this.utilityEditsQueueTab.trackOrderMoves(row);
     await expect(moves).toHaveCount(changes.length);
     for (const [index, [from, to]] of changes.entries()) {
       await expect(moves.nth(index)).toContainText(from);

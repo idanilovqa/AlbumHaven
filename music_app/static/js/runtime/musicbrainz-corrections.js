@@ -1350,8 +1350,6 @@ function updateEditsQueueAfterRelease() {
   if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
 }
 
-// The drawn queue takes in what changed: a row that did not change keeps its node, its buttons and its place. False
-// when there is no drawn queue to update.
 // The kinds drawn again: the first row on screen that is still listed stays where it is, also when a kind above it left.
 function updateEditsQueueKindsInPlace(tables) {
   const rows = () => new Map([...tables.querySelectorAll('[data-edits-queue-row]')]
@@ -1364,6 +1362,8 @@ function updateEditsQueueKindsInPlace(tables) {
     } });
 }
 
+// The drawn queue takes in what changed: a row that did not change keeps its node, its buttons and its place. False
+// when there is no drawn queue to update.
 function updateEditsQueueInPlace() {
   const tables = editsQueueDrawnTables();
   if (!tables) return false;

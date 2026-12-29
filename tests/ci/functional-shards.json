@@ -3366,6 +3366,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/galleryBehindOverlays.spec.js",
+      "case": "FTC-MBID-076 a window that opens takes the keyboard: Tab goes round between it and the player, Page Down and the arrows scroll it, Space plays, and closing it gives the focus back to the card without moving the gallery",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
       "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
       "area": "gallery-search",

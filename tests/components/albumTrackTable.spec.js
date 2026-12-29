@@ -65,12 +65,12 @@ for (const width of [390, 960]) {
     for (const file of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
       await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
     }
-    const render = (coverOfArtist) => page.evaluate((band) => {
+    const render = (coverOfArtist, coveredTitle = 'Steel Gate') => page.evaluate(([band, title]) => {
       document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
-        { title: 'Steel Gate', ...(band ? { coverOfArtist: band } : {}), duration: '3:42' },
+        { title, ...(band ? { coverOfArtist: band } : {}), duration: '3:42' },
         { title: 'Own Song', duration: '2:10' },
       ] }] });
-    }, coverOfArtist);
+    }, [coverOfArtist, coveredTitle]);
     // The same row without the band: two rows of one table can differ by a pixel where a browser rounds each
     // row's place, so the row is measured against itself.
     await render('');
@@ -92,6 +92,16 @@ for (const width of [390, 960]) {
     expect(Math.abs(boxes.credit.bottom - boxes.text.bottom), 'on the title\'s line').toBeLessThanOrEqual(2);
     await expect(own.locator('.album-track-table__cover-of')).toHaveCount(0);
     expect((await covered.boundingBox()).height, 'the band adds no height to its row').toBe(plainHeight);
+
+    // Beside a title that leaves it no room on a phone the line wraps: the band is whole, inside its row.
+    await render('The Ironvale Street Orchestra', 'A Song Whose Title Fills The Whole Line');
+    const whole = await covered.evaluate((row) => {
+      const cell = row.querySelector('.album-track-table__title').getBoundingClientRect();
+      const drawn = row.getBoundingClientRect();
+      return [...row.querySelector('.album-track-table__cover-of').getClientRects()].every((line) => (
+        line.right <= cell.right + 0.5 && line.bottom <= cell.bottom + 0.5 && line.bottom <= drawn.bottom && line.top >= drawn.top));
+    });
+    expect(whole, 'no part of the band is cut off').toBe(true);
   });
 }
 

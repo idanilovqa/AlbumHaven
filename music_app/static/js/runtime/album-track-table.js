@@ -135,10 +135,11 @@ function albumTrackTitleText(title) {
   return text?.nodeType === 3 ? text : null;
 }
 
-// A covered track's original band after its title, dimmed: "(Ironvale cover)" (MusicBrainz Delivery 2).
+// A covered track's original band after its title, dimmed: "(Ironvale cover)" (MusicBrainz Delivery 2). A phone's
+// line may break at the space before it (the row's --covered class).
 function buildAlbumTrackCoverHtml(band) {
   const name = String(band || '').trim();
-  return name ? `<span class="album-track-table__cover-of">(${escapeHtml(name)} cover)</span>` : '';
+  return name ? `<span class="album-track-table__cover-of"> (${escapeHtml(name)} cover)</span>` : '';
 }
 
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
@@ -161,6 +162,7 @@ function applyAlbumTrackRows(root, trackRows) {
       const next = line ? line.nextElementSibling : titleText?.nextElementSibling || (titleText ? null : title.firstElementChild);
       if (next) next.insertAdjacentHTML('beforebegin', coverHtml);
       else title.insertAdjacentHTML('beforeend', coverHtml);
+      row.classList.add('album-track-table__row--covered');
     }
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
@@ -198,6 +200,8 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   // every width.
   const latin = String(track.titleTransliteration || '').trim();
   if (latin) classes.push('album-track-table__row--latin');
+  const coverHtml = buildAlbumTrackCoverHtml(track.coverOfArtist);
+  if (coverHtml) classes.push('album-track-table__row--covered');
   // The title's translation from an edition in Latin script (matcher 12): a dimmed line of its own under the title,
   // apart from the credit line.
   const translation = String(track.titleTranslation || '').trim();
@@ -222,7 +226,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : titleText;
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${buildAlbumTrackCoverHtml(track.coverOfArtist)}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${coverHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.

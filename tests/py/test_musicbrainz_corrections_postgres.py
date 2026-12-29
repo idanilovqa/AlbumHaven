@@ -2362,6 +2362,7 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     rest = repository.write_albums(after=(listed[0]["sort_title"], listed[0]["album_key"]), limit=5)
     assert sorted(album["album_key"] for album in listed + rest) == ["rel-cedar", "rel-harbor"]
     assert sum(album["row_count"] for album in listed + rest) == service.write_count() == 3
+    assert repository.rows_to_write() == 3 and browsing.rows_to_write() == 0
     assert browsing.kinds(sections=("applied",))[1] == 0, "a process that only browses a shared library writes nothing"
 
     cedar = repository.album_write(album_key="rel-cedar")

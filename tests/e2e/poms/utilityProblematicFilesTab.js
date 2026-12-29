@@ -126,7 +126,7 @@ export class UtilityProblematicFilesTab extends BasePage {
   }
 
   musicBrainzArtistLink(name) {
-    return this.mainBody.detail.getByRole('button', { name: `Open ${name} on MusicBrainz`, exact: true });
+    return this.musicBrainzIdentityTable.getByRole('link', { name: `Open ${name} on MusicBrainz`, exact: true });
   }
 
   async readMusicBrainzIdentityPresentation() {
@@ -145,7 +145,7 @@ export class UtilityProblematicFilesTab extends BasePage {
           cellCount: cells.length,
           cellLines: cells.slice(1).every((cell) => parseFloat(getComputedStyle(cell).borderLeftWidth) > 0),
           radioInIdentity: Boolean(cells[0]?.querySelector('input[type="radio"]')),
-          iconOnlyAction: Boolean(action?.querySelector('.action-button')) && !(action?.textContent || '').trim(),
+          iconOnlyAction: Boolean(action?.querySelector('a.ui-external-link--icon-only')) && !(action?.textContent || '').trim(),
           fullHeightAction: Boolean(actionBox)
             && Math.abs(actionBox.top - rowBox.top) <= 1
             && Math.abs(actionBox.bottom - rowBox.bottom) <= 1,

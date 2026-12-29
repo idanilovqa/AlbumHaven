@@ -1096,6 +1096,12 @@
   justify-content: flex-start;
   gap: 8px;
 }
+/* A square box: turned as the section opens, the chevron stays in its place. */
+.utility-detail-section > .utility-section-toggle > .utility-section-chevron {
+  flex: none;
+  inline-size: 1em;
+  text-align: center;
+}
 .utility-section-chevron {
   color: var(--muted);
   font-size: 1rem;

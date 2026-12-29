@@ -7367,7 +7367,7 @@ def _inventory_rows_from_albums(
     list[dict[str, object]],
 ]:
     from music_app.services.album_local_membership import (
-        artist_tag_missing, missing_album_identity_tags, rejected_local_album_paths)
+        artist_tag_missing, identity_tags_missing, missing_album_identity_tags, rejected_local_album_paths)
 
     # A blank-Album track its album holds by sibling inference
     # (_file_cache_with_inferred_blank_album_memberships) is that album's member, never "Missing album":
@@ -7716,6 +7716,7 @@ def _inventory_rows_from_albums(
             if (
                 album_owner
                 and album_title
+                and not identity_tags_missing(file_entry)[1]  # a placeholder in its album tag names none
                 and not normalize_exception_value(file_entry.get("exception_type"))
                 and not keeps_loose_album(file_entry)
             )

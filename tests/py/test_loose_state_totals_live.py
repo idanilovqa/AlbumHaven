@@ -137,7 +137,8 @@ def test_live_a_change_that_keeps_its_state_and_hour_tells_the_totals_nothing(wa
     assert _ledger_rows(fixture) == told
     _agree(fixture, "saved again")
     triggers = _run(fixture, "select tgname, (tgtype & 1) = 1 as each_row, tgqual is not null as gated"
-                             " from pg_trigger where tgrelid = %s::regclass and not tgisinternal order by 1",
+                             " from pg_trigger where tgrelid = %s::regclass and not tgisinternal"
+                             " and tgname like 'loose_track_correction_states%%' order by 1",
                     (_CHANGES,))
     assert [(row["tgname"], row["each_row"], row["gated"]) for row in triggers] == [
         ("loose_track_correction_states_delete", True, False), ("loose_track_correction_states_insert", True, False),

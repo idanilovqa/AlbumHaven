@@ -80,9 +80,10 @@ _STORE_FOLDER_SQL = """
         asked_signature = %(signature)s, matcher_version = %(matcher_version)s, observed_at = %(observed_at)s
     where id = %(id)s
 """
-# Before the folder's row: the stored matches and then the changes of its songs, those it had and those it has. In one
-# order for all: a loose track's store takes its match first, and a decision its changes (loose_track_states) and then
-# the folder (take_untagged_folder_decision, 0952). So the two wait for each other in turn, never both at once.
+# After the folder's row (_UNCHANGED_SQL): the stored matches and then the changes of its songs, those it had and those
+# it has. In one order for all: a decision takes the folder and then its changes (hold_folders_sql), a loose track's
+# store its match and then its changes, and a file's removal marks its folder (0952) and then drops its song's match and
+# changes. So one waits for the other, never both at once.
 _HOLD_SONGS_SQL = f"""
     with songs as materialized (
       select matches.library_id, matches.track_id from library.local_track_musicbrainz_matches matches
@@ -329,9 +330,9 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         placed = [song for song in decision["songs"] if song["track_file_id"] in songs]
         folder_key = _folder_key(folder)
         with self._connect(self._database_url) as connection, connection.transaction():
-            connection.execute(_HOLD_SONGS_SQL, folder_key)
             if not connection.execute(_UNCHANGED_SQL, folder_key).fetchone():
                 return
+            connection.execute(_HOLD_SONGS_SQL, folder_key)
             held = _one(connection, _HELD_ALBUM_SQL, {
                 "library_id": folder["library_id"], "release_group_mbid": decision["release_group_mbid"],
                 "release_mbid": decision["release_mbid"], "file_ids": list(songs)}) if placed else {}
@@ -388,7 +389,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         if not folder:
             return True
         placed = {song["track_file_id"]: song for song in folder["match_songs"]} if folder["applies"] else {}
-        if all(_grouped(song["held"], placed.get(song["track_file_id"]), folder) for song in folder["songs"]):
+        if all(_grouped(song, placed.get(song["track_file_id"]), folder) for song in folder["songs"]):
             return True
         return self.group_by_names(folder)
 
@@ -457,8 +458,8 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         for folder_id in moved_to:
             self.load(folder_id)
         with self._connect(self._database_url) as connection, connection.transaction():
-            connection.execute(_HOLD_SONGS_SQL, _folder_key(folder))
             if connection.execute(_UNCHANGED_SQL, _folder_key(folder)).fetchone():
+                connection.execute(_HOLD_SONGS_SQL, _folder_key(folder))
                 connection.execute(_LEAVE_FOLDER_SQL, {"id": folder["id"], "track_ids": []})
                 connection.execute("delete from library.untagged_folder_matches where id = %(id)s",
                                    {"id": folder["id"]})
@@ -501,11 +502,13 @@ def _as_approved(folder: Mapping[str, object], decision: Mapping[str, object],
                                             "album_artist")}, "songs": kept} if kept else decision
 
 
-def _grouped(held: Mapping[str, object] | None, song: Mapping[str, object] | None,
-             folder: Mapping[str, object]) -> bool:
+def _grouped(own: Mapping[str, object], song: Mapping[str, object] | None, folder: Mapping[str, object]) -> bool:
     """Whether a song is grouped as its folder's match says: with its album (``song``: the match's), or by itself."""
+    held = own["held"]
     if not (held and song):
         return not held and not song
+    if not own["track_number"] and held.get("track_number") != (song["number"] or None):
+        return False
     return (held["album"], held["album_artist"], held["artist"], held.get("title", song["title"])) == (
         folder["album"], folder["album_artist"], song["artist"], song["title"])
 

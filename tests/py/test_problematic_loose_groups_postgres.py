@@ -744,3 +744,165 @@ def test_no_app_code_deletes_a_library_root():
     offenders = [str(path.relative_to(app)) for path in app.rglob("*.py")
                  if deleting.search(path.read_text(encoding="utf-8", errors="replace"))]
     assert offenders == []
+
+
+def _dirty_albums(fixture):
+    return {row["title"] for row in _rows(fixture, """
+        select albums.title from library.problematic_index_dirty_albums dirty
+        join library.local_albums albums on albums.id = dirty.album_id""")}
+
+
+def _broken_item(fixture, broken):
+    [item] = [item for item in _loose_items(fixture).values() if broken["path"] in item["track_paths"]]
+    return item
+
+
+def test_live_a_broken_file_is_a_duplicate_while_one_good_copy_lies_beside_it(loose_library):
+    from music_app.services import library_browse_postgres as browse
+
+    fixture = loose_library
+    broken = {**fixture.stray("Strays D", title="01 - Harbor"), "size": 0}
+    good = fixture.entry("Owner/Strays D/01 Harbor.flac", album="Good Album")
+
+    def settle(*active, deleted=()):
+        _watcher_pass(fixture, active=active, deleted=deleted)
+        marked = _marked_groups(fixture)
+        _finish_live_reconciliation(fixture.config)
+        _assert_read_is_a_full_rebuild(fixture)
+        reasons = _broken_item(fixture, broken)["problem_reasons"]
+        assert "Broken Files" in reasons
+        return "strays d" in marked, "Duplicate files" in reasons
+
+    assert settle(broken) == (True, False), "No good file lies beside it."
+    assert settle(good) == (True, True), "The good copy arrived."
+
+    detail = browse.PostgresLibraryBrowseRepository({
+        "ALBUM_HAVEN_APP_DATABASE_URL": fixture.database_url, "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "1",
+    }).build_problematic_file_detail_payload(_broken_item(fixture, broken)["key"])
+    assert [track["path"] for source in detail["duplicate_sources"] for track in source["tracks"]] == [
+        broken["path"], good["path"]]
+    [good_item] = [item for item in _indexed_problematic_items(fixture.database_url, limit=50)
+                   if item["name"] == "Good Album"]
+    assert not {"Duplicate files", "Broken Files"} & set(good_item["problem_reasons"])
+
+    assert settle({**good, "title": "Other tag"}) == (False, True), "A tag save looks at no folder."
+    assert settle({**fixture.strays["A"], "size": 7}) == (False, True), "Another folder's change marks nothing here."
+    assert settle({**good, "size": 0}) == (True, False), "The good copy broke."
+    assert settle(good) == (True, True), "It was mended."
+    assert settle(deleted=[good["path"]]) == (True, False), "It was removed."
+
+
+def test_live_a_broken_file_of_an_album_is_looked_at_again_when_another_album_s_file_arrives(loose_library):
+    fixture = loose_library
+    broken = {**fixture.entry("Owner/Shared/02 - Harbor.flac", album="Broken Album"),
+              "audio_read_problem": {"cause": "HeaderNotFoundError", "tags_read": True}}
+    good = fixture.entry("Owner/Shared/02 Harbor.flac", album="Good Album")
+    _watcher_pass(fixture, active=[broken])
+    _finish_live_reconciliation(fixture.config)
+
+    def reasons():
+        [item] = [item for item in _indexed_problematic_items(fixture.database_url, limit=50)
+                  if item["name"] == "Broken Album"]
+        return set(item["problem_reasons"])
+
+    assert "Broken Files" in reasons() and "Duplicate files" not in reasons()
+    assert _dirty_albums(fixture) == set()
+    _watcher_pass(fixture, active=[good])
+    assert _dirty_albums(fixture) == {"Broken Album", "Good Album"}
+    _finish_live_reconciliation(fixture.config)
+    assert {"Broken Files", "Duplicate files"} <= reasons()
+    _assert_read_is_a_full_rebuild(fixture)
+
+
+def test_live_folders_without_a_broken_file_cost_the_broken_file_trigger_no_file_read(loose_library):
+    """Its lookup reads the index of the broken files, never the files of the changed folders."""
+    fixture = loose_library
+    _watcher_pass(fixture, active=[{**fixture.stray("Strays D", title="01 - Harbor"), "size": 0}])
+    _seed_loose_files(fixture, "Many", 400)
+    _assert_read_is_a_full_rebuild(fixture)
+    read = {}
+    for named in ("Many%", "Strays D"):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute("set local enable_seqscan = off")  # a fixture this small is read whole otherwise
+            folders = connection.execute("""
+                select array_agg(library_root_id) as roots, array_agg(scan_physical_parent) as names
+                from library.local_track_files where scan_physical_parent ilike '%%/' || %s""", (named,)).fetchone()
+            rows = """select coalesce(sum(seq_tup_read + idx_tup_fetch), 0) as n from pg_stat_xact_user_tables
+                      where relid = 'library.local_track_files'::regclass"""
+            before = connection.execute(rows).fetchone()["n"]
+            connection.execute("select library.mark_broken_files_of_folders(%s, %s)", (folders["roots"], folders["names"]))
+            read[len(folders["names"])] = connection.execute(rows).fetchone()["n"] - before
+    assert read == {400: 0, 1: 1}
+    assert _marked_groups(fixture) == _named("Strays D")
+
+
+_COMPANION_TRIGGERS = tuple(f"local_track_files_broken_companion_{event}" for event in ("added", "removed", "changed"))
+_NEW_FILES_SQL = """
+    insert into library.local_track_files (track_id, library_root_id, private_path, file_size_bytes, metadata)
+    select tracks.id, %(root)s, %(base)s || albums.album_key || '/' || tracks.track_number || '.flac', 1000,
+      jsonb_build_object('scan_cache', jsonb_build_object('stale', false, 'file_entry',
+        jsonb_build_object('album', albums.title, 'title', tracks.title, 'artist', 'Owner')))
+    from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id
+    where albums.album_key = any(%(keys)s)"""
+_RETAG_SQL = """
+    update library.local_track_files
+    set metadata = jsonb_set(metadata, '{scan_cache,file_entry,title}', '"Another title"')
+    where private_path = any(%(paths)s)"""
+
+
+def test_live_the_broken_file_triggers_run_once_per_statement_of_a_save_or_a_scan_page(loose_library, record_property):
+    """One call for one file or 504, marking nothing where no file is broken. The times with and without the triggers
+    are recorded in the test report, not judged: a runner's clock is no contract."""
+    import statistics
+    import time
+
+    fixture = loose_library
+    root = _rows(fixture, "select id, library_id from library.library_roots where root_path = %s",
+                 (fixture.roots[0]["path"],))[0]
+    base = fixture.roots[0]["path"].replace("\\", "/") + "/Cost/"
+    keys = [f"cost-{number}" for number in range(242)]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        artist = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name) values (%s, 'cost', 'Cost') returning id",
+            (root["library_id"],)).fetchone()["id"]
+        connection.execute("""
+            insert into library.local_albums (library_id, artist_id, album_key, title, release_year)
+            select %s, %s, key, key, 2001 from unnest(%s::text[]) key""", (root["library_id"], artist, keys))
+        connection.execute("""
+            insert into library.local_tracks
+              (library_id, album_id, artist_id, track_key, title, disc_number, track_number, duration_seconds)
+            select library_id, id, artist_id, album_key || '-' || n, 'Song ' || n, 1, n, 200
+            from library.local_albums, generate_series(1, 12) n where album_key = any(%s)""", (keys,))
+        connection.execute(_NEW_FILES_SQL, {"root": root["id"], "base": base, "keys": keys[:200]})
+
+    def paths(count):
+        return [f"{base}{keys[number // 12]}/{number % 12 + 1}.flac" for number in range(count)]
+
+    statements = {
+        "tag save, 1 file": (_RETAG_SQL, {"paths": paths(1)}, 1, "changed"),
+        "scan page, 504 files read again": (_RETAG_SQL, {"paths": paths(504)}, 504, "changed"),
+        "scan page, 504 new files": (_NEW_FILES_SQL, {"root": root["id"], "base": base, "keys": keys[200:]}, 504, "added"),
+    }
+    for name, (sql, params, rows, event) in statements.items():
+        took = {True: [], False: []}
+        for run in range(22):
+            enabled = run % 2 == 0
+            with isolatedPostgres._connect(fixture.setup_url) as connection:
+                for trigger in _COMPANION_TRIGGERS:
+                    connection.execute(f"alter table library.local_track_files {'enable' if enabled else 'disable'} trigger {trigger}")
+                started = time.perf_counter()
+                assert connection.execute(sql, params).rowcount == rows
+                took[enabled].append((time.perf_counter() - started) * 1000)
+                connection.rollback()
+        for enabled, label in ((False, "without"), (True, "with")):
+            kept = sorted(took[enabled][1:])
+            record_property(f"{name}, {label} the triggers",
+                            f"median {statistics.median(kept):.2f} ms ({kept[0]:.2f}-{kept[-1]:.2f})")
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            marks = "select count(*) as n from library.problematic_loose_groups where marked_xid is not null"
+            before = connection.execute(marks).fetchone()["n"]
+            [plan] = next(iter(connection.execute("explain (analyze, format json) " + sql, params).fetchone().values()))
+            [fired] = [item for item in plan["Triggers"] if item["Trigger Name"] in _COMPANION_TRIGGERS]
+            assert (fired["Trigger Name"], fired["Calls"]) == (f"local_track_files_broken_companion_{event}", 1)
+            assert connection.execute(marks).fetchone()["n"] == before
+            connection.rollback()

@@ -9657,6 +9657,30 @@ test('a damaged or empty file\'s row says what is wrong with it', () => {
   assert.ok(html.includes('data-problem-exclusion-reason="Broken Files"'));
 });
 
+// A broken file with a good copy beside it is a duplicate too: its row shows both labels and names the good file by
+// the link every duplicate has, after what is wrong with it.
+test('a broken file with a good copy beside it names that copy', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  context.escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  context.state.utility.selectedProblemFilters = [];
+  context.state.utility.searchQuery = '';
+  const broken = '/m/Strays/01 - Harbor.mp3';
+  const copy = (number, path, album) => ({
+    copy_number: number, album_title: album, folder_name: 'Strays', track_count: 1,
+    tracks: [{ path, file_name: path.split('/').pop(), title: 'Harbor', track_number: 1, disc_number: null }],
+  });
+  const album = {
+    key: 'strays', tracks: [], problem_reasons: ['Broken Files', 'Duplicate files'], album_problem_rows: [],
+    allowed_actions: {},
+    duplicate_copy_review: [copy(1, broken, null), copy(2, '/m/Strays/01 Harbor.mp3', 'Good Album')],
+    track_problem_rows: [{ path: broken, filename: '01 - Harbor.mp3', reasons: ['Broken Files', 'Duplicate files'],
+      ignorable_reasons: [], current_values: [], problem_sentence: 'The file is empty.' }],
+  };
+  const html = context.buildDetectedProblemsHtml(album);
+  assert.match(html, /data-problem-sentence>The file is empty\.<\/span><span class="duplicate-copy-links"/);
+  assert.match(html, /data-open-duplicate-copy="problematic-duplicate-review-2">Copy 2<\/button><span class="utility-detail-meta">Good Album · 1\. Harbor</);
+});
+
 test('a filter saved under one of the two labels before "Broken Files" finds the broken files', () => {
   const { context } = loadProblematicTrackNavigationHelpers();
   for (const former of ['Empty audio file', 'Damaged audio file']) {

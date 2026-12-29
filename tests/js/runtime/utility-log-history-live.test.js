@@ -46,6 +46,26 @@ test('live revision and mutation callbacks only mark the captured console stale'
   assert.equal(h.context.getUtilityLogHistoryController().getState().stale, true);
   assert.equal(h.context.state.utility.logHistory.length, 1);
 });
+test('Log History opened again lists what was recorded meanwhile, with the selected entry and its console kept', async () => {
+  const h = setup(); await h.context.loadUtilityLogHistory();
+  const controller = h.context.getUtilityLogHistoryController();
+  await controller.selectEvent('a');
+  const items = [{ id: 'b', action: 'MusicBrainz write failed' }, { id: 'a', action: 'Saved' }];
+  h.context.fetch = async (url) => { h.calls.push({ url }); return { ok: true, json: async () => ({ ok: true, items, snapshot: 'later', revision: '5', next_cursor: null,
+    allowed_actions: { 'library.logs.read': true, 'library.logs.export': true } }) }; };
+  const before = h.calls.length;
+  await h.context.loadUtilityLogHistory(false);
+  assert.deepEqual(Array.from(h.context.state.utility.logHistory, item => item.id), ['b', 'a']);
+  assert.deepEqual(h.calls.slice(before).map(call => call.url), ['/utilities/log-history?page_size=500'], 'one read of its first page');
+  assert.equal(controller.getState().selectedEventId, 'a');
+  assert.deepEqual(Array.from(controller.getState().items, item => item.id), ['a']);
+});
+test('Log History opened again while its server is away keeps the list it has', async () => {
+  const h = setup(); await h.context.loadUtilityLogHistory();
+  h.context.fetch = async () => { throw new Error('offline'); };
+  await h.context.loadUtilityLogHistory(false);
+  assert.deepEqual(Array.from(h.context.state.utility.logHistory, item => item.id), ['a']);
+});
 test('live export checks both current grants before dispatch', async () => {
   const h = setup(); await h.context.loadUtilityLogHistory();
   h.context.state.utility.allowedActions['library.logs.export'] = false;

@@ -55,6 +55,10 @@ _FILL_LOOSE_SQL = f"""
       select distinct changes.library_id, changes.track_id from library.local_track_musicbrainz_corrections changes
       where changes.library_id = (select library_id from run) and changes.flat_artist is null
       order by changes.library_id, changes.track_id limit {FILL_LOOSE_TRACKS}
+    ), held as materialized (  -- in the order every writer of several changes takes them (loose_track_states)
+      select 1 from batch join library.local_track_musicbrainz_corrections changes
+        on changes.library_id = batch.library_id and changes.track_id = batch.track_id
+      order by changes.track_id, changes.field for no key update of changes
     ), filled as (
       update library.local_track_musicbrainz_corrections changes
       set flat_artist = named.flat_artist, flat_title = named.flat_title
@@ -63,6 +67,7 @@ _FILL_LOOSE_SQL = f"""
             from batch join library.local_track_musicbrainz_matches matches
               on matches.library_id = batch.library_id and matches.track_id = batch.track_id) named
       where changes.library_id = named.library_id and changes.track_id = named.track_id and changes.flat_artist is null
+        and (select count(*) from held) >= 0
       returning changes.track_id
     )
     update library.musicbrainz_correction_refresh_runs moved

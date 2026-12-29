@@ -845,8 +845,9 @@ class MusicBrainzCorrectionsWriter:
         """Save the album's tag updates as one Edit Tags save (``all_or_nothing``: one file that fails leaves every
         file as it was), then make its renames (or a bonus disc's moves, ``kind`` "move"); False when either failed.
         The renames' step is added to ``recorded``, each move with its file's track (``track_ids`` by new path) so an
-        Undo finds the file again after a later move. Files that left the album are named in ``refused``, in the
-        save's own words; a file that could not be written has its own Log History entry, with why."""
+        Undo finds the file again after a later move. That files left the album, or that another file lies where a song
+        was, is told in ``refused``, in the save's own words; a file that could not be written has its own Log
+        History entry, with why."""
         from music_app.routes.api_wave_a_asgi_routes import run_edit_tags_payload
         from music_app.services.log_history import HistoryScope
 
@@ -878,7 +879,8 @@ class MusicBrainzCorrectionsWriter:
                 # Refused outright: nothing was written. A save still going is left to recovery.
                 await run_in_threadpool(steps.finish, step, "cancelled")
             if refused is not None and isinstance(response, Mapping) \
-                    and response.get("error_code") == "tag_edit_files_moved":
+                    and (response.get("error_code") == "tag_edit_files_moved"
+                         or response.get("code") == "file_replaced"):
                 refused.append(str(response["error"]))
             return False
         if step is not None:
@@ -953,7 +955,7 @@ class MusicBrainzCorrectionsWriter:
             _LOGGER.info("The hourly MusicBrainz corrections run did nothing: whoever switched it on no longer "
                          "owns the library.")
             return None
-        _kinds, total = await run_in_threadpool(repository.kinds, section="applied")  # Rows to write.
+        total = await run_in_threadpool(repository.rows_to_write)
         if not total:
             return None
         return self.start_run(actor_account_id=int(settings["changed_by_account_id"]), total_rows=total,

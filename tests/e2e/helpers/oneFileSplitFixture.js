@@ -146,6 +146,10 @@ export async function readOneFileAudio(fixture) {
   return fs.readFile(fixture.audio);
 }
 
+export async function readOneFileSheet(fixture) {
+  return fs.readFile(path.join(fixture.folder, `${fixture.album}.cue`));
+}
+
 // Where the root's trash folder keeps this case's files: under each day's date, at their place in the root.
 async function trashedCaseFolders(fixture) {
   const root = resolveWritableFixtureMediaRoot();

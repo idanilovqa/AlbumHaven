@@ -76,6 +76,9 @@ _WRITES_AUTOMATIC_SQL = """(%(may_write)s and coalesce((
       from library.library_root_settings settings
       where settings.library_id = (select library_id from active_library)), false))"""
 _WRITE_GROUP_SQL = f"case when {_WRITES_AUTOMATIC_SQL} then '{WRITE_GROUP}' else '{WRITE_CHOSEN_GROUP}' end"
+# Which loose tracks' ``changes`` Write to files writes: an approved one, and a certain one where the setting says so.
+LOOSE_WRITTEN_NOW_SQL = f"""(changes.pending_write = 'approved'
+         or (changes.pending_write = 'auto' and {_WRITES_AUTOMATIC_SQL}))"""
 # Marks a refresh works through at a time. A batch holds the corrections lock, which an approval or Undo waits for,
 # and a comparison of a real album takes about 20 ms.
 REFRESH_BATCH_MARKS = 10
@@ -1429,6 +1432,17 @@ _KIND_COUNTS_SQL = _active_library_cte() + f"""
     group by counts.section, counts.grouping
     having sum(counts.album_count) > 0
     order by counts.section, counts.grouping;
+"""
+# All that Write to files writes: the albums' stored count, and the loose tracks' changes by the writer's own index.
+_ROWS_TO_WRITE_SQL = _active_library_cte() + f"""
+    select coalesce((
+             select sum(counts.row_count) from library.musicbrainz_correction_group_counts counts
+             where counts.library_id = active_library.library_id and counts.section = '{WRITE_SECTION}'
+               and counts.grouping = {_WRITE_GROUP_SQL} and counts.leaves_at > %(now)s), 0)::integer
+           + (select count(*) from {LOOSE_CHANGES} changes
+              where changes.library_id = active_library.library_id and changes.pending_write is not null
+                and {LOOSE_WRITTEN_NOW_SQL})::integer as rows
+    from active_library;
 """
 # Write to files: the next albums holding rows to write, from the page index of the 'write' group the setting names.
 _WRITE_ALBUMS_SQL = _active_library_cte() + f"""
@@ -3010,6 +3024,12 @@ class MusicBrainzCorrectionsPostgresRepository:
         return ({section: [{field: row[field] for field in ("kind", "albums", "rows")} for row in counted
                            if row["section"] == section] for section in sections},
                 sum(int(row["rows"]) for row in counted if row["section"] == WRITE_SECTION))
+
+    def rows_to_write(self) -> int:
+        """How many changes Write to files writes now, of the albums and of the loose tracks: one read."""
+        with self._connect_for_page(self._database_url) as connection:
+            row = connection.execute(_ROWS_TO_WRITE_SQL, {"may_write": self._may_write, "now": _utc_now()}).fetchone()
+        return int(_row_mapping(row)["rows"]) if row is not None else 0
 
     def states_ready(self) -> tuple[bool, bool]:
         """Whether the queue may be read by state (0961's fill is complete), and whether Write to files also writes the

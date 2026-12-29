@@ -166,12 +166,6 @@ def _upsert_entries(connection, library_id, entries, *, compatibility=False):
         {'library_id': library_id, 'rows': _jsonb(entries)})
 
 
-_FACT_COLUMNS = ('album_id bigint', 'album_key text', 'source_rows jsonb', 'connection_keys text[]',
-                 'low_value_keys text[]', 'low_value_artists jsonb')
-_ENTRY_COLUMNS = ('section text', 'entry_key text', 'payload jsonb', 'sort_key text', 'artist_names text[]',
-                  'connection_keys text[]', 'low_value_keys text[]')
-
-
 # A full publication reads and writes its tables in pages of at most this many rows and characters. As one parameter,
 # the facts of a large library took one statement of 4 s, and requests beside it waited up to 1.4 s.
 _PAGE_ROWS = 500

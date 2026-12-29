@@ -6,7 +6,9 @@ fails here even when its SQL names only the changed albums.
 from __future__ import annotations
 
 import contextlib
+import statistics
 import time
+from pathlib import Path
 
 from music_app.routes.musicbrainz_corrections_asgi import _problematic_correction_item
 from music_app.services.library_browse_postgres import _problematic_summary_search_text
@@ -162,6 +164,35 @@ def _edited_discogs_albums(connection, numbers):
 
 def _takes_disc_number(repository, number):
     return any(row["field"] == "disc_number" for row in repository.album_rows(album_key=f"discogs::{number}"))
+
+
+def _edit_one_discogs_album(connection, _repository):
+    # The edit alone: a changed song asks for its own album's match, found here by a lookup.
+    assert len(_edited_discogs_albums(connection, [DISCOGS_ONLY])) == 1
+
+
+def _edit_times(setup_url):
+    """The median milliseconds of one song's title edit, its album's match found by a lookup, with the trigger's
+    function as 0404 and as 0969 has it."""
+    times = {}
+    for migration in ("0404_compare_discogs_only_albums.sql", "0969_ask_for_a_songs_discogs_match_by_its_album.sql"):
+        folder = Path(__file__).parents[2] / "migrations" / "postgres"
+        sql = (folder / migration).read_text(encoding="utf-8")
+        function = sql[sql.index("create or replace function library.mark_discogs_correction_album()"):]
+        with isolatedPostgres._connect(setup_url) as connection, contextlib.suppress(_Rollback):
+            with connection.transaction():
+                connection.execute(function[:function.index("$$;") + 3])
+                song = connection.execute("select id from library.local_tracks where track_key = %s",
+                                          (f"discogs::{DISCOGS_ONLY}",)).fetchone()["id"]
+                taken = []
+                for edit in range(21):
+                    started = time.perf_counter()
+                    connection.execute("update library.local_tracks set title = %s where id = %s",
+                                       (f"Sung {edit}", song))
+                    taken.append((time.perf_counter() - started) * 1000)
+                times[migration[:4]] = round(statistics.median(taken), 2)
+                raise _Rollback
+    return times
 
 
 def _refresh_one_discogs_disc(connection, repository):
@@ -357,13 +388,15 @@ def test_a_refresh_reads_only_its_own_albums_discogs_matches_at_production_album
     _add_albums(setup_url, 1, PRODUCTION - DISCOGS_ONLY)
     _add_discogs_albums(setup_url)
 
-    steps = (_refresh_one_discogs_disc, _refresh_one_discogs_album, _refresh_a_batch_of_discogs_albums)
+    steps = (_edit_one_discogs_album, _refresh_one_discogs_disc, _refresh_one_discogs_album,
+             _refresh_a_batch_of_discogs_albums)
     read = {}
-    for statistics in ("before", "after"):
+    for analyzed in ("before", "after"):
         for step in steps:
             for tables, reads in (("library", _READS_SQL), ("discogs", _DISCOGS_READS_SQL)):
-                read[f"{step.__name__}, {tables} tables, {statistics} analyze"] = _rows_read(setup_url, step, reads)
-        if statistics == "before":
+                read[f"{step.__name__}, {tables} tables, {analyzed} analyze"] = _rows_read(setup_url, step, reads)
+        record_property(f"edit_ms_{analyzed}_analyze", str(_edit_times(setup_url)))
+        if analyzed == "before":
             with isolatedPostgres._connect(setup_url) as connection:
                 connection.execute("analyze")
     record_property("rows_read", str(read))

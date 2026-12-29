@@ -17,7 +17,7 @@ export class BandCover {
     return row.locator('.album-track-table__cover-of');
   }
 
-  // A covered row as drawn: its title's own text and box, the cover text and its box and colour, and the boxes
+  // A covered row as drawn: its title's own text and box, the cover text, its lines and colour, and the boxes
   // that hold them.
   async readCoveredRow(row) {
     // parity-check: allow-read-only-measurement-evaluate -- read one drawn track row's title and cover text
@@ -34,7 +34,8 @@ export class BandCover {
         titleCell: box(title.getBoundingClientRect()),
         titleColor: getComputedStyle(title).color,
         credit: credit.textContent.trim(),
-        creditBox: box(credit.getBoundingClientRect()),
+        // A line holding only the space a wrapped text broke at draws nothing.
+        creditLines: [...credit.getClientRects()].filter((line) => line.width > 1).map(box),
         creditColor: getComputedStyle(credit).color,
         row: box(element.getBoundingClientRect()),
       };

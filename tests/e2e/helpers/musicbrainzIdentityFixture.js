@@ -544,6 +544,7 @@ const CASES = {
   'FTC-MBID-051': seedsItself,
   'FTC-MBID-052': seedsItself,
   'FTC-MBID-061': seedsItself,
+  'FTC-MBID-010': seedsItself,
   'FTC-MBID-036': seedsItself,
   'FTC-MBID-055': seedsItself,
   'FTC-MBID-063': seedsItself,

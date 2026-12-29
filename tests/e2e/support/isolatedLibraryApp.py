@@ -228,6 +228,8 @@ MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000057": ("Linden Quarry", "IS"),
     # The band of MUSICBRAINZ_OTHER_TITLE_RELEASES.
     "0e2e0001-0000-4000-8000-000000000068": ("Corvane Hollow", "FI"),
+    # The artist of MUSICBRAINZ_CORRECTED_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000080": ("Imre Pellworth", "HU"),
 }
 MUSICBRAINZ_HYDRATION_MBID = "0e2e0001-0000-4000-8000-000000000013"
 MUSICBRAINZ_OUTAGE_MBID = "0e2e0001-0000-4000-8000-000000000014"
@@ -270,7 +272,29 @@ MUSICBRAINZ_OTHER_TITLE_RELEASES = {
         ("Lamplighter Reel", 20), ("Seven Tin Swallows", 25), ("The Orchard Tide", 30), ("Marrow and Pine", 35),
         ("Widow of the Weir", 28), ("Last Boat to Ansgar", 33))),
 }
-MUSICBRAINZ_SONG_RELEASES = {**MUSICBRAINZ_UNTAGGED_RELEASES, **MUSICBRAINZ_OTHER_TITLE_RELEASES}
+# The releases of albums whose tags differ from them (FTC-MBID-010); the songs are those of
+# tests/e2e/helpers/correctedAlbumsFixture.js. 82 is the first recording of 83's album.
+MUSICBRAINZ_CORRECTED_RELEASES = {
+    80: ("Imre Pellworth", "Harrow Street: The Weir Sessions", (
+        ("Tallow and Twine", 20), ("Eleven Doors Down", 24), ("The Glazier's Boy", 28), ("Kerosene Sunday", 22))),
+    81: ("Imre Pellworth", "Salt Almanac", (
+        ("Ropewalk", 21), ("A Tide Table for Two", 27), ("Brinework", 25), ("Signal from Oster Point", 31))),
+    82: ("Imre Pellworth", "Winter Ledger", (
+        ("Frost on the Tally", 41), ("Seventeen Candles Short", 52), ("The Clerk's Refrain", 47), ("Carry the One", 58))),
+    83: ("Imre Pellworth", "Winter Ledger", (
+        ("Frost on the Tally", 23), ("Seventeen Candles Short", 29), ("The Clerk's Refrain", 26), ("Carry the One", 33))),
+}
+# What such a release has otherwise than _musicbrainz_song_release gives it: the number of its artist and of its release
+# group where they are not its own, its date, its group's first date and its note.
+MUSICBRAINZ_SONG_RELEASE_DETAILS = {
+    80: {"date": "1987-03-02", "first": "1987-03-02"},
+    81: {"artist": 80, "date": "2004-09-13", "first": "1993-06-07", "note": "2004 remix"},
+    82: {"artist": 80, "date": "1991-10-21", "first": "1991-10-21"},
+    83: {"artist": 80, "group": 82, "date": "2011-02-14", "first": "1991-10-21", "note": "re-recorded"},
+}
+# The releases an artist's own list names.
+MUSICBRAINZ_LISTED_RELEASES = {**MUSICBRAINZ_OTHER_TITLE_RELEASES, **MUSICBRAINZ_CORRECTED_RELEASES}
+MUSICBRAINZ_SONG_RELEASES = {**MUSICBRAINZ_UNTAGGED_RELEASES, **MUSICBRAINZ_LISTED_RELEASES}
 MUSICBRAINZ_HYDRATION_HEARTBEAT_SECONDS = 5.0
 
 
@@ -5148,13 +5172,16 @@ def _musicbrainz_info_release() -> dict[str, Any]:
 
 def _musicbrainz_song_release(number: int) -> dict[str, Any]:
     artist, title, songs = MUSICBRAINZ_SONG_RELEASES[number]
+    details = MUSICBRAINZ_SONG_RELEASE_DETAILS.get(number, {})
     credit = [{"name": artist, "joinphrase": "", "artist": {
-        "id": f"0e2e0001-0000-4000-8000-{number:012d}", "name": artist, "sort-name": artist}}]
+        "id": f"0e2e0001-0000-4000-8000-{details.get('artist', number):012d}", "name": artist, "sort-name": artist}}]
     return {
-        "id": f"0e2e0001-0000-4000-8000-{200 + number:012d}", "title": title, "date": "1998-05-04",
+        "id": f"0e2e0001-0000-4000-8000-{200 + number:012d}", "title": title, "date": details.get("date", "1998-05-04"),
+        "disambiguation": details.get("note", ""),
         "status": "Official", "country": "XE", "relations": [], "track-count": len(songs), "artist-credit": credit,
-        "release-group": {"id": f"0e2e0001-0000-4000-8000-{100 + number:012d}", "title": title,
-                          "primary-type": "Album", "secondary-types": [], "first-release-date": "1998-05-04",
+        "release-group": {"id": f"0e2e0001-0000-4000-8000-{100 + details.get('group', number):012d}", "title": title,
+                          "primary-type": "Album", "secondary-types": [],
+                          "first-release-date": details.get("first", "1998-05-04"),
                           "genres": [], "tags": [], "relations": [], "artist-credit": credit},
         "media": [{"position": 1, "format": "CD", "track-count": len(songs), "tracks": [
             {"id": f"0e2e0001-0000-4000-8000-{number * 1000 + place:012d}", "position": place, "number": str(place),
@@ -5175,9 +5202,18 @@ def _musicbrainz_song_release_of(kind: str, mbid: str) -> dict[str, Any] | None:
 
 
 def _musicbrainz_releases_of(artist_mbid: str) -> list[dict[str, Any]]:
-    """The releases of MUSICBRAINZ_OTHER_TITLE_RELEASES by that artist."""
-    return [release for release in map(_musicbrainz_song_release, MUSICBRAINZ_OTHER_TITLE_RELEASES)
+    """The releases of MUSICBRAINZ_LISTED_RELEASES by that artist."""
+    return [release for release in map(_musicbrainz_song_release, MUSICBRAINZ_LISTED_RELEASES)
             if release["artist-credit"][0]["artist"]["id"] == artist_mbid]
+
+
+def _musicbrainz_releases_found(query: dict[str, list[str]]) -> list[dict[str, Any]]:
+    """The song releases a request for releases asks for: an artist's, a release group's, or those titled so."""
+    if releases := _musicbrainz_releases_of(query.get("artist", [""])[0]):
+        return releases
+    group, words = query.get("release-group", [""])[0], query.get("query", [""])[0].casefold()
+    return [release for release in map(_musicbrainz_song_release, MUSICBRAINZ_SONG_RELEASES)
+            if release["release-group"]["id"] == group or release["title"].casefold() in words]
 
 
 _HIBP_RANGE_PREFIX = re.compile(r"[0-9A-F]{5}")
@@ -5795,16 +5831,11 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
                 include_body=include_body,
             )
             return
-        if releases := _musicbrainz_releases_of(query.get("artist", [""])[0]):
-            self._send_json({"release-count": len(releases), "releases": releases}, include_body=include_body)
+        if releases := _musicbrainz_releases_found(query):
+            self._send_json({"count": len(releases), "release-count": len(releases), "releases": releases},
+                            include_body=include_body)
             return
         query_text = query.get("query", [""])[0]
-        found = _musicbrainz_song_release_of("release-group", query.get("release-group", [""])[0]) or next((
-            _musicbrainz_song_release(number) for number, (_artist, title, _songs)
-            in MUSICBRAINZ_SONG_RELEASES.items() if title.casefold() in query_text.casefold()), None)
-        if found:
-            self._send_json({"count": 1, "release-count": 1, "releases": [found]}, include_body=include_body)
-            return
         if MUSICBRAINZ_OUTAGE_ALBUM.casefold() in query_text.casefold():
             self._send_json(
                 {"count": 1, "releases": [self._musicbrainz_outage_release()]},
@@ -5841,10 +5872,12 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
                 "type": "Group",
                 "country": "US",
             })
+        # By the name's words in any order, as MusicBrainz finds an artist.
+        listed = {release["artist-credit"][0]["artist"]["id"]: release["artist-credit"][0]["name"]
+                  for release in map(_musicbrainz_song_release, MUSICBRAINZ_LISTED_RELEASES)}
         artists += [
-            {"id": f"0e2e0001-0000-4000-8000-{number:012d}", "name": artist, "score": 100, "type": "Group"}
-            for number, (artist, _title, _songs) in MUSICBRAINZ_OTHER_TITLE_RELEASES.items()
-            if artist.casefold() in query_text.casefold()
+            {"id": mbid, "name": name, "score": 100, "type": "Group"} for mbid, name in listed.items()
+            if all(word in query_text.casefold() for word in name.casefold().split())
         ]
         self._send_json({"count": len(artists), "artists": artists}, include_body=include_body)
 
@@ -5861,7 +5894,8 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
                 "title": MUSICBRAINZ_OUTAGE_ALBUM,
                 "first-release-date": "2019",
             })
-        groups += [release["release-group"] for release in _musicbrainz_releases_of(query.get("artist", [""])[0])]
+        groups += {release["release-group"]["id"]: release["release-group"]
+                   for release in _musicbrainz_releases_of(query.get("artist", [""])[0])}.values()
         self._send_json(
             {"release-group-count": len(groups), "release-groups": groups},
             include_body=include_body,

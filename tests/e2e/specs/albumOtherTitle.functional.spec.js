@@ -1,10 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
-import {
-  OTHER_TITLE,
-  createOtherTitleAlbumFixture,
-  readOtherTitleTags,
-  removeOtherTitleAlbumFixture,
-} from '../helpers/otherTitleAlbumFixture.js';
+import { OTHER_TITLE } from '../helpers/otherTitleAlbumFixture.js';
+import { createTaggedAlbums, readAlbumFileTags, removeTaggedAlbums } from '../helpers/taggedAlbumsFixture.js';
 
 // An album MusicBrainz has only under another title, through the real UI. The app's own matcher finds it with the
 // fixture MusicBrainz's answers: the artist by its name, then the release among the artist's own by the songs. Two
@@ -33,7 +29,7 @@ test.afterEach(async ({ appBarActions, galleryActions, librarySettingsActions, m
     await chooseDataCorrections({ librarySettingsActions, settingsModalAppBarActions }, 'Display only');
     await appBarActions.waitForScanAndCoverRefreshIdle();
     await managedAppLifecycle.stop();
-    await removeOtherTitleAlbumFixture(fixture);
+    await removeTaggedAlbums(fixture);
   } finally {
     fixture = null;
     await managedAppLifecycle.restart();
@@ -59,7 +55,7 @@ test('FTC-MBID-068 an album MusicBrainz has only under another title is found by
   test.setTimeout(600_000);
   await managedAppLifecycle.stop();
   try {
-    fixture = await createOtherTitleAlbumFixture();
+    fixture = await createTaggedAlbums('album-other-title', [OTHER_TITLE]);
   } finally {
     await managedAppLifecycle.restart();
   }
@@ -81,12 +77,16 @@ test('FTC-MBID-068 an album MusicBrainz has only under another title is found by
     await utilityTabBarActions.openTab('edits-queue');
     await utilityEditsQueueActions.expectLoaded();
   };
-  const expectShown = async (title) => {
+  // The first song is shown as released all along; its play button keeps the file's own title until that is written.
+  const expectShown = async (title, first) => {
     await openArtist();
     await galleryActions.selectAlbumDetailsByIdentity({ artist, album: title, year });
-    await trackModalActions.waitForExactAlbumDetails({ title: `${artist} • ${title} • ${year}`, trackTitles: TITLES });
+    await trackModalActions.waitForExactAlbumDetails({ title: `${artist} • ${title} • ${year}`, trackTitles: [first, ...TITLES.slice(1)] });
+    await expect.poll(async () => (await trackModalActions.readTrackCreditAt(0)).title, { timeout: 30000 }).toBe(misspelt.released);
     await trackModalActions.close();
   };
+  // Each file's album and title tags.
+  const readTags = async () => (await readAlbumFileTags(fixture)).map((tags) => ({ album: tags.album, title: tags.title }));
   const tags = (title, first) => TITLES.map((song, index) => ({ album: title, title: index ? song : first }));
 
   await stepLogger.step('The Edits Queue lists the album\'s title with the release\'s, waiting for approval', async () => {
@@ -103,7 +103,7 @@ test('FTC-MBID-068 an album MusicBrainz has only under another title is found by
   });
 
   await stepLogger.step('The album is still shown under its own title, and MusicBrainz Info names the release', async () => {
-    await expectShown(album);
+    await expectShown(album, misspelt.tagged);
     await musicBrainzInfoActions.open(album, 'Edit MusicBrainz ID');
     const shown = await musicBrainzInfoActions.read();
     expect(shown.lines).toEqual([`Release: ${released} (${year})`, `This album belongs to ${artist}`]);
@@ -112,10 +112,10 @@ test('FTC-MBID-068 an album MusicBrainz has only under another title is found by
   });
 
   await stepLogger.step('Write to files writes the capitals that need no approval, and no file takes the waiting title', async () => {
-    expect(await readOtherTitleTags(fixture), 'finding the release writes nothing').toEqual(tags(album, misspelt.tagged));
+    expect(await readTags(), 'finding the release writes nothing').toEqual(tags(album, misspelt.tagged));
     await openQueue();
     expect(await utilityEditsQueueActions.writeToFilesAndWait()).not.toMatch(/could not be written/u);
-    await expect.poll(() => readOtherTitleTags(fixture), { timeout: 60000 }).toEqual(tags(album, misspelt.released));
+    await expect.poll(readTags, { timeout: 60000 }).toEqual(tags(album, misspelt.released));
     await utilityEditsQueueActions.expectRowState('album_title', album, 'waiting');
   });
 
@@ -123,8 +123,8 @@ test('FTC-MBID-068 an album MusicBrainz has only under another title is found by
     await utilityEditsQueueActions.approveChange('album_title', album, released);
     await utilityEditsQueueActions.expectApproved('album_title', album);
     expect(await utilityEditsQueueActions.writeToFilesAndWait()).not.toMatch(/could not be written/u);
-    await expect.poll(() => readOtherTitleTags(fixture), { timeout: 60000 }).toEqual(tags(released, misspelt.released));
+    await expect.poll(readTags, { timeout: 60000 }).toEqual(tags(released, misspelt.released));
     await settingsModalAppBarActions.closeSettings();
-    await expect(() => expectShown(released)).toPass({ timeout: 60000, intervals: [2000] });
+    await expect(() => expectShown(released, misspelt.released)).toPass({ timeout: 60000, intervals: [2000] });
   });
 });

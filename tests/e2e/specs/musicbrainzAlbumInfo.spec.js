@@ -11,6 +11,7 @@ const ADD = 'Add MusicBrainz Release Group ID';
 const EDIT = 'Edit MusicBrainz ID';
 const NO_RELEASE = 'No release group matched this album';
 const HINT = 'Paste a MusicBrainz release group or release page URL or MBID.';
+const REFUSED = 'Enter a MusicBrainz release group or release URL or MBID.';
 const title = ({ title: name, year }) => `${name} (${year})`;
 
 async function openArtist({ galleryActions, searchToolbarActions }, artist) {
@@ -92,7 +93,17 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
     }));
   });
 
-  await stepLogger.step('Saving files the album under that band, and MusicBrainz Info shows the release', async () => {
+  await stepLogger.step('Nonsense in its place is refused with its reason, and closing without saving keeps no release', async () => {
+    const none = { lines: [`This album belongs to ${BAND}`], alerts: [NO_RELEASE], saveEnabled: false };
+    await musicBrainzInfoActions.expectRefused('lanterns, not a link', REFUSED);
+    expect(await musicBrainzInfoActions.read(), 'the verified release is gone').toEqual(expect.objectContaining(none));
+    await musicBrainzInfoActions.closeDialog();
+    await musicBrainzInfoActions.open(scenes.pasted, ADD);
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({ ...none, reference: '', helper: HINT }));
+  });
+
+  await stepLogger.step('Saving a pasted link files the album under that band, and MusicBrainz Info shows the release', async () => {
+    await musicBrainzInfoActions.paste(`https://musicbrainz.org/release/${pasted.release}`, title(pasted));
     await musicBrainzInfoActions.saveAndWait();
     await openArtist({ galleryActions, searchToolbarActions }, pasted.artist.name);
     await musicBrainzInfoActions.open(scenes.pasted, EDIT);

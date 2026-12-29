@@ -81,7 +81,7 @@ _STORE_FOLDER_SQL = """
     where id = %(id)s
 """
 # After the folder's row (_UNCHANGED_SQL): the stored matches and then the changes of its songs, those it had and those
-# it has. In one order for all: a decision takes the folder and then its changes (hold_folders_sql), a loose track's
+# it has. In one order for all: a decision takes the folder and then its changes (hold_folders), a loose track's
 # store its match and then its changes, and a file's removal marks its folder (0952) and then drops its song's match and
 # changes. So one waits for the other, never both at once.
 _HOLD_SONGS_SQL = f"""

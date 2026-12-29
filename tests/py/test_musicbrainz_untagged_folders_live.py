@@ -363,6 +363,7 @@ def test_live_a_decision_that_meets_the_folders_background_work_ends_and_is_kept
 
     click = isolatedPostgres._connect(library.fixture.setup_url)
     try:
+        click.execute("select 1")  # so that the decision's transaction is this one, not ended yet
         assert library.decide("undone", "applied", connect=lambda _url: nullcontext(click)) == 2 * len(HARBOUR)
         thread = threading.Thread(target=background)
         thread.start()
@@ -440,12 +441,12 @@ def test_live_a_decision_that_meets_the_end_of_a_files_write_ends(library):
 
 def _undo_all(library):
     """One page of Undo for everything the queue lists."""
-    from music_app.services.loose_track_states import listed_keys, write_many
-    from music_app.services.musicbrainz_loose_track_edits_postgres import DECIDE_NEXT_TRACKS_SQL
+    from music_app.services.loose_track_states import listed_keys
+    from music_app.services.musicbrainz_loose_track_edits_postgres import decide_next_tracks
 
     [row] = library.run("select distinct library_id from library.local_track_musicbrainz_corrections")
     with isolatedPostgres._connect(library.fixture.setup_url) as connection:
-        return write_many(connection, DECIDE_NEXT_TRACKS_SQL, {
+        return decide_next_tracks(connection, {
             **row, "after": 0, "limit": 100, "sections": ["applied"], "loose_left": [], "loose_keys": listed_keys(),
             "kinds": None, "from_states": ["applied"], "rests": None, "decision": "undone", "account_id": None,
             "started_at": library.now, "now": library.now})["decided"]
@@ -483,6 +484,58 @@ def test_live_a_decision_that_meets_a_songs_removal_waits_for_it_and_decides_the
     assert ended == [fields * (len(HARBOUR) - 1)]
     assert {row["decision"] for row in library.changes("album", "artist")} == {"undone"}
     assert library.folder()[2] == "undone"
+
+
+def _undo_picked(library):
+    """Undo of the artist of every song, selected."""
+    from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
+
+    return LooseTrackEdits(library.fixture.config, connect=isolatedPostgres._connect).decide(
+        decision="undone", from_states=("applied",), actor_account_id=None, now=library.now, picked=[
+            {key: row[key] for key in ("track_id", "field", "current_value", "proposed_value")}
+            for row in library.changes("artist")])
+
+
+@pytest.mark.parametrize("undo, fields", [(_undo_picked, 2), (_undo_all, 3)], ids=["selected", "everything listed"])
+@pytest.mark.parametrize("last_first", [False, True], ids=["in order", "the other way"])
+def test_live_a_decision_on_several_folders_that_meets_a_scan_of_them_ends(library, undo, fields, last_first):
+    """A scan marks the folders in the order it writes their files. The decision holds neither while it waits."""
+    quay = ("Paper Coat", "Late Mill", "Amber Room", "Winter Post")
+    library.musicbrainz.add("Quay Songs", "Slow Lantern", _songs(quay))
+    library.add("New/Harbour rip", HARBOUR, step=10)
+    library.add("New/Quay rip", quay, step=10)
+    library.scan()
+    library.match()
+    folders = library.run("select folders.id, min(files.id) as file_id from library.untagged_folder_matches folders"
+                          " join library.local_track_musicbrainz_matches matches on matches.untagged_folder_id = folders.id"
+                          " join library.local_track_files files on files.track_id = matches.track_id"
+                          " where folders.state = 'certain' group by folders.id order by folders.id")
+    assert len(folders) == 2
+    ended = []
+
+    def click():
+        try:
+            ended.append(undo(library))
+        except Exception as error:  # noqa: BLE001 - the case says what the click failed with
+            ended.append(type(error).__name__)
+
+    first, second = reversed(folders) if last_first else folders
+    write = ("update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,file_entry,genre}',"
+             " '\"Folk\"') where id = %s")
+    scan = isolatedPostgres._connect(library.fixture.setup_url)
+    try:
+        scan.execute(write, (first["file_id"],))
+        thread = threading.Thread(target=click)
+        thread.start()
+        thread.join(1.0)
+        assert thread.is_alive(), "the decision waits for the scan"
+        scan.execute(write, (second["file_id"],))
+        scan.commit()
+        thread.join(30)
+    finally:
+        scan.close()
+    assert ended == [fields * (len(HARBOUR) + len(quay))]
+    assert {row["decision"] for row in library.run("select decision from library.untagged_folder_matches")} == {"undone"}
 
 
 def test_live_folders_of_one_box_are_each_its_discs_once_all_were_asked(library):

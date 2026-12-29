@@ -45,6 +45,14 @@ export class MusicBrainzInfoActions {
     await expect(this.dialog.helper).not.toHaveText('Verifying with MusicBrainz…');
   }
 
+  // Types ``reference`` and waits until it is refused: the helper says ``reason`` as an error, and Save is off.
+  async expectRefused(reference, reason) {
+    await this.dialog.reference.fill(reference);
+    await expect(this.dialog.helper).toHaveText(reason, { timeout: 30000 });
+    await expect(this.dialog.helper).toHaveClass(/(?:^|\s)is-error(?:\s|$)/);
+    await expect(this.dialog.save).toBeDisabled();
+  }
+
   // The page the field's open action leads to; '' while the action is disabled.
   async openedPage() {
     const action = this.dialog.openPage;

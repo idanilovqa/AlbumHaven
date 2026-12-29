@@ -1481,6 +1481,35 @@ def test_a_swap_that_one_moved_file_stops_is_a_failed_album_that_says_so(monkeyp
     assert [(event, entry["reason"]) for event, _album, entry in logged] == [("musicbrainz_write_failed", moved)]
 
 
+def test_an_album_whose_song_another_file_replaced_says_so_is_not_written_and_can_be_tried_again(monkeypatch, logged):
+    from music_app.routes import api_wave_a_asgi_routes
+    from music_app.services.media_write_reservations import REPLACED_ERROR
+
+    answers = [({"ok": False, "code": "file_replaced", "error": REPLACED_ERROR}, 409), {"ok": True}]
+    asked = []
+
+    async def save(request, payload, *, history_scope, **options):
+        asked.append(payload["updates"])
+        return answers.pop(0)
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    repository = Repository()
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert (writer.progress()["written"], writer.progress()["failed"]) == (0, 1)
+    assert [(event, entry["reason"]) for event, _album, entry in logged] == [("musicbrainz_write_failed", REPLACED_ERROR)]
+    assert repository.outcomes == [("lumor", 3, REPLACED_ERROR)], "its rows stay to be written and say why they are not"
+
+    # Read again, its rows say that the last write left them.
+    repository.albums["lumor"] = {**ALBUM, "rows": [{**row, "failed": True} for row in ALBUM["rows"]]}
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert asked == [asked[0]] * 2, "the next run asks for the same changes"
+    assert (writer.progress()["written"], writer.progress()["failed"]) == (3, 0)
+    assert repository.outcomes[1:] == [("lumor", 3, None)], "and its rows no longer say that they could not be written"
+
+
 @pytest.mark.parametrize("whole", [True, False])
 def test_an_undo_asked_for_whole_is_saved_whole(monkeypatch, whole):
     from music_app.routes import api_wave_a_asgi_routes

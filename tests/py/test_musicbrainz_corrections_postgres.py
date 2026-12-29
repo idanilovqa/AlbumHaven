@@ -1796,9 +1796,8 @@ def test_a_matcher_proposal_marks_its_album_and_the_refresh_stores_it(monkeypatc
     assert not [row for row in _rows(repository, "rel-cedar") if row[0] == "year"], "a withdrawn proposal goes"
 
 
-def test_undoing_one_applied_field_of_an_album_undoes_its_other_applied_album_fields(monkeypatch):
-    # The album's title, year and album artist were applied together: Undo on one takes the others, and leaves a
-    # song's own applied change and a waiting album field as they were.
+def test_undo_and_redo_of_one_applied_field_of_an_album_leave_its_other_fields(monkeypatch):
+    # The album's title, year and album artist apply together, and each is a row of its own: it is undone alone.
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)
     stored = [("album", 0, "Lantern Sessions", "Harbour Lantern", "album_title", "auto"),
@@ -1817,17 +1816,23 @@ def test_undoing_one_applied_field_of_an_album_undoes_its_other_applied_album_fi
     year = {"album_key": "rel-harbor", "field": "year", "disc_number": 0, "track_number": 0,
             "current_value": "1994", "proposed_value": "1977"}
 
-    assert service.decide_rows(action="undo", section="applied", rows=[year], actor_account_id=None) == 2
+    states = lambda: {row["field"]: row["state"] for row in repository.album_rows(album_key="rel-harbor")}
+    before = states()
 
-    states = {row["field"]: row["state"] for row in repository.album_rows(album_key="rel-harbor")}
-    assert states == {"album": "undone", "year": "undone", "album_artist": "pending", "title": "applied"}
+    assert service.decide_rows(action="undo", section="applied", rows=[year], actor_account_id=None) == 1
+    assert states() == {"album": "applied", "year": "undone", "album_artist": "pending", "title": "applied"}
+    title = {**year, "field": "album", "current_value": "Lantern Sessions", "proposed_value": "Harbour Lantern"}
+    assert service.decide_rows(action="undo", section="applied", rows=[title], actor_account_id=None) == 1
+
+    assert service.decide_rows(action="redo", section="applied", rows=[year], actor_account_id=None) == 1
+    assert states() == {**before, "album": "undone"}
 
 
 def _own_fields(repository, album_key):
     return {row[0]: (row[4], row[5]) for row in _rows(repository, album_key) if row[0] in ("album", "year", "album_artist")}
 
 
-def test_a_certain_match_applies_the_albums_title_and_year_together_and_undo_of_one_takes_both(monkeypatch):
+def test_a_certain_match_applies_the_albums_title_and_year_together_and_undo_takes_one_alone(monkeypatch):
     # The whole path: the comparison stores the rows, the album shows them applied, Undo is offered on each.
     setup_url, repository, _ids = _corrections(monkeypatch, harbor_tier=None)
     with isolatedPostgres._connect(setup_url) as connection:
@@ -1840,18 +1845,18 @@ def test_a_certain_match_applies_the_albums_title_and_year_together_and_undo_of_
 
     year = {"album_key": "rel-harbor", "field": "year", "disc_number": 0, "track_number": 0,
             "current_value": "1994", "proposed_value": "1977"}
-    # The queue tells the page which changes apply on their own: by it the page shows them undone together too.
+    # The queue says which changes apply on their own: Redo of one updates its row and reads the queue no more.
     kinds = [group["kind"] for group in service.edits_queue(section="applied")["kinds"]]
     listed = {row["field"]: row["mode"] for kind in kinds
               for album in service.edits_queue_page(section="applied", kind=kind, after=None, limit=50)["albums"]
               if album["album_key"] == "rel-harbor" for row in album["rows"]}
     assert (listed["album"], listed["year"]) == ("auto", "auto")
 
-    assert service.decide_rows(action="undo", section="applied", rows=[year], actor_account_id=None) == 2
-    assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "undone"), "year": ("auto", "undone")}
+    assert service.decide_rows(action="undo", section="applied", rows=[year], actor_account_id=None) == 1
+    assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "applied"), "year": ("auto", "undone")}
 
 
-def test_undo_of_the_album_artist_on_a_certain_match_takes_the_title_and_the_year_with_it(monkeypatch):
+def test_undo_of_the_album_artist_on_a_certain_match_leaves_the_title_and_the_year(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch, harbor_tier=None)
     with isolatedPostgres._connect(setup_url) as connection:
         _propose(connection, "rel-harbor", "year", "1994", "1977", "original_year")
@@ -1868,12 +1873,12 @@ def test_undo_of_the_album_artist_on_a_certain_match_takes_the_title_and_the_yea
     assert proposed == "Amberline Trio"
     artist = {"album_key": "rel-harbor", "field": "album_artist", "disc_number": 0, "track_number": 0,
               "current_value": current, "proposed_value": proposed}
-    assert service.decide_rows(action="undo", section="applied", rows=[artist], actor_account_id=None) == 3
-    assert _own_fields(repository, "rel-harbor") == {field: ("auto", "undone") for field in applied}
+    assert service.decide_rows(action="undo", section="applied", rows=[artist], actor_account_id=None) == 1
+    assert _own_fields(repository, "rel-harbor") == {**applied, "album_artist": ("auto", "undone")}
 
-    # The next comparison keeps all three undone: none comes back on its own, so the album is never half corrected.
+    # The next comparison keeps it undone, and the other two applied.
     repository.refresh(observed_at=NOW + timedelta(minutes=1))
-    assert _own_fields(repository, "rel-harbor") == {field: ("auto", "undone") for field in applied}
+    assert _own_fields(repository, "rel-harbor") == {**applied, "album_artist": ("auto", "undone")}
 
 
 def test_a_match_the_matcher_holds_back_on_applies_no_album_field_and_still_fixes_a_songs_title(monkeypatch):

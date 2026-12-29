@@ -195,9 +195,9 @@ def test_a_run_over_a_kinds_rest_decides_what_follows_its_place_and_nothing_else
     asked = {(key, row["field"], row["disc_number"], row["track_number"], row["proposed_value"]) for key, row in rest
              if row["state"] != "undone"}
     assert asked and asked <= changed
-    # Beyond them only what is undone together with them: an album's title with its edition, its own fields, its order.
+    # Beyond them only an album's title with its edition, which are one change.
     assert {key[0] for key in changed} == {key[0] for key in asked}, "no other album"
-    assert all(key[1] in ("album", "edition", "year", "album_artist") for key in changed - asked)
+    assert all(key[1] in ("album", "edition") for key in changed - asked)
     assert runs.latest()["checked_changes"] == started["total"]
 
 

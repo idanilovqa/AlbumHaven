@@ -1161,7 +1161,9 @@ async function settlePlaybackHandover(takenOver = null) {
   const { starting } = handedOver;
   if (!handedOver.wasPlaying) retryPlaybackRelease();
   else if (starting && typeof playTrackFromPayload === 'function') {
-    await playTrackFromPayload(starting.track, { startSeconds: Number(starting.seconds) || 0 });
+    await playTrackFromPayload(starting.track, {
+      startSeconds: Number(starting.seconds) || 0, restartReason: 'handed over, but still this tab\'s to play',
+    });
   } else if (typeof togglePlayerPlayback === 'function') {
     togglePlayerPlayback({ focusTimelineOnResume: false });
   }

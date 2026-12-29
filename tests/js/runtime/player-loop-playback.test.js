@@ -1267,7 +1267,9 @@ test('ended hands the queue to a track that needs another sample rate', async ()
   });
 
   assert.deepEqual(JSON.parse(JSON.stringify(played)), [
-    { queued: nextTrack, options: { allowSuspendedAutoplayFallback: true } },
+    { queued: nextTrack, options: {
+      allowSuspendedAutoplayFallback: true, restartReason: 'next song could not continue the last one',
+    } },
   ]);
 });
 

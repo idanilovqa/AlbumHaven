@@ -736,7 +736,7 @@ function detachAtStreamingPlace(code) {
     publishStreamingDiagnostics();
     return true;
   }
-  const restart = jumpWhileDetached(track, startSeconds);
+  const restart = jumpWhileDetached(track, startSeconds, `connection lost (${code ?? 'no code'})`);
   if (press) void restart.then(press.resolve, press.reject);
   publishStreamingDiagnostics();
   return true;
@@ -936,7 +936,7 @@ function seekStreamingAudioHere(detached, startFrame) {
 // take a while on a loaded machine, so the head shows the place and the old audio stops at once,
 // and the old audio's last reports do not move the head until the restart replaces it. A song still
 // waiting to reopen has no old audio: it opens at the place, and its reports move the head.
-function jumpWhileDetached(track, startSeconds) {
+function jumpWhileDetached(track, startSeconds, restartReason = 'jump without a connection') {
   const engine = streamingEngineState();
   const detached = engine.detached;
   stopStreamingReconnectTimers(detached);
@@ -948,7 +948,7 @@ function jumpWhileDetached(track, startSeconds) {
   engine.headHeldGeneration = retargetWaitingStreamingReopen(startFrame) ? null : engine.generation;
   waitForStreamingTransport();
   refreshPlayerAfterStreamingTransportChange();
-  return startStreamingTrack(track, { startSeconds, autoplay: !detached.paused, keepDetached: true });
+  return startStreamingTrack(track, { startSeconds, autoplay: !detached.paused, keepDetached: true, restartReason });
 }
 
 // The song still waiting to reopen, its open not yet sent, opens at the new place. The restart
@@ -1769,6 +1769,7 @@ function restartStreamingStartAtTrackRate(roleState) {
     return startStreamingTrack(roleState.track, {
       startSeconds,
       autoplay: autoplay && engine.mode !== 'paused',
+      restartReason: 'sample rate guessed wrong',
     });
   }).catch((error) => failStreamingEngine('socket', error, 'rate-mismatch'));
 }
@@ -1784,7 +1785,9 @@ function handleStreamingRateMismatch(roleState, message) {
     engine.roles.continuity = null;
     engine.pendingSeek = null;
     refreshStreamingActiveRoles();
-    startStreamingTrack(roleState.track, { startSeconds: roleState.continuityOptions.startSeconds })
+    startStreamingTrack(roleState.track, {
+      startSeconds: roleState.continuityOptions.startSeconds, restartReason: 'sample rate changed',
+    })
       .then(replacement.resolve, replacement.reject);
     return;
   }
@@ -2384,6 +2387,7 @@ function failStreamingEncodedRole(roleState, reason, failedCodec = null) {
       ? continuityOptions.startSeconds
       : Number(engine.snapshot.currentTime) || 0,
     autoplay: !engine.snapshot.paused,
+    restartReason: `decoder failed (${reason})`,
   });
   void replay.catch((error) => failStreamingEngine('decoder', error, 'decoder-fallback-error'));
 }
@@ -3840,7 +3844,7 @@ function cutOverToAuthorizedStreamingTrack(prepared) {
     // Already playing: the old song reached its end before the press reached the worklet.
     if (engine.roles.current === prepared) pending.resolve?.(prepared);
     // Its stream went while the server answered.
-    else void startStreamingTrack(prepared.track).then(pending.resolve, pending.reject);
+    else void startStreamingTrack(prepared.track, { restartReason: 'prepared song gone' }).then(pending.resolve, pending.reject);
     return;
   }
   prepared.continuityOptions = { kind: 'seek', startSeconds: 0, endSeconds: 0 };
@@ -3867,6 +3871,28 @@ function startBrowserStreamingTrack(track, options = {}) {
   return start;
 }
 
+const STREAMING_UNNAMED_START = 'not named';
+
+// Why a song starts afresh, for the console: every start the player makes by itself names its reason. A start
+// that names none, such as a press, is told only when it ends the playing audio. A switch that keeps the song
+// sounding never comes here. Names no song.
+function noteStreamingFreshStart(track, startSeconds, reason) {
+  const engine = streamingEngineState();
+  const current = engine.roles.current;
+  const endsSound = Boolean(current) && engine.snapshot.paused === false;
+  if (reason === STREAMING_UNNAMED_START && !endsSound) return;
+  console.info(`[AlbumHaven][Playback] A song starts afresh: ${JSON.stringify({
+    reason,
+    endsSound,
+    sameSong: current ? current.track?.path === track.path : null,
+    playedToSeconds: Number(engine.snapshot.currentTime) || 0,
+    startSeconds,
+    generation: engine.generation,
+    transport: streamingTransportState(engine),
+    connectionsLost: Number(engine.diagnostics.transportDetaches) || 0,
+  })}`);
+}
+
 async function openBrowserStreamingTrack(track, {
   startSeconds = 0,
   autoplay = true,
@@ -3874,6 +3900,7 @@ async function openBrowserStreamingTrack(track, {
   onAutoplayStarted = null,
   keepTransportRecovery = false,
   keepDetached = false,
+  restartReason = STREAMING_UNNAMED_START,
 } = {}, pending = null) {
   const engine = streamingEngineState();
   settlePendingBufferedSeek('superseded', { retainForAcknowledgement: true });
@@ -4040,6 +4067,7 @@ async function openBrowserStreamingTrack(track, {
   if (heard?.firstFrameNotified && engine.snapshot.paused === false) {
     engine.lastHeard = getSoundingStreamingPlayback();
   }
+  noteStreamingFreshStart(track, startSeconds, restartReason);
   for (const roleState of oldRoles) {
     if (!closeStreamingRoleStream(roleState, 'replacement')) return null;
   }
@@ -4202,7 +4230,7 @@ async function pauseBrowserStreaming() {
     settlePendingStreamingCutover();
     engine.pendingSeek = null;
     // Reconfigure the clock too: the replacement boundary may already be queued.
-    return startStreamingTrack(currentTrack, { startSeconds, autoplay: false });
+    return startStreamingTrack(currentTrack, { startSeconds, autoplay: false, restartReason: 'paused during a switch' });
   }
   // Silenced for Play here elsewhere: the fade is still in the output and must be heard out first.
   if (engine.outputDrain) {

@@ -385,6 +385,7 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
       return Promise.resolve(startStreamingTrack(track, {
       startSeconds: boundedTime,
       autoplay: canResumePlayback,
+      restartReason: 'restored after a page load',
       ...(canResumePlayback ? {
         allowSuspendedAutoplayFallback: true,
         onAutoplayStarted: completeRestoredAutoplay,

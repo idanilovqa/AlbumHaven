@@ -671,8 +671,8 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0791_speed_up_playlists_and_album_tops.sql",
         "0792_album_top_playing_time.sql",
         "0793_album_top_order.sql",
-        "0794_album_top_display.sql",
         "0795_foobar_source_files.sql",
+        "0796_album_top_display.sql",
     ]
 
 

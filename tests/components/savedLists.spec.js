@@ -477,8 +477,23 @@ test('the songs of a single imported file are open at once', async ({ page }) =>
   await expect(entryRow(page, 'Song 1')).toBeVisible();
   await expect(entryRow(page, 'Song 2')).toBeVisible();
   await expect(summary).toHaveText('96 songs will be imported2 repeats removed');
-  await expect(listed).toContainText('and 94 more');
+  await expect(dialog(page)).toContainText('and 94 more');
   await expect(dialog(page).getByText('Import as')).toHaveCount(0);
+});
+
+test('the arrow keys move an album of an import on and on', async ({ page }) => {
+  await openLibrary(page);
+  await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
+  await page.getByRole('button', { name: 'New Album Top' }).click();
+  await page.locator('[data-saved-list-files]').setInputFiles([playlistFile('top.fpl')]);
+  const listed = dialog(page).locator('[data-saved-list-entries]');
+  const handle = listed.locator('[data-move-album="21"]');
+  await handle.focus();
+  for (const place of ['2', '3', '3']) {
+    await page.keyboard.press('ArrowDown');
+    await expect(handle.locator('[data-album-number]')).toHaveText(place);
+    await expect(handle).toBeFocused();
+  }
 });
 
 test('a single imported Album Top is changed before the import like one made by hand', async ({ page }) => {

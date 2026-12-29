@@ -1528,7 +1528,6 @@ function getTrackModalLightboxSourceAlbumKey(button) {
 }
 
 let imageLightboxReturnFocus = null;
-let imageLightboxReturnsQuietly = false;
 let imageLightboxHistoryOpen = false;
 let imageLightboxHistoryClosing = false;
 
@@ -1575,11 +1574,7 @@ function getLightboxOpeningIndex(items, src, sourceKey = '') {
 function openImageLightbox(src, alt, options = {}) {
   const els = getLightboxElements();
   if (!els.overlay || !els.image || !src) return;
-  if (els.overlay.hidden) {
-    imageLightboxReturnFocus = document.activeElement;
-    // Opened with the pointer, the art shows no focus ring; closing the viewer with a key must not give it one.
-    imageLightboxReturnsQuietly = imageLightboxReturnFocus?.matches?.(':focus-visible') === false;
-  }
+  if (els.overlay.hidden) imageLightboxReturnFocus = document.activeElement;
   if (els.overlay.hidden && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()
       && typeof window !== 'undefined' && window.history?.pushState) {
     window.history.pushState({ ...window.history.state, imageLightbox: true }, '');
@@ -1693,10 +1688,6 @@ function closeImageLightbox() {
         });
       if (replacements.length === 1) [focusTarget] = replacements;
     }
-  }
-  if (focusTarget && imageLightboxReturnsQuietly) {
-    focusTarget.classList?.add('is-focus-quiet');
-    focusTarget.addEventListener?.('blur', () => focusTarget.classList?.remove('is-focus-quiet'), { once: true });
   }
   focusTarget?.focus?.();
 }

@@ -90,8 +90,10 @@ def _is_relisten(connection: Any, songs: Sequence[int]) -> bool:
     return sum(album["artist_id"] in related for album in albums) * 2 >= len(albums)
 
 
-def read_import(connection: Any, account_id: int, library_id: int, ref: object, kind: str) -> list[dict[str, Any]]:
-    """The first songs, or the first albums, of a read file that waits for its owner's answer, in the file's order."""
+def read_import(connection: Any, account_id: int, library_id: int, ref: object,
+                kind: str) -> tuple[list[dict[str, Any]], list[int]]:
+    """The first songs, or the first albums, of a read file that waits for its owner's answer, in the file's order, and
+    the ids of those after them."""
     songs = saved_lists.kept_import(connection, account_id, library_id, ref)["track_ids"]
     if kind == saved_lists.PLAYLIST:
         return [dict(row) for row in connection.execute(
@@ -101,27 +103,28 @@ def read_import(connection: Any, account_id: int, library_id: int, ref: object, 
                join library.local_tracks tracks on tracks.id = sent.track_id
                left join library.local_albums albums on albums.id = tracks.album_id
                left join library.local_artists artists on artists.id = tracks.artist_id
-               order by sent.number""", (songs[:SONGS_SHOWN],))]
+               order by sent.number""", (songs[:SONGS_SHOWN],))], songs[SONGS_SHOWN:]
+    albums = [row["album_id"] for row in connection.execute(
+        """select tracks.album_id from unnest(%s::bigint[]) with ordinality as sent(track_id, number)
+           join library.local_tracks tracks on tracks.id = sent.track_id
+           where tracks.album_id is not null group by tracks.album_id order by min(sent.number)""", (songs,))]
     return [dict(row) for row in connection.execute(
-        f"""with listed as (
-              select tracks.album_id, min(sent.number) as position
-              from unnest(%s::bigint[]) with ordinality as sent(track_id, number)
-              join library.local_tracks tracks on tracks.id = sent.track_id
-              where tracks.album_id is not null group by tracks.album_id order by position limit %s)
-            select albums.id, albums.title, coalesce(artists.name, '') as artist, albums.release_year as year,
+        f"""select albums.id, albums.title, coalesce(artists.name, '') as artist, albums.release_year as year,
                    albums.cover_path, listed.position, {saved_lists.SORT_KEYS}
-            from listed join library.local_albums albums on albums.id = listed.album_id
+            from unnest(%s::bigint[]) with ordinality as listed(album_id, position)
+            join library.local_albums albums on albums.id = listed.album_id
             left join library.local_artists artists on artists.id = albums.artist_id
-            order by listed.position""", (songs, ALBUMS_SHOWN))]
+            order by listed.position""", (albums[:ALBUMS_SHOWN],))], albums[ALBUMS_SHOWN:]
 
 
 def relink(connection: Any, list_id: int, library_id: int) -> None:
     """Finds by their names the entries whose song's row is gone (a file deleted and added again)."""
-    lost = saved_lists.lost_items(connection, list_id)
+    lost = [item for item in saved_lists.lost_items(connection, list_id) if item["title"]]
     if not lost:
         return
     found = find_songs(connection, library_id, [
-        PlaylistEntry("", artist=item["artist"], album=item["album"], title=item["title"]) for item in lost])
+        PlaylistEntry("", artist=item["artist"], album=item["album"], title=item["title"]) for item in lost],
+        artists_as_stored=True)
     saved_lists.link_items(connection, list_id, {
         item["id"]: track_id for item, track_id in zip(lost, found) if track_id is not None})
 

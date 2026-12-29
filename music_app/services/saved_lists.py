@@ -90,7 +90,10 @@ def read_lists(connection: Any, account_id: int, library_id: int, kind: str) -> 
             (account_id, library_id, kind))]
     for row in connection.execute(
             """select id from app.saved_lists where account_id = %s and library_id = %s and kind = %s
-               and cover_track_ids is null order by id""", (account_id, library_id, kind)).fetchall():
+               and (cover_track_ids is null or exists (
+                 select 1 from unnest(cover_track_ids) as chosen(track_id)
+                 where not exists (select 1 from library.local_tracks tracks where tracks.id = chosen.track_id)))
+               order by id""", (account_id, library_id, kind)).fetchall():
         _choose_covers(connection, row["id"])
     return [dict(row) for row in connection.execute(
         """select ref::text, title, entry_count as count, updated_at::text as changed, covers.covers
@@ -106,15 +109,13 @@ def read_lists(connection: Any, account_id: int, library_id: int, kind: str) -> 
 
 def _choose_covers(connection: Any, list_id: int) -> None:
     """Takes the four albums of a top its owner has played most, as its songs' rows count plays, then the first ones
-    in its order; those without a cover come last."""
+    in its order; those without a cover come last. Only albums that are new or were played since are counted."""
     connection.execute(
-        """update app.saved_lists lists set cover_track_ids = chosen.track_ids
-           from (select coalesce(array_agg(track_id order by number), '{}') as track_ids from (
-             select items.track_id,
-                    row_number() over (order by albums.cover_path is null, played.plays desc, items.place) as number
+        """update app.saved_list_items items set plays = coalesce(counted.plays, 0)
+           from (
+             select items.id, played.plays
              from app.saved_lists list join app.saved_list_items items on items.list_id = list.id
              join library.local_tracks entry on entry.id = items.track_id
-             join library.local_albums albums on albums.id = entry.album_id
              left join integration.lastfm_import_state lastfm on lastfm.account_id = list.account_id
              left join integration.foobar_sources foobar_source on foobar_source.account_id = list.account_id
              cross join lateral (
@@ -130,24 +131,40 @@ def _choose_covers(connection: Any, list_id: int) -> None:
                  where listens.track_id = songs.id and listens.account_id = list.account_id
                    and listens.scrobble_status = 'scrobbled'
                    and (lastfm.plays_counted_at is null or listens.played_at > lastfm.plays_counted_at)) heard
-               where songs.album_id = albums.id) played
-             where list.id = %(list)s) ranked where number <= 4) chosen
+               where songs.album_id = entry.album_id) played
+             where list.id = %s and items.plays is null) counted
+           where items.id = counted.id""", (list_id,))
+    connection.execute(
+        """update app.saved_lists lists set cover_track_ids = chosen.track_ids
+           from (select coalesce(array_agg(track_id order by number), '{}') as track_ids from (
+             select items.track_id,
+                    row_number() over (order by albums.cover_path is null, items.plays desc, items.place) as number
+             from app.saved_list_items items join library.local_tracks entry on entry.id = items.track_id
+             join library.local_albums albums on albums.id = entry.album_id
+             where items.list_id = %(list)s) ranked where number <= 4) chosen
            where lists.id = %(list)s""", {"list": list_id})
 
 
-# Clears the covers of the tops that hold the albums of the songs `played` (track_id, account_id) names.
-FORGET_COVERS_OF_PLAYED = """update app.saved_lists lists set cover_track_ids = null
-  from played join library.local_tracks songs on songs.id = played.track_id
-  join library.local_tracks entries on entries.album_id = songs.album_id
-  join app.saved_list_items items on items.track_id = entries.id
-  where lists.id = items.list_id and lists.account_id = played.account_id and lists.cover_track_ids is not null"""
+# Follows a `with ... played as (...)` that names songs (track_id, account_id): the tops holding their albums count
+# those albums' plays anew, and choose their covers again.
+FORGET_COVERS_OF_PLAYED = """, forgotten as (
+    update app.saved_list_items items set plays = null
+    from played join library.local_tracks songs on songs.id = played.track_id
+    join library.local_tracks entries on entries.album_id = songs.album_id
+    join app.saved_lists holding on holding.account_id = played.account_id and holding.kind = 'album_top'
+    where items.track_id = entries.id and items.list_id = holding.id
+    returning items.list_id)
+  update app.saved_lists lists set cover_track_ids = null where id in (select list_id from forgotten)"""
 
 
 def forget_covers(connection: Any, account_id: int, track_ids: Sequence[int] | None) -> None:
     """The plays of these songs changed (None: any may have): the tops holding their albums choose their covers anew
     when they are next listed."""
     if track_ids is None:
-        connection.execute("update app.saved_lists set cover_track_ids = null where account_id = %s", (account_id,))
+        connection.execute(
+            """with tops as (update app.saved_lists set cover_track_ids = null
+                             where account_id = %s and kind = 'album_top' returning id)
+               update app.saved_list_items set plays = null where list_id in (select id from tops)""", (account_id,))
     else:
         connection.execute(
             f"""with played as (select unnest(%s::bigint[]) as track_id, %s::bigint as account_id)
@@ -330,9 +347,10 @@ def move_song(connection: Any, saved: Mapping[str, Any], track_id: int, after_id
            where items.id = placed.id""",
         {"list": saved["id"], "song": track_id, "end": 1 if own < goal else -1,
          "above": min(own - 1, goal), "last": max(own, goal)}).rowcount
+    connection.execute("update app.saved_list_items set position = -position where list_id = %s and position < 0",
+                       (saved["id"],))
+    # Alone between the two, the song stands there already.
     if moved > 1:
-        connection.execute("update app.saved_list_items set position = -position where list_id = %s and position < 0",
-                           (saved["id"],))
         note_reordered(connection, saved)
 
 

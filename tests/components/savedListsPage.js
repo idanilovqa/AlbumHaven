@@ -84,7 +84,7 @@ async function openLibrary(page, { albumsOfTop = albums } = {}) {
     }
     if (url.pathname.endsWith('/local-playlists/entries')) {
       reads.push(url.pathname + url.search);
-      return answer({ ok: true, entries: url.searchParams.get('kind') === 'album_top'
+      return answer({ ok: true, others: Array.from({ length: url.searchParams.get('kind') === 'album_top' ? 28 : 94 }, (_, index) => 1000 + index), entries: url.searchParams.get('kind') === 'album_top'
         ? [{ id: 21, position: 1, title: 'Dawn', artist: 'Fern', year: 2018 }, { id: 22, position: 2, title: 'Ashes', artist: 'Ivy', year: 1999 }, { id: 23, position: 3, title: 'Meadow', artist: 'Birch', year: 2005 }]
         : [{ id: 31, title: 'Song 1', artist: 'Fern', album: 'Dawn' }, { id: 32, title: 'Song 2', artist: '', album: '' }] });
     }

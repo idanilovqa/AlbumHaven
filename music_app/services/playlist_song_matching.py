@@ -3,7 +3,7 @@
 An entry's path may be of another drive, folder or computer. A song is found by its path, else by its folder and
 file name, else by its names (`PlayMatcher`, as a play is), else by a title much like it on the album its tags or
 folders name. A cue sheet's song is the library's song of that sheet, else the one audio file the sheet is about.
-The library's rows are read by key, never as a whole. Spelling rules shared with other sources (name, artist, title
+The library's songs are read by key, never as a whole. Spelling rules shared with other sources (name, artist, title
 and album keys, other recordings) belong to `lastfm_play_matching`; only what a path or a playlist tells is decided here.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import PureWindowsPath
 from typing import Any
 
 from music_app.services import lastfm_history_store
+from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.lastfm_play_matching import (
     LocalSong, Play, PlayMatcher, artist_key, is_other_recording, name_key, title_key)
 from music_app.services.playlist_files import PlaylistEntry
@@ -66,8 +67,9 @@ class _File:
 
 
 def find_songs(connection: Any, library_id: int, entries: Sequence[PlaylistEntry],
-               progress: Progress = unheard) -> list[int | None]:
-    """Each entry's library song, or None."""
+               progress: Progress = unheard, *, artists_as_stored: bool = False) -> list[int | None]:
+    """Each entry's library song, or None. `artists_as_stored`: the entries' artists came from the library, so they are
+    looked up by its own key; else every spelling of a name is looked for among all its artists."""
     found: list[int | None] = [None] * len(entries)
     paths = {index: _parts(entry.path) for index, entry in enumerate(entries) if entry.path and not entry.subsong}
     names = sorted({parts[-1] for parts in paths.values() if parts})
@@ -79,7 +81,7 @@ def find_songs(connection: Any, library_id: int, entries: Sequence[PlaylistEntry
     for index, parts in paths.items():
         if parts:
             found[index] = exact.get(parts) or _same_file(entries[index], parts, files.get(parts[-1], ()))
-    _find_by_names(connection, library_id, entries, found, lambda done: progress(0.4 + 0.6 * done))
+    _find_by_names(connection, library_id, entries, found, lambda done: progress(0.4 + 0.6 * done), artists_as_stored)
     _find_whole_files(connection, library_id, entries, found)
     return found
 
@@ -162,15 +164,21 @@ def _find_whole_files(connection: Any, library_id: int, entries: Sequence[Playli
 
 
 def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistEntry], found: list[int | None],
-                   progress: Progress) -> None:
+                   progress: Progress, artists_as_stored: bool) -> None:
     waiting = [index for index, song in enumerate(found) if song is None]
     # The folders name the artist where the tags do not, or name one the library does not have.
     names = {index: _artist_names(entries[index]) for index in waiting}
     # Compared as the matcher compares them: accents, punctuation and the script aside ("Cafe" is "Café").
     keys = {artist_key(name) for sent in names.values() for name in sent} - {""}
-    artist_ids = [row["id"] for row in connection.execute(
-        "select id, name from library.local_artists where library_id = %s", (library_id,))
-        if artist_key(row["name"]) in keys] if keys else []
+    if artists_as_stored:
+        stored = {local_inventory_identity_key(name) for sent in names.values() for name in sent} - {""}
+        artist_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_artists where library_id = %s and artist_key = any(%s)",
+            (library_id, sorted(stored)))]
+    else:
+        artist_ids = [row["id"] for row in connection.execute(
+            "select id, name from library.local_artists where library_id = %s", (library_id,))
+            if artist_key(row["name"]) in keys] if keys else []
     if not artist_ids:
         return
     songs, _artists = lastfm_history_store.read_songs(connection, library_id, artist_ids)

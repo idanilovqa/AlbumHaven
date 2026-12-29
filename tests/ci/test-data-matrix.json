@@ -120188,5 +120188,20 @@
       "a-playlist-skips-the-songs-out-of-sight-and-keeps-their-height-at-390-px"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "the arrow keys move an album of an import on and on",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-arrow-keys-move-an-album-of-an-import-on-and-on"
+    ],
+    "ownerApproval": "approved"
   }
 ]

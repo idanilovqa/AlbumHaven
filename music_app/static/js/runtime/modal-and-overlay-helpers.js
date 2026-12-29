@@ -1387,7 +1387,7 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
     if (playlistPageRef(collectionName)) {
       const current = state.player?.current;
       // A page opened at the playing song reaches it.
-      const through = state.ui.looseTracksPendingFound && state.ui.looseTracksPendingFound === current?.path ? String(current.trackId || '') : '';
+      const through = state.ui.looseTracksPendingFound && state.ui.looseTracksPendingFound === current?.path ? current.path : '';
       return readOpeningPlaylist(collectionName, through);
     }
     if (collectionName && !String(state.view?.query || '').trim() && !completeLibraryLooseTracks()

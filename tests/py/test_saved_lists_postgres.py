@@ -1,4 +1,4 @@
-"""Playlists and Album Tops against real Postgres (migrations 0790 to 0794): a playlist file's songs are found wherever the
+"""Playlists and Album Tops against real Postgres (migrations 0790 to 0793 and 0796): a playlist file's songs are found wherever the
 library keeps them, each is saved once in the file's order, and an account sees only its own lists. Each test owns
 its account and library. All songs are made up."""
 from __future__ import annotations
@@ -361,6 +361,11 @@ def test_a_tops_covers_are_its_most_played_albums_and_follow_new_plays(db, music
     listen(songs[5], "a", "b")
     listen(songs[2], "c")
     assert covers() == ["Album 5", "Album 2", "Album 0", "Album 1"]
+    # A play has its own album counted anew, not the whole top.
+    db.execute("update app.saved_list_items set plays = 7 where list_id = %s and track_id = %s", (top["id"], songs[0]))
+    listen(songs[2], "d")
+    assert covers() == ["Album 0", "Album 2", "Album 5", "Album 1"]
+    db.execute("update app.saved_list_items set plays = 0 where list_id = %s and track_id = %s", (top["id"], songs[0]))
     # An album with no cover comes last, and one taken off the top goes.
     db.execute("update library.local_albums set cover_path = null where title = 'Album 2' and library_id = %s", (music.id,))
     saved_lists.remove_songs(db, top, [songs[5]])

@@ -590,7 +590,10 @@ function letAlbumsMove(list, arranged) {
   });
   list.addEventListener('keydown', (event) => {
     const item = entryOf(event);
-    if (item && moveInGridByKey(event, list, item)) { done(); event.target.focus(); }
+    if (!item || !moveInGridByKey(event, list, item)) return;
+    done();
+    // The list may have been drawn anew.
+    list.querySelector(`[data-entry-id="${item.dataset.entryId}"] [data-move-album]`)?.focus();
   });
 }
 
@@ -662,6 +665,8 @@ function openSavedListDialog(mode, saved = null, entries = []) {
       });
       if (isTop) {
         showAlbumTopSettings(content, settings);
+        // What the switch for new albums added, and takes away again.
+        let offered = [];
         // The order the albums were moved into is the owner's own; the dropdown then says so.
         letAlbumsMove(field('entries'), (order) => {
           order.forEach((id, index) => chosen.set(Number(id), { ...chosen.get(Number(id)), own_place: index + 1 }));
@@ -678,10 +683,10 @@ function openSavedListDialog(mode, saved = null, entries = []) {
             showAlbumTopSettings(content, settings);
             if (key !== 'load_new_albums' || !saved?.newer?.length || before.load_new_albums) return;
             // What the top's artists released since comes with it, to be seen and taken out before Save.
-            saved.newer.forEach((album) => {
-              if (!settings.load_new_albums) chosen.delete(album.id);
-              else if (!chosen.has(album.id)) chosen.set(album.id, album);
-            });
+            if (settings.load_new_albums) {
+              offered = saved.newer.filter((album) => !chosen.has(album.id));
+              offered.forEach((album) => chosen.set(album.id, album));
+            } else offered.forEach((album) => chosen.delete(album.id));
             draw();
           } else if (choice) {
             settings.order = choice.dataset.albumTopOrderChoice;
@@ -962,16 +967,14 @@ function playlistImportItems({ kind, order, lists }) {
 }
 
 function playlistImportEntriesHtml(entry) {
-  const { kind, preview, lists, found } = entry;
-  const { read, added } = lists[kind];
+  const { kind, lists, found } = entry;
+  const { read, others, dropped } = lists[kind];
   if (!read && !found) return window.NavigationTree.renderEmpty({ text: 'Loading…' });
   const items = playlistImportItems(entry);
-  const held = new Set(items.map(({ id }) => id));
+  const held = new Set([...items.map(({ id }) => id), ...others].filter((id) => !dropped.has(id)));
   const rows = (found || items).map((item, index) => savedListEntryHtml(playlistImportMode(entry), item,
     { chosen: held.has(item.id), selected: Boolean(found) && held.has(item.id), number: kind === 'album_top' && !found ? index + 1 : 0 })).join('');
-  if (found) return rows || window.NavigationTree.renderEmpty({ text: 'No match found' });
-  const unread = (kind === 'album_top' ? preview.albums : preview.songs) - read.length;
-  return rows + (unread > 0 ? `<p class="saved-list-import__more">and ${unread.toLocaleString('en-US')} more</p>` : '');
+  return rows || (found ? window.NavigationTree.renderEmpty({ text: 'No match found' }) : '');
 }
 
 function playlistImportRowHtml(entry, index, withEntries) {
@@ -990,7 +993,7 @@ function playlistImportRowHtml(entry, index, withEntries) {
     <div class="saved-list-form__field" data-playlist-import-order><span>Order</span>${albumTopOrderPickerHtml(entry.order)}${note(preview.relisten && 'Suggested: relisten by year')}</div>
     <p class="saved-list-import__result" role="status" data-playlist-import-summary></p>
     ${withEntries && preview.ref ? `${document.getElementById('saved-list-search-field').innerHTML}
-    <div class="navigation-tree navigation-tree--choice" data-saved-list-entries></div>` : ''}${missing}</li>`;
+    <div class="navigation-tree navigation-tree--choice" data-saved-list-entries></div><p class="saved-list-import__more" data-playlist-import-more hidden></p>` : ''}${missing}</li>`;
 }
 
 // What the import is doing. The bar shows only for work that says how far it is; without a text nothing shows.
@@ -1038,14 +1041,19 @@ async function openPlaylistImport(files) {
         const { find } = SAVED_LIST_KINDS[playlistImportMode(entry)];
         Object.assign(row.querySelector('input[type="search"]'), { placeholder: find, ariaLabel: find });
         listed.innerHTML = playlistImportEntriesHtml(entry);
+        const { others } = entry.lists[entry.kind];
+        const more = row.querySelector('[data-playlist-import-more]');
+        more.hidden = !others.length || Boolean(entry.found);
+        more.textContent = `and ${others.length.toLocaleString('en-US')} more`;
       };
       // The entries come as a request of their own, once for each kind that is looked at.
       const readEntries = async (index) => {
         const { preview, kind, lists } = entries[index];
         if (files.length > 1 || !preview.ref || lists[kind].read) return;
         try {
-          lists[kind].read = (await requestSavedLists(`/utilities/imports/local-playlists/entries?${new URLSearchParams({ ref: preview.ref, kind })}`,
-            { signal: reading.signal })).entries;
+          const { entries: read, others } = await requestSavedLists(`/utilities/imports/local-playlists/entries?${new URLSearchParams({ ref: preview.ref, kind })}`,
+            { signal: reading.signal });
+          Object.assign(lists[kind], { read, others });
           show(index);
         } catch (error) { if (!reading.signal.aborted) document.getElementById('app-form-error').textContent = error.message; }
       };
@@ -1062,10 +1070,10 @@ async function openPlaylistImport(files) {
           show(index);
         });
         listed.addEventListener('click', (event) => {
-          const { added, dropped, read } = entry.lists[entry.kind];
+          const { added, dropped, read, others } = entry.lists[entry.kind];
           const key = event.target.closest('[data-saved-list-remove]')?.dataset.savedListRemove;
           const id = Number(key || event.target.closest('[data-saved-list-entry]')?.dataset.savedListEntry);
-          const inFile = read?.some((item) => item.id === id);
+          const inFile = others.includes(id) || read?.some((item) => item.id === id);
           if (!id || event.target.closest('[data-move-album]')) return;
           if (key) {
             if (!added.delete(id)) dropped.add(id);
@@ -1102,8 +1110,8 @@ async function openPlaylistImport(files) {
               { method: 'POST', body: file, signal: reading.signal, onProgress: showRead })).preview;
             entry.kind = entry.preview.kind;
             entry.order = entry.preview.relisten ? 'year' : NEW_ALBUM_TOP_SETTINGS.order;
-            // What the file holds as read here, and what its owner changes before the import.
-            entry.lists = Object.fromEntries(['playlist', 'album_top'].map((kind) => [kind, { read: null, added: new Map(), dropped: new Set(), places: null }]));
+            // What the file holds as read here (`others`: the ids of those not shown), and what its owner changes before the import.
+            entry.lists = Object.fromEntries(['playlist', 'album_top'].map((kind) => [kind, { read: null, others: [], added: new Map(), dropped: new Set(), places: null }]));
           } catch (error) { entry.error = error.message; }
           if (reading.signal.aborted) return;
           read += file.size;

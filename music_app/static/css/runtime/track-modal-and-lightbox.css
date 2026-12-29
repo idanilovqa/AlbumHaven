@@ -608,8 +608,6 @@
   display: none;
 }
 .image-lightbox:focus { outline: none; }
-/* Art that was opened with the pointer gets the focus back without a ring. */
-.is-focus-quiet:focus-visible { outline: none !important; }
 /* The full size is still coming: a small spinner right under the preview. It takes no room, so the picture stays
    where it is, and a picture that comes at once never shows it. */
 .image-lightbox:has(> .image-lightbox-waiting:not([hidden])) { flex-direction: column; gap: 0; }

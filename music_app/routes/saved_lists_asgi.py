@@ -328,8 +328,8 @@ async def playlist_file_read(request: Request, filename: str = "") -> Response:
 @router.get("/utilities/imports/local-playlists/entries")
 async def playlist_file_entries(request: Request, ref: str = "", kind: str = PLAYLIST) -> JSONResponse:
     """What a read file would import, for its preview."""
-    return await _answer(request, lambda connection, account, library: {
-        "entries": playlist_import.read_import(connection, account, library, ref, kind)})
+    return await _answer(request, lambda connection, account, library: dict(zip(
+        ("entries", "others"), playlist_import.read_import(connection, account, library, ref, kind))))
 
 
 @router.post("/utilities/imports/local-playlists/import")

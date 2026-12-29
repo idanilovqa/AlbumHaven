@@ -667,7 +667,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0730_album_track_table_edge.sql",
         "0731_lastfm_history_import.sql",
         "0750_foobar_import.sql",
-        "0795_foobar_source_files.sql",
+        "0751_foobar_source_files.sql",
     ]
 
 

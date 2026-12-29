@@ -125899,6 +125899,7 @@
       "both-discs-headed-by-their-musicbrainz-names",
       "second-disc-songs-numbered-from-one-and-corrected",
       "rescan-brings-no-second-card",
+      "log-history-names-the-joined-disc",
       "title-correction-has-undo"
     ],
     "mutationOwnership": {

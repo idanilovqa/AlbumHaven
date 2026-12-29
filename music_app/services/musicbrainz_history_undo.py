@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from music_app.services import musicbrainz_history as history
+from music_app.services.album_bonus_joins import disc_of_release_sql, is_full_disc
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.storage_devices import own_new_name
@@ -64,20 +65,23 @@ ALREADY_APART = "These bonus songs are already back on their own album."
 BONUS_ALBUM_GONE = "Cannot undo: the bonus album is no longer in the library. Nothing was changed."
 
 
-def _taken_apart_message(title: str, count: int, main_title: str, elsewhere: Sequence[str] = ()) -> str:
+def _taken_apart_message(title: str, count: int, main_title: str, elsewhere: Sequence[str] = (), *,
+                         full_disc: bool = False) -> str:
     """The Undo's Log History line, by the songs that went back; when none did, the albums they are on
     (``elsewhere``), or that they had left already."""
     if not count and elsewhere:
-        return f"The bonus songs of {title} are songs of {', '.join(elsewhere)} now. No file was moved."
+        return (f"The {'songs' if full_disc else 'bonus songs'} of {title} are songs of {', '.join(elsewhere)} now."
+                " No file was moved.")
     if not count:
-        return (f"Bonus songs of {title} are no longer shown under {main_title or 'their main album'}. They had"
-                " already left it, so nothing was moved.")
+        return (f"{'Songs' if full_disc else 'Bonus songs'} of {title} are no longer shown under"
+                f" {main_title or 'their main album'}. They had already left it, so nothing was moved.")
     from music_app.services.album_bonus_join_apply import songs_text
 
+    songs = songs_text(count, full_disc=full_disc)
     if count == 1:
-        return (f"{songs_text(1)} is on {title} again, apart from the album it was joined to. It is not joined again"
+        return (f"{songs} is on {title} again, apart from the album it was joined to. It is not joined again"
                 " by itself. No file was moved.")
-    return (f"{songs_text(count)} are on {title} again, apart from the album they were joined to. They are not"
+    return (f"{songs} are on {title} again, apart from the album they were joined to. They are not"
             " joined again by themselves. No file was moved.")
 LIBRARY_BUSY = "The library is being updated. Try again in a moment."
 
@@ -291,7 +295,10 @@ _CUE_TAGS_SQL = _active_library_cte() + f"""
 # album, whose row the join keeps.
 _BONUS_JOIN_SQL = _active_library_cte() + f"""
     select joins.id, joins.library_id, joins.bonus_album_key as album_key, joins.state, joins.reason,
-           joins.applied_at is not null as applied, {_album_sql("joined")}
+           joins.applied_at is not null as applied, {disc_of_release_sql()} as disc_of_release,
+           (select albums.metadata ->> 'edition' from library.local_albums albums
+             where albums.library_id = joins.library_id and albums.album_key = joins.bonus_album_key) as edition,
+           {_album_sql("joined")}
     from library.album_bonus_joins joins
     join active_library on active_library.library_id = joins.library_id
     cross join lateral (select joins.library_id, joins.bonus_album_key as album_key) joined
@@ -694,13 +701,14 @@ class HistoryUndo:
                 connection.rollback()
                 return LIBRARY_BUSY
             title = str(record["album"].get("album_title") or "")
+            full_disc = is_full_disc(record["rows"][0].get("disc_of_release"), title, record["rows"][0].get("edition"))
             back = _mapping(_first_row(connection.execute(_GIVEN_BACK_SQL, {
                 "away": away, "library_id": library_id, "bonus_key": str(record["album_key"])})))
             logged = append_params(history.entry(
-                "album_bonus_join_undo", album=record["album"], files=[str(path) for path in back["paths"] or []],
-                count=int(back["songs"]),
+                "album_disc_join_undo" if full_disc else "album_bonus_join_undo", album=record["album"],
+                files=[str(path) for path in back["paths"] or []], count=int(back["songs"]),
                 message=_taken_apart_message(title, int(back["songs"]), str(row.get("main_title") or ""),
-                                             [str(name) for name in back["elsewhere"] or []])),
+                                             [str(name) for name in back["elsewhere"] or []], full_disc=full_disc)),
                 scope=history.scope(library_id=library_id, account_id=actor_account_id))
             connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
                                              "actor": actor_account_id, **logged})

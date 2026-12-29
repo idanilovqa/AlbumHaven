@@ -350,7 +350,8 @@ test('FTC-MBID-064 the album\'s first disc and its joined disc are headed by the
   });
 
 test('FTC-MBID-070 two folders that are the two discs of one release are one album under its title, with both discs named, at PC width and at 390 px', tag,
-  async ({ page, galleryActions, appBarActions, settingsModalAppBarActions, utilityEditsQueueActions, utilityTabBarActions, stepLogger }) => {
+  async ({ page, galleryActions, appBarActions, settingsModalAppBarActions, utilityEditsQueueActions, utilityLogHistoryActions,
+    utilityTabBarActions, stepLogger }) => {
     test.setTimeout(600000);
     const albums = artistAlbums({ page, galleryActions });
     const [first, second] = WHOLE_DISC_RELEASE.discs;
@@ -380,6 +381,17 @@ test('FTC-MBID-070 two folders that are the two discs of one release are one alb
     await stepLogger.step('A full rescan brings no second card back', async () => {
       await rescan(galleryActions, appBarActions);
       await albums.expectAlbums([{ title: WHOLE_DISC_RELEASE.title, songs }]);
+    });
+    await stepLogger.step('Log History calls it a joined disc, not bonus songs', async () => {
+      const history = utilityLogHistoryActions.utilityLogHistoryTab;
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('log-history');
+      await utilityLogHistoryActions.waitForReady();
+      await utilityLogHistoryActions.selectEntryByAction('Disc joined to album', { timeout: 60000 });
+      await expect(history.activeListItem).toHaveCount(1);
+      await expect(history.detail).toContainText(`${second.songs.length} songs of ${fixture.bonus.title} joined`);
+      await expect(history.detail).not.toContainText('bonus songs');
+      await settingsModalAppBarActions.closeSettings();
     });
     await stepLogger.step('The title is an applied change in the Edits Queue, and its Undo shows the files\' title again', async () => {
       await settingsModalAppBarActions.openSettings();

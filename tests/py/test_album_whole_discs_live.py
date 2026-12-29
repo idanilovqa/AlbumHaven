@@ -9,7 +9,7 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_album_bonus_join_apply_live import _headings, _on, _songs
+from tests.py.test_album_bonus_join_apply_live import _headings, _logged, _on, _songs
 from tests.py.test_album_bonus_join_hidden_live import _connect, _undo_join
 from tests.py.test_album_bonus_join_scan_live import _albums, _entries, _gallery, _rescan
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
@@ -99,8 +99,13 @@ def test_live_two_cut_titled_folders_are_one_album_of_two_named_discs_under_the_
         drain(fixture.config, connect=isolatedPostgres._connect)
         corrections.refresh(album_ids=[first["id"], second["id"]])
 
-    _undo_join(fixture, library_id)
+    _undo_join(fixture, library_id, "album_disc_join")
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert {event_type: [entry["action"] for entry in _logged(connection, library_id, event_type)]
+                for event_type in ("album_disc_join", "album_disc_join_undo", "album_bonus_join",
+                                   "album_bonus_join_undo")} == {
+            "album_disc_join": ["Disc joined to album"], "album_disc_join_undo": ["Disc put back on its album"],
+            "album_bonus_join": [], "album_bonus_join_undo": []}
         assert _on(connection, second["track_ids"]) == {second["album_key"]}, "Undo gives the second disc back"
         assert _on(connection, first["track_ids"]) == {first["album_key"]}
         assert _gallery(connection, library_id, *keys) == set(keys)

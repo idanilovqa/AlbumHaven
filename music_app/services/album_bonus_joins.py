@@ -79,6 +79,30 @@ def joined_disc_titles_sql(decisions: str = "library.local_album_musicbrainz_rel
         ) medium on true"""
 
 
+def disc_of_release_sql() -> str:
+    """Whether the albums of a join (``joins``) are matched to two discs of the join's one release, by their keys, and
+    the joined album holds as many songs as its disc has."""
+    return """coalesce((
+          select own.disc_position = joins.bonus_disc and main_match.disc_position <> own.disc_position
+             and cardinality(joins.bonus_track_ids) = (
+               select jsonb_array_length(media.item -> 'tracks')
+               from integration.musicbrainz_releases edition
+               cross join lateral jsonb_array_elements(edition.media) as media(item)
+               where edition.mbid = own.release_mbid and media.item ->> 'position' = own.disc_position::text limit 1)
+          from library.local_album_musicbrainz_releases own
+          join library.local_album_musicbrainz_releases main_match
+            on main_match.library_id = own.library_id and main_match.album_key = joins.main_album_key
+           and main_match.state = 'release' and main_match.release_mbid = own.release_mbid
+          where own.library_id = joins.library_id and own.album_key = joins.bonus_album_key
+            and own.state = 'release' and own.release_mbid = joins.release_mbid), false)"""
+
+
+def is_full_disc(disc_of_release: object, title: object, edition: object) -> bool:
+    """Whether a join is of a full disc of the album's release (``disc_of_release_sql``), which Log History calls a
+    disc. One whose title or edition tag calls it a bonus is the album's bonus songs, whatever disc it is."""
+    return bool(disc_of_release) and not _named_bonus({"title": title, "edition": edition})
+
+
 # An album title, edition tag or disc title that calls its songs a bonus.
 _BONUS_NAME = re.compile(r"\b(?:bonus|extras?)\b", re.IGNORECASE)
 # The bonus words a disc's own name carries in brackets: "Lantern Sessions (Bonus Disc)".

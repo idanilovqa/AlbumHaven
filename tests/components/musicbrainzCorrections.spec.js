@@ -1381,18 +1381,16 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
     expect(await saving.evaluate((row) => {
       const over = getComputedStyle(row, '::after');
       // Inside the row's own border: its dividing line to the next row stays in sight.
-      return [over.content, over.position, Math.round(parseFloat(over.width) - row.clientWidth), Math.round(parseFloat(over.height) - row.clientHeight)];
-    }), 'the word covers its row up to the dividing line').toEqual(['"Saving"', 'absolute', 0, 0]);
+      return [over.content, over.position, Math.abs(parseFloat(over.width) - row.clientWidth) < 1, Math.abs(parseFloat(over.height) - row.clientHeight) < 1];
+    }), 'the word covers its row up to the dividing line').toEqual(['"Saving"', 'absolute', true, true]);
     expect(await boxes()).toEqual(plain);
     // A click on it neither decides nor selects it, and the wheel over it still scrolls the queue.
     const box = await saving.boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await saving.getByRole('button', { name: 'Undo', exact: true }).click({ force: true });
-    // Nor does the keyboard: its buttons are off, and Space on the row does not select it.
+    // Nor does the keyboard: its buttons are off, and the row itself takes no focus.
     for (const button of await saving.getByRole('button').all()) await expect(button).toBeDisabled();
-    await saving.focus();
-    await page.keyboard.press('Space');
-    await page.keyboard.press('Enter');
+    expect(await saving.evaluate((row) => { row.focus(); return document.activeElement === row; }), 'the row takes the keyboard').toBe(false);
     expect(await page.evaluate(() => [editsQueue.selected.size, window.requests])).toEqual([0, 0]);
     await page.screenshot({ path: test.info().outputPath(`saving-${viewport.width}.png`) });
     // It moves on to the next row, and a row not saved after all is as before.

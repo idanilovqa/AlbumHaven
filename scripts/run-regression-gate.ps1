@@ -349,6 +349,40 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
     } "Measured targets $TargetList"
 }
 
+# Evidence only, never merged: the measured targets on main and on this commit in turns on one machine. Each side is
+# its own checkout, running its own gate, app, library and page in a process of its own; which goes first alternates
+# with the repetition.
+function Invoke-PairedTargets {
+    $mainRef = '87af91a704d79791e0443118eaa6f91c67d01115' # main f7972a8d0 with the same printed search span
+    $mainRoot = Join-Path ([IO.Path]::GetTempPath()) 'album-haven-paired-main'
+    if (-not (Test-Path -LiteralPath (Join-Path $mainRoot 'node_modules'))) {
+        & git init -q $mainRoot
+        & git -C $mainRoot fetch -q --depth 1 (& git -C $repositoryRoot remote get-url origin) $mainRef
+        if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the main side.' }
+        & git -C $mainRoot checkout -q --detach FETCH_HEAD
+        if ($LASTEXITCODE -ne 0) { throw 'Could not check out the main side.' }
+        # The two lock files differ only in the app's own version.
+        New-Item -ItemType Junction -Path (Join-Path $mainRoot 'node_modules') -Target (Join-Path $repositoryRoot 'node_modules') | Out-Null
+    }
+    $sides = @(@{ Name = 'main'; Root = $mainRoot }, @{ Name = 'ours'; Root = $repositoryRoot })
+    $done = @(Get-ChildItem -Path (Join-Path $repositoryRoot 'test-results\repetitions') -Directory -ErrorAction SilentlyContinue).Count
+    if ($done % 2) { [array]::Reverse($sides) }
+    foreach ($side in $sides) {
+        $head = & git -C $side.Root rev-parse HEAD
+        Write-Host "[paired-gate] repetition $($done + 1) side $($side.Name) $head"
+        if ($side.Name -eq 'main') {
+            Remove-Item -LiteralPath (Join-Path $mainRoot 'test-results') -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Invoke-Checked {
+            $env:ALBUM_HAVEN_PAIRED_SIDE = $side.Name
+            try {
+                & pwsh -NoProfile -File (Join-Path $side.Root 'scripts\run-regression-gate.ps1') -Gate focused -Targets $Targets -PostgresMajor $PostgresMajor
+            } finally { Remove-Item Env:ALBUM_HAVEN_PAIRED_SIDE }
+        } "Paired targets on $($side.Name)"
+        Write-Host "[paired-gate] end $($side.Name)"
+    }
+}
+
 if ($Gate -eq 'focused') {
     # The selected cases of the registry, planned into lanes by the runner, each with its isolated setup.
     $contract = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repositoryRoot 'tests\ci\functional-shards.json') | ConvertFrom-Json
@@ -381,6 +415,10 @@ if ($Gate -eq 'focused') {
     }
     # One performance shard per fixture profile and mode, each run the way PR Gates runs that kind of target.
     # Shard names are numbered: they also name the shard's databases, whose suffix is capped at 39 characters.
+    if ($focusedTargets.Count -and -not $env:ALBUM_HAVEN_PAIRED_SIDE) {
+        Invoke-PairedTargets
+        Complete-Gate
+    }
     $targetGroups = @($focusedTargets | Group-Object { "$($targetProfiles[$_])|$($targetModes[$_])|$($targetSeedProfiles[$_])" })
     for ($index = 0; $index -lt $targetGroups.Count; $index++) {
         $groupProfile, $groupMode, $groupSeed = $targetGroups[$index].Name.Split('|')

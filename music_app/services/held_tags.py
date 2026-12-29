@@ -13,7 +13,8 @@ from typing import NamedTuple
 from music_app.services.edit_tag_timings import file_write_step
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.metadata import (
-    EASY_TAG_NAMES, TagVerificationError, editable_tag_value, open_tag_file, requested_disc_number,
+    EASY_TAG_NAMES, TagVerificationError, editable_tag_value, open_tag_file, open_written_tags,
+    requested_disc_number,
 )
 from music_app.services.opened_tags import OpenedTagsOfOneSave, exact_stamp
 
@@ -98,7 +99,7 @@ def put_back_held_tags(path: Path, held: HeldTags) -> None:
         raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc
     try:
         with file_write_step("read_back", file_unchanged=False):
-            verified = open_tag_file(path, easy=True)
+            verified = open_written_tags(path)
             if verified is None:
                 raise RuntimeError("the file is no longer one with tags")
             wrong = [name for name, before in restored.items() if _values(verified, name) != before]

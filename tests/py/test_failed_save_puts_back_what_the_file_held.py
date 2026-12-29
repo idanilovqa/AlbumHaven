@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from mutagen.easyid3 import EasyID3
 from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, ID3
 from mutagen.mp4 import MP4, MP4Cover
 
 from music_app.routes import api_wave_a_asgi_routes
@@ -270,9 +271,9 @@ def _saved(jobs, workers=4, meanwhile=lambda: None):
 def _opens(monkeypatch):
     opened, open_file = [], metadata.MutagenFile
 
-    def counted(path, *args, **kwargs):
-        opened.append(str(path))
-        return open_file(path, *args, **kwargs)
+    def counted(source, *args, **kwargs):
+        opened.append(str(getattr(source, "name", source)))  # a path, or a file without its pictures
+        return open_file(source, *args, **kwargs)
 
     monkeypatch.setattr(metadata, "MutagenFile", counted)
     return opened
@@ -326,6 +327,33 @@ def test_every_kind_of_song_is_written_whole_from_its_opened_tags(monkeypatch, t
         "title": [title], "artist": ["Artist"], "album": ["Album"]}
     assert not with_picture or _picture(path) == _PICTURE
     assert decodes_cleanly(path) == pytest.approx(1, abs=0.1)
+
+
+@pytest.mark.parametrize("suffix", [".mp3", ".flac"])
+def test_reading_a_write_back_loads_no_picture_and_still_finds_a_wrong_value(monkeypatch, tmp_path, suffix):
+    path = tmp_path / f"01{suffix}"
+    if suffix == ".mp3":
+        _mp3(path, _FULL)
+        tags = ID3(path)
+        tags.add(APIC(encoding=3, mime="image/png", type=3, desc="", data=_PICTURE))
+        tags.save(path)
+    else:
+        write_tagged_track(path, seconds=1, encoder="flac", tags={"title": "Song"})
+        _add_picture(path)
+    read, open_file = [], metadata.MutagenFile
+
+    def noted(source, *args, **kwargs):
+        audio = open_file(source, *args, **kwargs)
+        read.append(_PICTURE[:64] in source.read(-1) if hasattr(source, "read") and not source.seek(0) else True)
+        return audio
+
+    monkeypatch.setattr(metadata, "MutagenFile", noted)
+    metadata.apply_text_repairs_to_file(path, {"title": "New"})
+    assert read == [True, False], "the write needs the picture, the check of its text does not"
+
+    monkeypatch.setattr(metadata, "open_written_tags", lambda target: {"title": ["Other"]})
+    with pytest.raises(metadata.TagVerificationError):
+        metadata.apply_text_repairs_to_file(path, {"title": "Newer"})
 
 
 def test_opened_tags_past_the_memory_limit_are_opened_again_by_the_write(monkeypatch, tmp_path):

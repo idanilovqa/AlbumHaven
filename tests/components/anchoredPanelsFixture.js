@@ -70,6 +70,7 @@ const NOT_AT_A_TRIGGER = {
   'runtime/loop-range-controls.js#render': 'a handle on its track',
   'runtime/problematic-files-virtual-list.js#renderPass': 'the room above and below the rows of a long list',
   'runtime/virtual-artist-grid.js#<top-level>': 'the gallery cards in the fold',
+  'runtime/gallery-card-component.js#probeGalleryGenrePills': 'genres measured out of sight',
   'runtime/gallery-main-interactions.js#openGalleryMainSurface': 'the phone drawer, under the app bar',
   'runtime/gallery-main-interactions.js#positionGalleryFamilyPanel': 'the closed Artist Family panel, under the gallery bar',
 };

@@ -171,6 +171,35 @@ test('request capture: the Send to menu reads the lists once, however long the p
   });
 });
 
+test('request capture: songs dragged to the side bar are one request when they are dropped, however far they are moved', async () => {
+  await measureInteractionContract('js:runtime/saved-lists.js#carrySongsToPlaylist', {
+    setup(moves) {
+      const loaded = load();
+      const listeners = {};
+      const classList = { add() {}, remove() {} };
+      const list = { dataset: { openSavedList: 'p2' }, classList };
+      Object.assign(loaded.context, { AbortController, showToast() {} });
+      Object.assign(loaded.context.document, {
+        createElement: () => node({ style: {} }), body: { append() {} }, documentElement: { classList },
+        elementFromPoint: () => ({ closest: () => list }),
+        addEventListener(type, listener) { listeners[type] = listener; },
+      });
+      return { ...loaded, moves, listeners };
+    },
+    async act({ capture, context, listeners, moves }) {
+      const from = capture.requests.length;
+      const at = { clientX: 5, clientY: 5, buttons: 1 };
+      const row = { querySelector: () => ({ dataset: { trackId: 's1', trackTitle: 'Ember' } }) };
+      assert.equal(context.carrySongsToPlaylist(at, [row]), true);
+      for (let move = 0; move < moves; move += 1) listeners.pointermove(at);
+      assert.equal(capture.requests.length, from);
+      listeners.pointerup(at);
+      await settle();
+      return { requests: since(capture, from) };
+    },
+  });
+});
+
 test('request capture: a search in the list window is one request once typing pauses', async () => {
   await measureInteractionContract('js:runtime/saved-lists.js#openSavedListDialog', {
     setup(letters) {
@@ -236,16 +265,17 @@ test('a slow answer for the playlist that was left never replaces the one opened
   assert.equal(context.openPlaylist('@playlist:p2').title, 'p2');
 });
 
-test('a lost connection leaves the open playlist on screen; a deleted playlist closes', async () => {
+test('a lost connection leaves the open playlist on screen; a deleted last playlist leaves nothing selected', async () => {
   const { context } = load();
-  let closed = 0;
-  Object.assign(context, { closeNonAlbumModal: () => { closed += 1; }, refreshOpenLooseTracksPage: () => {} });
+  const opened = [];
+  Object.assign(context, { PLAYLIST_PAGE_PREFIX: '@playlist:', openLooseTracksPage: ({ collectionName }) => { opened.push(collectionName); },
+    setLibraryNavigationMode: () => {}, refreshOpenLooseTracksPage: () => {} });
   context.fetch = () => Promise.reject(new TypeError('Failed to fetch'));
   context.refreshSavedLists('playlists');
   await settle(); await settle();
-  assert.equal(closed, 0);
+  assert.deepEqual(opened, []);
   context.fetch = async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: 'This list no longer exists.' }) });
   context.refreshSavedLists('playlists');
   await settle(); await settle();
-  assert.equal(closed, 1);
+  assert.deepEqual(opened, ['@playlist:none-playlists']);
 });

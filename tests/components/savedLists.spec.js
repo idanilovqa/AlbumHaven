@@ -107,7 +107,12 @@ async function openLibrary(page) {
       list.changed += '1';
       return answer({ ok: true, list, changed });
     }
-    if (part === 'items') list.changed += '1';
+    if (part === 'items') {
+      const changed = Object.values(request.postDataJSON())[0].length;
+      list.changed += '1';
+      list.count -= changed;
+      return answer({ ok: true, list, changed });
+    }
     if (request.method() === 'PATCH') list.title = request.postDataJSON().title;
     if (request.method() === 'DELETE' && !part) lists[kind] = lists[kind].filter(item => item !== list);
     return answer({ ok: true, list });
@@ -211,7 +216,8 @@ test('an Album Top is made from the library search and opens as a gallery of its
   await expect(row('Orchard')).toHaveAccessibleName(/Orchard.*Add$/);
   await row('Orchard').click({ position: { x: 90, y: 20 } });
   await expect(row('Orchard')).toHaveClass(/is-selected/);
-  await expect(row('Orchard')).toHaveAccessibleName(/Orchard.*Added$/);
+  // The highlight alone says that it is added.
+  await expect(row('Orchard').locator('.action-button__icon')).toHaveCount(0);
   const count = dialog(page).locator('[data-saved-list-count]');
   await expect(count).toHaveText('1 album added');
   await row('Harvest').click();
@@ -269,10 +275,13 @@ test('an Album Top is made from the library search and opens as a gallery of its
   await expect(tree(page)).not.toContainText('Sunday');
   expect(writes.at(-1).slice(0, 2)).toEqual(['DELETE', '/album-tops/made']);
   expect(galleries()).toBe(before + 1);
-  // Without another top the whole gallery shows.
+  // Without another top nothing is selected, and the side bar stays with the Album Tops.
   writes.lists['album-tops'] = [];
   await page.evaluate(() => refreshSavedLists('album-tops', new Set(['t1'])));
-  await expect(page.locator('[data-gallery-context-name]')).toHaveText('Gallery');
+  await expect(page.locator('#non-album-modal')).toContainText('Nothing is selected');
+  await expect.poll(galleries).toBe(before + 2);
+  await expect(page.locator('#library-navigation-heading')).toHaveText('Album Tops');
+  await expect(tree(page)).toContainText('No Album Tops yet');
 });
 
 const playlistFile = name => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from('x') });
@@ -385,6 +394,110 @@ test('a playlist song names its artist under the title and its cover opens full 
   await expect(first.locator('[data-cdt-column="album"]')).toHaveText('Static Bloom • 1998');
   await first.getByRole('button', { name: 'Enlarge Cover of Static Bloom' }).click();
   await expect(page.locator('#image-lightbox')).toBeVisible();
+});
+
+test('selected songs are removed from the open playlist by the right-click menu, and the page stays where it is', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const writes = await openLibrary(page);
+  await page.getByRole('button', { name: 'Playlists', exact: true }).click();
+  await tree(page).getByText('Late night').click();
+  await expect(songTitles(page)).toHaveCount(100);
+  const title = row => songTitles(page).nth(row).locator('.album-track-table__title');
+  for (const row of [40, 41]) await title(row).click({ modifiers: ['ControlOrMeta'] });
+  const before = writes.reads.length;
+  const place = await title(42).evaluate(element => element.getBoundingClientRect().top);
+  await title(41).click({ button: 'right' });
+  await rightClickMenu(page).getByText('Remove from Playlist').click();
+  await expect(rightClickMenu(page)).toBeHidden();
+  await expect(songTitles(page)).toHaveCount(98);
+  await expect(title(40)).toContainText('Song 43');
+  await expect(songTitles(page).nth(40).locator('.album-track-table__number')).toHaveText('41');
+  await expect(page.locator('#non-album-modal')).toContainText('128 songs • 7h 6m');
+  await expect(tree(page).locator('[data-open-saved-list="p1"]')).toContainText('128');
+  expect(writes).toEqual([['DELETE', '/playlists/p1/items', { track_ids: [41, 42].map(fileRef) }]]);
+  // The live feed's own word of it reads no songs again either.
+  await page.evaluate(() => refreshSavedLists('playlists', new Set(['p1'])));
+  expect(writes.reads.slice(before).filter(name => name.endsWith('/songs'))).toEqual([]);
+  expect(Math.abs(await title(40).evaluate(element => element.getBoundingClientRect().top) - place)).toBeLessThan(120);
+});
+
+test('selected songs dragged onto a playlist in the side bar are added to it', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const writes = await openLibrary(page);
+  writes.lists.playlists.push({ ref: 'p2', title: 'Road trip', count: 4 });
+  await page.getByRole('button', { name: 'Playlists', exact: true }).click();
+  await tree(page).getByText('Late night').click();
+  await expect(songTitles(page)).toHaveCount(100);
+  const title = row => songTitles(page).nth(row).locator('.album-track-table__title');
+  for (const row of [1, 2]) await title(row).click({ modifiers: ['ControlOrMeta'] });
+  const from = await title(2).boundingBox();
+  const middle = async (locator) => {
+    const box = await locator.boundingBox();
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  };
+  const list = name => tree(page).getByText(name);
+  const pick = async () => {
+    await page.mouse.move(from.x + 20, from.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 40, from.y + 8);
+  };
+  const label = page.locator('.carried-songs');
+  const selected = page.locator('#non-album-modal .album-track-table__row--selected');
+  await pick();
+  await expect(label).toHaveText('2 songs');
+  // The open playlist takes nothing of its own; the other one shows that it will.
+  await page.mouse.move(...await middle(list('Late night')), { steps: 4 });
+  await expect(tree(page).locator('.is-drop-target')).toHaveCount(0);
+  await page.mouse.move(...await middle(list('Road trip')), { steps: 4 });
+  await expect(tree(page).locator('.is-drop-target')).toContainText('Road trip');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect(label).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await pick();
+  await page.mouse.move(...await middle(list('Road trip')), { steps: 4 });
+  await page.mouse.up();
+  await expect(tree(page).locator('[data-open-saved-list="p2"]')).toContainText('6');
+  await expect(label).toHaveCount(0);
+  expect(writes).toEqual([['POST', '/playlists/p2/items', { track_ids: [2, 3].map(fileRef) }]]);
+  await expect(page.locator('#non-album-modal')).toContainText('Late night');
+  // Up or down, the drag still changes the selection.
+  await expect(selected).toHaveCount(2);
+  await page.mouse.move(from.x + 20, from.y + 6);
+  await page.mouse.down();
+  const above = await title(1).boundingBox();
+  await page.mouse.move(above.x + 20, above.y + 6, { steps: 4 });
+  await page.mouse.up();
+  await expect(selected).toHaveCount(0);
+});
+
+test('a deleted playlist gives way to another playlist, and the last one to a page with nothing selected', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const writes = await openLibrary(page);
+  writes.lists.playlists.push({ ref: 'p2', title: 'Road trip', count: 4 });
+  // An Album Top was open before; it must not come back.
+  await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
+  await tree(page).getByText('Best of 2024').click();
+  await expect(page.locator('[data-gallery-context-name]')).toHaveText('Best of 2024');
+  await page.getByRole('button', { name: 'Playlists', exact: true }).click();
+  await tree(page).getByText('Late night').click();
+  const list = page.locator('#non-album-modal');
+  const remove = async () => {
+    await page.getByRole('button', { name: 'Edit Playlist' }).click();
+    for (const asked of ['Edit Playlist', 'Delete ']) {
+      await expect(dialog(page)).toContainText(asked);
+      await dialog(page).getByRole('button', { name: 'Delete' }).click();
+    }
+    await expect(dialog(page)).toBeHidden();
+  };
+  await remove();
+  await expect(list).toContainText('Road trip');
+  await expect(tree(page).locator('.is-selected')).toContainText('Road trip');
+  await remove();
+  await expect(list).toContainText('Nothing is selected');
+  await expect(page.getByRole('button', { name: 'Edit Playlist' })).toHaveCount(0);
+  await expect(page.locator('#library-navigation-heading')).toHaveText('Playlists');
+  await expect(tree(page)).toContainText('No Playlists yet');
 });
 
 test('the notice that settings have not synced can be closed and stays closed until they are saved', async ({ page }) => {

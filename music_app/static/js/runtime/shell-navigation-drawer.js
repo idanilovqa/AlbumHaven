@@ -156,12 +156,13 @@ const LIBRARY_NAVIGATION_MODES = {
   playlists: {
     heading: 'Playlists',
     headerAction: () => newSavedListButtonHtml('playlists'),
-    onScreen: (_view, pageOpen) => pageOpen && Boolean(playlistPageRef(state.ui?.nonAlbumCollectionName)),
+    onScreen: (_view, pageOpen) => pageOpen && !['', noSavedListRef('album-tops')].includes(playlistPageRef(state.ui?.nonAlbumCollectionName)),
   },
   'album-tops': {
     heading: 'Album Tops',
     headerAction: () => newSavedListButtonHtml('album-tops'),
-    onScreen: (view, pageOpen) => !pageOpen && Boolean(resolveViewAlbumTop(view)),
+    onScreen: (view, pageOpen) => (pageOpen ? playlistPageRef(state.ui?.nonAlbumCollectionName) === noSavedListRef('album-tops')
+      : Boolean(resolveViewAlbumTop(view))),
   },
 };
 

@@ -131,7 +131,7 @@ function openSavedList(mode, ref) {
   void showAlbumTopGallery({ selected_album_top: ref });
 }
 
-// The gallery of one Album Top, or All artists once it is gone.
+// The gallery of one Album Top, or All artists.
 function showAlbumTopGallery(request, push = true) {
   return fetchAndRender(buildUrl({
     surface_request: 'albums', visible_library_categories: state.view?.visible_library_categories || [], ...request,
@@ -162,8 +162,14 @@ function savedListEditButtonHtml(mode, className) {
 
 // ---- The playlist page (openNonAlbumModal asks these for a page key that names a playlist)
 
+// The page of a section whose last list was deleted: nothing is selected, and the side bar stays in that section.
+const noSavedListRef = (mode) => `none-${mode}`;
+const noSavedListPages = Object.fromEntries(Object.entries(SAVED_LIST_KINDS).map(([mode, { heading }]) => (
+  [noSavedListRef(mode), { ref: noSavedListRef(mode), title: heading, count: 0, rows: [], after: null, none: true }])));
+
 function openPlaylist(pageKey) {
   const ref = playlistPageRef(pageKey);
+  if (noSavedListPages[ref]) return noSavedListPages[ref];
   return ref && savedLists.playlist?.ref === ref ? savedLists.playlist : null;
 }
 
@@ -173,7 +179,7 @@ function playlistPageTitle(pageKey) {
 
 // The phone's page header takes the place of the playlist's own.
 function syncMobilePlaylistEditButton(header, page) {
-  const shown = page?.kind === 'non-album' && Boolean(openPlaylist(page.collectionName));
+  const shown = page?.kind === 'non-album' && openPlaylist(page.collectionName)?.none === false;
   const actions = header.querySelector('[data-playlist-actions]');
   if (!shown) actions?.remove();
   else if (!actions) {
@@ -185,6 +191,7 @@ let playlistReads = 0;
 async function loadPlaylistPage(pageKey, { more = false } = {}) {
   const ref = playlistPageRef(pageKey);
   const held = openPlaylist(pageKey);
+  if (held?.none) return [];
   const after = more ? held?.after : 0;
   if (more && !after) return [];
   const read = more ? playlistReads : ++playlistReads;
@@ -194,7 +201,7 @@ async function loadPlaylistPage(pageKey, { more = false } = {}) {
   const rows = answer.library_non_album_tracks || [];
   savedLists.playlist = more
     ? Object.assign(held, { rows: held.rows.concat(rows), after: answer.after })
-    : { ref, title: answer.list.title, count: answer.list.count, seconds: answer.duration_seconds, rows, after: answer.after };
+    : { ref, title: answer.list.title, count: answer.list.count, seconds: answer.duration_seconds, rows, after: answer.after, none: false };
   return rows;
 }
 
@@ -243,6 +250,8 @@ function showSavedListTitle(mode, title) {
 // entries are not the ones already read.
 async function refreshSavedLists(mode, changed = null) {
   const ref = openSavedListRef(mode);
+  // This tab takes songs out of the open playlist and its rows itself.
+  if (ref && changed?.has(ref) && playlistRemovals.has(ref)) return;
   const listed = () => savedLists.lists[mode]?.find((item) => item.ref === ref);
   const before = listed()?.changed;
   const known = savedLists.lists[mode];
@@ -266,8 +275,34 @@ async function refreshSavedLists(mode, changed = null) {
   if (changed && !changed.has(ref)) return;
   if (mode === 'playlists') {
     void loadPlaylistPage(state.ui.nonAlbumCollectionName).then(refreshOpenLooseTracksPage)
-      .catch((error) => { if (error.gone) closeNonAlbumModal(); });
+      .catch((error) => { if (error.gone) savedListRemoved(mode, ref, known); });
   } else void showAlbumTopGallery({ selected_album_top: ref }, false);
+}
+
+// The open playlist's rows leave the table in place: the page keeps its scroll and reads no songs again.
+const playlistRemovals = new Set();
+async function removeFromPlaylist(entries) {
+  const pageKey = state.ui.nonAlbumCollectionName;
+  const held = openPlaylist(pageKey);
+  if (!held || playlistRemovals.has(held.ref)) return;
+  playlistRemovals.add(held.ref);
+  try {
+    const { list, changed } = await changeSavedList('playlists', 'DELETE', `${held.ref}/items`, { track_ids: entries.map(({ id }) => id) });
+    const gone = new Set(entries.map(({ id }) => id));
+    const seconds = (rows) => rows.reduce((sum, row) => sum + (Number(row.duration_seconds) || 0), 0);
+    const left = held.rows.filter((row) => !gone.has(row.track_id));
+    Object.assign(held, { seconds: held.seconds - seconds(held.rows) + seconds(left), rows: left, count: list.count });
+    if (openPlaylist(pageKey) === held) {
+      if (!left.length && held.after) await loadPlaylistPage(pageKey);
+      refreshOpenLooseTracksPage();
+    }
+    showToast(`${savedListCount('playlists', changed)} removed from ${list.title}`);
+    await loadSavedLists('playlists', { fresh: true });
+  } catch (error) {
+    showToast(error.message, 'error', 3200);
+  } finally {
+    playlistRemovals.delete(held.ref);
+  }
 }
 
 const removedSavedLists = new Set();
@@ -280,8 +315,11 @@ function savedListRemoved(mode, ref, known = savedLists.lists[mode] || []) {
     const place = known.findIndex((item) => item.ref === ref);
     const next = known[place + 1] || known[place - 1];
     if (next) openSavedList(mode, next.ref);
-    else if (mode === 'playlists') closeNonAlbumModal();
-    else void showAlbumTopGallery({ all_artists_active: true });
+    else {
+      openLooseTracksPage({ collectionName: `${PLAYLIST_PAGE_PREFIX}${noSavedListRef(mode)}` });
+      // The deleted top's gallery is not kept under the page.
+      if (mode === 'album-tops') void showAlbumTopGallery({ all_artists_active: true }, false);
+    }
   }
   void setLibraryNavigationMode(mode);
 }
@@ -291,9 +329,8 @@ function savedListRemoved(mode, ref, known = savedLists.lists[mode] || []) {
 // A click anywhere on a found row adds its song or album. Only the X beside a row in the list takes it out
 // (owner 2026-12-29).
 function savedListEntryHtml(mode, item, { chosen, selected }) {
-  const mark = !chosen
-    ? `<span class="ui-button ui-button--icon action-button action-button--bare" role="img" aria-label="Add">${ButtonComponent.renderIconSvg('add', { className: 'action-button__icon' })}</span>`
-    : selected ? `<span class="saved-list-entry__added" role="img" aria-label="Added">${ButtonComponent.renderIconSvg('check', { className: 'action-button__icon' })}</span>` : '';
+  const mark = chosen ? ''
+    : `<span class="ui-button ui-button--icon action-button action-button--bare" role="img" aria-label="Add">${ButtonComponent.renderIconSvg('add', { className: 'action-button__icon' })}</span>`;
   const row = window.NavigationTree.renderItem({
     variant: 'wide',
     action: true,
@@ -309,7 +346,7 @@ function savedListEntryHtml(mode, item, { chosen, selected }) {
   });
   const remove = chosen ? ButtonComponent.renderActionButton({ ariaLabel: `Remove ${item.title || ''}`, icon: 'close', presentation: 'bare',
     attributes: { 'data-saved-list-remove': String(item.id) } }) : '';
-  return `<div class="saved-list-entry${chosen ? ' saved-list-entry--chosen' : ''}">${row}${remove}</div>`;
+  return `<div class="saved-list-entry${mode === 'playlists' ? ' saved-list-entry--song' : ''}${chosen ? ' saved-list-entry--chosen' : ''}">${row}${remove}</div>`;
 }
 
 function savedListCountText(mode, held, chosen) {
@@ -518,6 +555,11 @@ function installSendToList(menu, close) {
     else if (event.target.closest('.album-card-context-menu-item')) closeSendToList(menu.querySelector('[data-send-to-list]'));
   });
   menu.addEventListener('click', (event) => {
+    if (event.target.closest('[data-remove-from-playlist]')) {
+      close();
+      void removeFromPlaylist(menu.sendEntries);
+      return;
+    }
     const item = event.target.closest('[data-send-to-list]');
     if (!item) return;
     // The page's own click handlers close every menu.
@@ -539,6 +581,48 @@ async function sendToSavedList(mode, ref, entries) {
   } catch (error) {
     showToast(error.message, 'error', 3200);
   }
+}
+
+// Selected songs dragged onto a playlist in the side panel are added to it, as by Send to Playlist.
+function carrySongsToPlaylist(event, rows) {
+  const entries = songEntriesOfRows(rows);
+  if (!entries.length || state.ui.libraryNavigationMode !== 'playlists' || !savedListAllowed('playlists', 'items.manage')) return false;
+  const label = document.createElement('div');
+  label.className = 'album-card-context-menu carried-songs';
+  label.textContent = savedListCount('playlists', entries.length);
+  document.body.append(label);
+  document.documentElement.classList.add('is-carrying-songs');
+  let target = null;
+  const follow = ({ clientX, clientY }) => {
+    Object.assign(label.style, { left: `${clientX + 14}px`, top: `${clientY + 14}px` });
+    const over = document.elementFromPoint(clientX, clientY)?.closest('#sidebar-list [data-open-saved-list]');
+    target?.classList.remove('is-drop-target');
+    target = over && over.dataset.openSavedList !== openSavedListRef('playlists') ? over : null;
+    target?.classList.add('is-drop-target');
+  };
+  const listening = new AbortController();
+  const drop = () => {
+    listening.abort();
+    label.remove();
+    document.documentElement.classList.remove('is-carrying-songs');
+    target?.classList.remove('is-drop-target');
+  };
+  const listener = { capture: true, signal: listening.signal };
+  document.addEventListener('pointermove', (move) => { if (move.buttons) follow(move); else drop(); }, listener);
+  document.addEventListener('pointerup', (up) => {
+    follow(up);
+    const ref = target?.dataset.openSavedList;
+    drop();
+    if (ref) void sendToSavedList('playlists', ref, entries);
+  }, listener);
+  document.addEventListener('pointercancel', drop, listener);
+  document.addEventListener('keydown', (key) => {
+    if (key.key !== 'Escape') return;
+    key.stopPropagation();
+    drop();
+  }, listener);
+  follow(event);
+  return true;
 }
 
 // What a menu sends: the songs of table rows (their Play buttons hold the file's reference), or a gallery card's

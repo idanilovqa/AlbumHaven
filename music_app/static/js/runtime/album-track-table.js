@@ -610,6 +610,8 @@ var TrackSelectionController = class {
   constructor(root, options = {}) {
     this.root = root;
     this.onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
+    // Takes selected rows that are dragged sideways, or answers false to leave the drag to the selection.
+    this.onCarry = typeof options.onCarry === 'function' ? options.onCarry : () => false;
     this.onCountChange = typeof options.onCountChange === 'function' ? options.onCountChange : () => {};
     this.scrollTarget = options.scrollTarget || root?.closest?.('.non-album-modal-table-wrap') || root;
     this.selectedPaths = new Set();
@@ -792,6 +794,20 @@ var TrackSelectionController = class {
     }
   }
 
+  // Rows dragged up or down change the selection; a selected row dragged sideways takes the selection along.
+  carry(event) {
+    const gesture = this.gesture;
+    const sideways = Math.abs(Number(event.clientX || 0) - gesture.startX);
+    if (gesture.rangeSelected || sideways <= 8 || sideways <= Math.abs(Number(event.clientY || 0) - gesture.startY)) return false;
+    const selected = [...gesture.baseSelection];
+    if (this.onCarry(event, selected.map(path => this.rowByPath.get(path))) === false) return false;
+    this.clearHold();
+    this.sync(selected);
+    this.gesture = null;
+    this.suppressClick = true;
+    return true;
+  }
+
   handlePointerMove(event) {
     const gesture = this.gesture;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
@@ -814,6 +830,7 @@ var TrackSelectionController = class {
       event.preventDefault?.();
       return;
     }
+    if (this.carry(event)) return;
     const path = this.pathForRow(this.rowFromEvent(event));
     if (!path || path === gesture.path) return;
     // A drag selects its range instead; a hold that already fired stays part of it.

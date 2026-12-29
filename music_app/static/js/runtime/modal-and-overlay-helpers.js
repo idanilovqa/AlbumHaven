@@ -190,12 +190,14 @@ function showLooseTracksContextMenu(event) {
   }
   const entries = songEntriesOfRows(rows);
   const sendItem = sendToListItemHtml('playlists', entries);
+  const removeItem = sendItem && !event.target?.closest?.('#track-modal') && openSavedListRef('playlists')
+    ? '<button type="button" class="album-card-context-menu-item" data-remove-from-playlist>Remove from Playlist</button>' : '';
   if (!canEdit && !sendItem) return false;
   select();
   const menu = ensureLooseTracksContextMenu();
   menu.sendEntries = entries;
   // The header Edit Tags button's own action, so both open the editor for the same selection.
-  menu.innerHTML = `${canEdit ? '<button type="button" class="album-card-context-menu-item" data-open-non-album-tag-editor="1">Edit Tags</button>' : ''}${sendItem}`;
+  menu.innerHTML = `${canEdit ? '<button type="button" class="album-card-context-menu-item" data-open-non-album-tag-editor="1">Edit Tags</button>' : ''}${sendItem}${removeItem}`;
   recordPointerMenuScrollOrigin(menu, event.clientX, event.clientY);
   menu.hidden = false;
   placePointerMenu(menu, event.clientX, event.clientY);
@@ -1933,6 +1935,7 @@ function installNonAlbumTrackSelection(els) {
     scrollTarget: els.table.closest?.('.non-album-modal-table-wrap'),
     onCountChange: updateSelectionCount,
     onChange: paths => updateSelectionCount(paths.length),
+    onCarry: globalThis.carrySongsToPlaylist,
   });
 }
 
@@ -2138,7 +2141,7 @@ function openNonAlbumModal(options = {}) {
   const pendingTotal = libraryWide && hydrationPending && typeof customCollectionCatalogTrackCount === 'function'
     ? customCollectionCatalogTrackCount(collectionName)
     : undefined;
-  const subtitle = playlistPage ? (playlist ? savedListSummary('playlists', playlist.count, playlist.seconds) : '') : !hydrationPending
+  const subtitle = playlistPage ? (playlist && !playlist.none ? savedListSummary('playlists', playlist.count, playlist.seconds) : '') : !hydrationPending
     ? `${formatLooseTrackCount(listTotals ? Number(listTotals.track_count) || 0 : looseTracks.length)}${scope}`
     : Number.isInteger(pendingTotal)
     ? formatLooseTrackCount(pendingTotal)
@@ -2161,7 +2164,7 @@ function openNonAlbumModal(options = {}) {
       title,
       subtitle,
       leadingHtml,
-      actionsHtml: playlistPage ? (playlist ? savedListEditButtonHtml('playlists', 'album-details-header__action') : '') : looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
+      actionsHtml: playlistPage ? (playlist && !playlist.none ? savedListEditButtonHtml('playlists', 'album-details-header__action') : '') : looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
     });
   }
   if (typeof presentMobilePage === 'function') {
@@ -2186,7 +2189,7 @@ function openNonAlbumModal(options = {}) {
     ? buildNonAlbumTrackLoadingMarkup()
     : plan
       ? `${plan.html}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
-      : playlistPage ? '<div class="utility-empty-state">No songs yet</div>' : looseTracksEmptyMarkup();
+      : playlistPage ? (playlist.none ? buildGalleryEmptySelectionHtml('Nothing is selected') : '<div class="utility-empty-state">No songs yet</div>') : looseTracksEmptyMarkup();
   // A collection paints its final layout, its big artbox included when its artwork is known, while its rows load.
   const collectionLayout = collectionName && !playlistPage && (plan || (hydrationPending && collectionArtwork?.image_url));
   els.table.innerHTML = (playlistPage ? '' : buildLooseTracksPreparationNoteHtml()) + (collectionLayout

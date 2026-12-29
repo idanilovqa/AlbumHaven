@@ -55,7 +55,10 @@
 .saved-list-form .saved-list-entry [data-saved-list-remove] { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); }
 /* The X and the + have no line until the pointer is on them. */
 .saved-list-form .saved-list-entry :is([data-saved-list-remove]:hover, .navigation-tree-item:hover .action-button) { border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173)) !important; }
-.saved-list-entry__added { display: grid; flex: 0 0 auto; color: var(--appearance-primary-button, var(--accent)); }
+/* Songs are many: their rows are lower than an album's. */
+#app-form-modal .saved-list-entry--song .navigation-tree-item { min-height: 0; padding-block: 4px; }
+.saved-list-entry--song .navigation-tree-artwork { width: 30px; height: 30px; flex-basis: 30px; border-radius: 5px; }
+.saved-list-entry--song .action-button { width: 28px; height: 28px; min-width: 28px; min-height: 28px; flex-basis: 28px; }
 .saved-list-form, .saved-list-entries { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .saved-list-entries { gap: 2px; max-height: min(330px, 45vh); overflow-y: auto; }
 .saved-list-entries:empty { display: none; }

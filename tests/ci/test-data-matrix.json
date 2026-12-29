@@ -119653,6 +119653,51 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/savedLists.spec.js",
+    "case": "selected songs are removed from the open playlist by the right-click menu, and the page stays where it is",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "selected-songs-are-removed-from-the-open-playlist-by-the-right-click-menu-and-the-page-stays-where-it-is"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "selected songs dragged onto a playlist in the side bar are added to it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "selected-songs-dragged-onto-a-playlist-in-the-side-bar-are-added-to-it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a deleted playlist gives way to another playlist, and the last one to a page with nothing selected",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-deleted-playlist-gives-way-to-another-playlist-and-the-last-one-to-a-page-with-nothing-selected"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
     "case": "the notice that settings have not synced can be closed and stays closed until they are saved",
     "profile": null,
     "setupScope": "suite",

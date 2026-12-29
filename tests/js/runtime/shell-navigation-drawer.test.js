@@ -1742,7 +1742,8 @@ test('a folded panel selects the section the main panel shows, whichever section
   const screens = {
     artists: () => {},
     'custom-collections': context => { context.libraryLooseTracksPageOpen = () => true; },
-    playlists: context => { context.libraryLooseTracksPageOpen = () => true; context.playlistPageRef = () => 'list-1'; },
+    playlists: context => { context.libraryLooseTracksPageOpen = () => true; context.playlistPageRef = () => 'list-1';
+      context.noSavedListRef = mode => `none-${mode}`; },
     'album-tops': context => { context.resolveViewAlbumTop = () => 'top-1'; },
   };
   for (const [shown, open] of Object.entries(screens)) {

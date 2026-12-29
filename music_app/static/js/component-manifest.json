@@ -325,6 +325,7 @@
         "css/dialog-component.css",
         "css/mobile-layout.css",
         "css/navigation-tree.css",
+        "css/runtime/album-track-table.css",
         "css/runtime/trigger-anchor.css",
         "css/runtime/utilities.css"
       ],
@@ -1116,6 +1117,7 @@
         "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-cover-load-scheduler.js",
         "js/runtime/gallery-cover-preview-cache.js",
+        "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-main-interactions.js",
         "js/runtime/gallery-main-state.js",
         "js/runtime/markup-format-helpers.js",

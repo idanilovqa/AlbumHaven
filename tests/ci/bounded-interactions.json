@@ -23223,6 +23223,48 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/saved-lists.js#carrySongsToPlaylist",
+      "action": "Drag selected songs of a playlist onto another one in the side bar; one request when they are dropped",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/saved-lists.js#carrySongsToPlaylist:event:keydown",
+        "js:music_app/static/js/runtime/saved-lists.js#carrySongsToPlaylist:event:pointercancel",
+        "js:music_app/static/js/runtime/saved-lists.js#carrySongsToPlaylist:event:pointermove",
+        "js:music_app/static/js/runtime/saved-lists.js#carrySongsToPlaylist:event:pointerup"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/saved-lists.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/playlists/*/items"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 2000
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/saved-lists.test.js",
+      "testIdentity": "request capture: songs dragged to the side bar are one request when they are dropped, however far they are moved",
+      "rollback": "A move only finds the list under the pointer. Asking the server on every move grows with the moves, which this contract rejects."
+    },
+    {
       "id": "js:runtime/saved-lists.js#changeSavedList",
       "action": "Make a list, rename it, add and remove its entries and delete it, whatever its length",
       "entrypoints": [

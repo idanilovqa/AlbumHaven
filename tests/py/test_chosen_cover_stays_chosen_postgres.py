@@ -64,8 +64,9 @@ def chosen(watcher_repair_inventory):
     return fixture, song
 
 
-def _publish(fixture, song, publication, *, folder=None):
-    """One publication after a change to the album's song, in ``folder`` when the album's folder was renamed."""
+def _publish(fixture, song, publication, *, folder=None, others=()):
+    """One publication after a change to the album's song, in ``folder`` when the album's folder was renamed.
+    ``others`` are the root's other files, each read with its own tags."""
     old_song = Path(song["path"])
     path = (folder or old_song.parent) / old_song.name
     path.write_bytes(path.read_bytes() + b" changed")
@@ -78,7 +79,7 @@ def _publish(fixture, song, publication, *, folder=None):
     _reconcile(
         fixture,
         SimpleNamespace(root_id="repair-main", paths=(root,), deleted_paths=(), deleted_subtrees=(root,), moves=()),
-        lambda _path: entry,
+        lambda read: next((other for other in others if other["path"] == str(read)), entry),
     )
 
 
@@ -302,7 +303,7 @@ def test_live_a_save_passes_while_the_disk_holds_a_picture(chosen, monkeypatch, 
     monkeypatch.setattr(Path, "open", slow_open)
     with ThreadPoolExecutor(2) as threads:
         try:
-            published = threads.submit(_publish, fixture, song, publication, folder=renamed)
+            published = threads.submit(_publish, fixture, song, publication, folder=renamed, others=[other])
             assert reading.wait(60), "the moved picture was never read"
             saved = threads.submit(
                 persist_cover_selection_for_tracks, {other["path"]}, cover_path=picked,
@@ -364,9 +365,9 @@ def test_live_a_file_changed_after_it_was_read_does_not_stay_the_cover(chosen, m
     _assert_shown(fixture, selection, moved, before=before)
     assert "followed_cover" not in _albums(fixture)["Chosen Album"]["metadata"], "the found file is compared for ever"
 
-def _pass_over_a_root(fixture, song, read=None, *, folder=None, gone=True):
-    """A pass that reuses stored entries, over the first root or ``folder``. Returns how often it asked for the
-    chosen covers before its publication's lock."""
+def _pass_over_a_root(fixture, song, read=None, *, folder=None, gone=True, catch_up=False):
+    """A pass that reuses stored entries, over the first root or ``folder``; ``catch_up``: it publishes only what
+    changed. Returns how often it asked for the chosen covers before its publication's lock."""
     asked, adapter = [], fixture.adapter
     folder = folder or Path(fixture.roots[0]["path"])
     prove = adapter._prove_covers_of_changed_files
@@ -375,7 +376,8 @@ def _pass_over_a_root(fixture, song, read=None, *, folder=None, gone=True):
         _reconcile(
             fixture, SimpleNamespace(root_id="repair-main", paths=(folder,), deleted_paths=(),
                                      deleted_subtrees=(folder,) if gone else (), moves=()),
-            read or (lambda path: _entry_of(song, path)), reuse_unchanged_entries=True)
+            read or (lambda path: _entry_of(song, path)), reuse_unchanged_entries=True,
+            publish_only_changes=catch_up)
     return len(asked)
 
 
@@ -394,8 +396,12 @@ def test_live_a_pass_over_albums_without_a_chosen_cover_asks_for_none(chosen):
     assert _pass_over_a_root(fixture, song) == 1
 
 
+passes = pytest.mark.parametrize("catch_up", [False, True], ids=["whole_folder", "catch_up"])
+
+
 @selections
-def test_live_a_pass_that_finds_only_the_old_folders_songs_stored_takes_the_cover_along(chosen, selection):
+@passes
+def test_live_a_pass_that_finds_only_the_old_folders_songs_stored_takes_the_cover_along(chosen, selection, catch_up):
     """None of the files on the disk is stored yet: the choice is known through the folder that is gone."""
     fixture, song = chosen
     folder = Path(song["path"]).parent
@@ -405,8 +411,54 @@ def test_live_a_pass_that_finds_only_the_old_folders_songs_stored_takes_the_cove
 
     renamed = folder.with_name("Renamed")
     shutil.move(folder, renamed)
-    assert _pass_over_a_root(fixture, song) == 1
+    assert _pass_over_a_root(fixture, song, catch_up=catch_up) == 1
     _assert_shown(fixture, selection, renamed / cover.name, before=before)
+
+
+@selections
+@passes
+def test_live_a_song_that_comes_back_asks_for_the_chosen_cover_of_its_missing_file(
+    chosen, tmp_path, selection, catch_up,
+):
+    fixture, song = chosen
+    path = Path(song["path"])
+    cover = path.parent / "chosen.jpg"
+    cover.write_bytes(CHOSEN)
+    before = _choose(fixture, selection, cover)
+
+    elsewhere = tmp_path / "elsewhere.flac"
+    shutil.move(path, elsewhere)
+    assert _pass_over_a_root(fixture, song, catch_up=catch_up) == 1
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select scan_cache_stale from library.local_track_files where private_path = %s", (str(path),),
+        ).fetchone()["scan_cache_stale"]
+
+    shutil.move(elsewhere, path)
+    assert _pass_over_a_root(fixture, song, catch_up=catch_up, gone=False) == 1
+    _assert_shown(fixture, selection, cover, before=before)
+
+
+@selections
+def test_live_a_cover_chosen_after_a_catch_up_read_the_gone_files_stays(chosen, monkeypatch, selection):
+    """The choice falls between the read of the gone files, which found none, and the publication's locks."""
+    fixture, song = chosen
+    folder, adapter = Path(song["path"]).parent, fixture.adapter
+    renamed = folder.with_name("Renamed")
+    shutil.move(folder, renamed)
+    cover, read_gone, found, chosen_in_between = (
+        renamed / "chosen.jpg", adapter.load_subtree_files_to_mark_missing, [], [])
+    cover.write_bytes(CHOSEN)
+
+    def then_choose(*args):
+        found.append(read_gone(*args))
+        chosen_in_between.append(_choose(fixture, selection, cover))
+        return found[0]
+
+    monkeypatch.setattr(adapter, "load_subtree_files_to_mark_missing", then_choose)
+    assert _pass_over_a_root(fixture, song, catch_up=True) == 0
+    assert found == [((song["path"],), False)]
+    _assert_shown(fixture, selection, cover, before=chosen_in_between[0])
 
 
 @selections
@@ -471,9 +523,10 @@ _REMOTE = {"selection_id": "b", "kind": "remote", "url": "https://example.test/c
     # Only the main cover counts: a chosen second artbox is not what a pass proves.
     ({**_ORDERED, "selected_covers": [_REMOTE, *_ORDERED["selected_covers"]]}, False),
 ], ids=["no_choice", "automatic", "chosen", "absent", "remote", "ordered", "ordered_none", "second_artbox_only"])
-def test_live_the_read_of_a_passs_entries_finds_the_choices_the_proof_would_ask_for(
-    watcher_repair_inventory, metadata, keeps,  # noqa: F811
+def test_live_the_reads_of_a_pass_find_the_choices_the_proof_would_ask_for(
+    watcher_repair_inventory, monkeypatch, metadata, keeps,  # noqa: F811
 ):
+    from music_app.services import scan_cache_persistence
     from music_app.services.scan_cache_persistence import _folder_ranges, _user_cover_batch
 
     fixture = watcher_repair_inventory
@@ -486,8 +539,11 @@ def test_live_the_read_of_a_passs_entries_finds_the_choices_the_proof_would_ask_
                where title in ('Chosen', 'Missing')""",
             (None if "absent_cover" in metadata else "N:/Generated/cover.jpg", json.dumps(metadata)))
         connection.execute(
-            """update library.local_track_files set scan_cache_stale = true,
-                 metadata = jsonb_set(metadata, '{scan_cache,stale}', 'true') where private_path = %s""", (missing,))
+            """update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,stale}', 'true')
+               where private_path = %s""", (missing,))
+    lookups = []
+    monkeypatch.setattr(scan_cache_persistence, "_user_cover_batch",
+                        lambda *args, **kwargs: lookups.append(1) or _user_cover_batch(*args, **kwargs))
     unknown, root = str(Path(other).with_name("02.flac")), fixture.roots[0]["path"]
 
     def folder(path):
@@ -507,12 +563,21 @@ def test_live_the_read_of_a_passs_entries_finds_the_choices_the_proof_would_ask_
         ((album, other, missing), (), (root,), keeps),
         ((other,), (), (root,), keeps),
     ):
+        lookups.clear()
         entries, found = fixture.adapter.load_folder_entries(
             set(paths), gone_paths=gone_paths, gone_folders=gone_folders)
+        assert not lookups or gone_folders or {*paths, *gone_paths} - set(entries), "every file was already read"
         ranges = _folder_ranges(("", gone) for gone in gone_folders)
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             asked = _user_cover_batch(connection, 0, by_files=True, params={
                 "touched_paths": [*paths, *gone_paths],
                 "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"]})
-        assert (found, bool(asked)) == (expected, expected), (paths, gone_paths, gone_folders)
+        assert bool(asked) == expected, (paths, gone_paths, gone_folders)
+        # The rows of the files read may also name a choice the proof has no file for (a remote cover).
+        assert found if expected else not found or (album in entries and metadata), (paths, gone_paths, gone_folders)
         assert entries == fixture.adapter.load_file_entries(set(paths))
+    for path, present, answer in (
+        (album, (), ((album,), keeps)), (other, (), ((other,), False)), (album, (album,), ((), False)),
+    ):
+        assert fixture.adapter.load_subtree_files_to_mark_missing(
+            {"repair-main": {folder(path)}}, set(present)) == answer

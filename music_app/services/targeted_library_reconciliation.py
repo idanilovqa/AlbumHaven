@@ -442,7 +442,8 @@ class TargetedLibraryReconciler:
                 self._repository.load_folder_entries(
                     set(active_by_path),
                     gone_paths={*map(str, deleted_paths), *(str(move["source_path"]) for move in normalized_moves)},
-                    gone_folders=set().union(*source_subtrees.values()),
+                    # A catch-up finds its folders' gone files itself, below, and asks for their covers there.
+                    gone_folders=() if publish_only_changes else set().union(*source_subtrees.values()),
                 )
                 if reuse_unchanged_entries else ({}, True)
             )
@@ -496,7 +497,9 @@ class TargetedLibraryReconciler:
                 "deleted_subtrees": tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
             }
             if publish_only_changes:
-                gone = self._repository.load_subtree_files_to_mark_missing(source_subtrees, set(active_entries))
+                gone, gone_from_user_cover = self._repository.load_subtree_files_to_mark_missing(
+                    source_subtrees, set(active_entries))
+                touches_user_covers = touches_user_covers or gone_from_user_cover
                 spellings = {path.casefold() for path in active_entries}
                 changes = {
                     "active_file_entries": {

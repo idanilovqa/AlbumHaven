@@ -1296,19 +1296,24 @@ class PostgresScanCacheAdapter:
     def load_folder_entries(
         self, paths: set[str], *, gone_paths: Iterable[str] = (), gone_folders: Iterable[str] = (),
     ) -> tuple[dict[str, dict[str, object]], bool]:
-        """`load_file_entries` of a pass's files and, in the same statement, whether an album that holds a stored file
-        at one of them, at a path that is gone or in a folder that is gone has a cover the user chose."""
-        ranges = _folder_ranges(("", folder) for folder in gone_folders)
+        """`load_file_entries` of a pass's files, and whether an album that holds a stored file at one of them, at a
+        path that is gone or in a folder that is gone can have a cover the user chose. The rows read answer for their
+        albums. Only a file they do not hold is looked up, by key: one that is gone, new or marked missing."""
         with self._connect_to_database() as connection:
-            rows = [_row_mapping(row) for row in connection.execute(_load_folder_entries_sql(), {
-                "source": _SOURCE, "paths": sorted(paths), "gone_paths": sorted(gone_paths),
-                "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
-            }).fetchall()]
-        entries = dict(
-            hydrated for row in rows
-            if row["private_path"] is not None and (hydrated := _hydrated_file_entry(row)) is not None
-        )
-        return entries, bool(rows[0]["touches_user_covers"])
+            rows = [_row_mapping(row) for row in connection.execute(
+                _load_file_entries_sql(targeted_paths=True), {"source": _SOURCE, "paths": sorted(paths)},
+            ).fetchall()]
+            touches_user_covers = any(
+                row["cover_selection_origin"] == "user" or row["album_metadata"] is not None for row in rows)
+            unread = {*paths, *gone_paths}.difference(str(row["private_path"]) for row in rows)
+            ranges = _folder_ranges(("", folder) for folder in gone_folders)
+            if not touches_user_covers and (unread or ranges["folders"]):
+                touches_user_covers = bool(_user_cover_batch(connection, 0, by_files=True, params={
+                    "touched_paths": sorted(unread),
+                    "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
+                }))
+        entries = dict(hydrated for row in rows if (hydrated := _hydrated_file_entry(row)) is not None)
+        return entries, touches_user_covers
 
     def load_targeted_subtree_track_paths(
         self, subtrees_by_root: dict[str, set[str]],
@@ -1325,13 +1330,14 @@ class PostgresScanCacheAdapter:
 
     def load_subtree_files_to_mark_missing(
         self, subtrees_by_root: dict[str, set[str]], present_paths: set[str],
-    ) -> tuple[str, ...]:
+    ) -> tuple[tuple[str, ...], bool]:
         """The folders' stored files a pass did not find on disk, without those already marked missing for the reason
         that holds now: their albums need no publication. An untouched New Arrivals album already marked deleted is
-        named again, for its removal: that refuses while the root has a warning, which a catch-up mostly runs for."""
+        named again, for its removal: that refuses while the root has a warning, which a catch-up mostly runs for.
+        With them, whether an album of one of them has a cover the user chose."""
         subtrees = [(root_id, path) for root_id, paths in subtrees_by_root.items() for path in sorted(paths)]
         if not subtrees:
-            return ()
+            return (), False
         with self._connect_to_database() as connection:
             rows = [_row_mapping(row) for row in connection.execute(
                 _load_targeted_subtree_track_paths_sql(absent=True),
@@ -1342,7 +1348,7 @@ class PostgresScanCacheAdapter:
         to_mark, marked_arrivals = [], []
         for row, reason in zip(rows, reasons):
             if not row["scan_cache_stale"] or row["missing_reason"] != reason:
-                to_mark.append(str(row["private_path"]))
+                to_mark.append(row)
             elif reason == MISSING_DELETED and row["root_kind"] == "new_arrivals":
                 marked_arrivals.append(row)
         if marked_arrivals:
@@ -1350,10 +1356,9 @@ class PostgresScanCacheAdapter:
                 removable = untouched_deleted(connection, (int(row["file_id"]) for row in marked_arrivals))
             album_keys, track_ids = set(removable.album_keys), set(removable.loose_track_ids)
             to_mark += [
-                str(row["private_path"]) for row in marked_arrivals
-                if row["album_key"] in album_keys or row["track_id"] in track_ids
+                row for row in marked_arrivals if row["album_key"] in album_keys or row["track_id"] in track_ids
             ]
-        return tuple(to_mark)
+        return tuple(str(row["private_path"]) for row in to_mark), any(row["keeps_user_cover"] for row in to_mark)
 
     def persist_moved_album_inventory(
         self,
@@ -1439,8 +1444,8 @@ class PostgresScanCacheAdapter:
         ``still_deleted`` is asked under the lock for each of ``deleted_paths``, which the caller decided before
         it: a file that came back in between stays.
 
-        ``touches_user_covers`` false: the caller's own read (`load_folder_entries`) found no chosen cover in the
-        albums it touches, so there is none to prove. One chosen since then stays until a later pass proves it.
+        ``touches_user_covers`` false: the caller's own reads found no chosen cover in the albums it touches, so there
+        is none to prove. One chosen since then stays until a later pass proves it.
         """
         normalized_root_id = str(root_id or "").strip()
         if not normalized_root_id:
@@ -10983,7 +10988,7 @@ def _load_file_entry_page_sql() -> str:
 
 def _load_file_entries_sql(
     *, targeted_albums: bool = False, targeted_paths: bool = False, cover_changed_after: bool = False,
-    lost_text_candidates: bool = False, with_user_cover_choice: bool = False,
+    lost_text_candidates: bool = False,
 ) -> str:
     album_filter = (
         "and library.local_albums.album_key = any(%(album_keys)s::text[]) __TARGETED_FILES__"
@@ -11011,8 +11016,6 @@ def _load_file_entries_sql(
         " and library.local_albums.metadata ? 'selected_covers'"
         " then library.local_albums.metadata end as album_metadata,"
     )
-    if with_user_cover_choice:
-        album_metadata_selection += f" ({_keeps_local_user_cover_sql('library.local_albums')}) as keeps_user_cover,"
     sql = """
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -11108,46 +11111,6 @@ def _load_file_entries_sql(
             and albums.album_key = any(%(album_keys)s::text[])
         ), bootstrap_context as (""", 1).replace(
         "__TARGETED_FILES__", "and library.local_track_files.id = targeted_files.id", 1)
-
-
-def _load_folder_entries_sql() -> str:
-    """The stored entries at %(paths)s, each with ``touches_user_covers``; one row without a path when none is stored.
-    The entries' own rows answer for their albums. Only a file they do not hold is looked up, by key: one at a path
-    or in a folder that is gone, or one marked missing. The difference is asked as one set, which the planner hashes or
-    sorts at any size; ``not in`` or ``not exists`` could read all the entries again for every file."""
-    return f"""
-        with stored as materialized (
-          {_load_file_entries_sql(targeted_paths=True, with_user_cover_choice=True).rstrip().removesuffix(";")}
-        ), chosen as materialized (
-          select exists(select 1 from stored where stored.keeps_user_cover) or exists(
-            select 1
-            from (
-              (
-                select asked.path from unnest(%(paths)s::text[] || %(gone_paths)s::text[]) as asked(path)
-                union all
-                select file.private_path
-                from unnest(%(lower_bounds)s::text[], %(upper_bounds)s::text[]) as subtree(lower_bound, upper_bound)
-                {_FILES_IN_RANGE.format(ranges="subtree")}
-              )
-              except
-              select stored.private_path from stored
-            ) unread(path)
-            cross join lateral (
-              select files.track_id from library.local_track_files files where files.private_path = unread.path offset 0
-            ) file
-            cross join lateral (
-              select tracks.album_id from library.local_tracks tracks where tracks.id = file.track_id offset 0
-            ) track
-            cross join lateral (
-              select albums.library_id, albums.cover_path, albums.metadata
-              from library.local_albums albums where albums.id = track.album_id offset 0
-            ) album
-            where album.library_id = {_BOOTSTRAP_LIBRARY_ID_SQL}
-              and {_keeps_local_user_cover_sql("album")}
-          ) as touches_user_covers
-        )
-        select chosen.touches_user_covers, stored.* from chosen left join stored on true;
-    """
 
 
 def _load_targeted_album_file_rows(connection, album_keys) -> list[object]:
@@ -11984,10 +11947,13 @@ def _subtree_track_paths_params(subtrees: Iterable[tuple[str, str]]) -> dict[str
 
 
 def _load_targeted_subtree_track_paths_sql(*, absent: bool = False) -> str:
-    """The stored files of the folders; ``absent``: only those not in %(present_paths)s, with how they are marked."""
+    """The stored files of the folders; ``absent``: only those not in %(present_paths)s, with how they are marked and
+    whether their album keeps a cover the user chose."""
     marks = """, file.scan_cache_stale, file.metadata #>> '{scan_cache,missing_reason}' as missing_reason,
           subtree.root_id, root.root_path, root.root_kind, file.id as file_id, track.id as track_id,
-          (select album.album_key from library.local_albums as album where album.id = track.album_id) as album_key""" \
+          (select album.album_key from library.local_albums as album where album.id = track.album_id) as album_key,
+          (select """ + _keeps_local_user_cover_sql("album") + """
+           from library.local_albums as album where album.id = track.album_id) as keeps_user_cover""" \
         if absent else ""
     return """
         select distinct file.private_path""" + marks + """

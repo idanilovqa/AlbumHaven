@@ -192,7 +192,8 @@ def test_titles_on_each_others_songs_wait_and_are_approved_as_one_track_order_ch
 @pytest.mark.parametrize("signals,tier", [((), None), (("lengths_proven",), "cautious")])
 def test_a_song_placed_by_its_length_alone_has_its_title_written_only_once_approved(monkeypatch, signals, tier):
     # The second file has the release song's length and place under another title: on a certain match too, its title
-    # waits, whatever the setting. The app shows it meanwhile, as it does every waiting title its song's length proves.
+    # waits, whatever the setting. A certain match shows it meanwhile; another, where half of the album's titles would
+    # change, is reviewed whole and shows none.
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
@@ -223,7 +224,7 @@ def test_a_song_placed_by_its_length_alone_has_its_title_written_only_once_appro
     with isolatedPostgres._connect(setup_url) as connection:
         shown = connection.execute("select corrected_title from library.local_tracks"
                                    " where track_key = 'rel-cedar-2'").fetchone()["corrected_title"]
-    assert shown == "Quiet Harbour"
+    assert shown == (None if tier else "Quiet Harbour")
     decide_all(service, action="approve", section="review")
     assert titles(repository.album_write(album_key="rel-cedar")["rows"]) == [(2, "Quiet Harbour")]
 
@@ -2771,7 +2772,7 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
     assert (row["move_parent"], decided) == (None, 0)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     # Nor with its album, whose other changes are approved, or with Approve all.
-    assert decide_album(service, "approve", "rel-cedar", "review") == 2, "both songs' artists"
+    assert decide_album(service, "approve", "rel-cedar", "review") == 3, "the album's artist and both songs'"
     assert [row[5] for row in folder_rows()] == ["pending"]
     decide_all(service, action="approve", section="review")
     assert [row[5] for row in folder_rows()] == ["pending"]

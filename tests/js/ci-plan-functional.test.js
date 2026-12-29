@@ -254,11 +254,12 @@ test('a lane alone in its job by an odd count pairs with a lane whose partner em
     const owned = new Set(lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit)));
     return cases.filter((ownedCase) => !owned.has(functionalUnit(ownedCase)));
   };
-  // An odd number of shared lanes: the registry's own count, or one lane's cases fewer when that count is even.
+  // An odd number of shared lanes: the registry's own count, or lanes' cases fewer until it is odd. One lane fewer
+  // can leave the count even: where the rest fits into two lanes fewer, that saves a job and is planned anew.
   const lone = (plan) => plan.jobs.find((job) => job.lanes.length === 1 && !job.lanes.some(exclusive));
   let cases = registry.cases;
   let full = planFunctional({ cases, store, registry });
-  if (!lone(full)) {
+  for (let dropped = 0; dropped < 4 && !lone(full); dropped += 1) {
     cases = without(cases, full.jobs.find((job) => job.lanes.length === 2).lanes[1]);
     full = planFunctional({ cases, store, registry, previousPlan: full });
   }

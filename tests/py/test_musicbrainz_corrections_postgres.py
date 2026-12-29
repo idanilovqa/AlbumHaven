@@ -210,6 +210,64 @@ def test_an_alias_stored_after_the_comparison_takes_the_change_out_of_the_queue(
     assert mode() == "auto"
 
 
+def _add_albums_of(connection, artist_key, count, *, changed):
+    """``count`` albums of the artist, the first ``changed`` of them with a stored change of album artist."""
+    params = {"artist": artist_key, "count": count, "changed": changed}
+    connection.execute(
+        "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+        " select artists.library_id, artists.id, artists.artist_key || '::' || n, 'album ' || n, '{}'::jsonb"
+        " from library.local_artists artists cross join generate_series(1, %(count)s::int) n"
+        " where artists.artist_key = %(artist)s on conflict do nothing", params)
+    connection.execute(
+        "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+        " track_number, current_value, proposed_value, kind, mode) select albums.library_id, albums.album_key,"
+        " 'album_artist', 0, 0, 'Amberline', 'Robin Example', 'album_artist_renamed', 'review'"
+        " from generate_series(1, %(changed)s::int) n join library.local_albums albums"
+        " on albums.album_key = %(artist)s || '::' || n where not exists (select 1 from"
+        " library.local_album_musicbrainz_correction_rows stored where stored.library_id = albums.library_id"
+        " and stored.album_key = albums.album_key)", params)
+
+
+def test_a_lookup_marks_only_albums_with_a_stored_change_of_album_artist_whatever_the_librarys_size(
+        monkeypatch, record_property):
+    """Each lookup of an artist stores its names, mostly the same ones: it reads its own albums, by key."""
+    from music_app.services import musicbrainz_enrichment_postgres as enrichment_store
+    from tests.py.bounded_interactions import scanned_table_rows
+
+    setup_url, _repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _match_artist(connection, "the artist's albums")
+        _add_albums_of(connection, "rel-amber", 300, changed=3)
+    enrichment = enrichment_store.MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    marks = "library.musicbrainz_correction_refresh_marks"
+    read = []
+    for others in (1_000, 20_000):
+        with isolatedPostgres._connect(setup_url) as connection:
+            _add_albums_of(connection, "rel-unmatched", others, changed=others)
+            connection.execute("analyze")
+        for _lookup in range(2):  # The second stores the names the first did.
+            with isolatedPostgres._connect(setup_url) as connection:
+                connection.execute(f"delete from {marks}")
+            assert enrichment.refresh_artist_projection(
+                local_artist_id=ids["amber"], artist={"mbid": OTHER_ARTIST, "canonical_name": "Robin Example"},
+                observed_at=NOW)
+            with isolatedPostgres._connect(setup_url) as connection:
+                marked = [row["album_key"] for row in connection.execute(
+                    f"select album_key from {marks} mark join library.local_albums album on album.id = mark.album_id"
+                    " order by album_key").fetchall()]
+            assert marked == ["rel-amber::1", "rel-amber::2", "rel-amber::3"]
+        with isolatedPostgres._connect(setup_url) as connection:
+            plan = connection.execute(
+                "explain (analyze, format json) " + enrichment_store._MARK_RENAMED_ALBUMS_SQL,
+                {"local_artist_id": ids["amber"], "artist_mbid": OTHER_ARTIST}).fetchone()["QUERY PLAN"][0]
+        read.append(scanned_table_rows(plan["Plan"]))
+        record_property(f"mark_ms_beside_{others}_albums", plan["Execution Time"])
+        record_property(f"mark_rows_beside_{others}_albums", read[-1])
+    # The artist's 302 albums, its match and its changed albums' rows; the library's other albums are not read.
+    assert max(read) <= 320, read
+
+
 def test_the_artists_names_are_read_by_key(monkeypatch):
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:

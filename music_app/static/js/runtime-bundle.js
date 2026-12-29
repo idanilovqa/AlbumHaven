@@ -10566,7 +10566,28 @@ function activateTriggerSurface(surface, close, options = {}) {
     previous.close();
   }
   activeTriggerSurface = { surface, close, anchor: options.anchor, parent: activeTriggerSurface };
+  surface.addEventListener?.('wheel', keepWheelInPanel, { passive: false });
   if (typeof CustomEvent === 'function') surface.ownerDocument?.dispatchEvent?.(new CustomEvent('album-haven:surface-opening', { detail: { surface } }));
+}
+
+
+
+
+
+function keepWheelInPanel(event) {
+  if (event.ctrlKey || event.defaultPrevented) return;
+  const surface = event.currentTarget;
+  const down = event.deltaY > 0;
+  const sideways = !event.deltaY && event.deltaX;
+  for (let element = event.target; element?.nodeType === 1; element = element === surface ? null : element.parentElement) {
+    const [size, client, at, overflow] = sideways
+      ? [element.scrollWidth, element.clientWidth, element.scrollLeft, 'overflowX']
+      : [element.scrollHeight, element.clientHeight, element.scrollTop, 'overflowY'];
+    if (size - client <= 1) continue;
+    const further = sideways ? (event.deltaX > 0 ? at + client < size - 1 : at > 0) : (down ? at + client < size - 1 : at > 0);
+    if (further && /auto|scroll/.test(getComputedStyle(element)[overflow])) return;
+  }
+  event.preventDefault();
 }
 
 
@@ -11089,7 +11110,13 @@ function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
     placeGalleryAnchoredSurface(surface, anchor, align);
     return;
   }
-  const place = () => placeGalleryAnchoredSurface(surface, anchor, align);
+  const place = () => {
+    placeGalleryAnchoredSurface(surface, anchor, align);
+    const active = galleryMainSurfaceController?.current?.();
+    if (active?.surface === surface && keepsGalleryArtistInfoResizeFit(active)) {
+      constrainGalleryArtistInfoSurface(surface, anchor, getGalleryArtistInfoViewportBottom());
+    }
+  };
   if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor, { place });
   else place();
 }
@@ -11104,7 +11131,8 @@ function placeGalleryAnchoredSurface(surface, anchor, align) {
   surface.dataset.anchorEnvelope = align;
   surface.style.top = `${Math.round(rect.bottom - 1)}px`;
   if (align === 'left') {
-    const galleryLeft = document.querySelector('[data-gallery-bar]')?.getBoundingClientRect().left ?? rect.left;
+
+    const galleryLeft = document.querySelector('[data-gallery-bar-instance="gallery"]')?.getBoundingClientRect().left ?? rect.left;
     const left = Math.max(12, Math.round(galleryLeft));
     surface.style.maxWidth = `${Math.max(0, window.innerWidth - left - Math.min(left, 24))}px`;
     surface.style.left = `${left}px`;
@@ -11261,6 +11289,57 @@ function revealGalleryArtistInfoSurface(surface, anchor) {
     }
   });
   return offset;
+}
+
+
+function galleryUserScrolls() {
+  return typeof virtualGrid !== 'undefined' ? virtualGrid?.getUserScrollIntentGeneration?.() : undefined;
+}
+
+
+
+function keepsGalleryArtistInfoResizeFit(active) {
+  return Number.isSafeInteger(active?.resizedAtScroll) && active.resizedAtScroll === galleryUserScrolls();
+}
+
+
+
+
+function keepGalleryArtistInfoThroughResize({ layoutChanged = false } = {}) {
+  const active = galleryMainSurfaceController?.current?.();
+  if (!active?.surface?.matches?.('.artist-info-overlay')) return;
+  const { surface } = active;
+  const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
+  const sheets = typeof syncMobileArtistInfoDialog === 'function';
+
+  if (sheets && !layoutChanged && surface.classList.contains('is-mobile-artist-dialog') !== mobile) return;
+  const body = surface.querySelector?.('.artist-info-overlay__body');
+  const read = Number(body?.scrollTop || 0);
+  if (sheets) syncMobileArtistInfoDialog(surface, true);
+  active.resizedAtScroll = mobile ? undefined : galleryUserScrolls();
+  if (mobile) {
+
+    if (surface.classList.contains('trigger-anchor-surface') && typeof clearTriggerAnchor === 'function') {
+      clearTriggerAnchor(surface);
+      activateGalleryMainTriggerSurface(surface, active.anchor);
+    }
+    placeGalleryAnchoredSurface(surface, active.anchor, 'left');
+  } else {
+    const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
+    if (!anchor || anchor.isConnected === false) {
+      closeGalleryMainSurface(false);
+      return;
+    }
+    moveGalleryArtistInfoAnchor(active, anchor);
+    surface.style.removeProperty('--artist-info-panel-max-height');
+    surface.style.removeProperty('--artist-info-body-max-height');
+    positionGalleryAnchoredSurface(surface, active.anchor, 'left');
+    const viewportBottom = getGalleryArtistInfoViewportBottom();
+    if (Number(surface.getBoundingClientRect().bottom) > viewportBottom) {
+      constrainGalleryArtistInfoSurface(surface, active.anchor, viewportBottom);
+    }
+  }
+  if (body && body.scrollTop !== read) body.scrollTop = read;
 }
 
 function positionArtistFamilyPanelEnvelope(panel, anchor) {
@@ -11724,6 +11803,13 @@ function getGalleryFamilyContextKey(view = state.view) {
   ]);
 }
 
+
+function activateGalleryMainTriggerSurface(surface, anchor) {
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(surface, () => {
+    if (galleryMainSurfaceController.current()?.surface === surface) closeGalleryMainSurface(false);
+  }, { anchor });
+}
+
 function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   if (!anchor || !surface) return false;
   if (surface.matches?.('.gallery-anchored-menu') && surface.parentElement !== document.body) {
@@ -11738,9 +11824,7 @@ function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   if (key === 'sources') hydrateDeferredNonAlbumTracksForAlbumTypes();
   if (previous) closeGalleryMainSurface(false, { immediate: true });
   galleryMainSurfaceCloseCallbacks.get(surface)?.();
-  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(surface, () => {
-    if (galleryMainSurfaceController.current()?.surface === surface) closeGalleryMainSurface(false);
-  }, { anchor });
+  activateGalleryMainTriggerSurface(surface, anchor);
   galleryMainSurfaceController.activate({ key, anchor, surface,
     anchorSectionKey: anchor.closest?.('[data-virtual-section-key]')?.dataset.virtualSectionKey || null,
     familyContextKey: key === 'artist-family' ? getGalleryFamilyContextKey() : null,
@@ -12801,7 +12885,7 @@ function initGalleryMain() {
 
 
           const followsGallery = !settled.anchor.closest?.('[data-gallery-bar-instance="gallery"]');
-          if (!followsGallery || settled.revealScrollTop !== scroll.scrollTop) {
+          if (!followsGallery || (settled.revealScrollTop !== scroll.scrollTop && !keepsGalleryArtistInfoResizeFit(settled))) {
             settled.revealScrollTop = null;
             settled.surface.style?.removeProperty?.('--artist-info-panel-max-height');
             settled.surface.style?.removeProperty?.('--artist-info-body-max-height');
@@ -12820,20 +12904,7 @@ function initGalleryMain() {
   window.addEventListener('album-haven:artist-tree-settled', updateGalleryMainChrome);
   window.addEventListener('resize', () => {
     updateGalleryMainChrome();
-    const active = galleryMainSurfaceController?.current?.();
-    if (active?.surface?.matches?.('.artist-info-overlay')
-        && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) {
-      const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
-      if (!anchor) {
-        closeGalleryMainSurface(false);
-        return;
-      }
-      moveGalleryArtistInfoAnchor(active, anchor);
-    }
-    if (active?.surface?.matches?.('.artist-info-overlay')) {
-      positionGalleryAnchoredSurface(active.surface, active.anchor, 'left');
-      revealGalleryArtistInfoSurface(active.surface, active.anchor);
-    }
+    keepGalleryArtistInfoThroughResize();
   });
   if (!galleryFamilyDragHandlersBound) {
     galleryFamilyDragHandlersBound = true;
@@ -18940,6 +19011,9 @@ const DESKTOP_LIBRARY_MODE_RAIL_HIDE_DELAY_MS = 30000;
 let cancelPendingArtistTreeResize = null;
 
 let artistTreeFoldInMotion = false;
+
+let artistTreeShiftUnsettled = false;
+function isArtistTreeShiftUnsettled() { return artistTreeShiftUnsettled; }
 let desktopLibraryModeRailHideTimer = null;
 
 function setDesktopLibraryModeRailVisible(visible) {
@@ -19737,6 +19811,7 @@ function setArtistTreeFoldMotionFinisher(finisher) {
 }
 
 function announceArtistTreeSettled() {
+  artistTreeShiftUnsettled = false;
   window.dispatchEvent(new CustomEvent(ARTIST_TREE_SETTLED_EVENT, {
     detail: { folded: Boolean(state.ui.artistTreeFolded) },
   }));
@@ -19800,6 +19875,7 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
     if (!edgeMoving) finish();
   }, duration + 50);
   cancelPendingArtistTreeResize = cleanup;
+  artistTreeShiftUnsettled = true;
   artistTreeFoldInMotion = onSettled !== null;
 }
 
@@ -23662,10 +23738,10 @@ function placePointerMenu(menu, x, y) {
 
 
 
-function recordPointerMenuScrollOrigin(menu, x, y) {
+function recordPointerMenuScrollOrigin(menu, x, y, under = document.elementFromPoint?.(x, y)) {
   const origin = new Map();
   const record = (element) => { if (element) origin.set(element, [element.scrollTop, element.scrollLeft]); };
-  for (let element = document.elementFromPoint?.(x, y); element; element = element.parentElement) record(element);
+  for (let element = under; element; element = element.parentElement) record(element);
   record(document.scrollingElement);
   menu.scrollOrigin = origin;
 }
@@ -23678,8 +23754,40 @@ function pointerMenuScrolledSinceOpen(menu, event) {
 
 function hideAlbumCardContextMenuOnScroll(event) {
   const menu = document.getElementById('album-card-context-menu');
-  if (menu && !menu.hidden && !pointerMenuScrolledSinceOpen(menu, event)) return;
+  if (menu && !menu.hidden && (albumCardContextMenuAwaitsShift(menu) || !pointerMenuScrolledSinceOpen(menu, event))) return;
   hideAlbumCardContextMenu();
+}
+
+
+
+function albumCardContextMenuAwaitsShift(menu) {
+  return Boolean(menu.shiftCheck) || (typeof isArtistTreeShiftUnsettled === 'function' && isArtistTreeShiftUnsettled());
+}
+
+
+
+
+
+
+function settleAlbumCardContextMenuAfterShift() {
+  const menu = document.getElementById('album-card-context-menu');
+  if (!menu || menu.hidden || !menu.pointerOrigin || menu.shiftCheck) return;
+  menu.shiftCheck = requestAnimationFrame(() => {
+    menu.shiftCheck = 0;
+    if (menu.hidden || !menu.pointerOrigin) return;
+    const [x, y] = menu.pointerOrigin;
+    const key = menu.dataset.originCardKey;
+    const postponed = typeof isGallerySettlementPostponed === 'function' && isGallerySettlementPostponed();
+    const card = !postponed && key && (document.elementsFromPoint?.(x, y) || [])
+      .map((element) => element.closest?.('.album-card'))
+      .find((owner) => owner?.getAttribute('data-gallery-card-key') === key);
+    const box = card && menu.getBoundingClientRect();
+    const sideBarRight = card ? document.getElementById('shell-navigation-rail')?.getBoundingClientRect().right || 0 : 0;
+    const clear = box && box.left >= sideBarRight && box.top >= 0
+      && box.right <= window.innerWidth && box.bottom <= window.innerHeight;
+    if (clear) recordPointerMenuScrollOrigin(menu, x, y, card);
+    else hideAlbumCardContextMenu();
+  });
 }
 
 function hideAlbumCardContextMenu() {
@@ -23691,6 +23799,7 @@ function hideAlbumCardContextMenu() {
   menu.albumContext = null;
   menu.dataset.originCardKey = '';
   menu.scrollOrigin = null;
+  menu.pointerOrigin = null;
   if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu');
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
@@ -23752,6 +23861,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
   menu.albumContext = album || null;
   menu.innerHTML = items.join('');
   recordPointerMenuScrollOrigin(menu, x, y);
+  menu.pointerOrigin = [x, y];
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
@@ -71862,6 +71972,7 @@ class VirtualArtistGrid {
     this._touchScrollGestureTarget = null;
     this._scrollAnchorVisualPhase = 0;
     this._userScrollIntentGeneration = 0;
+    this._restingPlace = null;
     this._wheelIntentAt = -Infinity;
     this._deferredSetGroups = null;
     this._deferredAppends = [];
@@ -72766,6 +72877,7 @@ class VirtualArtistGrid {
         anchorBox: anchorCard ? 'card' : 'trigger',
         sectionOccurrenceKey: this.getRenderedSectionOccurrenceKey(anchorCardTrigger, this.containerEl),
         offsetTop: anchorRect.top - scrollRect.top,
+        ...(options.asShareOfCard ? this.cardShareAbove(anchorRect, scrollRect) : {}),
       };
     }
     const rows = Array.from(this.containerEl.querySelectorAll('.album-row[data-section-key][data-block-index]'));
@@ -72781,6 +72893,42 @@ class VirtualArtistGrid {
       blockIndex: String(anchorRow.getAttribute('data-block-index') || ''),
       offsetTop: anchorRect.top - scrollRect.top,
     };
+  }
+
+
+
+  cardShareAbove(cardRect, scrollRect) {
+    const above = scrollRect.top - cardRect.top;
+    const height = cardRect.bottom - cardRect.top;
+    return above > 0 && height > 0 ? { artworkFraction: above / height, offsetTop: 0 } : { artworkFraction: 0 };
+  }
+
+
+
+
+
+  keepRestingPlace() {
+    if (!(this.scrollEl?.scrollTop > 0) || this.isAtRestingPlace()) return;
+    const place = this.captureScrollAnchor({ asShareOfCard: true });
+    if (place?.albumKey) this._restingPlace = place;
+  }
+
+
+  isAtRestingPlace() {
+    const place = this._restingPlace;
+    if (!place) return false;
+    const { top, height } = this.scrollEl.getBoundingClientRect();
+    if (!height) return true;
+    const card = this.anchoredCard(place)?.getBoundingClientRect();
+    return Boolean(card) && card.bottom >= top + 1 && card.top <= top + place.offsetTop + 2;
+  }
+
+
+  getRestingPlace() {
+    const place = this._restingPlace;
+    const albums = place && this.sectionByRenderedKey?.get(place.sectionOccurrenceKey)?.group?.albums;
+    return albums?.some(album => getAlbumRequestKey(album) === place.albumKey || getAlbumIdentity(album) === place.albumKey)
+      ? place : null;
   }
 
   applyScrollAnchorVisualPhase(nextPhase) {
@@ -73198,6 +73346,10 @@ class VirtualArtistGrid {
       ? (semanticScrollAnchorIsCurrent ? options.semanticScrollAnchor : this.captureScrollAnchor())
       : null;
     this._absoluteScrollRestore = preservedAbsoluteScroll;
+
+    if (!preservedAnchor || (semanticScrollAnchorIsCurrent && preservedAnchor.albumKey !== this._restingPlace?.albumKey)) {
+      this._restingPlace = null;
+    }
     this._pinchSettlementAnchor = Number.isFinite(preservedAnchor?.artworkFraction) ? preservedAnchor : null;
 
 
@@ -73864,6 +74016,7 @@ class VirtualArtistGrid {
     const ownsPendingAbsoluteRestore = Boolean(this._absoluteScrollRestore) && !isWheelScroll;
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) {
       this._pinchSettlementAnchor = null;
+      this._restingPlace = null;
       this._userScrollIntentGeneration += 1;
     }
 
@@ -74045,6 +74198,7 @@ class VirtualArtistGrid {
         this.stabilizeReflowAnchor(deferredReflowAnchor);
         return;
       }
+      this.keepRestingPlace();
       if (deferredSetGroups) return;
 
 
@@ -75301,6 +75455,8 @@ class VirtualArtistGrid {
 }
 
 const virtualGrid = new VirtualArtistGrid();
+
+function isGallerySettlementPostponed() { return Boolean(virtualGrid._deferredArtistTreeSettlement); }
 
 function buildArtistSectionRowsHtml(
   albums,
@@ -83997,7 +84153,6 @@ function initMobileNavigation() {
     placeMobileSearchCaretAtEnd(searchInput);
   });
   const applyLayoutProfileChange = () => {
-    if (galleryMainSurfaceController?.current?.()?.surface?.matches?.('.artist-info-overlay')) closeGalleryMainSurface(false);
     const saved = window.AlbumHavenDevicePreferences?.read('galleryDisplayPreferences', null);
     if (saved) {
       state.gallery.displayPreferences = saved;
@@ -84007,10 +84162,12 @@ function initMobileNavigation() {
     syncLayout();
     syncMobileHome();
     if (virtualGrid) { virtualGrid.lastKey = ''; virtualGrid.recalculate(); }
-    renderArtistGroups({ preserveScroll: true });
+    const place = virtualGrid?.getRestingPlace?.();
+    renderArtistGroups({ preserveScroll: true, ...(place ? { semanticScrollAnchor: place } : {}) });
     restorePlayerAppearance();
     updatePlayerUi();
     if (typeof renderMobileHome === 'function') renderMobileHome();
+    if (typeof keepGalleryArtistInfoThroughResize === 'function') keepGalleryArtistInfoThroughResize({ layoutChanged: true });
   };
   window.matchMedia('(max-width: 900px)').addEventListener('change', applyLayoutProfileChange);
 
@@ -85584,6 +85741,9 @@ window.addEventListener('resize', () => {
   hideAlbumCardContextMenu();
 });
 window.addEventListener('scroll', hideAlbumCardContextMenuOnScroll, true);
+window.addEventListener('album-haven:artist-tree-settled', () => {
+  settleAlbumCardContextMenuAfterShift();
+});
 
 if (typeof syncArtistsDrawerVisibility === 'function') {
   syncArtistsDrawerVisibility();

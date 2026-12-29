@@ -7,6 +7,9 @@ const DESKTOP_LIBRARY_MODE_RAIL_HIDE_DELAY_MS = 30000;
 let cancelPendingArtistTreeResize = null;
 // The pending resize is a fold's or an unfold's, not the view rail hiding or coming back in an unfolded panel.
 let artistTreeFoldInMotion = false;
+// From the edge's first move until the gallery's settled layout is announced.
+let artistTreeShiftUnsettled = false;
+function isArtistTreeShiftUnsettled() { return artistTreeShiftUnsettled; }
 let desktopLibraryModeRailHideTimer = null;
 
 function setDesktopLibraryModeRailVisible(visible) {
@@ -804,6 +807,7 @@ function setArtistTreeFoldMotionFinisher(finisher) {
 }
 
 function announceArtistTreeSettled() {
+  artistTreeShiftUnsettled = false;
   window.dispatchEvent(new CustomEvent(ARTIST_TREE_SETTLED_EVENT, {
     detail: { folded: Boolean(state.ui.artistTreeFolded) },
   }));
@@ -867,6 +871,7 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
     if (!edgeMoving) finish();
   }, duration + 50);
   cancelPendingArtistTreeResize = cleanup;
+  artistTreeShiftUnsettled = true;
   artistTreeFoldInMotion = onSettled !== null;
 }
 

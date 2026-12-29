@@ -77,7 +77,13 @@ function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
     placeGalleryAnchoredSurface(surface, anchor, align);
     return;
   }
-  const place = () => placeGalleryAnchoredSurface(surface, anchor, align);
+  const place = () => {
+    placeGalleryAnchoredSurface(surface, anchor, align);
+    const active = galleryMainSurfaceController?.current?.();
+    if (active?.surface === surface && keepsGalleryArtistInfoResizeFit(active)) {
+      constrainGalleryArtistInfoSurface(surface, anchor, getGalleryArtistInfoViewportBottom());
+    }
+  };
   if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor, { place });
   else place();
 }
@@ -92,7 +98,8 @@ function placeGalleryAnchoredSurface(surface, anchor, align) {
   surface.dataset.anchorEnvelope = align;
   surface.style.top = `${Math.round(rect.bottom - 1)}px`;
   if (align === 'left') {
-    const galleryLeft = document.querySelector('[data-gallery-bar]')?.getBoundingClientRect().left ?? rect.left;
+    // The gallery's own bar: the page keeps other bars, and a hidden one has no place.
+    const galleryLeft = document.querySelector('[data-gallery-bar-instance="gallery"]')?.getBoundingClientRect().left ?? rect.left;
     const left = Math.max(12, Math.round(galleryLeft));
     surface.style.maxWidth = `${Math.max(0, window.innerWidth - left - Math.min(left, 24))}px`;
     surface.style.left = `${left}px`;
@@ -249,6 +256,57 @@ function revealGalleryArtistInfoSurface(surface, anchor) {
     }
   });
   return offset;
+}
+
+// How often the user has scrolled the gallery; the gallery's own scrolls, as when it draws its rows anew, do not count.
+function galleryUserScrolls() {
+  return typeof virtualGrid !== 'undefined' ? virtualGrid?.getUserScrollIntentGeneration?.() : undefined;
+}
+
+// After a change of the window the gallery draws its rows anew, which moves the "i" and can scroll the gallery: until
+// the user scrolls it, the panel is fitted above the player wherever its "i" then stands.
+function keepsGalleryArtistInfoResizeFit(active) {
+  return Number.isSafeInteger(active?.resizedAtScroll) && active.resizedAtScroll === galleryUserScrolls();
+}
+
+// The window changed with the artist's panel open. The panel stays open with what it shows, read where it was read:
+// the phone's sheet on a phone-wide window, at the artist's "i" on a wider one, fitted above the player where it hangs.
+// The gallery is not scrolled for it. It closes only on a wide window with no "i" of its artist on screen.
+function keepGalleryArtistInfoThroughResize({ layoutChanged = false } = {}) {
+  const active = galleryMainSurfaceController?.current?.();
+  if (!active?.surface?.matches?.('.artist-info-overlay')) return;
+  const { surface } = active;
+  const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
+  const sheets = typeof syncMobileArtistInfoDialog === 'function';
+  // Crossing between the phone and the wide layout draws the gallery anew; that change calls this once it has.
+  if (sheets && !layoutChanged && surface.classList.contains('is-mobile-artist-dialog') !== mobile) return;
+  const body = surface.querySelector?.('.artist-info-overlay__body');
+  const read = Number(body?.scrollTop || 0);
+  if (sheets) syncMobileArtistInfoDialog(surface, true);
+  active.resizedAtScroll = mobile ? undefined : galleryUserScrolls();
+  if (mobile) {
+    // A sheet hangs from no trigger: the join to the "i" goes, and the panel stays the open one.
+    if (surface.classList.contains('trigger-anchor-surface') && typeof clearTriggerAnchor === 'function') {
+      clearTriggerAnchor(surface);
+      activateGalleryMainTriggerSurface(surface, active.anchor);
+    }
+    placeGalleryAnchoredSurface(surface, active.anchor, 'left');
+  } else {
+    const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
+    if (!anchor || anchor.isConnected === false) {
+      closeGalleryMainSurface(false);
+      return;
+    }
+    moveGalleryArtistInfoAnchor(active, anchor);
+    surface.style.removeProperty('--artist-info-panel-max-height');
+    surface.style.removeProperty('--artist-info-body-max-height');
+    positionGalleryAnchoredSurface(surface, active.anchor, 'left');
+    const viewportBottom = getGalleryArtistInfoViewportBottom();
+    if (Number(surface.getBoundingClientRect().bottom) > viewportBottom) {
+      constrainGalleryArtistInfoSurface(surface, active.anchor, viewportBottom);
+    }
+  }
+  if (body && body.scrollTop !== read) body.scrollTop = read;
 }
 
 function positionArtistFamilyPanelEnvelope(panel, anchor) {
@@ -712,6 +770,13 @@ function getGalleryFamilyContextKey(view = state.view) {
   ]);
 }
 
+// The open surface among those placed at triggers: opening another one closes it.
+function activateGalleryMainTriggerSurface(surface, anchor) {
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(surface, () => {
+    if (galleryMainSurfaceController.current()?.surface === surface) closeGalleryMainSurface(false);
+  }, { anchor });
+}
+
 function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   if (!anchor || !surface) return false;
   if (surface.matches?.('.gallery-anchored-menu') && surface.parentElement !== document.body) {
@@ -726,9 +791,7 @@ function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   if (key === 'sources') hydrateDeferredNonAlbumTracksForAlbumTypes();
   if (previous) closeGalleryMainSurface(false, { immediate: true });
   galleryMainSurfaceCloseCallbacks.get(surface)?.();
-  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(surface, () => {
-    if (galleryMainSurfaceController.current()?.surface === surface) closeGalleryMainSurface(false);
-  }, { anchor });
+  activateGalleryMainTriggerSurface(surface, anchor);
   galleryMainSurfaceController.activate({ key, anchor, surface,
     anchorSectionKey: anchor.closest?.('[data-virtual-section-key]')?.dataset.virtualSectionKey || null,
     familyContextKey: key === 'artist-family' ? getGalleryFamilyContextKey() : null,
@@ -1787,9 +1850,9 @@ function initGalleryMain() {
         if (String(settled.anchor?.dataset?.artist || '') === artist
             && isGalleryArtistInfoAnchorVisible(settled.anchor, scroll)) {
           // A panel following its divider "i" may pass behind the player, except on the reveal's
-          // own scroll. The header "i" does not move, so a panel it owns keeps fitting above the player.
+          // own scroll and on the gallery's own after a change of the window. The header "i" does not move, so a panel it owns keeps fitting above the player.
           const followsGallery = !settled.anchor.closest?.('[data-gallery-bar-instance="gallery"]');
-          if (!followsGallery || settled.revealScrollTop !== scroll.scrollTop) {
+          if (!followsGallery || (settled.revealScrollTop !== scroll.scrollTop && !keepsGalleryArtistInfoResizeFit(settled))) {
             settled.revealScrollTop = null;
             settled.surface.style?.removeProperty?.('--artist-info-panel-max-height');
             settled.surface.style?.removeProperty?.('--artist-info-body-max-height');
@@ -1808,20 +1871,7 @@ function initGalleryMain() {
   window.addEventListener('album-haven:artist-tree-settled', updateGalleryMainChrome);
   window.addEventListener('resize', () => {
     updateGalleryMainChrome();
-    const active = galleryMainSurfaceController?.current?.();
-    if (active?.surface?.matches?.('.artist-info-overlay')
-        && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) {
-      const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
-      if (!anchor) {
-        closeGalleryMainSurface(false);
-        return;
-      }
-      moveGalleryArtistInfoAnchor(active, anchor);
-    }
-    if (active?.surface?.matches?.('.artist-info-overlay')) {
-      positionGalleryAnchoredSurface(active.surface, active.anchor, 'left');
-      revealGalleryArtistInfoSurface(active.surface, active.anchor);
-    }
+    keepGalleryArtistInfoThroughResize();
   });
   if (!galleryFamilyDragHandlersBound) {
     galleryFamilyDragHandlersBound = true;

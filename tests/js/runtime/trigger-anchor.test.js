@@ -284,3 +284,45 @@ test('text selection extending beyond its originating panel is clamped to the pa
   context.confinePanelTextSelection(selection, surface);
   assert.equal(updates.length, 1, 'ordinary selection inside the panel remains native');
 });
+
+// A panel with a header and a text that scrolls from 0 to 200.
+function openPanelForWheel({ scrollTop = 0, overflowY = 'auto' } = {}) {
+  const heard = {};
+  const surface = { nodeType: 1, parentElement: { nodeType: 1, scrollHeight: 9000, clientHeight: 600, scrollTop: 400 },
+    scrollHeight: 300, clientHeight: 300, scrollTop: 0, contains: () => false,
+    addEventListener: (name, listener, options) => { heard[name] = { listener, options }; } };
+  const text = { nodeType: 1, parentElement: surface, scrollHeight: 500, clientHeight: 300, scrollTop, overflowY };
+  const header = { nodeType: 1, parentElement: surface, scrollHeight: 40, clientHeight: 40, scrollTop: 0 };
+  const line = { nodeType: 1, parentElement: text, scrollHeight: 20, clientHeight: 20, scrollTop: 0 };
+  context.getComputedStyle = element => ({ overflowY: element.overflowY || 'visible', overflowX: 'visible' });
+  context.activateTriggerSurface(surface, () => {});
+  context.clearTriggerAnchor(surface);
+  const wheel = (target, deltaY, more = {}) => {
+    const event = { target, currentTarget: surface, deltaY, deltaX: 0, stopped: false, preventDefault() { this.stopped = true; }, ...more };
+    heard.wheel.listener(event);
+    return event.stopped;
+  };
+  return { heard, wheel, text, header, line, surface };
+}
+
+test('the wheel over an open panel scrolls the panel\'s text and stops at its ends instead of moving the page behind', () => {
+  const top = openPanelForWheel({ scrollTop: 0 });
+  assert.equal(top.heard.wheel.options.passive, false);
+  assert.equal(top.wheel(top.line, 60), false, 'down from the start: the text scrolls');
+  assert.equal(top.wheel(top.line, -60), true, 'up at the start: nothing behind moves');
+  const middle = openPanelForWheel({ scrollTop: 100 });
+  assert.equal(middle.wheel(middle.line, 60), false);
+  assert.equal(middle.wheel(middle.line, -60), false);
+  const end = openPanelForWheel({ scrollTop: 200 });
+  assert.equal(end.wheel(end.line, 60), true, 'down at the end: nothing behind moves');
+  assert.equal(end.wheel(end.line, -60), false);
+  assert.equal(end.wheel(end.header, 60), true, 'over a part that does not scroll');
+  assert.equal(end.wheel(end.surface, -60), true, 'over the panel\'s own edge');
+});
+
+test('the wheel over an open panel is left alone for a pinch, and a cut-off text is not a scrolling one', () => {
+  const end = openPanelForWheel({ scrollTop: 200 });
+  assert.equal(end.wheel(end.line, 60, { ctrlKey: true }), false);
+  const cut = openPanelForWheel({ scrollTop: 0, overflowY: 'hidden' });
+  assert.equal(cut.wheel(cut.line, 60), true);
+});

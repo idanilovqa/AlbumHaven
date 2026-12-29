@@ -765,6 +765,134 @@ test('mobile artist info clears its desktop-only body height constraint', () => 
   ]);
 });
 
+test('the artist panel opens at the left edge of the gallery\'s own bar, whatever other bars the page keeps', () => {
+  // The page's first bar is the phone's page header, hidden on a wide window: it has no place.
+  const bars = { '[data-gallery-bar]': { left: 0 }, '[data-gallery-bar-instance="gallery"]': { left: 318.4 } };
+  const context = loadRuntime({
+    window: { innerWidth: 1400 },
+    document: { querySelector: selector => (bars[selector] ? { getBoundingClientRect: () => bars[selector] } : null) },
+  });
+  const surface = { matches: () => false, dataset: {}, style: {} };
+  requireContract(context, 'placeGalleryAnchoredSurface')(surface, { getBoundingClientRect: () => ({ left: 640, right: 664, bottom: 171 }) }, 'left');
+  assert.deepEqual({ ...surface.style }, { top: '170px', maxWidth: surface.style.maxWidth, left: '318px', right: 'auto' });
+  // A menu opened to the right, such as Album types, hangs from its own button's right edge and reads no bar.
+  const menu = { matches: () => false, dataset: {}, style: {} };
+  context.placeGalleryAnchoredSurface(menu, { getBoundingClientRect: () => ({ left: 1300, right: 1340, bottom: 171 }) }, 'right');
+  assert.deepEqual({ ...menu.style }, { top: '170px', right: '60px', left: 'auto' });
+});
+
+// An open artist panel and what the window does to it. `fits` says whether the panel ends above the window's bottom.
+function openArtistInfoThroughResize({ mobile = false, sheet = false, fits = true, triggers = null } = {}) {
+  const calls = [];
+  const scroll = { scrollTop: 80, style: { removeProperty() {} }, getBoundingClientRect: () => ({ top: 100, bottom: 500 }) };
+  const anchor = { isConnected: true, dataset: { artist: 'Fable Quartet' }, setAttribute() {}, closest: () => null,
+    getBoundingClientRect: () => ({ top: 300, bottom: 320 }) };
+  const body = { scrollTop: 64 };
+  const limits = {};
+  const classes = new Set(sheet ? ['is-mobile-artist-dialog'] : ['trigger-anchor-surface']);
+  const surface = {
+    matches: selector => selector === '.artist-info-overlay',
+    dataset: {},
+    classList: { contains: name => classes.has(name) },
+    querySelector: selector => (selector === '.artist-info-overlay__body' ? body
+      : selector === ':scope > header' ? { getBoundingClientRect: () => ({ height: 90 }) } : null),
+    // A body given its whole height again shows from its start, as a browser's does.
+    style: { removeProperty: (name) => { delete limits[name]; body.scrollTop = 0; }, setProperty: (name, value) => { limits[name] = value; } },
+    getBoundingClientRect: () => ({ bottom: fits ? 480 : 620 }),
+    setAttribute() {},
+  };
+  const context = loadRuntime({
+    window: { innerHeight: 500, innerWidth: mobile ? 390 : 1400 },
+    getComputedStyle: () => ({}),
+    cssEscape: value => value,
+    document: {
+      getElementById: id => (id === 'albums-scroll' ? scroll : null),
+      querySelector: () => null,
+      querySelectorAll: selector => (selector === '[data-artist-info-trigger]' ? (triggers || [anchor]) : []),
+    },
+    testAnchor: anchor,
+    testSurface: surface,
+  });
+  context.usesMobilePageLayout = () => mobile;
+  context.syncMobileArtistInfoDialog = (target, open) => {
+    calls.push(['sheet', target === surface, open]);
+    if (mobile) classes.add('is-mobile-artist-dialog'); else classes.delete('is-mobile-artist-dialog');
+  };
+  context.clearTriggerAnchor = (target) => { calls.push(['unjoined', target === surface]); classes.delete('trigger-anchor-surface'); };
+  context.activateTriggerSurface = target => calls.push(['kept the open one', target === surface]);
+  const place = context.positionGalleryAnchoredSurface;
+  context.positionGalleryAnchoredSurface = (target, placedAt) => calls.push(['placed', target === surface && placedAt === anchor]);
+  vm.runInContext(
+    "galleryMainSurfaceController = createAnchoredSurfaceController(); galleryMainSurfaceController.activate({ key: 'artist:Fable Quartet', anchor: testAnchor, surface: testSurface });",
+    context,
+  );
+  const isOpen = () => vm.runInContext('galleryMainSurfaceController.current()?.surface === testSurface', context);
+  return { context, calls, scroll, body, limits, isOpen, place, keep: requireContract(context, 'keepGalleryArtistInfoThroughResize') };
+}
+
+test('a resized window leaves the gallery where it is and the open artist panel read where it was read', () => {
+  for (const fits of [true, false]) {
+    const { calls, scroll, body, limits, isOpen, keep } = openArtistInfoThroughResize({ fits });
+    keep();
+    assert.equal(isOpen(), true);
+    assert.equal(scroll.scrollTop, 80, 'the gallery is not scrolled for the panel');
+    assert.equal(body.scrollTop, 64, 'the panel shows what it showed');
+    assert.deepEqual(calls.filter(([what]) => what === 'placed'), [['placed', true]], 'it is placed at its "i" once');
+    // Too tall for the window now, it is fitted above its bottom where it hangs.
+    assert.deepEqual(Object.keys(limits), fits ? [] : ['--artist-info-panel-max-height', '--artist-info-body-max-height']);
+  }
+});
+
+test('after a resize the panel is fitted wherever the gallery then moves its "i", until the user scrolls', () => {
+  const { context, limits, keep, place } = openArtistInfoThroughResize({ fits: false });
+  let userScrolls = 3;
+  context.virtualGrid = { getUserScrollIntentGeneration: () => userScrolls };
+  const heights = () => ['--artist-info-panel-max-height', '--artist-info-body-max-height'].map(name => limits[name]);
+  const again = () => { for (const name of Object.keys(limits)) delete limits[name]; place(context.testSurface, context.testAnchor, 'left'); return heights(); };
+  assert.deepEqual(again(), [undefined, undefined], 'no resize yet');
+  keep();
+  const fitted = again();
+  assert.ok(fitted.every(value => /^\d+px$/.test(value)), `fitted again: ${fitted}`);
+  userScrolls += 1;
+  assert.deepEqual(again(), [undefined, undefined], 'the user scrolled: the panel follows its "i"');
+});
+
+test('the open artist panel closes on a resized wide window only when no "i" of its artist is on screen', () => {
+  const { isOpen, keep } = openArtistInfoThroughResize({ triggers: [] });
+  keep();
+  assert.equal(isOpen(), true, 'its own "i" is on screen');
+  const gone = openArtistInfoThroughResize({ triggers: [] });
+  gone.context.testAnchor.isConnected = false;
+  gone.context.closeGalleryMainSurface = () => vm.runInContext('galleryMainSurfaceController.close(false)', gone.context);
+  gone.keep();
+  assert.equal(gone.isOpen(), false);
+});
+
+test('crossing between the phone and the wide layout keeps the artist panel open with what it shows', () => {
+  // The resize comes before the gallery is drawn for the other layout: the panel waits for that.
+  const toPhone = openArtistInfoThroughResize({ mobile: true });
+  toPhone.keep();
+  assert.deepEqual(toPhone.calls, []);
+  toPhone.keep({ layoutChanged: true });
+  assert.equal(toPhone.isOpen(), true);
+  assert.deepEqual(toPhone.calls, [['sheet', true, true], ['unjoined', true], ['kept the open one', true]],
+    'it becomes the sheet, joined to no trigger, and stays the open panel');
+  assert.equal(toPhone.body.scrollTop, 64);
+  // Further resizes of the phone-wide window, such as a hidden address bar, announce no new panel.
+  toPhone.calls.length = 0;
+  toPhone.keep();
+  assert.deepEqual(toPhone.calls, [['sheet', true, true]]);
+
+  const toWide = openArtistInfoThroughResize({ sheet: true });
+  toWide.keep();
+  assert.deepEqual(toWide.calls, []);
+  toWide.keep({ layoutChanged: true });
+  assert.equal(toWide.isOpen(), true);
+  assert.deepEqual(toWide.calls, [['sheet', true, true], ['placed', true]], 'it hangs from its "i" again');
+  assert.equal(toWide.body.scrollTop, 64);
+  assert.equal(toWide.scroll.scrollTop, 80);
+});
+
 test('Album Types uses the same theme-inheriting stacked-sleeves icon before and after hydration', () => {
   const context = loadRuntime();
   const bar = requireContract(context, 'buildGalleryBarHtml')({});

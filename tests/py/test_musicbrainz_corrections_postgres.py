@@ -180,11 +180,18 @@ def test_titles_on_each_others_songs_wait_and_are_approved_as_one_track_order_ch
         return [(row["track_number"], row["proposed_value"], row["kind"], row["state"])
                 for row in repository.album_rows(album_key="rel-cedar") if row["field"] == "title"]
 
+    def shown():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [row["corrected_title"] for row in connection.execute(
+                "select corrected_title from library.local_tracks where track_key like 'rel-cedar-%' order by track_key")]
+
     assert titles() == [(1, "Song 2", "track_order", "pending"), (2, "Song 1", "track_order", "pending")]
+    assert shown() == [None, None], "each is the album's other song's title: not shown before approval, on a certain match too"
     assert repository.album_write(album_key="rel-cedar")["rows"] == [], "no title is written before approval"
     one = {"album_key": "rel-cedar", "field": "title", "disc_number": 1, "track_number": 1,
            "current_value": "Song 1", "proposed_value": "Song 2"}
     assert service.decide_rows(action="approve", section="review", rows=[one], actor_account_id=None) == 2
+    assert shown() == ["Song 2", "Song 1"]
     assert {(row["track_number"], row["proposed_value"]) for row in repository.album_write(album_key="rel-cedar")["rows"]} == {
         (1, "Song 2"), (2, "Song 1")}
 

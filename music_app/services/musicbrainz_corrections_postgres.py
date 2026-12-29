@@ -191,11 +191,12 @@ _MATCH_VALUE_FIELDS_SQL = f"{_ALBUM_OWN_FIELDS_SQL}, 'title', 'artist', 'track_n
 # matcher does not hold back on; an album with a release group, a Discogs release or no match has none) or where the
 # comparison marked it (``pair_proven``: its own pair proves the song on a partial match, or the value is no name of
 # something else, shows_waiting), any other at once; none where the user undid another value
-# (``after_undo``). Approval is for writing to files alone. The decision is read by its key, for such a value alone.
+# (``after_undo``), nor a title of an album's track order: it is another song's of the same album until approved.
+# Approval is for writing to files alone. The decision is read by its key, for such a value alone.
 _SHOWN_SQL = f"""
     case ({_STATE_SQL})
       when 'applied' then true
-      when 'pending' then not correction.after_undo
+      when 'pending' then not correction.after_undo and not (correction.field = 'title' and correction.kind = 'track_order')
         and (correction.field not in ({_MATCH_VALUE_FIELDS_SQL}) or correction.pair_proven
           -- As a value, by its key: as an EXISTS test the planner may read every decision once instead.
           or coalesce((select true from library.local_album_musicbrainz_releases certain

@@ -1405,15 +1405,52 @@ MOVED = _row("edition", "Deluxe Edition", current="")
 
 
 def test_a_title_and_its_edition_are_written_in_one_save_whichever_was_picked():
-    from music_app.services.musicbrainz_corrections_write import with_edition_rows
+    from music_app.services.musicbrainz_corrections_write import with_joined_rows
 
     album = _edition_album(DROPPED, MOVED, _row("album_artist", "Fixture Band"))
     for picked in ([DROPPED], [MOVED]):
-        updates, count = album_updates(album, with_edition_rows(album, picked))
+        updates, count = album_updates(album, with_joined_rows(album, picked))
         assert count == 2
         assert list(updates.values()) == [{"album": "Quiet Harbour", "edition": "Deluxe Edition"}] * 2
     other = [_row("album_artist", "Fixture Band")]
-    assert with_edition_rows(album, other) == other and with_edition_rows(album, None) is None
+    assert with_joined_rows(album, other) == other and with_joined_rows(album, None) is None
+
+
+def _swapped_album():
+    return {**ALBUM, "rows": [{**_row("title", "Night Tide", 1, 1, "Copper Bay"), "kind": "track_order"},
+                              {**_row("title", "Copper Bay", 1, 2, "Night Tide"), "kind": "track_order"}]}
+
+
+@pytest.mark.parametrize("picked", [None, 0, 1])
+def test_titles_that_change_places_are_written_whole_or_not_at_all_whichever_was_picked(monkeypatch, picked):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    asked = []
+
+    async def save(request, payload, *, history_scope, **options):
+        asked.append((payload["updates"], options["all_or_nothing"]))
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    album = _swapped_album()
+    rows = {} if picked is None else {"rows": [{**album["rows"][picked], "album_key": "lumor"}]}
+    _run(_writer(monkeypatch, Repository({"lumor": album})), actor_account_id=7, total_rows=2, **rows)
+
+    assert asked == [({"/fixture/a/01.flac": {"title": "Night Tide"}, "/fixture/a/02.flac": {"title": "Copper Bay"}}, True)]
+
+
+def test_an_album_whose_order_stays_is_still_saved_as_far_as_its_files_allow(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    asked = []
+
+    async def save(request, payload, *, history_scope, **options):
+        asked.append(options["all_or_nothing"])
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    _run(_writer(monkeypatch, Repository({"lumor": ALBUM})), actor_account_id=7, total_rows=3)
+    assert asked == [False]
 
 
 def test_a_title_never_loses_an_edition_its_tag_does_not_say():

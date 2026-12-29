@@ -31,8 +31,8 @@ from music_app.services.musicbrainz_corrections import next_auto_submit_at
 from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD, SPLIT_KIND
 from music_app.services.musicbrainz_corrections_write import (
-    BONUS_DISC_FIELD, TAG_FIELDS, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames,
-    folder_moves, row_identity, with_edition_rows, written_identity)
+    BONUS_DISC_FIELD, TAG_FIELDS, TRACK_ORDER_KIND, AlbumNotWritable, album_folder_moves, album_updates, broken_files,
+    file_renames, folder_moves, row_identity, with_joined_rows, written_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record, scope
 from music_app.services.musicbrainz_loose_track_edits import history_entries, part_picked, tag_updates
@@ -478,7 +478,7 @@ class MusicBrainzCorrectionsWriter:
         if not album["rows"]:
             return 0  # Written or undone since the run listed it.
         cue: dict[int, dict[str, object]] = {}
-        picked = with_edition_rows(album, picked)
+        picked = with_joined_rows(album, picked)
         try:
             identity = written_identity(album, picked)
             if identity and await run_in_threadpool(repository.other_edition_holds, album_key=album_key, **identity):
@@ -529,7 +529,8 @@ class MusicBrainzCorrectionsWriter:
             before = await run_in_threadpool(read_fields, updates)
             renamed_steps: list[int] = []
             if await self._write_tags(album, album_key, updates, renames, actor_account_id, track_ids=track_ids,
-                                      recorded=renamed_steps) is False:
+                                      recorded=renamed_steps, all_or_nothing=any(
+                                          row.get("kind") == TRACK_ORDER_KIND for row in tag_rows)) is False:
                 return await self._failed(album, actor_account_id, "Its tags or file names were not saved.")
             after = await run_in_threadpool(read_fields, {renamed.get(path, path): fields
                                                           for path, fields in updates.items()})
@@ -774,10 +775,11 @@ class MusicBrainzCorrectionsWriter:
 
     async def _write_tags(self, album, album_key: str, updates, renames, actor_account_id: int, *,
                           kind: str = "rename", track_ids: Mapping[str, int] | None = None,
-                          recorded: list[int] | None = None) -> bool:
-        """Save the album's tag updates as one Edit Tags save, then make its renames (or a bonus disc's moves,
-        ``kind`` "move"); False when either failed. The renames' step is added to ``recorded``, each move with its
-        file's track (``track_ids`` by new path) so an Undo finds the file again after a later move."""
+                          recorded: list[int] | None = None, all_or_nothing: bool = False) -> bool:
+        """Save the album's tag updates as one Edit Tags save (``all_or_nothing``: one file that fails leaves every
+        file as it was), then make its renames (or a bonus disc's moves, ``kind`` "move"); False when either failed.
+        The renames' step is added to ``recorded``, each move with its file's track (``track_ids`` by new path) so an
+        Undo finds the file again after a later move."""
         from music_app.routes.api_wave_a_asgi_routes import run_edit_tags_payload
         from music_app.services.log_history import HistoryScope
 
@@ -798,7 +800,8 @@ class MusicBrainzCorrectionsWriter:
         request = Request({"type": "http", "app": self._app, "method": "POST", "path": "/utilities/edit-tags",
                            "headers": [], "query_string": b""})
         result = await run_edit_tags_payload(request, payload, history_scope=HistoryScope(
-            library_id=int(album["library_id"]), account_id=actor_account_id, origin_kind="background"))
+            library_id=int(album["library_id"]), account_id=actor_account_id, origin_kind="background"),
+            all_or_nothing=all_or_nothing)
         response = result[0] if isinstance(result, tuple) else result
         saved = isinstance(response, Mapping) and response.get("ok")
         if not saved or not await self._save_completed(response):

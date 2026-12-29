@@ -24,6 +24,8 @@ TAG_FIELDS = {"album": "album", "edition": "edition", "album_artist": "album_art
               "disc_total": "total_discs", "disc_subtitle": "disc_subtitle"}
 # An edition leaves the title only for the edition tag.
 _TITLE_FIELDS = ("album", "edition")
+# An album's track order is one change, whichever fields its rows change: never written in part.
+TRACK_ORDER_KIND = "track_order"
 # The bonus-disc item's row: applied by musicbrainz_bonus_disc_apply, never as a tag of its own.
 BONUS_DISC_FIELD = "bonus_disc"
 # A picked row is named by its change (the Edits Queue's row identity).
@@ -44,14 +46,18 @@ def row_identity(row: Mapping[str, object]) -> tuple[object, ...]:
     return tuple(row.get(name) for name in ROW_IDENTITY)
 
 
-def with_edition_rows(album: Mapping[str, object],
-                      picked: list[Mapping[str, object]] | None) -> list[Mapping[str, object]] | None:
-    """The picked rows, where one is the album's title or edition with the other: they are written together."""
-    if picked is None or not any(row.get("field") in _TITLE_FIELDS for row in picked):
+def with_joined_rows(album: Mapping[str, object],
+                     picked: list[Mapping[str, object]] | None) -> list[Mapping[str, object]] | None:
+    """The picked rows with those each is written together with: the album's title and its edition, and every row of
+    its track order."""
+    if picked is None:
         return picked
     chosen = {row_identity(row) for row in picked}
-    return [*picked, *(row for row in album.get("rows") or ()
-                       if row["field"] in _TITLE_FIELDS and row_identity(row) not in chosen)]
+    rows = list(album.get("rows") or ())
+    titled = any(row.get("field") in _TITLE_FIELDS for row in picked)
+    ordered = any(row.get("kind") == TRACK_ORDER_KIND and row_identity(row) in chosen for row in rows)
+    return [*picked, *(row for row in rows if row_identity(row) not in chosen
+                       and (titled and row["field"] in _TITLE_FIELDS or ordered and row.get("kind") == TRACK_ORDER_KIND))]
 
 
 def written_identity(album: Mapping[str, object],
@@ -282,7 +288,7 @@ def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, obje
         if wanted is not None and row_identity(row) not in wanted:
             continue
         named, place = row.get("local_track_id"), place_of(row)
-        if row["field"] == "track_number" and row.get("kind") == "track_order":
+        if row["field"] == "track_number" and row.get("kind") == TRACK_ORDER_KIND:
             numbers[place] = (int(row["proposed_value"]),
                               int(row["current_value"] or row["track_number"]) if named else None)
         elif row["field"] == "track_number" and row.get("kind") == "disc_track_number" and place not in split:

@@ -15,6 +15,13 @@ const tag = { tag: '@area:album-details' };
 const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(BAND_COVER_ARTIST)}`;
 const COVER_TEXT = `(${ORIGINAL_BAND} cover)`;
 
+// The run keeps a picture of the row in its page and one of the row alone.
+async function picture(page, bandCover, testInfo, name) {
+  await bandCover.coveredRows.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath(`band-cover-${name}.png`) });
+  await bandCover.coveredRows.screenshot({ path: testInfo.outputPath(`band-cover-${name}-row.png`) });
+}
+
 async function expectOneCoveredTrack(bandCover, seeded) {
   const covered = bandCover.coveredRows;
   await expect(bandCover.credits, 'only the cover of another band\'s song is named').toHaveCount(1);
@@ -46,7 +53,7 @@ async function expectOneCoveredTrack(bandCover, seeded) {
 
 test.describe('FTC-MBID-026 desktop band cover', () => {
   test('FTC-MBID-026 Album Details names the original band after a covered track\'s title, dimmed, and after no other title', tag,
-    async ({ galleryActions, page, stepLogger, trackModalActions }) => {
+    async ({ galleryActions, page, stepLogger, trackModalActions }, testInfo) => {
       test.setTimeout(300000);
       const bandCover = new BandCover(page);
       try {
@@ -60,6 +67,7 @@ test.describe('FTC-MBID-026 desktop band cover', () => {
         });
         await stepLogger.step('Only the cover of another band\'s song names its band, after the title, dimmed', async () => {
           await expectOneCoveredTrack(bandCover, seeded);
+          await picture(page, bandCover, testInfo, 'desktop');
         });
       } finally {
         await removeBandCoverFixture();
@@ -71,7 +79,7 @@ test.describe('FTC-MBID-027 phone band cover', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
   test('FTC-MBID-027 a phone\'s Album Details page names the original band after a covered track\'s title, dimmed, and after no other title', tag,
-    async ({ galleryActions, page, stepLogger, trackModalActions }) => {
+    async ({ galleryActions, page, stepLogger, trackModalActions }, testInfo) => {
       test.setTimeout(300000);
       const bandCover = new BandCover(page);
       try {
@@ -84,6 +92,7 @@ test.describe('FTC-MBID-027 phone band cover', () => {
         });
         await stepLogger.step('Only the cover of another band\'s song names its band, after the title, dimmed', async () => {
           await expectOneCoveredTrack(bandCover, seeded);
+          await picture(page, bandCover, testInfo, 'phone');
         });
       } finally {
         await removeBandCoverFixture();

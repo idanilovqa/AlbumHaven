@@ -26,8 +26,8 @@ export async function removeBandCoverFixture() {
     where work_mbid in (select ${work('n')} from unnest(array[${SEEDED}]) n);`);
 }
 
-// Matches the artist's first album with four or more plainly numbered tracks of different titles to a release, as a finished matching
-// run leaves it, and stores what the cover-credit worker would for its first four tracks:
+// Matches the artist's first album with four or more plainly numbered tracks of different titles to a release, as a
+// finished matching run leaves it, and stores what the cover-credit worker would for its first four tracks:
 //   1. a cover of another band's song, whose original band is found;
 //   2. a cover whose original band is the album's own artist;
 //   3. a cover whose original band cannot be told;

@@ -191,8 +191,8 @@ _MATCH_VALUE_FIELDS_SQL = f"{_ALBUM_OWN_FIELDS_SQL}, 'title', 'artist', 'track_n
 # of the album's own fields (the artist's new name on its songs too) or of a song only on a certain match (a release the
 # matcher does not hold back on; an album with a release group, a Discogs release or no match has none) or where the
 # comparison marked it (``pair_proven``: its own pair proves the song on a partial match, or the value is no name of
-# something else, shows_waiting), any other at once; none where the user undid another value or, on a certain match,
-# for a completely different album title or artist (``after_undo``). Approval is for writing to files alone. The decision is read by its key, for such a value alone.
+# something else, shows_waiting), any other at once; none where the user undid another value
+# (``after_undo``). Approval is for writing to files alone. The decision is read by its key, for such a value alone.
 _SHOWN_SQL = f"""
     case ({_STATE_SQL})
       when 'applied' then true

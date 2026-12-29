@@ -9829,7 +9829,9 @@ test('the tag display toggle switches every repaired track value between the fil
 // scrolled to its end shrinks the list, so the settle's render reads the offset the browser clamped to; the
 // settle then restores the owned offset. Without mounting that offset's window in the same task, the next
 // painted frame showed the clamped offset's rows (one row too many at the top) until a scroll event re-rendered.
-test('Problematic Files removal mounts the restored offset\'s window before the next paint', async () => {
+// The line after the last row while a refresh reads the list's further pages ("Loading more results…").
+for (const refreshLine of ['absent', 'shown when the save settles, then gone', 'shown after the save settled, then gone']) {
+test(`Problematic Files removal mounts the restored offset\'s window before the next paint (refresh line ${refreshLine})`, async () => {
   const virtualListPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime',
     'problematic-files-virtual-list.js');
   const STRIDE = 68;
@@ -9837,6 +9839,7 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
   const document = { activeElement: null };
   const heightOf = (node) => {
     if (node.isRow) return STRIDE;
+    if (node.getAttribute('data-problematic-list-footer') !== null) return 88;
     const match = String(node.style.cssText || '').match(/height:(\d+(?:\.\d+)?)px/)
       || String(node.style.height || '').match(/(\d+(?:\.\d+)?)px/);
     return match ? Number(match[1]) : 0;
@@ -9850,6 +9853,7 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
       get nextElementSibling() { return this.parentNode ? children[children.indexOf(this) + 1] || null : null; },
       get isConnected() { return this.parentNode !== null; },
       contains(other) { return other === this; },
+      get offsetTop() { return children.slice(0, children.indexOf(this)).reduce((sum, other) => sum + heightOf(other), 0); },
       remove() {
         if (!this.parentNode) return;
         children.splice(children.indexOf(this), 1);
@@ -9875,6 +9879,7 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
     dataset: {},
     ownerDocument: document,
     contains: (node) => children.includes(node),
+    querySelector: (selector) => children.find((node) => node.getAttribute(selector.slice(1, -1)) !== null) || null,
     get scrollHeight() { return Math.max(children.reduce((sum, node) => sum + heightOf(node), 0), this.clientHeight); },
     get scrollTop() { return storedScrollTop; },
     set scrollTop(value) { storedScrollTop = Math.min(Math.max(0, Number(value) || 0), this.scrollHeight - this.clientHeight); },
@@ -9926,8 +9931,9 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
     activeTab: 'problematic-files', loaded: true, problematicFiles: albums, selectedProblematicKey: removedAlbum.key,
   };
   context.getUtilityModalElements = () => ({ list });
+  let footer = '';
   context.renderUtilityModalContent = () => virtualList.render(
-    context.state.utility.problematicFiles, context.state.utility.selectedProblematicKey,
+    context.state.utility.problematicFiles, context.state.utility.selectedProblematicKey, { footer },
   );
   context.syncProblematicFilesVirtualWindow = () => virtualList.sync();
 
@@ -9939,6 +9945,7 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
   context.claimProblematicSaveTaskMutation('remove-at-end', removedAlbum);
   const survivors = albums.filter((album) => album !== removedAlbum);
   context.state.utility.problematicFiles = survivors;
+  if (refreshLine.startsWith('shown when')) footer = 'Loading more results…';
   await context.settleProblematicSaveTaskMutation('remove-at-end', { reconcileSelection: true });
 
   assert.equal(list.scrollTop, 680, 'the owned scroll position is kept');
@@ -9951,4 +9958,14 @@ test('Problematic Files removal mounts the restored offset\'s window before the 
     assert.equal(list.scrollTop, 680);
     assert.deepEqual(mountedKeys(), windowAt(survivors, 680), 'every later restore keeps its window mounted');
   }
+  if (refreshLine.startsWith('shown after')) {
+    footer = 'Loading more results…';
+    context.renderUtilityModalContent();
+    assert.equal(list.scrollTop, 680, 'the refresh drawing its line leaves the place');
+  }
+  footer = '';
+  context.renderUtilityModalContent();
+  assert.equal(list.scrollTop, 680, 'the place outlasts the refresh line (FTC-UTIL-PROBLEMS-007)');
+  assert.deepEqual(mountedKeys(), windowAt(survivors, 680));
 });
+}

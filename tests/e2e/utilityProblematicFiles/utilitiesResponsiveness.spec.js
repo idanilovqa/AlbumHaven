@@ -70,6 +70,11 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
             }),
           },
         );
+        utilityProblematicFilesLocalReport.recordTextCheckpoint({
+          key: 'problematic-files-cold-open-times',
+          label: 'Page and test times of the first Problematic Files open (diagnostic)',
+          valueText: JSON.stringify(networkEvidence.openTimes),
+        });
         const coldResponse = networkEvidence.summaryResponse;
         expect(coldResponse.request().resourceType()).toBe('fetch');
         expect(coldResponse.request().method()).toBe('GET');
@@ -153,6 +158,11 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
             },
           },
         );
+        utilityProblematicFilesLocalReport.recordTextCheckpoint({
+          key: 'problematic-files-open-times',
+          label: 'Page and test times of the next Problematic Files open (diagnostic)',
+          valueText: JSON.stringify(networkEvidence.openTimes),
+        });
         const timingMs = networkEvidence.readyMs;
         firstVisibleMs = networkEvidence.firstVisibleMs;
         problematicFilesPayload = await networkEvidence.summaryResponse.json();

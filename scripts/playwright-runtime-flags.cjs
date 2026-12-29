@@ -5,7 +5,8 @@ const DEFAULT_PLAYWRIGHT_BROWSER = 'chromium';
 //   --disable-stack-profiler: for its first 30 s Chrome for Testing samples its own main thread every 100 ms, as the
 //   Chrome people use does not at every start, and a sample taken while a screenshot is encoded can crash the browser
 //   (0xC0000005 in ntdll.dll, https://github.com/microsoft/playwright/issues/43327). Playwright 1.61 does not pass it.
-const CHROME_LAUNCH_ARGS = Object.freeze(['--disable-stack-profiler']);
+//   --window-position: see offscreenHeadlessArgs; only in a local headless run on Windows.
+const CHROME_LAUNCH_ARGS = Object.freeze(['--disable-stack-profiler', ...offscreenHeadlessArgs()]);
 
 function consumeBooleanFlag(flagName, args) {
   let found = false;
@@ -121,10 +122,21 @@ function resolveRuntimeFlags(argv = rawArgv, env = process.env) {
   };
 }
 
+// Full Chrome opens a hidden window for every headless page, and Windows often draws its blank frame over
+// whatever the person at the computer is doing. A local headless run keeps those windows off the screen.
+function offscreenHeadlessArgs({ argv = rawArgv, env = process.env, platform = process.platform } = {}) {
+  // Workers load the config again without the command line, so a headed run is passed on to them.
+  if (argv.includes('--headed')) env.PLAYWRIGHT_HEADLESS = 'false';
+  const { headlessOverride } = resolveRuntimeFlags([], { PLAYWRIGHT_HEADLESS: env.PLAYWRIGHT_HEADLESS });
+  const isHeaded = headlessOverride === false || Boolean(env.PWDEBUG);
+  return platform === 'win32' && !env.CI && !isHeaded ? ['--window-position=-32000,-32000'] : [];
+}
+
 module.exports = {
   CHROME_LAUNCH_ARGS,
   DEFAULT_PLAYWRIGHT_BROWSER,
   normalizeBrowserSelection,
+  offscreenHeadlessArgs,
   resolveBrowserProjectUse,
   resolveRuntimeFlags,
 };

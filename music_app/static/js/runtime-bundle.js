@@ -26577,6 +26577,25 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
   return true;
 }
 
+let trackModalPrewarmsHeldBy = null;
+
+
+
+
+function trackModalPrewarmsAreHeld() {
+  const listLoad = state?.utility?.loading ? state.utility.loadPromise : null;
+  if (!listLoad) return false;
+  if (trackModalPrewarmsHeldBy !== listLoad) {
+    trackModalPrewarmsHeldBy = listLoad;
+    const release = () => {
+      if (trackModalPrewarmsHeldBy === listLoad) trackModalPrewarmsHeldBy = null;
+      drainQueuedTrackModalAlbumDetailsPrewarms();
+    };
+    listLoad.then(release, release);
+  }
+  return true;
+}
+
 function queueTrackModalAlbumDetailsPrewarm(albumKey) {
   const normalizedAlbumKey = String(albumKey || '').trim();
   if (!normalizedAlbumKey) return;
@@ -26600,7 +26619,7 @@ function queueTrackModalAlbumDetailsPrewarm(albumKey) {
     existingLoad.catch(() => {});
     return;
   }
-  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT) {
+  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT || trackModalPrewarmsAreHeld()) {
 
     trackModalQueuedPrewarmKeys = [normalizedAlbumKey, ...trackModalQueuedPrewarmKeys.filter(
       (key) => key !== normalizedAlbumKey,
@@ -26628,6 +26647,7 @@ function drainQueuedTrackModalAlbumDetailsPrewarms() {
   while (
     trackModalQueuedPrewarmKeys.length
     && trackModalActiveSpeculativePrewarms < TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT
+    && !trackModalPrewarmsAreHeld()
   ) {
     queueTrackModalAlbumDetailsPrewarm(trackModalQueuedPrewarmKeys.shift());
   }
@@ -29317,6 +29337,16 @@ function cancelRootGalleryPageRequest() {
   rootGalleryPageRequest = null;
 }
 
+
+
+
+
+function releaseRootGalleryPageRequest(request, answeredForAnotherView, askAgain) {
+  if (rootGalleryPageRequest !== request) return;
+  rootGalleryPageRequest = null;
+  if (answeredForAnotherView && !request.controller.signal.aborted) void askAgain();
+}
+
 function mergeRootGalleryPageGroups(existing, incoming) {
   const groups = (existing || []).map(group => ({ ...group, albums: [...(group.albums || [])] }));
   const byArtist = new Map(groups.map(group => [rootGalleryGroupKey(group), group]));
@@ -29534,6 +29564,7 @@ async function loadNextRootGalleryPage() {
   url.searchParams.set('gallery_page_size', '50');
   url.searchParams.set('gallery_cursor', request.cursor);
   url.searchParams.set('omit_sidebar', '1');
+  let answeredForAnotherView = false;
   try {
     let response = await fetchGalleryViewResponse(`${url.pathname}${url.search}`, request.controller.signal);
     let restarted = false;
@@ -29553,7 +29584,10 @@ async function loadNextRootGalleryPage() {
     }
     const ownsDataResponse = restarted ? ownsRootBrowseIdentity : ownsResponse;
     const data = await readGalleryResponse(response, ownsDataResponse);
-    if (!ownsDataResponse()) return false;
+    if (!ownsDataResponse()) {
+      answeredForAnotherView = true;
+      return false;
+    }
     rootGalleryContinuationRetry.delayMs = 0;
     setGalleryEndOffline('');
     if (!data.gallery_page || !data.gallery_page.revision
@@ -29616,7 +29650,7 @@ async function loadNextRootGalleryPage() {
     }
     return false;
   } finally {
-    if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
+    releaseRootGalleryPageRequest(request, answeredForAnotherView, loadNextRootGalleryPage);
   }
 }
 
@@ -29677,6 +29711,7 @@ async function loadPreviousRootGalleryPage() {
     && state.view.gallery_page?.revision === request.revision
   );
 
+  let answeredForAnotherView = false;
   try {
     const url = new URL(request.url, window.location.href);
     url.searchParams.set('gallery_page_size', '50');
@@ -29684,9 +29719,11 @@ async function loadPreviousRootGalleryPage() {
     url.searchParams.set('gallery_page_direction', 'previous');
     url.searchParams.set('omit_sidebar', '1');
     const response = await fetchGalleryViewResponse(`${url.pathname}${url.search}`, request.controller.signal);
-    if (response.status === 409 || !ownsResponse()) return false;
+    answeredForAnotherView = !ownsResponse();
+    if (response.status === 409 || answeredForAnotherView) return false;
     const data = await readGalleryResponse(response, ownsResponse);
-    if (!ownsResponse() || !Array.isArray(data.artist_groups)
+    answeredForAnotherView = !ownsResponse();
+    if (answeredForAnotherView || !Array.isArray(data.artist_groups)
       || data.gallery_page?.revision !== request.revision
       || (data.gallery_page?.has_previous && !data.gallery_page.previous_cursor)
       || data.gallery_page?.previous_cursor === request.cursor) return false;
@@ -29726,7 +29763,7 @@ async function loadPreviousRootGalleryPage() {
     }
     return false;
   } finally {
-    if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
+    releaseRootGalleryPageRequest(request, answeredForAnotherView, loadPreviousRootGalleryPage);
   }
 }
 
@@ -29791,49 +29828,95 @@ function pollStatusForLiveChange() {
 
 
 
-function galleryAcceptsOneAlbumsCover() {
+function galleryAcceptsNamedCovers() {
   const status = state.status || {};
   return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
     && !state.ui.pendingInventoryMutationViewRefresh
-    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !status.scan_in_progress && !status.relations_in_progress
     && !hasPendingTagEditViewMutations()
     && !String(state.ui.nonAlbumCollectionName || '').trim()
     && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
 }
 
 
+const ALBUM_COVERS_LIMIT = 100;
 
-let oneAlbumCoverReads = 0;
-async function refreshAlbumsAfterCoverSave(albumKeys) {
+let coverRunAlbumKeys = new Set();
+
+
+
+function heldAlbumsOfStoredKeys(albumKeys) {
 
   const storedKey = (key) => String(key || '').split('::year::')[0];
-  const keys = new Set(albumKeys.map(storedKey));
+  const releases = new Map(albumKeys.map((key) => [storedKey(key), new Map()]));
+  for (const album of listHeldAlbums()) {
+    const key = getAlbumRequestKey(album);
+    releases.get(storedKey(key))?.set(key, album);
+  }
+  const held = new Map();
+  for (const key of albumKeys) {
+    const named = releases.get(storedKey(key));
+
+    if (key.includes('::year::') && named.has(key)) held.set(key, named.get(key));
+    else if (named.size > 1) return null;
+    else named.forEach((album, heldKey) => held.set(heldKey, album));
+  }
+  return held;
+}
+
+async function readAlbumCovers(held) {
+  if (!held.length) return [];
+  const response = await fetch(`/album-covers?ids=${held.map(([, album]) => Number(album.album_id)).join(',')}`);
+  const answer = await response.json().catch(() => null);
+  const covers = new Map((answer?.covers || []).map((cover) => [Number(cover.album_id), cover]));
+  return held.map(([key, album]) => {
+    const cover = response.ok ? covers.get(Number(album.album_id)) : null;
+    if (!cover) throw new Error('The covers of the changed albums could not be read.');
+    return [key, cover];
+  });
+}
+
+
+const albumCoverReads = new Map();
+
+
+
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  const { covers_in_progress: searching, scan_in_progress: scanning, relations_in_progress: relating } = state.status || {};
+
+  if (searching && !scanning && !relating) {
+    albumKeys.forEach((key) => coverRunAlbumKeys.add(key));
+    invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+    pollStatusForLiveChange();
+    return;
+  }
+  const accepted = galleryAcceptsNamedCovers();
   const openAlbum = getTrackModalElements().overlay?.hidden === false
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
-  let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
-    .map((album) => [getAlbumRequestKey(album), album]));
+  const openKey = openAlbum ? getAlbumRequestKey(openAlbum) : '';
+  const held = accepted ? heldAlbumsOfStoredKeys(albumKeys) : null;
 
-  if (albumKeys.every((key) => key.includes('::year::') && held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
-
-  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
-    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
+  const cards = [...held || []].filter(([key]) => key !== openKey);
+  const several = cards.length > 1 ? cards : [];
+  if (!held || (held.has(openKey) && albumRequiresHydration(openAlbum))
+    || several.length > ALBUM_COVERS_LIMIT || several.some(([, album]) => !(Number(album.album_id) > 0))) {
     requestLibraryChangeViewRefresh();
     return;
   }
   invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
   pollStatusForLiveChange();
   if (!held.size) return;
-
-  oneAlbumCoverReads += 1;
-  const read = oneAlbumCoverReads;
+  const read = {};
+  held.forEach((_album, key) => albumCoverReads.set(key, read));
   const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
   try {
-    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
-      albumId: album.album_id || album.id, canonicalRefresh: true,
-    })]));
-    if (read !== oneAlbumCoverReads
+    const alone = [...held].filter(([key]) => key === openKey || !several.length);
+    const [covers, ...albums] = await Promise.all([readAlbumCovers(several), ...alone.map(async ([key, album]) => [
+      key, await loadTrackModalAlbumDetails(key, { albumId: album.album_id || album.id, canonicalRefresh: true }),
+    ])]);
+    if ([...held.keys()].some((key) => albumCoverReads.get(key) !== read)
       || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
-      || !galleryAcceptsOneAlbumsCover()) {
+      || !galleryAcceptsNamedCovers()) {
       requestLibraryChangeViewRefresh();
       return;
     }
@@ -29842,11 +29925,23 @@ async function refreshAlbumsAfterCoverSave(albumKeys) {
       await refreshAlbumsAfterCoverSave(albumKeys);
       return;
     }
-    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
+    showSavedAlbumCovers(new Map([...covers, ...albums]));
   } catch (error) {
-    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    console.error('[AlbumHaven][LiveEvents] Failed to read the albums of changed covers.', error);
     requestLibraryChangeViewRefresh();
+  } finally {
+    held.forEach((_album, key) => { if (albumCoverReads.get(key) === read) albumCoverReads.delete(key); });
   }
+}
+
+
+
+
+function coverRunNeedsWholeView(liveChanges, runEnded, coversChanged) {
+  const named = liveChanges !== null && liveChanges !== Number(state.liveCoverChangesAtIdle || 0);
+  const awaited = state.ui.coverRunAwaitsLiveChange === true;
+  state.ui.coverRunAwaitsLiveChange = runEnded && coversChanged && !named && liveChanges !== null;
+  return !named && !state.ui.coverRunAwaitsLiveChange && (runEnded ? coversChanged : awaited);
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -32423,15 +32518,19 @@ async function pollStatus() {
     const coverChangeRevision = normalizedStatus.covers_change_revision;
     const coversChangedSinceIdle = !Number.isSafeInteger(coverChangeRevision)
       || coverChangeRevision !== state.coverChangeRevisionAtIdle;
-    if (wasCoverPollingBusy && !coverBusyNow) {
-      if (coversChangedSinceIdle && shouldAutoRefreshViewAfterCoverCompletion()) {
-        if (!state.ui.pendingCoverCompletionViewRefreshPromise) {
-          clearPendingCoverCompletionViewRefresh();
-          state.ui.pendingCoverCompletionViewRefresh = true;
-        }
-        await dispatchPendingCoverCompletionViewRefresh(true);
-        if (!ownsStatus()) return;
+    const coverRunEnded = wasCoverPollingBusy && !coverBusyNow;
+    const liveCoverChanges = typeof liveCoverChangesSeen === 'function'
+      ? liveCoverChangesSeen(data.live_events_head) : null;
+    if (!coverBusyNow && coverRunNeedsWholeView(liveCoverChanges, coverRunEnded, coversChangedSinceIdle)
+      && shouldAutoRefreshViewAfterCoverCompletion()) {
+      if (!state.ui.pendingCoverCompletionViewRefreshPromise) {
+        clearPendingCoverCompletionViewRefresh();
+        state.ui.pendingCoverCompletionViewRefresh = true;
       }
+      await dispatchPendingCoverCompletionViewRefresh(true);
+      if (!ownsStatus()) return;
+    }
+    if (coverRunEnded) {
 
       if (state.utility.loaded && coversChangedSinceIdle) {
         await loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
@@ -32444,6 +32543,12 @@ async function pollStatus() {
     }
     state.wasCoverPollingBusy = coverBusyNow;
     if (!coverBusyNow) state.coverChangeRevisionAtIdle = coverChangeRevision;
+    if (!coverBusyNow && !state.ui.coverRunAwaitsLiveChange) state.liveCoverChangesAtIdle = liveCoverChanges;
+    if (!coverBusyNow && coverRunAlbumKeys.size) {
+      const albumKeys = [...coverRunAlbumKeys];
+      coverRunAlbumKeys = new Set();
+      void refreshAlbumsAfterCoverSave(albumKeys);
+    }
     state.ui.pendingCoverCompletionViewRefreshPromise = null;
     if (busyNow && liveScanRefreshDue
       && (state.ui.pendingInventoryMutationViewRefresh || state.ui.pendingArtistTreeRefresh)) {
@@ -32457,7 +32562,8 @@ async function pollStatus() {
     if (
       state.ui.pendingInventoryMutationViewRefresh
       && inventoryRefreshAllowed
-      && !coverBusyNow
+
+      && !(coverBusyNow && busyNow)
       && !state.busy
       && !hasPendingSidebarNavigation()
     ) {
@@ -32563,9 +32669,16 @@ const libraryLiveEvents = {
   pendingRatedAlbumKeys: new Set(),
 
   pendingCoverAlbumKeys: new Set(),
+
+  coverChanges: 0,
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
+
+
+function liveCoverChangesSeen(head) {
+  return libraryLiveEvents.started && readLibraryLiveEventsCursor(head) !== null ? libraryLiveEvents.coverChanges : null;
+}
 
 function readLibraryLiveEventsCursor(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -32580,6 +32693,7 @@ function noteLibraryLiveChange(message) {
     libraryLiveEvents.cursor = Math.max(libraryLiveEvents.cursor ?? 0, revision);
   }
   if (message?.type === 'resync') {
+    libraryLiveEvents.coverChanges += 1;
     libraryLiveEvents.pendingKinds.add('resync');
     noteLibraryLiveInventoryRevision(Infinity);
   } else {
@@ -32587,6 +32701,7 @@ function noteLibraryLiveChange(message) {
     const bulk = new Set(Array.isArray(refs.bulk) ? refs.bulk : []);
     for (const kind of Array.isArray(message?.kinds) ? message.kinds : []) {
       libraryLiveEvents.pendingKinds.add(String(kind));
+      if (String(kind) === 'covers') libraryLiveEvents.coverChanges += 1;
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
@@ -37115,9 +37230,13 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     const restoreOwnedScroll = () => {
       if (retainedContent && !retainedContent.isConnected && 'isConnected' in retainedContent) return;
       if (retainedContent) {
+
+        const loadingLine = list.querySelector?.('[data-problematic-list-footer]');
+        const loadingLineHeight = loadingLine
+          ? Math.max(0, retainedContent.offsetTop - loadingLine.offsetTop) : 0;
         const naturalScrollHeight = Math.max(
           0,
-          Number(list.scrollHeight || 0) - retainedContentHeight,
+          Number(list.scrollHeight || 0) - retainedContentHeight - loadingLineHeight,
         );
         retainedContentHeight = Math.max(0, targetScrollHeight - naturalScrollHeight);
         retainedContent.style.flex = `0 0 ${retainedContentHeight}px`;
@@ -44204,7 +44323,10 @@ async function loadProblematicFiles(force = false, options = {}) {
         const freshSelectedSummary = summaryItems.find(item => item.key === selectedKey);
         const sameProblems = (left, right) => JSON.stringify([...(left?.problem_reasons || [])].sort())
           === JSON.stringify([...(right?.problem_reasons || [])].sort());
+
+
         const selectedDetail = selectedAlbum
+          && !problematicSaveOwnsAlbum(selectedKey)
           && (selectedAlbum.detail_loaded === true || selectedAlbum.musicbrainz_detail)
           && (!freshSelectedSummary || sameProblems(selectedAlbum, freshSelectedSummary))
           ? selectedAlbum : null;
@@ -44715,6 +44837,16 @@ async function loadNextProblematicServerSearchPage() {
   return request;
 }
 
+
+function problematicSaveOwnsAlbum(albumKey) {
+  return Boolean(albumKey) && String(state.utility.problematicMutation?.albumKey || '') === albumKey;
+}
+
+
+function problematicSaveTookAlbumOff(albumKey) {
+  return (state.utility.problematicSettledSaves || []).some((save) => save.originalKey === albumKey && !save.answer);
+}
+
 async function loadProblematicAlbumDetail(albumKey, force = false, options = {}) {
   const normalizedKey = String(albumKey || '').trim();
   if (!normalizedKey) return null;
@@ -44766,7 +44898,8 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
       } finally {
         parseMs = roundProblematicUtilityMs(getProblematicUtilityNow() - parseStartedAt);
       }
-      if (!response.ok && options.allowMissing === true && responseStatus === 404) {
+      if (responseStatus === 404 && (options.allowMissing === true || problematicSaveOwnsAlbum(normalizedKey)
+        || problematicSaveTookAlbumOff(normalizedKey))) {
         return null;
       }
       if (!response.ok) {
@@ -50012,24 +50145,26 @@ function savedAlbumCoverFields(savedAlbum) {
 
 
 
-function showSavedAlbumCover(albumKey, savedAlbum) {
-  const savedFields = savedAlbumCoverFields(savedAlbum);
+function showSavedAlbumCovers(savedAlbums) {
+  const savedFieldsByKey = new Map([...savedAlbums].map(([key, album]) => [key, savedAlbumCoverFields(album)]));
   const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || null;
-  let changedAlbum = null;
+  const changedAlbums = new Map();
   listHeldAlbums().forEach((album) => {
-    if (getAlbumRequestKey(album) !== albumKey) return;
+    const albumKey = getAlbumRequestKey(album);
+    const savedFields = savedFieldsByKey.get(albumKey);
+    if (!savedFields) return;
 
     const fields = { ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields };
     if (Object.keys(fields).every((field) => (
       JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
     ))) return;
     Object.assign(album, fields);
-    changedAlbum = album;
+    changedAlbums.set(albumKey, album);
   });
-  if (!changedAlbum) return;
+  if (!changedAlbums.size) return;
   preserveDocumentScrollPosition(() => {
-    refreshRenderedAlbumCoverOnly(changedAlbum);
-    if (openAlbum && getAlbumRequestKey(openAlbum) === albumKey && getTrackModalElements().overlay?.hidden === false
+    changedAlbums.forEach((album) => refreshRenderedAlbumCoverOnly(album));
+    if (openAlbum && changedAlbums.has(getAlbumRequestKey(openAlbum)) && getTrackModalElements().overlay?.hidden === false
       && !albumDetailsShowsCovers(document.getElementById('track-modal-cover'), openAlbum)) {
       renderTrackModalRelease(openAlbum);
     }
@@ -57931,7 +58066,8 @@ async function confirmManualTagEdit() {
       failedUnfinishedTracks = Array.isArray(data.unfinished_tracks) ? data.unfinished_tracks : [];
 
 
-      if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
+
+      if (['tracks_not_in_library', 'file_replaced'].includes(data.code)) failedRefusalText = String(data.error || '').trim();
       throw new Error(data.error || 'Failed to apply tag edits');
     }
     const updatedAlbums = Array.isArray(data.updated_albums)

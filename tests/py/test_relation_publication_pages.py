@@ -28,7 +28,8 @@ class _Connection(NamedCursors):
         statement = " ".join(str(sql).split())
         self.sent.append((statement, dict(params or {})))
         rows = self.stored if statement.startswith("select") else []
-        return type("Cursor", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: {"changed": 0}})()
+        return type("Cursor", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: {"changed": 0},
+                                   "rowcount": len((params or {}).get("row_ids", []))})()
 
     def rows_sent(self):
         return [row for _statement, params in self.sent for row in json.loads(_text(params.get("rows")) or "[]")]
@@ -82,8 +83,8 @@ def test_one_album_larger_than_a_page_is_sent_alone():
 
 def test_only_stored_rows_that_are_no_longer_wanted_are_deleted_in_pages():
     """15,000 stored albums, of which the 2,500 beyond the wanted 12,500 go."""
-    connection = _Connection([{"album_id": number} for number in range(1, 15_001)])
+    connection = _Connection([{"album_id": number, "ctid": f"(7,{number})"} for number in range(1, 15_001)])
     publication._write_facts_diff(connection, 1, _facts(12_500))
-    deleted = [params["album_id"] for statement, params in connection.sent if statement.startswith("delete")]
-    assert [album_id for page in deleted for album_id in page] == list(range(12_501, 15_001))
+    deleted = [params["row_ids"] for statement, params in connection.sent if statement.startswith("delete")]
+    assert [row_id for page in deleted for row_id in page] == [f"(7,{number})" for number in range(12_501, 15_001)]
     assert len(deleted) > 1 and connection.largest_parameter() <= _LARGEST_PARAMETER

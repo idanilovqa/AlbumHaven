@@ -13,7 +13,9 @@ class FakeServerCursor:
         return False
 
     def execute(self, sql, params=None):
-        self._rows = list(self._connection.execute(sql, params).fetchall())
+        # A stored row's id, as the server gives every row one.
+        self._rows = [{"ctid": f"(0,{number})", **row} for number, row in enumerate(
+            self._connection.execute(sql, params).fetchall(), 1)]
         return self
 
     def fetchmany(self, size):

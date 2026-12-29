@@ -806,10 +806,11 @@ export class UtilityLoopsActions {
     await this.waitForLoopMediaReady(loopId, { timeout: options.timeout || 60000 });
     await this.waitForLoopPlayback(loopId, { timeout: options.timeout || 60000 });
     const started = await this.readLoopPlaybackSnapshot(loopId);
+    // A repeating loop first seen near its end starts over before it gets 0.2 s further.
     await this.waitForLoopProgress(loopId, {
       afterCurrentTime: started.currentTime,
       minimumDelta: 0.2,
-      allowWrap: false,
+      allowWrap: true,
       timeout: options.timeout || 60000,
     });
     return loopId;

@@ -409,6 +409,27 @@ def test_giving_way_costs_a_scan_that_holds_locks_little(monkeypatch, request_en
     assert clock["sleeps"] > 0
 
 
+@pytest.mark.parametrize(("request_ends", "longest_share"), [(False, 1 / 9), (True, 1 / 4)])
+def test_a_long_loop_under_a_lock_does_not_wait_for_the_requests_that_wait_for_it(monkeypatch, request_ends, longest_share):
+    """Outside, each pause may wait for the requests in flight. Under the lock that share of the work is the most."""
+    clock = _scan_clock(monkeypatch, request_ends=request_ends)
+    with foreground_requests.holding_a_lock():
+        for _ in range(100):
+            foreground_requests.pause()
+        assert clock["waits"] == [], "a save's own build under the lock never waits"
+        worked = 0.0
+        with foreground_requests.giving_the_interpreter_up():
+            for _ in range(2000):
+                foreground_requests.pause()
+                clock["now"] += 0.005
+                worked += 0.005
+        waits = len(clock["waits"])
+        one_wait = 0.01 if request_ends else foreground_requests.GIVE_WAY_MAX_SECONDS
+        assert 0 < waits * one_wait <= worked * longest_share + one_wait
+    foreground_requests.pause()
+    assert clock["waits"][-1] == foreground_requests.STEP_ASIDE_MAX_SECONDS
+
+
 def test_only_a_scans_loops_give_way(monkeypatch):
     calls = []
     monkeypatch.setattr(foreground_requests, "give_way", lambda: calls.append(True))

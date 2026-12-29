@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.12.237 - 2026-12-29
+
+- Tests only, no change to the app: a local test run on Windows no longer shows an empty white panel over the screen. Chrome's hidden test windows open off the screen; CI, headed and debug runs are unchanged. The check that cover lookup diagnostics run side by side no longer depends on how fast the machine is.
+
+## 0.12.236 - 2026-12-29
+
+- Edit Tags: when files were renamed or replaced after the editor was opened, a save no longer writes into another song. The app says that nothing was saved and reads the files again.
+- A tag saved while the app reads through the library is no longer shown with its old value afterwards.
+- Edit Tags opens a folder also when a file disappears from it while it is being read.
+- A tag save that was interrupted, and whose files were all deleted afterwards, no longer stops the app's recovery at every start.
+- Repair Album: a title or an album artist whose letters were read wrongly is now corrected in the files too, not only on the screen.
+- Repair Album: a title you have corrected with another program in the meantime stays as you wrote it, and the app reads the file again.
+- An album that was stored under a wrongly read name takes the right one the next time its files are read or saved. Its cover, rating and versions stay with it, and no second album appears.
+- Gallery: a change made by a scan or on another device shows right away while covers are being searched, not only when the search has ended.
+
+## 0.12.235 - 2026-12-28
+
+- Gallery: when another gallery view is chosen while more albums are loading, the albums that were on their way are asked for again instead of staying away until the next scroll.
+
+## 0.12.234 - 2026-12-28
+
+- Covers: when automatic covers have been found, an open artist page or search reads only the changed albums' covers instead of loading the whole page again.
+- Covers: a cover the app found by itself while it looks through a music folder is no longer replaced by the older one, as long as the album's files have not changed.
+- While the app looks through a whole music folder for changes, saving no longer waits for minutes. A tag save in that folder can still wait for some seconds.
+- Looking through a whole music folder for changes takes less than half the time when little has changed.
+- Problematic Files: the list keeps its place after a repair.
+- Phone: the menu icon and the back arrow stand level with the title.
+- Settings: while the list of problematic files loads, album preloads that have not been sent yet wait for it. A click on an album never waits.
+
 ## 0.12.233 - 2026-12-27
 
 - Android: when you come back to the app after music played in the background, the player shows the current song and time at once. Before, it ran through every song and position played in the meantime. If the album has ended, its last song stands there as finished.

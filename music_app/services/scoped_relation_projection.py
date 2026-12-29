@@ -194,37 +194,52 @@ def _json_pages(records):
 
 def _delete_undesired_rows(connection, table, key, library_id, desired):
     """Delete the library's stored rows whose key no record has; the stored keys are read by page, in key order.
-    Each is found by its key, as in `_write_changed_rows_sql`."""
+    Returns the row id of each stored row that stays, by key, for `_write_changed_rows_sql`.
+
+    A row is deleted at its row id, and only while it has an undesired key. One that moved since its page was read is
+    not there: when fewer rows than asked for are deleted, the page is deleted again by key."""
     names = ','.join(name for name, _type in key)
+    unwanted = f"unnest({','.join(f'%({name})s::{kind}[]' for name, kind in key)}) as undesired({names})"
     wanted = {tuple(record[name] for name, _type in key) for record in foreground_requests.giving_way(desired)}
-    undesired = []
-    for page in pages_by_key(connection, table, {'library_id': library_id}, key, _PAGE_ROWS):
+    undesired, kept = [], {}
+    for page in pages_by_key(connection, table, {'library_id': library_id}, key, _PAGE_ROWS, ('ctid',)):
         foreground_requests.give_way()
-        stored = (tuple(row[name] for name, _type in key) for row in page)
-        undesired += [row_key for row_key in stored if row_key not in wanted]
+        for row in page:
+            row_key = tuple(row[name] for name, _type in key)
+            if row_key in wanted:
+                kept[row_key] = str(row['ctid'])
+            else:
+                undesired.append((str(row['ctid']), *row_key))
     for start in range(0, len(undesired), _PAGE_ROWS):
-        columns = zip(*undesired[start:start + _PAGE_ROWS])
-        connection.execute(f"""delete from {table} where ctid = any(array(
-              select (select stored.ctid from {table} stored where stored.library_id=%(library_id)s
-                and {' and '.join(f'stored.{name}=undesired.{name}' for name, _type in key)})
-              from unnest({','.join(f'%({name})s::{kind}[]' for name, kind in key)}) as undesired({names})))""",
-            {'library_id': library_id, **{name: list(values) for (name, _type), values in zip(key, columns)}})
+        row_ids, *columns = zip(*undesired[start:start + _PAGE_ROWS])
+        parameters = {'library_id': library_id, **{name: list(values) for (name, _type), values in zip(key, columns)}}
+        # `+ 0` and `is true` leave the row ids as the only way in: an index would read the library for every page.
+        deleted = connection.execute(f"""delete from {table} where ctid = any(%(row_ids)s::tid[])
+              and library_id + 0 = %(library_id)s and (({names}) in (select {names} from {unwanted})) is true""",
+            {**parameters, 'row_ids': list(row_ids)})
+        if deleted.rowcount < len(row_ids):
+            connection.execute(f"""delete from {table} where ctid = any(array(
+                  select (select stored.ctid from {table} stored where stored.library_id=%(library_id)s
+                    and {' and '.join(f'stored.{name}=undesired.{name}' for name, _type in key)})
+                  from {unwanted}))""", parameters)
+    return kept
 
 
 def _write_changed_rows_sql(table, columns, key):
     """Write the rows of one page that differ from the stored ones (U6.3b). Unchanged rows are filtered out before
-    ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them. The stored row is a
-    scalar subquery, so it is looked up by key: as a join, a table without statistics was read whole for every page."""
+    ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them. The stored row is read
+    at its row id (``stored_at``): by its key, a table whose statistics are older than its rows was read whole for
+    every record. A row that moved is not there, and one with another key does not compare equal: both are written.
+    The library and the key are compared with the values, not in the subquery's ``where``, so no index is chosen."""
     names = [name for name, _type in columns]
     key_names = [name for name, _type in key]
     compared = [name for name in names if name not in key_names]
     return f"""insert into {table} (library_id,{','.join(names)})
         select %(library_id)s,{','.join('desired.' + name for name in names)}
-        from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(f'{name} {kind}' for name, kind in columns)})
-        where (select ({','.join('stored.' + name for name in compared)})
-              is not distinct from ({','.join('desired.' + name for name in compared)})
-            from {table} stored where stored.library_id=%(library_id)s
-              and {' and '.join(f'stored.{name}=desired.{name}' for name in key_names)}) is not true
+        from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(f'{name} {kind}' for name, kind in columns)},stored_at tid)
+        where (select (stored.library_id,{','.join('stored.' + name for name in names)})
+              is not distinct from (%(library_id)s,{','.join('desired.' + name for name in names)})
+            from {table} stored where stored.ctid=desired.stored_at) is not true
         on conflict (library_id,{','.join(key_names)}) do update
           set {','.join(f'{name}=excluded.{name}' for name in compared)}"""
 
@@ -232,9 +247,11 @@ def _write_changed_rows_sql(table, columns, key):
 def _write_table_diff(connection, table, columns, key, library_id, records):
     """Make the library's rows of ``table`` equal ``records``: delete the rows no record names, then write only the
     records that differ from the stored rows, a page at a time in the caller's transaction."""
-    _delete_undesired_rows(connection, table, key, library_id, records)
+    kept = _delete_undesired_rows(connection, table, key, library_id, records)
     write = _write_changed_rows_sql(table, columns, key)
-    for rows in _json_pages(records):
+    keyed = ((kept.get(tuple(record[name] for name, _type in key)), record) for record in records)
+    for rows in _json_pages(record if stored_at is None else {**record, 'stored_at': stored_at}
+                            for stored_at, record in keyed):
         connection.execute(write, {'library_id': library_id, 'rows': rows})
 
 
@@ -266,8 +283,10 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
     ids = sorted({int(row['album_id']) for row in rows})
     keys = {row['id']: row['album_key'] for row in connection.execute(
         'select id,album_key from library.local_albums where library_id=%s and id=any(%s)', (library_id, ids)).fetchall()}
-    _write_facts_diff(connection, library_id, _fact_records(rows, keys))
-    _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
+    with persistence_stage('publication.facts'):
+        _write_facts_diff(connection, library_id, _fact_records(rows, keys))
+    with persistence_stage('publication.entries'):
+        _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
     connection.execute("""insert into library.local_relation_projection_state(library_id,builder_version,source_fingerprint,last_publication_xid)
         values (%s,%s,%s,pg_current_xact_id()) on conflict(library_id) do update
         set builder_version=excluded.builder_version,source_fingerprint=excluded.source_fingerprint,
@@ -275,14 +294,16 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
         (library_id, RELATION_PROJECTION_BUILDER_VERSION, metadata['source_fingerprint']))
 
     legacy_views = build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY)
-    _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
+    with persistence_stage('publication.entries'):
+        _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
     stamp = float(relations_last_built or context.get('relations_last_built') or 0)
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
-    relations.replace_artist_search_projection_in_transaction(
-        connection, legacy_views, metadata=metadata, relations_last_built=stamp, legacy=True)
-    replace_artist_family_projection_in_transaction(
-        connection, legacy_views, relations_last_built=stamp, legacy=True)
+    with persistence_stage('publication.search_tables'):
+        relations.replace_artist_search_projection_in_transaction(
+            connection, legacy_views, metadata=metadata, relations_last_built=stamp, legacy=True)
+        replace_artist_family_projection_in_transaction(
+            connection, legacy_views, relations_last_built=stamp, legacy=True)
     _store_compatibility_state(connection, library_id, metadata, stamp)
 
 

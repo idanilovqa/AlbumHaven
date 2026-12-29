@@ -208,6 +208,17 @@ test('songs are sent to a playlist from the right-click menu, and the open playl
     await songTitles(page).nth(row).locator('.album-track-table__title').click({ modifiers: ['ControlOrMeta'] });
   }
   await songTitles(page).nth(2).locator('.album-track-table__title').click({ button: 'right' });
+  // The event of a scroll made before the click arrives late and closes nothing; a scroll made since does.
+  await page.evaluate(() => document.dispatchEvent(new Event('scroll')));
+  await expect(rightClickMenu(page)).toBeVisible();
+  await page.evaluate(() => {
+    const list = document.createElement('div');
+    document.body.append(list);
+    list.dispatchEvent(new Event('scroll'));
+    list.remove();
+  });
+  await expect(rightClickMenu(page)).toHaveCount(0);
+  await songTitles(page).nth(2).locator('.album-track-table__title').click({ button: 'right' });
   await rightClickMenu(page).getByText('Send to Playlist').hover();
   await expect(secondLayer(page).getByRole('menuitem')).toHaveText(['New Playlist…', 'Late night', 'Road trip', 'Holds them all']);
   const layers = [await rightClickMenu(page).boundingBox(), await secondLayer(page).boundingBox()];

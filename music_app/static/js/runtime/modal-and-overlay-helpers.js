@@ -166,7 +166,7 @@ function ensureLooseTracksContextMenu() {
 
 function hideLooseTracksContextMenu(event) {
   const menu = document.getElementById('loose-tracks-context-menu');
-  if (!menu || menu.hidden || (event?.type === 'scroll' && menu.contains(event.target))) return;
+  if (!menu || menu.hidden || (event?.type === 'scroll' && !pointerMenuScrolledSinceOpen(menu, event))) return;
   menu.hidden = true;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
@@ -196,6 +196,7 @@ function showLooseTracksContextMenu(event) {
   menu.sendEntries = entries;
   // The header Edit Tags button's own action, so both open the editor for the same selection.
   menu.innerHTML = `${canEdit ? '<button type="button" class="album-card-context-menu-item" data-open-non-album-tag-editor="1">Edit Tags</button>' : ''}${sendItem}`;
+  recordPointerMenuScrollOrigin(menu, event.clientX, event.clientY);
   menu.hidden = false;
   placePointerMenu(menu, event.clientX, event.clientY);
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideLooseTracksContextMenu);

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 import logging
 from pathlib import Path
 
+from music_app.services.held_tags import HeldTags, put_back_held_tags
 from music_app.services.library import (
     album_separate_release_key,
     album_sort_key,
@@ -253,6 +254,11 @@ def apply_repairs_worker(raw_path: str, repairs: dict[str, str]) -> tuple[str, b
     with suppress_library_watch_events((raw_path,)):
         changed, changed_fields = apply_text_repairs_to_file(Path(raw_path), repairs)
     return raw_path, changed, changed_fields
+
+
+def put_back_tags_worker(raw_path: str, held: HeldTags) -> None:
+    with suppress_library_watch_events((raw_path,)):
+        put_back_held_tags(Path(raw_path), held)
 
 
 def rebuild_relation_views(albums: list[object], config: dict[str, object]) -> dict[str, object]:

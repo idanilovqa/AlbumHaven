@@ -237,7 +237,7 @@ def test_a_write_error_while_putting_right_a_refused_open_is_not_repeated(tmp_pa
 
 def test_a_file_held_after_its_save_is_not_written_a_second_time(tmp_path, hold, writes, monkeypatch):
     path = _mp3(tmp_path / "01.mp3")
-    open_tags = metadata._open_tag_file
+    open_tags = metadata.open_tag_file
     opened = []
 
     def hold_before_the_read_back(target, *, easy):
@@ -246,7 +246,7 @@ def test_a_file_held_after_its_save_is_not_written_a_second_time(tmp_path, hold,
             hold(path, _NOTHING)
         return open_tags(target, easy=easy)
 
-    monkeypatch.setattr(metadata, "_open_tag_file", hold_before_the_read_back)
+    monkeypatch.setattr(metadata, "open_tag_file", hold_before_the_read_back)
     with pytest.raises(RuntimeError, match="Could not reopen tags for"):
         edit_workflows.write_media_tags_retrying_transient_errors(writes.write, str(path), {"title": "New"})
     assert writes.tried == [str(path)]
@@ -337,7 +337,7 @@ def test_a_finished_write_that_cannot_be_read_back_is_put_back(
     tmp_path, hold, writes, pauses, monkeypatch, held_on, outcome, title,
 ):
     path = _mp3(tmp_path / "01.mp3")
-    open_tags, opened, holds = metadata._open_tag_file, [], []
+    open_tags, opened, holds = metadata.open_tag_file, [], []
 
     def hold_before_the_read_back(target, *, easy):
         opened.append(target)
@@ -350,7 +350,7 @@ def test_a_finished_write_that_cannot_be_read_back_is_put_back(
                     holds[0].release()
         return open_tags(target, easy=easy)
 
-    monkeypatch.setattr(metadata, "_open_tag_file", hold_before_the_read_back)
+    monkeypatch.setattr(metadata, "open_tag_file", hold_before_the_read_back)
     _changed, failure = _save([path], writes.write)
     holds[0].release()
 

@@ -5002,6 +5002,37 @@ def test_selected_postgres_media_compensation_is_path_scoped_and_restores_except
     ]
 
 
+def test_a_repair_the_database_refused_gives_the_file_its_own_tags_back(asgi_app, monkeypatch, tmp_path):
+    from mutagen.id3 import ID3, TIT2, TPE1
+
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+    from music_app.services.held_tags import read_held_tags
+    from music_app.services.metadata import apply_text_repairs_to_file
+
+    song = tmp_path / "01.mp3"
+    song.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 40)
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text=["Song"]))
+    tags.add(TPE1(encoding=3, text=["One", "Two"]))
+    tags.save(song)
+    path, captured = str(song), {}
+    monkeypatch.setattr(
+        asgi_routes, "_selected_postgres_media_write_queue_finalize_save_task", lambda **kwargs: captured.update(kwargs))
+    held = read_held_tags([(path, {}, {"artist": "New"})], 1)
+    apply_text_repairs_to_file(song, {"artist": "New"})
+
+    asgi_routes._asgi_selected_postgres_media_write_queue_finalize_save_task_builder(
+        SimpleNamespace(app=asgi_app, state=SimpleNamespace())
+    )(config=asgi_app.state.config, held_tags=held)
+    captured["compensate_save_task"](
+        changed_paths={path}, previous_file_entries={path: {"artist": "One & Two"}},
+        updated_file_entries={path: {"artist": "New"}}, changed_field_names={"artist"},
+    )
+
+    assert "held_tags" not in captured
+    assert ID3(song)["TPE1"].text == ["One", "Two"]
+
+
 def test_selected_postgres_album_edit_skips_unrelated_relation_projection_rebuild(
     asgi_app,
     monkeypatch,

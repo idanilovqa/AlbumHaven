@@ -5,12 +5,17 @@ The library's entry is no copy of the file: a title can come from the file's nam
 Real files and the real reader and writer: a stand-in that keeps one text per field cannot show the difference."""
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from mutagen.easyid3 import EasyID3
 
-from music_app.services import edit_workflows, metadata
+from music_app.services import (
+    cache, edit_workflows, held_tags, library_roots, metadata, scan_cache_persistence, tag_edit_recovery,
+)
+from music_app.services.media_write_reservations import MediaFileChanged
+from music_app.services.tag_edit_intents_postgres import _validate_changes
 
 
 def _mp3(path, tags):
@@ -27,21 +32,23 @@ def _held(path):
     return {name: list(tags[name]) for name in tags.keys()}
 
 
-def _failed_save(tmp_path, entry, first, repairs):
+def _failed_save(tmp_path, entry, first, repairs, *, meanwhile=lambda: None, verified_media_write=None):
     """The first file is written, the second cannot be, so the save puts the first one back."""
     second = _mp3(tmp_path / "other.mp3", {"title": ["Other"]})
 
     def write(raw_path, wanted):
         if raw_path == str(second):
+            meanwhile()
             raise RuntimeError("second write failed")
         changed, fields = metadata.apply_text_repairs_to_file(first, wanted)
         writes.append(dict(wanted))
         return raw_path, changed, fields
 
     writes = []
+    jobs = [(str(first), entry, repairs), (str(second), {"path": str(second), "title": "Other"}, repairs)]
     _changed, _skipped, failure = edit_workflows._run_edit_jobs(
         album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": str(first)}, {"path": str(second)}]},
-        repair_jobs=[(str(first), entry, repairs), (str(second), {"path": str(second), "title": "Other"}, repairs)],
+        repair_jobs=jobs,
         config={},
         logger=SimpleNamespace(**dict.fromkeys(("info", "warning", "error", "exception"), lambda *_a, **_k: None)),
         apply_repairs_worker=write,
@@ -52,6 +59,8 @@ def _failed_save(tmp_path, entry, first, repairs):
         action_name="Edit tags",
         failure_prefix="Failed to edit tags for",
         edit_write_workers=1,
+        held_tags=held_tags.read_held_tags(jobs, 1),
+        verified_media_write=verified_media_write,
     )
     assert writes and writes[0] == repairs, "the first file was written before the save failed"
     return failure
@@ -70,6 +79,7 @@ _FULL = {
         pytest.param({"title": None}, {"title": "New"}, id="no title, shown by the file name"),
         pytest.param({"albumartist": None}, {"album_artist": "New"}, id="no album artist, shown by the artist"),
         pytest.param({"tracknumber": ["3/12"]}, {"track_number": "4"}, id="a track number with its total"),
+        pytest.param({"discnumber": ["1/2"]}, {"disc_number": "2"}, id="a disc number with its total"),
         pytest.param({"genre": ["Rock", "Jazz"]}, {"genre": "New"}, id="two genres"),
         pytest.param({"artist": ["One", "Two"]}, {"artist": "New"}, id="two artists"),
         pytest.param({"date": ["2001-02-03"]}, {"year": "2010"}, id="a full date"),
@@ -95,3 +105,130 @@ def test_a_failed_save_puts_back_a_title_another_program_wrote_after_the_library
     _failed_save(tmp_path, entry, first, {"title": "New"})
 
     assert _held(first) == before
+
+
+def test_a_tag_another_program_changed_after_the_save_wrote_it_stays(tmp_path):
+    first = _mp3(tmp_path / "01.mp3", _FULL)
+
+    def retag():
+        tags = EasyID3(first)
+        tags["title"] = ["Corrected elsewhere"]
+        tags.save()
+
+    _failed_save(
+        tmp_path, metadata._read_metadata_for_file(first), first, {"title": "New", "genre": "Jazz"}, meanwhile=retag)
+
+    assert _held(first) == {**_FULL, "title": ["Corrected elsewhere"]}
+
+
+def test_another_song_that_took_the_files_place_gets_no_tag_of_the_failed_save(tmp_path):
+    first = _mp3(tmp_path / "01.mp3", _FULL)
+    exchanged = []
+
+    def exchange():
+        _mp3(first, {"title": ["New"], "artist": ["Somebody else"]})
+        exchanged.append(True)
+
+    class Checked:
+        def __init__(self, _path):
+            pass
+
+        def __enter__(self):
+            if exchanged:
+                raise MediaFileChanged("another file has taken its place")
+
+        def __exit__(self, *_error):
+            return False
+
+    failure = _failed_save(
+        tmp_path, metadata._read_metadata_for_file(first), first, {"title": "New"},
+        meanwhile=exchange, verified_media_write=Checked)
+
+    assert _held(first) == {"title": ["New"], "artist": ["Somebody else"]}
+    assert failure["edit_outcome"] == "recovery_pending"
+
+
+def test_a_year_the_file_keeps_in_another_form_is_put_back(tmp_path):
+    """ID3 stores the year 200 as "0200": the save's own value, not another program's."""
+    first = _mp3(tmp_path / "01.mp3", _FULL)
+    held = held_tags.read_held_tags([(str(first), {}, {"year": "200"})], 1)[str(first)]
+    with pytest.raises(metadata.TagVerificationError):
+        metadata.apply_text_repairs_to_file(first, {"year": "200"})
+
+    held_tags.put_back_held_tags(first, held)
+
+    assert _held(first) == _FULL
+
+
+def test_the_record_leaves_out_what_the_database_cannot_hold():
+    assert held_tags.recorded_tags(held_tags.HeldTags({"title": ["a\x00b"]}, {})) is None
+    assert held_tags.recorded_tags(held_tags.HeldTags({"title": ["\ud800"]}, {})) is None
+    assert held_tags.recorded_tags(held_tags.HeldTags({"title": []}, {})) == {"title": []}
+
+
+def _recover(monkeypatch, tmp_path, changes, entries):
+    """The start-up recovery with real files; the database and the library folders are stand-ins."""
+    persisted, failed = [], []
+    monkeypatch.setattr(library_roots, "iter_library_root_paths", lambda _config: [tmp_path])
+    monkeypatch.setattr(library_roots, "resolve_media_path_within_roots", lambda path, _roots, **_options: Path(path))
+    monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: SimpleNamespace(
+        load_file_entries=lambda paths: {path: entries[path] for path in paths}))
+    monkeypatch.setattr(
+        cache, "persist_structural_tag_edit_for_config", lambda _config, **options: persisted.append(options))
+    summary = tag_edit_recovery._reconcile_claimed_tag_edit_intent(
+        SimpleNamespace(config={}, logger=SimpleNamespace(
+            info=lambda *_args: None, error=lambda *_args, **_options: failed.append(_args))),
+        SimpleNamespace(mark_recovery_failed=lambda *_args, **_options: None),
+        {"id": "edit", "status": "prepared", "changes": changes},
+    )
+    assert not failed
+    return summary, persisted
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["with the files' tags", "an older record"])
+def test_a_start_after_a_stop_between_two_files_puts_back_the_tags_the_first_file_held(
+    monkeypatch, tmp_path, recorded,
+):
+    """The stop came after the first file's write; that file had two album names."""
+    first = _mp3(tmp_path / "01.mp3", {**_FULL, "album": ["Album", "Second name"]})
+    second = _mp3(tmp_path / "02.mp3", _FULL)
+    before = _held(first), _held(second)
+    paths = [str(first), str(second)]
+    entries = {path: metadata._read_metadata_for_file(Path(path)) for path in paths}
+    repairs = {"album": "New"}
+    held = held_tags.read_held_tags([(path, entries[path], repairs) for path in paths], 1)
+    changes = _validate_changes([
+        {
+            "path": path, "old_values": {"album": "Album"}, "requested_values": repairs,
+            **({"held_tags": held_tags.recorded_tags(held[path])} if recorded else {}),
+        }
+        for path in paths
+    ])
+    metadata.apply_text_repairs_to_file(first, repairs)
+
+    summary, persisted = _recover(monkeypatch, tmp_path, changes, entries)
+
+    assert summary["rolled_back"] == 1 and len(persisted) == 1
+    # An older record holds only the library's reading and is recovered as it always was.
+    assert (_held(first), _held(second)) == (before if recorded else ({**before[0], "album": ["Album"]}, before[1]))
+
+
+def test_a_start_knows_a_file_without_the_edited_tag_as_unchanged(monkeypatch, tmp_path):
+    """The library shows the artist where the file has no album artist; that is no change by another program."""
+    tags = {name: values for name, values in _FULL.items() if name != "albumartist"}
+    first, second = _mp3(tmp_path / "01.mp3", tags), _mp3(tmp_path / "02.mp3", tags)
+    paths = [str(first), str(second)]
+    entries = {path: metadata._read_metadata_for_file(Path(path)) for path in paths}
+    repairs = {"album_artist": "New"}
+    held = held_tags.read_held_tags([(path, entries[path], repairs) for path in paths], 1)
+    changes = _validate_changes([
+        {"path": path, "old_values": {"album_artist": "Artist"}, "requested_values": repairs,
+         "held_tags": held_tags.recorded_tags(held[path])}
+        for path in paths
+    ])
+    metadata.apply_text_repairs_to_file(first, repairs)
+
+    summary, _persisted = _recover(monkeypatch, tmp_path, changes, entries)
+
+    assert summary["rolled_back"] == 1
+    assert _held(first) == _held(second) == tags

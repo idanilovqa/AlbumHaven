@@ -1170,6 +1170,43 @@ def test_a_missing_file_among_three_saves_the_other_two_and_names_the_one_not_sa
     assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
 
 
+def test_the_record_names_the_files_own_tags_before_the_first_write_and_the_put_back_uses_the_same(
+    config, monkeypatch,
+):
+    from music_app.services.held_tags import HeldTags
+
+    own = {"album": ["Old", "Second name"]}
+    put_back = []
+
+    def read_held_tags(jobs, _workers):
+        return {path: HeldTags(own, dict(repairs)) for path, _entry, repairs in jobs}
+
+    def prepare(*, changes):
+        assert not writes, "the record is written first"
+        prepared.append(changes)
+        return "intent-1"
+
+    def write(path, repairs):
+        writes.append((path, dict(repairs)))
+        if path.endswith("02 cut.mp3"):
+            raise RuntimeError("not written")
+        return path, True, list(repairs)
+
+    prepared, writes = [], []
+    monkeypatch.setattr(edit_workflows_module, "read_held_tags", read_held_tags)
+    monkeypatch.setattr(
+        edit_workflows_module, "put_back_tags_worker", lambda path, held: put_back.append((path, held.tags)))
+    result, paths, _media, _touched = _three_track_edit(
+        config, edits={"album": "Other"}, failing_error=None, apply_repairs_worker=write,
+        prepare_tag_edit_intent=prepare,
+    )
+
+    assert isinstance(result, tuple) and result[1] == 500
+    assert [change["held_tags"] for change in prepared[0]] == [own] * 3
+    assert put_back == [(paths[0], own), (paths[2], own)]
+    assert writes == [(path, {"album": "Other"}) for path in paths], "nothing of the library's reading"
+
+
 def _replaced_file_error(_path):
     from music_app.services.media_write_reservations import MediaFileChanged
     from music_app.services.tag_edit_left_alone import ANOTHER_FILE_IN_ITS_PLACE

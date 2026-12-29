@@ -387,6 +387,7 @@ export class GalleryPage extends BasePage {
     this.galleryContextSummaryDivider = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__artist-genres:visible');
     this.artistInfoTrigger = this.galleryContext.locator('[data-artist-info-trigger]');
     this.phoneHome = page.locator('#mobile-home');
+    this.pageMarkedWithWindow = page.locator('body.modal-open');
     this.phoneAlbumPage = page.locator('#mobile-page-outlet #track-modal');
     this.phoneBack = page.locator('#mobile-back-button');
     this.artistInfoPanel = page.locator('[data-artist-info-overlay]');

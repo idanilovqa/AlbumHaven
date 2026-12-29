@@ -1,8 +1,9 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { pullFingerUp, waysThatScrollGallery } from '../helpers/galleryBehindOverlay.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 
-const ONE_ALBUM = 'The Transatlantic Demos';
+const ONE_ALBUM_ARTIST = 'Album Haven Last.fm Fixture';
 
 test.use({
   // The gallery's scroll bar must be there: its room is what a change of width would come from.
@@ -14,7 +15,6 @@ test('FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover 
   coverLookupActions,
   galleryActions,
   page,
-  searchToolbarActions,
   settingsModalAppBarActions,
   stepLogger,
   tagEditorActions,
@@ -137,11 +137,10 @@ test('FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover 
   });
 
   await stepLogger.step('A gallery too short to scroll, without a scroll bar, keeps its width as well', async () => {
-    await searchToolbarActions.search(ONE_ALBUM);
-    await searchToolbarActions.waitForQuery(ONE_ALBUM);
+    await galleryActions.goto(`/albums?artist=${encodeURIComponent(ONE_ALBUM_ARTIST)}`);
     await galleryActions.waitForGalleryReady();
     before = await settled();
-    expect(before.bar, 'the short gallery has no scroll bar').toBe(0);
+    expect.soft(before.bar, 'the short gallery has no scroll bar').toBe(0);
     await galleryActions.clickFirstAlbumDetailsInView();
     await trackModalActions.waitForInteractiveSummary();
     await expectStill('Album Details over a short gallery', albumDetails);
@@ -175,6 +174,24 @@ test('FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover 
       expect.soft({ shown: after.shown, key: after.key }, `Back from ${name}: the album at the gallery's top`).toEqual({ shown: true, key: place.key });
       expect.soft(Math.abs(after.offset - place.offset), `Back from ${name}: pixels between its top and where it was`).toBeLessThanOrEqual(2);
     }
+  });
+
+  await stepLogger.step('On a phone, a confirmation over Settings leaves no open-window mark on the page', async () => {
+    const mobile = new MobileLayoutPage(page);
+    const appearance = new UtilityAppearanceTab(page);
+    const { appConfirmDialog } = appearance;
+    await mobile.openSettings();
+    await mobile.selectUtility('appearance');
+    await mobile.customAppearance.click();
+    await appearance.paletteButton('paper').click();
+    for (const answer of ['cancelButton', 'acceptButton']) {
+      await mobile.backButton.click();
+      await expect(appConfirmDialog.overlay).toBeVisible();
+      await appConfirmDialog[answer].click();
+      await expect(appConfirmDialog.overlay).toBeHidden();
+      await expect.soft(galleryPage.pageMarkedWithWindow, `the mark, after the confirmation's ${answer}`).toHaveCount(0);
+    }
+    await expect(mobile.utilitiesPage).toBeHidden();
     await page.setViewportSize({ width: 1400, height: 760 });
   });
 

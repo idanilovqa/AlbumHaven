@@ -13,6 +13,7 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     JOB_KIND,
     MusicBrainzReleaseIdentityPostgresRepository,
 )
+from music_app.services.musicbrainz_waiting_albums import stored_state_sql
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 

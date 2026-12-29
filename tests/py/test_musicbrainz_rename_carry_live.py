@@ -85,11 +85,12 @@ def _prepared_intent(fixture, entries, paths, choice, **values):
 
     from psycopg.types.json import Jsonb
 
-    from music_app.services.musicbrainz_tag_edit_choice import RECORD_CHOICE_SQL
+    from music_app.services.musicbrainz_tag_edit_choice import RECORD_CHOICE_SQL, with_waiting_song_answers
 
     intent_id = str(uuid.uuid4())
-    changes = [{"path": path, "old_values": {field: entries[path].get(field) or "" for field in values},
-                "requested_values": dict(values)} for path in paths]
+    changes = with_waiting_song_answers([
+        {"path": path, "old_values": {field: entries[path].get(field) or "" for field in values},
+         "requested_values": dict(values)} for path in paths])
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("insert into library.tag_edit_intents (id, library_root_identity, status, changes)"
                            " values (%s, 'test-root', 'prepared', %s)", (intent_id, Jsonb(changes)))
@@ -193,6 +194,107 @@ def test_live_a_save_without_an_answer_changes_no_exception(watcher_repair_inven
         connection.commit()
 
     assert _match_by_album(fixture) == {"Northern Rooms": ("automatic", RELEASE, 1)}
+
+
+def _compare(fixture):
+    """The background comparison that follows a save."""
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+    MusicBrainzCorrectionsPostgresRepository(
+        fixture.config, connect=lambda _url: isolatedPostgres._connect(fixture.setup_url)).refresh()
+
+
+def test_live_a_new_artist_on_every_song_costs_the_save_no_statement_and_the_comparison_as_many_as_one_song(
+        watcher_repair_inventory):
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_tag_edit_choice import apply_song_answers, apply_tag_edit_match_choice
+
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    _credit_the_songs(fixture)
+
+    class Counting:
+        def __init__(self, connection):
+            self.connection, self.statements = connection, 0
+
+        def execute(self, *args, **more):
+            self.statements += 1
+            return self.connection.execute(*args, **more)
+
+    def kept(paths):
+        intent_id = _prepared_intent(fixture, entries, paths, "continue", artist="Lumo Duo")
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            save, comparison = Counting(connection), Counting(connection)
+            apply_tag_edit_match_choice(save, intent_id, datetime.now(timezone.utc))
+            apply_song_answers(comparison, intent_id, datetime.now(timezone.utc))
+            rows = connection.execute("select count(*) as rows from library.local_album_tag_exceptions"
+                                      " where field = 'artist'").fetchone()["rows"]
+            connection.rollback()
+        return save.statements, comparison.statements, rows
+
+    one, every = kept(sorted(entries)[:1]), kept(sorted(entries))
+    assert (one[0], every[0]) == (1, 1), "the save reads the answer, as it does for a save of no song's artist"
+    assert (one[2], every[2]) == (1, 3)
+    assert every[1] == one[1]
+
+
+def _credit_the_songs(fixture):
+    import json
+
+    media = [{"position": 1, "tracks": [
+        {"position": place, "title": title, "artist_credit": [{"name": artist, "artist_name": artist}]}
+        for place, (title, artist) in enumerate(
+            (("Lantern", "Brackenfold Choir"), ("Tidewater", "Oru Sund"), ("Copper Sky", "Brackenfold Choir")), start=1)]}]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set media = %s::jsonb where mbid = %s",
+                           (json.dumps(media), RELEASE))
+        connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'order_exact'")
+        connection.commit()
+
+
+@pytest.mark.parametrize("choice", ["continue", "unlink"])
+def test_live_one_song_s_new_artist_keeps_its_own_exception_or_unlinks_its_album(watcher_repair_inventory, choice):
+    """The album still holds the songs the save did not touch, and is the album that was edited all the same."""
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    _credit_the_songs(fixture)
+    [second] = [path for path in entries if "Tidewater" in path]
+
+    _complete(fixture, _prepared_intent(fixture, entries, [second], choice, artist="Lumo Duo"))
+    assert _match_by_album(fixture) == {"Signal Atlas": ("automatic", RELEASE, 1)}, "the save leaves it to the comparison"
+    _compare(fixture)
+
+    if choice == "unlink":
+        assert _match_by_album(fixture) == {"Signal Atlas": (None, None, 0)}
+        return
+    assert _match_by_album(fixture) == {"Signal Atlas": ("automatic", RELEASE, 2)}
+    assert ("Signal Atlas", "artist", "Lumo Duo", "Oru Sund", "confirmed_edit") in _exceptions(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert [row["title"] for row in connection.execute(
+            "select tracks.title from library.local_album_tag_exceptions kept"
+            " join library.local_tracks tracks on tracks.id = kept.local_track_id")] == ["Tidewater"]
+        # An answer is applied once: what the user takes back stays taken back.
+        connection.execute("delete from library.local_album_tag_exceptions where field = 'artist'")
+        connection.commit()
+    _compare(fixture)
+    assert _match_by_album(fixture) == {"Signal Atlas": ("automatic", RELEASE, 1)}
+
+
+def test_live_an_album_matched_by_hand_after_the_save_is_not_unlinked_by_its_answer(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    _credit_the_songs(fixture)
+    [second] = [path for path in entries if "Tidewater" in path]
+    _complete(fixture, _prepared_intent(fixture, entries, [second], "unlink", artist="Lumo Duo"))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases"
+                           " set decision_source = 'manual', decided_at = now()")
+        connection.commit()
+
+    _compare(fixture)
+
+    assert _match_by_album(fixture) == {"Signal Atlas": ("manual", RELEASE, 1)}
 
 
 DESTINATION_GROUP = "e8f9a0b1-2c3d-4e4f-8a5b-0123456789cd"

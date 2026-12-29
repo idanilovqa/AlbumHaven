@@ -386,17 +386,17 @@ function loadFunctionalCaseMatrix(repoRoot) {
 // execution-wave budget wherever the packer places its cases.
 // Fixed on purpose: a case that leaves both its spec and the registry is caught only here. Adding or removing
 // a case raises or lowers these by hand, as a visible line in the diff.
-const FUNCTIONAL_CASE_COUNT = 492;
+const FUNCTIONAL_CASE_COUNT = 495;
 const FUNCTIONAL_SUITES = Object.freeze({
   'gallery-search-visual': { cases: 174, maximumWave: 4 },
   'cover-providers': { cases: 76, maximumWave: 4 },
-  'metadata-mutations': { cases: 105, maximumWave: 3 },
+  'metadata-mutations': { cases: 108, maximumWave: 3 },
   'playback-utilities': { cases: 137, maximumWave: 6 },
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every
 // other case, because cases with different environments never share an invocation.
 const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE', 'ALBUM_HAVEN_MB_FILE_WRITES_ENABLED',
-  'ALBUM_HAVEN_RECYCLE_BIN_ENABLED']);
+  'ALBUM_HAVEN_RECYCLE_BIN_ENABLED', 'MUSICBRAINZ_ENRICHMENT_ENABLED']);
 const WRITE_DETAIL_ENV = 'ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL';
 // Tags written into a title (@area:<name>, @runner-exclusive) that Playwright keeps as part of it.
 const INLINE_TAGS = '(?:\\s+@[a-z-]+(?::[a-z-]+)?)*';

@@ -7,6 +7,7 @@ album renames its row in place, so the match is already there. A save that merge
 already held tracks leaves that album's match alone: it is the destination's own.
 - continue: each album and album artist change the dialog asked about is kept as a confirmed exception;
 - unlink: the album's match is removed (musicbrainz_album_unlink).
+A song artist's answer waits in the intent, and the comparison that follows the save applies it (apply_song_answers).
 The server asks the same question again (asks_first) and records only what it would have asked about.
 """
 from __future__ import annotations
@@ -104,3 +105,134 @@ def apply_tag_edit_match_choice(connection: Any, intent_id: str, now: datetime) 
                     "user_value": value, "musicbrainz_value": expected[field], "account_id": account_id,
                     "now": _aware_utc(now)})
     return choice
+
+
+# A song's artist is answered for by the background comparison, not by the save: its change waits here until then.
+SONG_ANSWER = "song_artist_answer"
+
+
+def with_waiting_song_answers(changes: list[dict[str, object]]) -> list[dict[str, object]]:
+    """An answered save's changes, each new song artist marked as still to be kept or unlinked."""
+    return [{**change, SONG_ANSWER: "waiting"} if "artist" in change["requested_values"] else change
+            for change in changes]
+
+
+# Read by the index of 0314: only answers still waiting, however many saves are stored.
+_WAITING_SQL = """
+    select id::text as id from library.tag_edit_intents
+    where changes @> '[{"song_artist_answer": "waiting"}]' and status = 'completed'
+    order by completed_at, id
+    limit %(limit)s
+"""
+
+_ANSWERED_SQL = """
+    update library.tag_edit_intents
+    set changes = (select jsonb_agg(change - 'song_artist_answer' order by position)
+                   from jsonb_array_elements(changes) with ordinality as kept(change, position))
+    where id = %(intent_id)s::uuid and changes @> '[{"song_artist_answer": "waiting"}]'
+    returning id
+"""
+
+# _CHOICE_SQL for the songs: with each album's pairing, and an album the save only edited songs of is the one edited.
+_SONG_CHOICE_SQL = """
+    select choice.choice, choice.chosen_by_account_id, intent.changes, edited.stays,
+           coalesce((select jsonb_agg(distinct jsonb_build_object(
+                       'library_id', albums.library_id, 'album_key', albums.album_key, 'state', decision.state,
+                       'decided_since', decision.decision_source = 'manual'
+                                        and decision.decided_at > intent.completed_at,
+                       'release_title', release.title, 'group_title', release_group.title,
+                       'release_mbid', decision.release_mbid, 'match_quality', decision.match_quality,
+                       'track_pairing', decision.track_pairing, 'track_order_differs', decision.track_order_differs,
+                       'disc_position', decision.disc_position,
+                       'artist_credit', release.artist_credit, 'media', release.media))
+                     from library.local_track_files files
+                     join library.local_tracks tracks on tracks.id = files.track_id
+                     join library.local_albums albums on albums.id = tracks.album_id
+                     join library.local_album_musicbrainz_releases decision
+                       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+                      and decision.state in ('release', 'release_group')
+                     join integration.musicbrainz_release_groups release_group
+                       on release_group.mbid = decision.release_group_mbid
+                     left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
+                     where files.private_path = any(edited.paths) and files.scan_cache_stale is false
+                       -- An album still holding a live file this save did not edit held tracks before it: the
+                       -- save merged into it, and its match is its own, not the one the answer is about. A save
+                       -- that changed no file's album or album artist moved nothing: the album is the one edited,
+                       -- unless a song without an album artist followed its new artist there.
+                       and ((edited.stays and (select owner.name from library.local_artists owner
+                                               where owner.id = albums.artist_id) <> all(edited.artists)) or not exists (
+                         select 1 from library.local_tracks held
+                         join library.local_track_files held_files
+                           on held_files.track_id = held.id and held_files.scan_cache_stale is false
+                         where held.album_id = albums.id and held_files.private_path <> all(edited.paths)))),
+                    '[]'::jsonb) as albums
+    from ops.tag_edit_match_choices choice
+    join library.tag_edit_intents intent on intent.id = choice.intent_id
+    cross join lateral (select array_agg(change ->> 'path') as paths,
+                               not bool_or(change -> 'requested_values' ?| array['album', 'album_artist']) as stays,
+                               array_agg(coalesce(change -> 'requested_values' ->> 'artist', '')) as artists
+                        from jsonb_array_elements(intent.changes) change) edited
+    where choice.intent_id = %(intent_id)s::uuid
+"""
+
+# Every song's confirmed artist of one album in one statement.
+_CONFIRM_SONGS_SQL = """
+    insert into library.local_album_tag_exceptions (
+      library_id, album_key, field, local_track_id, user_value, musicbrainz_value, release_mbid, origin,
+      created_by_account_id, created_at)
+    select %(library_id)s, %(album_key)s, 'artist', kept.track_id, kept.user_value, kept.musicbrainz_value,
+           decision.release_mbid, 'confirmed_edit', %(account_id)s, %(now)s
+    from library.local_album_musicbrainz_releases decision
+    cross join unnest(%(track_ids)s::bigint[], %(user_values)s::text[], %(musicbrainz_values)s::text[])
+      as kept(track_id, user_value, musicbrainz_value)
+    where decision.library_id = %(library_id)s and decision.album_key = %(album_key)s
+    on conflict (library_id, album_key, field, coalesce(local_track_id, 0)) do update
+    set user_value = excluded.user_value, musicbrainz_value = excluded.musicbrainz_value,
+        release_mbid = excluded.release_mbid, origin = excluded.origin,
+        created_by_account_id = excluded.created_by_account_id, created_at = excluded.created_at
+"""
+
+# The album's songs with their files, as Data Correction addresses them (disc, number, title), by the album's key.
+_SONGS_SQL = """
+    select tracks.id as track_id, tracks.disc_number, tracks.track_number, tracks.title, files.private_path as path
+    from library.local_albums albums
+    join library.local_tracks tracks on tracks.album_id = albums.id
+    join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+    where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
+"""
+
+
+def waiting_song_answers(connection: Any, limit: int) -> list[str]:
+    """The finished saves whose songs' answers are not applied yet, the oldest first."""
+    return [str(_row_mapping(row)["id"]) for row in connection.execute(_WAITING_SQL, {"limit": limit}).fetchall()]
+
+
+def apply_song_answers(connection: Any, intent_id: str, now: datetime) -> None:
+    """In one transaction of the comparison: each song artist the save set is kept as the user's own, or its album is
+    unlinked, once. An album matched by hand since the save keeps that match."""
+    if connection.execute(_ANSWERED_SQL, {"intent_id": intent_id}).fetchone() is None:
+        return
+    row = connection.execute(_SONG_CHOICE_SQL, {"intent_id": intent_id}).fetchone()
+    if row is None:
+        return
+    found = _row_mapping(row)
+    account_id = found.get("chosen_by_account_id")
+    artists = {str(change.get("path") or ""): str(values["artist"] or "") for change in found.get("changes") or []
+               if "artist" in (values := change.get("requested_values") or {})}
+    for album in found.get("albums") or []:
+        key = {"library_id": int(album["library_id"]), "album_key": str(album["album_key"])}
+        if found["choice"] == "unlink":
+            # A save that changed the album too was unlinked as it finished.
+            if found.get("stays") and not album.get("decided_since"):
+                unlink(connection, key["library_id"], key["album_key"], account_id, now)
+            continue
+        songs = [_row_mapping(song) for song in connection.execute(_SONGS_SQL, key).fetchall()]
+        expected = (editor_values(album, songs) or {}).get("track_artists") or {}
+        # One row a song: a song held as two files is confirmed once.
+        kept = {song["track_id"]: (artists[song["path"]], expected.get(song["path"])) for song in songs
+                if song["path"] in artists and asks_first("artist", artists[song["path"]], expected.get(song["path"]))}
+        if kept:
+            connection.execute(_CONFIRM_SONGS_SQL, {
+                **key, "track_ids": list(kept), "user_values": [value for value, _ in kept.values()],
+                "musicbrainz_values": [value for _, value in kept.values()], "account_id": account_id,
+                "now": _aware_utc(now)})

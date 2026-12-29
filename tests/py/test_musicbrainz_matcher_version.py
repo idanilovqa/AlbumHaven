@@ -22,12 +22,13 @@ PINNED_VERSION = 18
 # Also 18: joined bonus albums (0484) are set aside and put back; an album without one is decided as before;
 # refresh_release_groups (0938) looks release groups up again for their genres and decides nothing.
 # A group's original release (group_original, 0957) is stored for the series lists and decides nothing.
-PINNED_FINGERPRINT = "2f7820b69e2b557413ec79266cb79ec5c903ae4ea3313be7634230b1c6ae18a7"
+PINNED_FINGERPRINT = "3079ce7b352bc4ef948fbd75ff40c2c28f18d479545a3f3d96cc08ac9808c821"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
                     "musicbrainz_track_order", "musicbrainz_album_credit_match", "musicbrainz_leftovers",
-                    "tracklist_sections", "musicbrainz_musical_keys", "album_one_copy", "release_versions")
+                    "tracklist_sections", "musicbrainz_musical_keys", "album_one_copy", "release_versions",
+                    "musicbrainz_original_year")
 _SERVICES = Path(__file__).resolve().parents[2] / "music_app" / "services"
 
 

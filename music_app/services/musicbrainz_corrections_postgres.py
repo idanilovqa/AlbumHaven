@@ -229,14 +229,17 @@ _MUSICBRAINZ_DECISION = f"""left join library.local_album_musicbrainz_releases d
 # Where MusicBrainz has no release for ``albums``, its Discogs release: the artist fallback's, else a
 # per-album lookup's. MusicBrainz wins wherever it has a release, except one with a malformed tracklist;
 # a release group alone has no tracks to compare, so its album takes the Discogs release and keeps the
-# group's original year (matcher 12). 0404's triggers mark these inputs.
+# group's original year (matcher 12). 0404's triggers mark these inputs. The release is read by its key, one for each
+# album ("offset 0"): joined as a table, the planner may read every stored release once instead.
 _DISCOGS_RELEASE = f"""left join lateral (
-      select discogs.id, discogs.title, discogs.tracks, discogs.artists
-      from integration.discogs_releases discogs
-      where discogs.id = {discogs_release_id_sql("albums")}
-        -- The album's one decision by its key, as a value: as an EXISTS test the planner may instead read every
-        -- decision of the table once and look the album up in that.
-        and not coalesce((select true from library.local_album_musicbrainz_releases musicbrainz
+      select stored_release.id, stored_release.title, stored_release.tracks, stored_release.artists
+      from (select {discogs_release_id_sql("albums")} as id offset 0) matched_id
+      cross join lateral (select release.id, release.title, release.tracks, release.artists
+                          from integration.discogs_releases release
+                          where release.id = matched_id.id offset 0) stored_release
+      -- The album's one decision by its key, as a value: as an EXISTS test the planner may instead read every
+      -- decision of the table once and look the album up in that.
+      where not coalesce((select true from library.local_album_musicbrainz_releases musicbrainz
                           where musicbrainz.library_id = albums.library_id
                             and musicbrainz.album_key = albums.album_key and musicbrainz.state = 'release'
                             and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals)), false)
@@ -322,17 +325,31 @@ _TRACK_FOLDER_JOINS = """
     left join lateral (
       select library.local_file_folder_key(file.private_path) as folder_key,
              regexp_replace(file.private_path, '[\\\\/][^\\\\/]*$', '') as folder, file.library_root_id,
-             regexp_replace(file.private_path, '^.*[\\\\/]', '') as file_name
+             regexp_replace(file.private_path, '^.*[\\\\/]', '') as file_name,
+             -- What its folder's and file's names give a song without tags; none for a CUE sheet's track.
+             case when tracks.evidence_source is distinct from 'cue_program'
+                  then file.metadata #> '{scan_cache,file_entry,album_from_names}' end as from_names
       from library.local_track_files file where file.track_id = tracks.id and file.scan_cache_stale is false
       order by file.id limit 1
     ) track_file on true
     left join library.local_folder_file_counts folder_counts
       on folder_counts.library_id = albums.library_id and folder_counts.folder_key = track_file.folder_key"""
+# An album's folders, with each one's stored audio count, the album's own files in it, and the names its songs without
+# tags have from their folder and files.
+def _own_folders_sql(values: str) -> str:
+    return f"""(
+    select {values}
+    from (select track_file.folder_key, max(folder_counts.audio_file_count) as audio, count(*) as files,
+                 string_agg(tracks.id || track_file.from_names::text, E'\\x1e' order by tracks.id) as from_names
+          from library.local_tracks tracks {_TRACK_FOLDER_JOINS}
+          where tracks.album_id = albums.id and {COMPARED_TRACK_SQL}
+          group by track_file.folder_key) own)"""
+
+
 # The folders where other files outnumber the album's own (mark_foreign_folders' rule), with both counts and the other
 # album with most files there (mark_other_albums_folders' input): of a folder small enough to be an album's, its files
 # by 0088's index. Null when there is none.
-_FOREIGN_FOLDERS_SQL = f"""(
-    select json_agg(json_build_object('folder_key', own.folder_key, 'audio', own.audio, 'files', own.files, 'owner',
+_FOREIGN_FOLDERS = f"""json_agg(json_build_object('folder_key', own.folder_key, 'audio', own.audio, 'files', own.files, 'owner',
              case when own.audio <= {ALBUM_FOLDER_FILES} then (
                select json_build_object('files', held.files, 'title', holder.title, 'same_release',
                                         coalesce(owner.release_group_mbid = decision.release_group_mbid, false))
@@ -347,12 +364,12 @@ _FOREIGN_FOLDERS_SQL = f"""(
                join library.local_albums holder on holder.id = held.album_id
                left join library.local_album_musicbrainz_releases owner
                  on owner.library_id = holder.library_id and owner.album_key = holder.album_key) end)
-             order by own.folder_key)
-    from (select track_file.folder_key, max(folder_counts.audio_file_count) as audio, count(*) as files
-          from library.local_tracks tracks {_TRACK_FOLDER_JOINS}
-          where tracks.album_id = albums.id and {COMPARED_TRACK_SQL} and folder_counts.audio_file_count is not null
-          group by track_file.folder_key) own
-    where own.audio > 2 * own.files)"""
+             order by own.folder_key) filter (where own.audio > 2 * own.files)"""
+_FOREIGN_FOLDERS_SQL = _own_folders_sql(_FOREIGN_FOLDERS)
+# Both of those that decide how an album is compared, read in one pass over its songs: the names from folder and files
+# too, whose tags are compared as the missing ones they are.
+_FOLDERS_SIGNATURE_SQL = _own_folders_sql(f"""nullif(concat_ws(E'\\x1d', ({_FOREIGN_FOLDERS})::text,
+      'from-names:' || string_agg(own.from_names, E'\\x1e' order by own.folder_key)), '')""")
 
 # The album's file folders and their roots, when it has files in more than one (album_folder_rows' input).
 _ALBUM_FOLDERS_SQL = f"""(
@@ -501,15 +518,17 @@ _OTHER_DISCS_LOCAL_SQL = """exists (select 1 from library.local_album_musicbrain
                      and sibling.album_key <> decision.album_key and sibling.state = 'release'
                      and sibling.disc_position <> decision.disc_position)"""
 # The same of the Discogs release an album is compared with (0404's two release indexes). An album that is the whole
-# release has no disc position.
+# release has no disc position. The library is compared after the release's albums are found: before the tables have
+# statistics, their key by library looks as good and reads every match.
 _DISCOGS_DISC_SQL = discogs_edition_sql("albums", "disc_position")
 _OTHER_DISCOGS_DISCS_LOCAL_SQL = "(" + " or ".join(
-    f"""exists (select 1 from library.{table} sibling
-                   where sibling.discogs_release_id = discogs.id and sibling.library_id = albums.library_id
-                     and sibling.album_key <> albums.album_key{found}
+    f"""exists (select 1 from (select held.library_id, held.album_key, held.disc_position
+                                  from library.{table} held
+                                  where held.discogs_release_id = discogs.id{found} offset 0) sibling
+                   where sibling.library_id = albums.library_id and sibling.album_key <> albums.album_key
                      and sibling.disc_position is distinct from {_DISCOGS_DISC_SQL})"""
     for table, found in (("local_album_discogs_releases", ""),
-                         ("local_album_discogs_lookups", " and sibling.state = 'found'"))) + ")"
+                         ("local_album_discogs_lookups", " and held.state = 'found'"))) + ")"
 # How the files of an album matched to one disc of that release pair with it, as its lookup stored it.
 _DISCOGS_PAIRING_SQL = discogs_edition_sql("albums", "track_pairing")
 _DISCOGS_QUALITY_SQL = discogs_edition_sql("albums", "match_quality")
@@ -597,8 +616,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              'sound:' || sound.release_group_mbid,
              -- Null unless a person's choice files the album (its decision, saved with it, marks the album).
              case when filing.chosen then 'artist-chosen' end,
-             -- Null unless a file sits in another album's folder, so other signatures hold.
-             {_FOREIGN_FOLDERS_SQL}::text,
+             -- Null unless a file sits in another album's folder or has no tags, so other signatures hold.
+             {_FOLDERS_SIGNATURE_SQL},
              -- Null unless the album's files are in more than one folder, so other signatures hold. The words are part of
              -- the rules: a folder of copies, of another disc, or whose songs' places are taken is proposed no move.
              'folders-that-stay:' || {_ALBUM_FOLDERS_SQL},
@@ -700,7 +719,7 @@ _COMPARE_SQL = f"""
                        -- Its folder and that folder's root kind, for an album in more than one folder.
                        'folder', track_file.folder, 'root_kind', track_root.root_kind,
                        -- Its file's name: a rare lossless format is suggested for conversion.
-                       'file_name', track_file.file_name)
+                       'file_name', track_file.file_name, 'from_names', track_file.from_names)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
                      left join library.local_artists track_artists on track_artists.id = tracks.artist_id
@@ -2965,6 +2984,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             if not ids:
                 return 0
             with self._connect(self._database_url) as connection:
+                self._apply_song_answers(connection, now)
                 with _transaction(connection):
                     connection.execute(_LOCK_SQL)
                     compared, synced = self._refresh_albums(connection, ids, now)
@@ -2976,6 +2996,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         handed: set[int] = set()
         try:
             with self._connect(self._database_url) as connection:
+                self._apply_song_answers(connection, now)
                 while True:
                     # Between batches, the corrections lock released: a request in flight goes first.
                     foreground_requests.step_aside()
@@ -3006,6 +3027,25 @@ class MusicBrainzCorrectionsPostgresRepository:
         finally:
             # Batches committed before a failure changed values too.
             self._changed(tuple(synced))
+
+    @staticmethod
+    def _apply_song_answers(connection: Any, now: datetime) -> None:
+        """What finished saves said of their songs' artists, before the albums are compared. One that fails waits for
+        the next refresh and holds back no other."""
+        # Here: an unlink reaches the look up queue, which reads this module.
+        from music_app.services.musicbrainz_tag_edit_choice import apply_song_answers, waiting_song_answers
+
+        with _transaction(connection):
+            waiting = waiting_song_answers(connection, REFRESH_BATCH_MARKS)
+        for intent_id in waiting:
+            try:
+                with _transaction(connection):
+                    connection.execute(_LOCK_SQL)
+                    apply_song_answers(connection, intent_id, now)
+            except Exception as exc:
+                if not _album_data_error(exc):
+                    raise
+                _logger.warning("The answers of tag edit %s could not be applied: %s.", intent_id, _cause(exc))
 
     def _refresh_marked(self, connection: Any, marks: list[dict[str, object]],
                         now: datetime) -> tuple[int, tuple[str, ...]]:
@@ -3176,6 +3216,8 @@ _REFRESH_EXECUTOR = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="
 # A refresh a save asks for waits this long first: started at once, it competes for the interpreter and the
 # database with the save's last steps. The requests made meanwhile share its run.
 AFTER_SAVE_SECONDS = 1.0
+# What a background worker's process sends web once it has marked albums.
+COMPARE_ANNOUNCEMENT = "musicbrainz_corrections_due"
 # Databases whose corrections refresh in the background, and whether a refresh is due again.
 _REFRESH_ENABLED: set[str] = set()
 _REFRESH_RUNNING: dict[str, bool] = {}
@@ -3239,6 +3281,28 @@ def schedule_correction_refresh(database_url: object, *, after_seconds: float = 
             return
         _REFRESH_RUNNING[url] = False
     _REFRESH_EXECUTOR.submit(_refresh_until_settled, url, after_seconds, between_requests)
+
+
+def request_correction_refresh(config: Mapping[str, object]) -> None:
+    """After background work that marked albums: compare them, here or, from a background worker's process, by asking
+    web, the one process that compares. Never raises: web compares every marked album when it starts."""
+    from music_app.worker import announce_to_web, connection_factory, web_runs_background
+
+    url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    if not url or url in _REFRESH_ENABLED or web_runs_background(config):
+        schedule_correction_refresh(url, after_seconds=AFTER_SAVE_SECONDS)
+        return
+    try:
+        with connection_factory(config)() as connection:
+            announce_to_web(connection, COMPARE_ANNOUNCEMENT)
+    except Exception as exc:
+        _logger.warning("The Edits Queue's comparison could not be asked for: %s.", _cause(exc))
+
+
+def web_announcements(config: Mapping[str, object]) -> dict[str, Callable[[Mapping[str, object]], None]]:
+    """Worker mode: web compares the albums a worker marked (``request_correction_refresh``)."""
+    url = config.get("ALBUM_HAVEN_APP_DATABASE_URL")
+    return {COMPARE_ANNOUNCEMENT: lambda _payload: schedule_correction_refresh(url, after_seconds=AFTER_SAVE_SECONDS)}
 
 
 def _refresh_until_settled(url: str, after_seconds: float = 0, between_requests: bool = False) -> None:

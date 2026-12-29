@@ -88561,6 +88561,49 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: No writes nothing, Continue writes that song alone and keeps the match",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-006"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-one-song-artist-asks-first",
+      "mbtw-continue-keeps-match-as-tag-exception"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-006"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-007 Edit MusicBrainz ID is in the right-click menu of an album's card and of its page while no look up can run",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-007"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-edit-entry-without-look-ups"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-007"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
     "case": "FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result",
     "profile": "functional-core",
@@ -90044,6 +90087,33 @@
     "mutationOwnership": {
       "databaseIdentity": "case:unsaved-save-edits-queue",
       "filesystemCopy": "media/cases/unsaved-save-edits-queue"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/untaggedFolders.functional.spec.js",
+    "case": "FTC-MBID-055 a whole folder of untagged songs is an album by the names of its folders and files, also each work of a cycle, which a release corrects and Undo brings back, a folder in doubt is an album once it is a certain or approved release, and one that is no release stays loose",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "untagged-folders",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:untagged-folders"
+    ],
+    "filesystemScenarios": [
+      "media-copy:untagged-folders"
+    ],
+    "expectedContracts": [
+      "untagged-whole-release-is-its-album-until-undone",
+      "untagged-release-in-part-is-its-album-once-approved",
+      "untagged-songs-of-no-release-stay-loose"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:untagged-folders",
+      "filesystemCopy": "media/cases/untagged-folders"
     },
     "ownerApproval": "approved"
   },
@@ -127634,6 +127704,81 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "an artist two letters away asks too"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "one song given another artist asks, naming that song's own MusicBrainz artist",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "one song given another artist asks, naming that song's own MusicBrainz artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "every song given another artist lists each MusicBrainz artist once, after the album's own changes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every song given another artist lists each MusicBrainz artist once, after the album's own changes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a song's artist one letter away keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a song's artist one letter away keeps the plain confirm"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a song given its MusicBrainz artist keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a song given its MusicBrainz artist keeps the plain confirm"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a song moved to another album with its artist keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a song moved to another album with its artist keeps the plain confirm"
     ],
     "ownerApproval": "approved"
   },

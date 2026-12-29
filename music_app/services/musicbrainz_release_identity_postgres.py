@@ -441,10 +441,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 # An album the user unlinked is never matched automatically: what the look up found is
                 # its suggestion, and it keeps no decision, song sets or proposals of that release.
                 albums = _store_suggestions(connection, albums, observed)
+                recorded = new_recordings(connection, (album.get("release_group_mbid") for album in albums))
                 row = connection.execute(_REPLACE_ALBUMS, {
                     "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                     "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
-                    "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
+                    "rows": json.dumps([_album_row(album, groups, releases, observed, recorded) for album in albums]),
                 }).fetchone()
                 album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
                 links = [{"discogs_release_id": int(discogs_release_id), **answer} for outcome in outcomes
@@ -722,7 +723,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         album decisions (never one the library owner kept an edit against) recomputed under the current
         year rule from the stored release groups and releases, with their original-year proposals, whose change marks the album for the
         corrections refresh; the artists of decisions the matcher would now make differently
-        (``_decided_differently_now``) are queued once for the paced matcher. The batch and its
+        (``_decided_differently_now``), or the album itself where it has no local artist, are queued once for the
+        paced matcher. The batch and its
         cursor commit together. Its progress, or None
         once the completion marker is set."""
         observed = _aware_utc(observed_at)
@@ -737,6 +739,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     _YEAR_REPAIR_BATCH, {**params, "library_id": state["library_id"],
                                          "after": state.get("after_album_key")}).fetchall()]
                 changed = []
+                recorded = new_recordings(connection, (row["release_group_mbid"] for row in rows))
                 for row in rows:
                     if row.get("kept"):
                         continue
@@ -744,7 +747,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                         {"first_release_date": row.get("first_release_date"), "title": row.get("group_title"),
                          "secondary_types": row.get("secondary_types") or []} if row.get("first_release_date") else None,
                         {"date": row.get("release_date"), "title": row.get("release_title"),
-                         "disambiguation": row.get("release_disambiguation")} if row.get("release_title") else None,
+                         "disambiguation": row.get("release_disambiguation"),
+                         **recorded.get(str(row["release_mbid"]), {})} if row.get("release_title") else None,
                         album_title=row.get("album_title"))
                     if years != (row.get("original_year"), row.get("edition_year"), row.get("edition_kind")):
                         changed.append({"library_id": row["library_id"], "album_key": row["album_key"],
@@ -752,9 +756,12 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                                         "edition_year": years[1], "edition_kind": years[2]})
                 requeued = [row for row in rows if not row.get("kept") and _decided_differently_now(row)]
                 if requeued:
-                    connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
-                        reason="musicbrainz_original_year_repair", observed_at=observed, force=True,
-                        local_artist_ids=sorted({row["local_artist_id"] for row in requeued})))
+                    # Here, not above: that module reads this one's queue statement.
+                    from music_app.services.album_regroup_backfill import queue_matching
+
+                    queue_matching(connection, state["library_id"], [
+                        {"id": row["album_id"], "artist_id": row["local_artist_id"]} for row in requeued],
+                        observed, reason="musicbrainz_original_year_repair")
                 if changed:
                     connection.execute(_STORE_REPAIRED_YEARS, {"rows": json.dumps(changed)})
                     connection.execute(_REPLACE_YEAR_PROPOSALS, {
@@ -1023,8 +1030,23 @@ def _replace_series(connection, groups, releases, observed: datetime) -> None:
             params)
 
 
+_NEW_RECORDINGS = """
+    select edition ->> 'release_mbid' as release_mbid, (edition ->> 'new_recording_year')::integer as year
+    from integration.musicbrainz_release_group_editions editions
+    cross join lateral jsonb_array_elements(editions.releases) edition
+    where editions.release_group_mbid = any(%(groups)s::uuid[]) and edition ? 'new_recording_year'
+"""
+
+
+def new_recordings(connection, group_mbids) -> dict[str, dict[str, int]]:
+    """Of these groups' stored editions, each that is a new recording of its album, as ``album_years`` reads it."""
+    groups = sorted({str(mbid) for mbid in group_mbids if mbid})
+    rows = connection.execute(_NEW_RECORDINGS, {"groups": groups}).fetchall() if groups else []
+    return {row["release_mbid"]: {"new_recording_year": row["year"]} for row in map(_row_mapping, rows)}
+
+
 def _album_row(album: dict[str, object], groups: dict[str, object], releases: dict[str, object],
-               observed: datetime) -> dict[str, object]:
+               observed: datetime, recorded: dict[str, dict[str, int]] | None = None) -> dict[str, object]:
     main = album.get("main_disc") or {}
     unavailable = bool(album.get("discogs_sections_unavailable"))
     original = album.get("original_release_mbid")
@@ -1033,8 +1055,10 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
     decided = album.get("state") in {"release", "release_group"}
     tier, evidence = certainty_marker(album.get("state"), album.get("signals"))
     original_year, edition_year, edition_kind = album_years(
-        groups.get(album.get("release_group_mbid")) if decided else None,
-        releases.get(album.get("release_mbid")) if album.get("state") == "release" else None,
+        # Its first version or its new recording, undecided (``recordings_tied``): neither year is its own yet.
+        groups.get(album.get("release_group_mbid")) if decided and not album.get("recordings_tied") else None,
+        {**(releases.get(album.get("release_mbid")) or {}), **(recorded or {}).get(str(album.get("release_mbid")), {})}
+        if album.get("state") == "release" else None,
         album_title=album.get("local_title"))
     return {"local_album_id": album.get("local_album_id"), "state": album.get("state"),
             "artist_mbid": album.get("artist_mbid"), "release_group_mbid": album.get("release_group_mbid"),
@@ -1225,7 +1249,7 @@ _GROUP_EDITIONS_BATCH = """
 _GROUP_EDITIONS_ALBUMS = """
     select decision.release_group_mbid::text, decision.release_mbid::text, albums.id, albums.title,
            albums.release_year as year, albums.artist_id, artists.name as local_name,
-           remote.canonical_name, album_tracks.tracks, groups.first_release_date
+           remote.canonical_name, album_tracks.tracks, groups.first_release_date, groups.title as group_title
     from library.local_album_musicbrainz_releases decision
     join library.local_albums albums
       on albums.library_id = decision.library_id and albums.album_key = decision.album_key
@@ -1465,13 +1489,16 @@ def _store_manual_years(connection, album_ids: list[int]) -> None:
     if not album_ids:
         return
     rows = connection.execute(_MANUAL_YEAR_SOURCES, {"album_ids": album_ids}).fetchall()
+    rows = [_row_mapping(row) for row in rows]
+    recorded = new_recordings(connection, (row.get("release_group_mbid") for row in rows))
     years = []
-    for row in map(_row_mapping, rows):
+    for row in rows:
         original, edition, kind = album_years(
             {"first_release_date": row.get("first_release_date"), "title": row.get("group_title"),
              "secondary_types": row.get("secondary_types") or []} if row.get("first_release_date") else None,
             {"date": row.get("release_date"), "title": row.get("release_title"),
-             "disambiguation": row.get("release_disambiguation")} if row.get("release_title") else None,
+             "disambiguation": row.get("release_disambiguation"),
+             **recorded.get(str(row.get("release_mbid")), {})} if row.get("release_title") else None,
             album_title=row.get("album_title"))
         years.append({"library_id": row["library_id"], "album_key": row["album_key"], "original_year": original,
                       "edition_year": edition, "edition_kind": kind})
@@ -1481,6 +1508,7 @@ def _store_manual_years(connection, album_ids: list[int]) -> None:
 
 _MANUAL_YEAR_SOURCES = """
     select decision.library_id, decision.album_key, albums.title as album_title,
+           decision.release_group_mbid, decision.release_mbid,
            release_groups.first_release_date, release_groups.title as group_title, release_groups.secondary_types,
            releases.release_date, releases.title as release_title,
            releases.disambiguation as release_disambiguation
@@ -2020,6 +2048,7 @@ _CLAIM_YEAR_REPAIR = _active_library_cte() + """
 _YEAR_REPAIR_BATCH = """
     select decision.library_id, decision.album_key, albums.id as album_id, albums.title as album_title,
            albums.artist_id as local_artist_id, decision.state, decision.disc_position, decision.signals,
+           decision.release_group_mbid, decision.release_mbid,
            -- The library owner kept an edit against this match in Problematic Files: never touched here.
            exists (select 1 from library.local_album_tag_exceptions kept
                    where kept.library_id = decision.library_id and kept.album_key = decision.album_key) as kept,

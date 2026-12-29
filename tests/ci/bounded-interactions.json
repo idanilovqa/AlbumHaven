@@ -23539,6 +23539,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_corrections_postgres.py#request_correction_refresh",
+      "action": "Run refresh request_correction_refresh",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_corrections_postgres.py#request_correction_refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_corrections_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_corrections_postgres.py#schedule_correction_refresh",
       "action": "Run scheduler schedule_correction_refresh",
       "entrypoints": [
@@ -23948,6 +23964,41 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
+    },
+    {
+      "id": "py:services/musicbrainz_untagged_folders_postgres.py#_publish",
+      "action": "Publish one untagged folder's stored scan entries again, so its songs are grouped by its names or its match",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_untagged_folders_postgres.py#_publish:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_untagged_folders_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 160000
+      },
+      "budgets": {
+        "builder_calls": 0,
+        "sql_statements": 45,
+        "returned_rows": 92,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "filesystem_enumerations": 0
+      },
+      "growth": {
+        "metric": "returned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cache_persistence_seams.py::test_publishing_an_untagged_folder_again_costs_the_same_in_a_library_of_any_size",
+      "testIdentity": "test_publishing_an_untagged_folder_again_costs_the_same_in_a_library_of_any_size",
+      "rollback": "Revert the untagged folder lane's publication with its contract; its folders' songs then stay loose tracks."
     },
     {
       "id": "py:services/one_time_grouping_passes.py#GroupingPasses.run",

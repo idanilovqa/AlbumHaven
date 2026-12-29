@@ -5,6 +5,7 @@ from __future__ import annotations
 from music_app.services.musicbrainz_client import is_video_medium
 from music_app.services.musicbrainz_evidence import album_signals, year_of
 from music_app.services.musicbrainz_identity_references import read_musicbrainz_reference
+from music_app.services.musicbrainz_original_year import new_recording_years
 from music_app.services.musicbrainz_release_identity import preferred_release, unlike_every_edition
 from music_app.services.musicbrainz_track_order import pair_tracks, release_signals
 from music_app.services.tracklist_sections import local_discs
@@ -48,7 +49,8 @@ def verify_reference(value: object, *, client, album: dict[str, object]) -> dict
         if listing.get("classification") != "complete":
             return dict(_UNAVAILABLE)
         editions = listing.get("releases") or []
-        choice = preferred_release(album, {"id": None, "media": []}, editions, ())
+        choice = preferred_release(album, {"id": None, "media": []}, editions, (),
+                                   new_years=new_recording_years(editions, group.get("title")))
         if choice:
             found = client.lookup_release_tracklist(choice["id"])
             release = found.get("release") if found.get("classification") == "complete" else None

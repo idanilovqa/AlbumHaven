@@ -1043,3 +1043,35 @@ def test_the_edits_queue_opens_with_the_pages_of_its_first_screen_only_and_every
         collapsed=frozenset({"accents", "case"}))
     assert repository.read == [("applied", ["spacing"])], "a closed kind is not read; the first open one is"
     assert list(closed["sections"]["review"]["pages"]) == []
+
+
+@pytest.mark.parametrize("mode", ["inprocess", "worker"])
+def test_albums_marked_in_a_workers_process_are_compared_by_web(monkeypatch, mode):
+    """Only web compares: a worker's process asks it, so two processes never compare at once."""
+    from contextlib import nullcontext
+
+    from music_app import worker
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://s4"}
+    scheduled, sent = [], []
+    monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", mode)
+    monkeypatch.setattr(store, "schedule_correction_refresh", lambda url, **_options: scheduled.append(url))
+    monkeypatch.setattr(worker, "connection_factory", lambda _config: lambda: nullcontext("lease"))
+    monkeypatch.setattr(worker, "announce_to_web", lambda connection, kind: sent.append((connection, kind)))
+
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", set())
+    store.request_correction_refresh(config)
+    if mode == "inprocess":
+        assert (scheduled, sent) == (["postgresql://s4"], [])
+        return
+    assert (scheduled, sent) == ([], [("lease", store.COMPARE_ANNOUNCEMENT)])
+    store.web_announcements(config)[sent[0][1]]({"kind": sent[0][1]})
+    assert scheduled == ["postgresql://s4"]
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", {"postgresql://s4"})
+    store.request_correction_refresh(config)  # web itself compares and sends nothing
+    assert len(scheduled) == 2 and len(sent) == 1
+
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", set())
+    monkeypatch.setattr(worker, "announce_to_web", lambda *_arguments: (_ for _ in ()).throw(OSError("gone")))
+    store.request_correction_refresh(config)  # the work that marked the albums is done: it never fails for this

@@ -14,7 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 
 from config import Config
@@ -76,6 +76,15 @@ def artist_name(value: object) -> str:
     return _TRAILING_NUMBER.sub("", str(value or "").strip())
 
 
+# Discogs credits a compilation to its artist "Various".
+VARIOUS_ARTISTS_ID = 194
+
+
+def credited_name(artist: Mapping[str, object], name: object) -> str:
+    """``name`` as an album shows it: "Various Artists" where the credit is Discogs' "Various"."""
+    return "Various Artists" if str(artist.get("id") or "") == str(VARIOUS_ARTISTS_ID) else artist_name(name)
+
+
 # "1-3", "CD2-4", "2.07": the disc before the separator; a plain "3" or "A1" is disc 1.
 _DISC_POSITION = re.compile(r"^(?:cd|dis[ck])?\s*(\d+)[-.]\d", re.IGNORECASE)
 
@@ -86,8 +95,8 @@ def _disc(position: object) -> int:
 
 
 def _credits(items: object) -> list[JsonDict]:
-    return [{"id": int(item["id"]), "name": artist_name(item.get("name")), "anv": str(item.get("anv") or "") or None,
-             "join": str(item.get("join") or "")}
+    return [{"id": int(item["id"]), "name": credited_name(item, item.get("name")),
+             "anv": str(item.get("anv") or "") or None, "join": str(item.get("join") or "")}
             for item in items or [] if isinstance(item, dict) and str(item.get("id") or "").isdigit()]
 
 

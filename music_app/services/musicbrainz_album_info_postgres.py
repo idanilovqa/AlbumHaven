@@ -38,6 +38,7 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     _UPSERT_RELEASE,
     _group_params,
     _release_params,
+    new_recordings,
 )
 from music_app.services.postgres_connections import pooled_connection
 
@@ -134,7 +135,8 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
     quality = (edition.get("match_quality") if verified["tracklist"]["agrees"] else "ambiguous") \
         if decision["state"] == "release" else None
     original_year, edition_year, edition_kind = album_years(
-        group_row, release, album_title=album["title"])
+        group_row, {**release, **new_recordings(connection, [group_mbid]).get(str(decision["release_mbid"]), {})}
+        if release else None, album_title=album["title"])
     placement, own_tracks = None, []
     if quality and quality != "ambiguous":
         # From the group's stored releases, by key; what they do not settle stays unknown.

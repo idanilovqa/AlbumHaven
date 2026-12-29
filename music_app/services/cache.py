@@ -81,6 +81,9 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         serialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
     if entry.get("kept_loose_album"):
         serialized["kept_loose_album"] = entry["kept_loose_album"]
+    for key in ("album_from_names", "album_from_folder"):
+        if entry.get(key):
+            serialized[key] = entry[key]
     for key in CD_IMAGE_FIELDS:
         if key in entry:
             serialized[key] = entry[key]
@@ -134,6 +137,9 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         deserialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
     if entry.get("kept_loose_album"):
         deserialized["kept_loose_album"] = entry["kept_loose_album"]
+    for key in ("album_from_names", "album_from_folder"):
+        if entry.get(key):
+            deserialized[key] = entry[key]
     for key in CD_IMAGE_FIELDS:
         if key in entry:
             deserialized[key] = entry[key]

@@ -81,8 +81,11 @@ def save_album_identity(request: Request, body: dict):
         # The album moves to its labelled gallery entry: its journaled marks (0424) are published by key,
         # off the response path; the gallery is never rebuilt.
         from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+        from music_app.services.library_browse_postgres import schedule_musicbrainz_correction_refresh
 
         queue_journaled_relation_drain(request.app.state.config)
+        # The Edits Queue compares the album with its new release, in the background too.
+        schedule_musicbrainz_correction_refresh(request.app.state.config.get("ALBUM_HAVEN_APP_DATABASE_URL"))
     return {"status": outcome}
 
 

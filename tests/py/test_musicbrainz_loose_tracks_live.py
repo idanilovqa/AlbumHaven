@@ -9,6 +9,7 @@ import pytest
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
+from music_app.services import musicbrainz_named_songs
 from tests.py.test_musicbrainz_loose_track_edits_live import NOW, _edits, _picked, _seed
 
 DUE = NOW + timedelta(days=31)
@@ -126,6 +127,7 @@ def test_live_a_claimed_track_is_loaded_with_its_tags_and_once_stored_is_not_ask
     assert {name: track[name] for name in shown} == {
         "title": "Harbour Glass", "artist": "Owner", "album": "", "year": "2026", "duration_seconds": 60, "loose": True,
         "known_copy": False, "set_apart": False, "compared": False}
+    assert musicbrainz_named_songs._folder(track) == "Copper Tide/Strays", "its folder's names are read with its own"
     assert jobs.load(job_id=job_id, worker_id="another") is None, "only the worker that holds the job reads it"
 
     jobs.store(track, {"state": "none"}, [], reason="no_recording", observed_at=datetime.now(timezone.utc))
@@ -218,8 +220,10 @@ def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written
     fixture = watcher_repair_inventory
     loose = fixture.entry("Copper Tide/Strays/Harbour Glass.flac", album="")
     fixture.seed(loose)
-    (file,) = _run(fixture, "select id, track_id from library.local_track_files where private_path = %s", (loose["path"],))
-    _edits(fixture).keep_loose({"file_id": file["id"], "changes": [
+    (file,) = _run(fixture, "select files.id, files.track_id, tracks.library_id from library.local_track_files files"
+                             " join library.local_tracks tracks on tracks.id = files.track_id"
+                             " where files.private_path = %s", (loose["path"],))
+    _edits(fixture).keep_loose({"file_id": file["id"], "track_id": file["track_id"], "library_id": file["library_id"], "changes": [
         {"field": "album", "current_value": "", "proposed_value": "Salt Roads", "put_back": False}]})
 
     def placed():

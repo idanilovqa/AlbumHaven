@@ -175,6 +175,27 @@ def test_a_disc_matched_without_track_evidence_is_queued_once_for_the_matcher(mo
     assert _queued(setup_url) == ([ids["amber"]] if requeued else [])
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside an album with an artist"])
+def test_an_album_without_a_local_artist_is_queued_itself_and_the_repair_ends(monkeypatch, beside):
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set artist_id = null where album_key = 'rel-harbor'")
+        _release(connection, "rel-harbor", 2, title="Sunset", disc=2, signals=("track_count",))
+        if beside:
+            _release(connection, "rel-cedar", 1, title="Amber Cedar", disc=2, signals=("track_count",))
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+
+    progress = repository.repair_original_years(limit=10, observed_at=NOW)
+
+    assert (progress["requeued"], progress["completed"]) == (1 + beside, True)
+    assert repository.repair_original_years(limit=10, observed_at=NOW) is None
+    with isolatedPostgres._connect(setup_url) as connection:
+        queued = {(row["local_artist_id"], row["local_album_id"]) for row in connection.execute(
+            "select local_artist_id, local_album_id from ops.metadata_enrichment_jobs where job_kind = %s"
+            " and state = 'queued'", (JOB_KIND,))}
+    assert queued == {(None, albums["harbor"]), *([(ids["amber"], None)] if beside else [])}
+
+
 def _queued(setup_url):
     with isolatedPostgres._connect(setup_url) as connection:
         return [row["local_artist_id"] for row in connection.execute(

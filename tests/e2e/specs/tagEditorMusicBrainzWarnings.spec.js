@@ -305,3 +305,83 @@ test('FTC-MBTW-005 "Save anyway & Unlink" in the one dialog saves the new title 
     await trackModalActions.waitForTitle(`${ARTIST} • ${wanted} • ${YEAR}`);
   });
 });
+
+test("FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: No writes nothing, Continue writes that song alone and keeps the match", { tag: '@area:tag-edit' }, async ({
+  galleryActions,
+  stepLogger,
+  tagEditorActions,
+  trackModalActions,
+}) => {
+  test.setTimeout(240_000);
+  const actors = { galleryActions, tagEditorActions, trackModalActions };
+  const editor = await openEditor(actors);
+  const changed = 'The Quillmere Collective';
+  const songArtists = async () => (await readGeneratedMp3TagSnapshots({ artist: ARTIST, album: ALBUM,
+    allowedProfiles: ['functional-core'] })).map(({ frames }) => frames.TPE1?.[0]);
+  const before = await songArtists();
+
+  await stepLogger.step('Apply on one song asks, with the release and that song\'s artist', async () => {
+    await tagEditorActions.selectTrackByFilename('02 - Track 2.mp3');
+    await tagEditorActions.setArtist(changed);
+    await editor.applyButton.click();
+    await expect(editor.musicbrainzConfirmDialog).toBeVisible();
+    await expect(editor.musicbrainzConfirmDiffers).toContainText(`MusicBrainz: ${RELEASE}`);
+    await expect(editor.musicbrainzConfirmDiffersLines).toHaveText([`Artist: MusicBrainz: ${ARTIST} → ${changed}`]);
+    await expect(editor.musicbrainzConfirmContinue).toBeVisible();
+    await expect(editor.musicbrainzConfirmUnlink).toBeVisible();
+  });
+
+  await stepLogger.step('No goes back to the editor with the edit kept and writes nothing', async () => {
+    await editor.musicbrainzConfirmNo.click();
+    await expect(editor.confirmOverlay).toBeHidden();
+    await expect(editor.artistInput).toHaveValue(changed);
+    expect(await songArtists()).toEqual(before);
+  });
+
+  await stepLogger.step('Continue writes that song alone; the match stays and the change is a tag exception', async () => {
+    await tagEditorActions.applyAndWaitForSavedFiles({ confirmButton: editor.musicbrainzConfirmContinue });
+    const after = await songArtists();
+    expect(after.filter((artist) => artist === changed)).toHaveLength(1);
+    expect(after.filter((artist, place) => artist !== before[place])).toEqual([changed]);
+    expect(await readMatchAndExceptions({ artist: ARTIST, album: ALBUM })).toEqual({ match: 'release', exceptions: [
+      { field: 'artist', user_value: changed, musicbrainz_value: ARTIST }] });
+  });
+});
+
+test("FTC-MBTW-007 Edit MusicBrainz ID is in the right-click menu of an album's card and of its page while no look up can run", { tag: '@area:album-details' }, async ({
+  galleryActions,
+  musicBrainzInfoActions,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.setTimeout(180_000);
+  const { albumCard } = galleryActions.galleryPage;
+  const openArtist = async () => {
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
+    await galleryActions.waitForGalleryReady();
+  };
+  await openArtist();
+
+  for (const [album, label] of [[ALBUM, 'Edit MusicBrainz ID'], [UNMATCHED_ALBUM, 'Add MusicBrainz Release Group ID']]) {
+    await stepLogger.step(`The card of ${album} offers "${label}", which opens MusicBrainz Info`, async () => {
+      await galleryActions.openAlbumContextMenu(album);
+      await expect(albumCard.contextMenuItem(label)).toBeVisible();
+      await expect(albumCard.contextMenuItem('Search MusicBrainz for the album')).toHaveCount(0);
+      await galleryActions.dismissAlbumContextMenu();
+      await musicBrainzInfoActions.open(album, label);
+      await musicBrainzInfoActions.closeDialog();
+    });
+
+    await stepLogger.step(`The page of ${album} offers it in the menu of its cover`, async () => {
+      await galleryActions.selectAlbumDetailsByIdentity({ artist: ARTIST, album, year: YEAR });
+      await trackModalActions.waitForTitle(`${ARTIST} • ${album} • ${YEAR}`);
+      await trackModalActions.trackModal.mainCoverShell.click({ button: 'right' });
+      await expect(albumCard.contextMenuItem(label)).toBeVisible();
+      await albumCard.contextMenuItem(label).click();
+      await expect(musicBrainzInfoActions.dialog.title).toHaveText('MusicBrainz Info');
+      await musicBrainzInfoActions.closeDialog();
+      await trackModalActions.close();
+      await openArtist();
+    });
+  }
+});

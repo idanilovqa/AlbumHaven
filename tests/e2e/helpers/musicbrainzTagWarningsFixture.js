@@ -200,6 +200,8 @@ export const TAG_WARNING_CASES = {
       albums: [{ album: TAG_WARNINGS.unmatchedAlbum, title: TAG_WARNINGS.knownTitle }] });
   },
   'FTC-MBTW-005': matched,
+  'FTC-MBTW-006': matched,
+  'FTC-MBTW-007': matched,
   // Look ups from the album menu (musicbrainzLookup.functional.spec.js): one album matched, its others not.
   'FTC-MBID-049': matched,
   // A look up of an album whose files are all copies of the matched album's songs.

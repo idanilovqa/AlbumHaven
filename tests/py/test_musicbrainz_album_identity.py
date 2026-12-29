@@ -204,3 +204,14 @@ def test_a_save_leases_from_the_request_pool_not_the_worker_s(monkeypatch):
     assert repository.assign_suggested_artist(
         album_key="ark", artist_mbid=NORWAY, actor_account_id=3, observed_at=NOW, request_ref="r1") == "assigned"
     assert workloads == ["default"]
+
+
+def test_an_assigned_artist_starts_the_edits_queues_comparison_and_a_refused_one_does_not(monkeypatch):
+    """The assignment removes a release of another artist, whose changes must leave the queue."""
+    from music_app.services import library_browse_postgres
+
+    started = []
+    monkeypatch.setattr(library_browse_postgres, "schedule_musicbrainz_correction_refresh", started.append)
+    for result in ("changed", "not_found", "fail", "assigned"):
+        _put(_Identities(result), {"album_key": "ark", "artist_mbid": NORWAY})
+        assert len(started) == (result == "assigned")

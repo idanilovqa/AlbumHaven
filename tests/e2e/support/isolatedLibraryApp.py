@@ -222,6 +222,10 @@ MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000018": ("Control Signal Partner", "FI"),
     # MUSICBRAINZ_INFO_ARTIST, the band a saved MusicBrainz Info choice files its album under.
     "0e2e0001-0000-4000-8000-000000000031": ("Tidewater Signal", "SE"),
+    # The bands of MUSICBRAINZ_UNTAGGED_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000055": ("Ember Lighthouse", "NO"),
+    "0e2e0001-0000-4000-8000-000000000056": ("Vesper Mill", "DK"),
+    "0e2e0001-0000-4000-8000-000000000057": ("Linden Quarry", "IS"),
 }
 MUSICBRAINZ_HYDRATION_MBID = "0e2e0001-0000-4000-8000-000000000013"
 MUSICBRAINZ_OUTAGE_MBID = "0e2e0001-0000-4000-8000-000000000014"
@@ -245,6 +249,18 @@ MUSICBRAINZ_INFO_TRACKS = (
     ("Netmender's Waltz", 223), ("Starboard Lamp", 199), ("The Long Jetty", 274),
     ("Brine and Cedar", 215), ("Harbourmaster", 236), ("Lanterns on the Quay", 331),
 )
+# The releases that folders of untagged songs hold (FTC-MBID-055), by their ids' last two digits; their songs and
+# seconds are those of tests/e2e/helpers/untaggedFoldersFixture.js.
+MUSICBRAINZ_UNTAGGED_RELEASES = {
+    55: ("Ember Lighthouse", "Glass Weather", (
+        ("Paper Lantern Sky", 20), ("Nine Cold Bridges", 26), ("The Copper Rain", 32), ("Winter Telegraph", 38),
+        ("Slow Meridian", 44))),
+    56: ("Vesper Mill", "Orchard Radio", (
+        ("Signal Tree", 23), ("A Room of Bells", 29), ("Grain Elevator Hymn", 35), ("Late Frost", 41),
+        ("Goodnight Static", 47))),
+    57: ("Linden Quarry", "Paper Atlas", (
+        ("Folded Coast", 22), ("Margin of Snow", 28), ("Compass Rose Waltz", 34), ("Uncharted Porch", 40))),
+}
 MUSICBRAINZ_HYDRATION_HEARTBEAT_SECONDS = 5.0
 
 
@@ -5120,6 +5136,34 @@ def _musicbrainz_info_release() -> dict[str, Any]:
     }
 
 
+def _musicbrainz_untagged_release(number: int) -> dict[str, Any]:
+    artist, title, songs = MUSICBRAINZ_UNTAGGED_RELEASES[number]
+    credit = [{"name": artist, "joinphrase": "", "artist": {
+        "id": f"0e2e0001-0000-4000-8000-{number:012d}", "name": artist, "sort-name": artist}}]
+    return {
+        "id": f"0e2e0001-0000-4000-8000-{200 + number:012d}", "title": title, "date": "1998-05-04",
+        "status": "Official", "country": "XE", "relations": [], "track-count": len(songs), "artist-credit": credit,
+        "release-group": {"id": f"0e2e0001-0000-4000-8000-{100 + number:012d}", "title": title,
+                          "primary-type": "Album", "secondary-types": [], "first-release-date": "1998-05-04",
+                          "genres": [], "tags": [], "relations": [], "artist-credit": credit},
+        "media": [{"position": 1, "format": "CD", "track-count": len(songs), "tracks": [
+            {"id": f"0e2e0001-0000-4000-8000-{number * 1000 + place:012d}", "position": place, "number": str(place),
+             "title": song, "length": seconds * 1000, "artist-credit": credit,
+             "recording": {"id": f"0e2e0001-0000-4000-9000-{number * 1000 + place:012d}", "title": song,
+                           "length": seconds * 1000}}
+            for place, (song, seconds) in enumerate(songs, start=1)]}],
+    }
+
+
+def _musicbrainz_untagged_release_of(kind: str, mbid: str) -> dict[str, Any] | None:
+    """The release with that id ("release"), or of the release group with it ("release-group")."""
+    for number in MUSICBRAINZ_UNTAGGED_RELEASES:
+        release = _musicbrainz_untagged_release(number)
+        if mbid == (release if kind == "release" else release["release-group"])["id"]:
+            return release
+    return None
+
+
 _HIBP_RANGE_PREFIX = re.compile(r"[0-9A-F]{5}")
 
 
@@ -5226,6 +5270,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             return
         if parts == ["musicbrainz", "release"]:
             self._serve_musicbrainz_releases(query, include_body=include_body)
+            return
+        if parts == ["musicbrainz", "recording"]:
+            self._send_json({"count": 0, "recordings": []}, include_body=include_body)
             return
         if len(parts) == 3 and parts[:2] == ["musicbrainz", "release"]:
             self._serve_musicbrainz_release(parts[2], include_body=include_body)
@@ -5733,6 +5780,12 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             )
             return
         query_text = query.get("query", [""])[0]
+        untagged = _musicbrainz_untagged_release_of("release-group", query.get("release-group", [""])[0]) or next((
+            _musicbrainz_untagged_release(number) for number, (_artist, title, _songs)
+            in MUSICBRAINZ_UNTAGGED_RELEASES.items() if title.casefold() in query_text.casefold()), None)
+        if untagged:
+            self._send_json({"count": 1, "release-count": 1, "releases": [untagged]}, include_body=include_body)
+            return
         if MUSICBRAINZ_OUTAGE_ALBUM.casefold() in query_text.casefold():
             self._send_json(
                 {"count": 1, "releases": [self._musicbrainz_outage_release()]},
@@ -5814,6 +5867,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         }
 
     def _serve_musicbrainz_release_group(self, mbid: str, *, include_body: bool) -> None:
+        if untagged := _musicbrainz_untagged_release_of("release-group", mbid):
+            self._send_json(untagged["release-group"], include_body=include_body)
+            return
         if mbid != MUSICBRAINZ_INFO_GROUP_MBID:
             self.send_error(404)
             return
@@ -5822,6 +5878,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
     def _serve_musicbrainz_release(self, mbid: str, *, include_body: bool) -> None:
         if mbid == MUSICBRAINZ_INFO_RELEASE_MBID:
             self._send_json(_musicbrainz_info_release(), include_body=include_body)
+            return
+        if untagged := _musicbrainz_untagged_release_of("release", mbid):
+            self._send_json(untagged, include_body=include_body)
             return
         if mbid != MUSICBRAINZ_OUTAGE_RELEASE_MBID:
             self.send_error(404)

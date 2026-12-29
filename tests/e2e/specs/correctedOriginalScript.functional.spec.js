@@ -10,7 +10,7 @@ import { LatinForms } from '../poms/latinForms.js';
 test('FTC-MBID-017 a name and titles corrected to their original script keep their Latin forms beside them, and search finds the album by both', { tag: '@area:album-details' },
   async ({ galleryActions, page, searchToolbarActions, stepLogger, trackModalActions }) => {
     test.setTimeout(300000);
-    const { artist, song, songLatin, tagArtist, title, titleLatin } = ORIGINAL_SCRIPT;
+    const { artist, song, songLatin, tagArtist, title, titleLatin, titleTyped } = ORIGINAL_SCRIPT;
     const latin = new LatinForms(page);
     const tracks = new CorrectedTrackValues(page);
     const card = () => latin.cardShowing(title);
@@ -22,7 +22,7 @@ test('FTC-MBID-017 a name and titles corrected to their original script keep the
           await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(tagArtist)}`);
           await galleryActions.waitForGalleryReady();
           await expect(card()).toHaveCount(1, { timeout: 5000 });
-          await expect(latin.cardTitle(card())).toHaveText(titleLatin, { timeout: 5000 });
+          await expect(latin.cardTitle(card())).toHaveText(`(${titleLatin})`, { timeout: 5000 });
         }).toPass({ timeout: 180000, intervals: [5000] });
         await expect(latin.cardTitle(card())).toBeVisible();
         await expect(latin.cardArtist(card())).toHaveText(`${artist} (${tagArtist})`);
@@ -36,11 +36,12 @@ test('FTC-MBID-017 a name and titles corrected to their original script keep the
         const row = tracks.rowShowing(song);
         await expect(row).toHaveCount(1);
         await expect(latin.trackTitle(row)).toBeVisible();
-        await expect(latin.trackTitle(row)).toHaveText(songLatin);
+        await expect(latin.trackTitle(row)).toHaveText(`•${songLatin}`);
         await expect(tracks.rowShowing(tagSong), 'the tag title is not shown').toHaveCount(0);
         await trackModalActions.close();
       });
-      for (const query of [artist, tagArtist, title, tagTitle]) {
+      // The title's reading finds it too, its words divided as shown or as a person writes them.
+      for (const query of [artist, tagArtist, title, tagTitle, titleLatin, titleTyped]) {
         await stepLogger.step(`A search for "${query}" finds the album`, async () => {
           await searchToolbarActions.search(query, { submitWithEnter: true });
           await searchToolbarActions.waitForQuery(query);

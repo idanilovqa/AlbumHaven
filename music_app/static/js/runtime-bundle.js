@@ -35900,9 +35900,10 @@ function albumTrackTitleText(title) {
 }
 
 
+
 function buildAlbumTrackCoverHtml(band) {
   const name = String(band || '').trim();
-  return name ? `<span class="album-track-table__cover-of">(${escapeHtml(name)} cover)</span>` : '';
+  return name ? `<span class="album-track-table__cover-of"> (${escapeHtml(name)} cover)</span>` : '';
 }
 
 
@@ -35925,6 +35926,7 @@ function applyAlbumTrackRows(root, trackRows) {
       const next = line ? line.nextElementSibling : titleText?.nextElementSibling || (titleText ? null : title.firstElementChild);
       if (next) next.insertAdjacentHTML('beforebegin', coverHtml);
       else title.insertAdjacentHTML('beforeend', coverHtml);
+      row.classList.add('album-track-table__row--covered');
     }
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
@@ -35962,6 +35964,8 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
 
   const latin = String(track.titleTransliteration || '').trim();
   if (latin) classes.push('album-track-table__row--latin');
+  const coverHtml = buildAlbumTrackCoverHtml(track.coverOfArtist);
+  if (coverHtml) classes.push('album-track-table__row--covered');
 
 
   const translation = String(track.titleTranslation || '').trim();
@@ -35986,7 +35990,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : titleText;
 
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${buildAlbumTrackCoverHtml(track.coverOfArtist)}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${coverHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
 

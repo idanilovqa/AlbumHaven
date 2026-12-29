@@ -370,9 +370,13 @@ def drain(config: Mapping[str, object], *, connect=None, report: Callable[[dict[
             started = time.perf_counter()
     if totals["changed"]:
         # A part takes over its album's release: the Edits Queue compares it with that.
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
         from music_app.services.musicbrainz_corrections_postgres import request_correction_refresh
 
         request_correction_refresh(config)
+        # A gallery scope that was behind when the pass published keeps the pass's albums journaled: the relation
+        # drain brings them, as after a save.
+        queue_journaled_relation_drain(config, connect=connect)
     return totals
 
 

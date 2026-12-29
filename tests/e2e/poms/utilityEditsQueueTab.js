@@ -47,6 +47,7 @@ export class UtilityEditsQueueTab extends BasePage {
     // For read-only measurements in the page: a row, and the cells every row fills in.
     this.selectors = {
       row: ROW,
+      kindGroup: KIND_GROUP,
       controls: '.edits-queue-controls',
       filledCells: ['artist', 'album', 'field', 'change'].map((column) => `[data-cdt-column="${column}"]`),
     };
@@ -77,6 +78,20 @@ export class UtilityEditsQueueTab extends BasePage {
   // A row's state badge beside its buttons (Applied, Undone).
   rowStateBadge(row) {
     return row.locator('[data-cdt-column="actions"] .ui-status-badge');
+  }
+
+  // The state badges of a kind's rows.
+  kindStateBadges(kind) {
+    return this.rowStateBadge(this.kindGroup(kind));
+  }
+
+  // A track order row's line that opens its list, and the moves listed there: those of the layout on screen.
+  trackOrderSummary(row) {
+    return row.locator('.edits-queue-order > summary').filter({ visible: true });
+  }
+
+  trackOrderMoves(row) {
+    return row.locator('.edits-queue-order__moves > li').filter({ visible: true });
   }
 
   // Where a row takes a press for the selection: a cell without a button.

@@ -95,7 +95,7 @@ test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chose
     await expect(tab.kindGroups).toHaveCount(kindsListed, { timeout: 30000 });
     await tab.kindSummary(OTHER.kind).scrollIntoViewIfNeeded();
     await expect(tab.kindRows(OTHER.kind)).toHaveCount(CHANGES, { timeout: 30000 });
-    await expect(tab.kindGroup(OTHER.kind).locator('[data-cdt-column="actions"] .ui-status-badge')).toHaveText(badges('Applied'));
+    await expect(tab.kindStateBadges(OTHER.kind)).toHaveText(badges('Applied'));
     await utilityEditsQueueActions.openFilter();
     expect(await utilityEditsQueueActions.readFilterNumber(OTHER.name)).toBe(CHANGES);
     expect(await utilityEditsQueueActions.readFilterNumber('Undone')).toBe(undoneBefore + CHANGES);

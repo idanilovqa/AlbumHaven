@@ -34,6 +34,9 @@ NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
 
 @pytest.fixture
 def split_inventory(watcher_repair_inventory, monkeypatch):
+    from music_app.services import gallery_membership_catch_up
+    from tests.py.live_route_scans import settle_background_writes
+
     fixture = watcher_repair_inventory
     fixture.config.update({
         "SUPPORTED_EXTENSIONS": set(Config.SUPPORTED_EXTENSIONS), "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": True,
@@ -41,7 +44,10 @@ def split_inventory(watcher_repair_inventory, monkeypatch):
     # Every original is in use here: it stays in its folder, and no Recycle Bin is asked.
     monkeypatch.setattr("music_app.services.replaced_files_postgres.move_to_bin",
                         lambda _config, _file: ("not_moved", "in_use"))
-    return SimpleNamespace(**vars(fixture), folder=Path(fixture.roots[0]["path"]) / ARTIST / ALBUM)
+    yield SimpleNamespace(**vars(fixture), folder=Path(fixture.roots[0]["path"]) / ARTIST / ALBUM)
+    # What a step queued for the Gallery ends here, never in a later test.
+    settle_background_writes()
+    gallery_membership_catch_up.wait_for_background_work()
 
 
 def _ffmpeg(*arguments: str) -> bytes:
@@ -463,3 +469,72 @@ def _match_and_approve_split(fixture, repository, album_key: str, row) -> None:
                                             "proposed_value")} | {"album_key": album_key}],
         plan={"split_format": None, "approved_starts": None, "file_size_bytes": identity["file_size_bytes"],
               "file_mtime_ns": identity["modified_at_ns"]}) == 1
+
+
+def _gallery_songs(fixture, library_id: int, album_key: str) -> set[int]:
+    """How many songs each of the Gallery's cards of the album shows."""
+    with _connect(fixture) as connection:
+        return {row["songs"] for row in connection.execute(
+            "select distinct (payload ->> 'track_count')::integer as songs from library.gallery_membership_entries"
+            " where library_id = %s and album_key = %s", (library_id, album_key)).fetchall()}
+
+
+def _scan_the_gallery_has_not_taken_in(fixture, title: str) -> None:
+    """A full scan that read another album's file with a new ``title``, published to the relations: the Gallery is
+    behind it."""
+    from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
+
+    entries, _last_scan, _relations, _built_at, error = fixture.adapter.load_snapshot("lossless-formats")
+    assert error is None
+    [other] = [path for path, entry in entries.items() if entry["album"] == "Lantern Ferry"]
+    entries[other] = {**entries[other], "title": title, "mtime": float(entries[other]["mtime"]) + 5}
+    fixture.adapter.save_snapshot(entries, "lossless-formats", 2.0,
+                                  observed_library_root_ids={root["id"] for root in fixture.roots})
+    assert ensure_relation_projection_ready(fixture.config).get("ready")
+
+
+def test_live_a_sheet_and_its_undo_reach_a_gallery_that_was_behind_a_scan(split_inventory, monkeypatch):
+    """A step publishes its album in its own transaction, but a Gallery behind the last scan cannot take one album's
+    change. What the step queues after its commit is the only thing that runs here, so only it brings the album there."""
+    from music_app.services import gallery_membership_catch_up, gallery_projection_postgres
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+    from tests.py.live_route_scans import settle_background_writes
+
+    fixture = split_inventory
+    _write_album_file(fixture.folder, ".mp3", "libmp3lame")
+    _write_album_file(fixture.folder.parent / "Lantern Ferry", ".mp3", "libmp3lame", "Lantern Ferry")
+    _scan_and_publish(fixture, monkeypatch)
+    album = _album(fixture)
+    key, library_id = album["album_key"], int(album["library_id"])
+    with _connect(fixture) as connection:
+        media = [_medium(1, *[(song, ARTIST) for song in SONGS])]
+        for track in media[0]["tracks"]:
+            track["length"] = int(SONG_SECONDS * 1000)
+        _store_release(connection, RELEASE, ALBUM, _credit(ARTIST), media)
+        _decide(connection, key, release=RELEASE, signals=("durations", "whole_release_in_one_file"))
+    _measure(fixture, int(album["id"]))
+    repository = MusicBrainzCorrectionsPostgresRepository(fixture.config)
+    repository.refresh(album_ids=[int(album["id"])], observed_at=NOW)
+    settle_background_writes()
+    gallery_membership_catch_up.wait_for_background_work()
+
+    def write():
+        plan = repository.one_file_plan(library_id=library_id, album_key=key, part=0)
+        return OneFileSteps(fixture.config).write_cue(plan)
+
+    def undo():
+        return OneFileSteps(fixture.config).undo_cue(album_key=key, actor_account_id=None, part=0, file=None)
+
+    for step, title, before, after in ((write, "Rope Walk", 1, len(SONGS)), (undo, "Tin Weather", len(SONGS), 1)):
+        _scan_the_gallery_has_not_taken_in(fixture, title)
+        queued = []
+        with monkeypatch.context() as held:
+            held.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", queued.append)
+            assert step() is None
+        assert _gallery_songs(fixture, library_id, key) == {before}, "the Gallery is behind the scan"
+        assert queued == [fixture.config], "queued once"
+        gallery_projection_postgres.queue_journaled_relation_drain(queued.pop())
+        settle_background_writes()
+        gallery_membership_catch_up.wait_for_background_work()
+        assert _gallery_songs(fixture, library_id, key) == {after}

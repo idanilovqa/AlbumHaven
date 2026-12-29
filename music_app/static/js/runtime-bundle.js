@@ -33816,10 +33816,11 @@ async function pollStatus() {
     }
 
 
+
     if (Number.isSafeInteger(knownGalleryProcessRevision)
       && Number.isSafeInteger(normalizedStatus.gallery_process_revision)
       && normalizedStatus.gallery_process_revision !== knownGalleryProcessRevision) {
-      state.ui.pendingInventoryMutationViewRefresh = true;
+      state.ui.pendingArtistTreeRefresh = true;
     }
 
 

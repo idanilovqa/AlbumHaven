@@ -7,11 +7,11 @@ import { executeFixtureSql, FIXTURE_LIBRARY_SQL } from './seriesTreeFixture.js';
 export const ORIGINAL_SCRIPT = {
   tagArtist: CORRECTED_VALUES_ARTIST,
   artist: '門番の灯',
-  // Kana titles: read by the installed romaji fallback.
+  // Kana titles, spelled as the installed romaji library reads them; its word division is its own.
   title: 'よあけのうた',
-  titleLatin: /yoake no uta/iu,
+  titleLatin: /^\s*\(?Yo ake no uta\)?\s*$/u,
   song: 'ゆきのよる',
-  songLatin: /yuki no yoru/iu,
+  songLatin: /^\s*\(?Yuki no yoru\)?\s*$/u,
 };
 
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;
@@ -94,7 +94,8 @@ export async function seedOriginalScriptAlbumFixture() {
       from album cross join releases returning album_key
     ), identities as (
       insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, tag_differs, matcher_version)
-      select album.library_id, album.album_key, artists.mbid, true, ${SEEDED_MATCHER_VERSION} from album cross join artists returning album_key
+      select album.library_id, album.album_key, artists.mbid, true, ${SEEDED_MATCHER_VERSION}
+      from album cross join artists returning album_key
     ), changes as (
       select 'album_artist' as field, 0 as disc, 0 as track, ${sql(tagArtist)} as tag, ${script(artist)} as shown,
              'album_artist_renamed' as kind

@@ -341,6 +341,15 @@ def _sort_times(node):
     return own + [time for child in node.get("Plans") or () for time in _sort_times(child)]
 
 
+def _most_rows_in_a_step(plan):
+    """The most rows one step of the plan handled over all its runs, with the rows its filters threw away. A join
+    that compares two lists pair by pair shows here as their product."""
+    node = plan.get("Plan", plan)
+    own = round((node["Actual Rows"] + node.get("Rows Removed by Filter", 0) + node.get("Rows Removed by Join Filter", 0))
+                * node["Actual Loops"])
+    return max([own, *(_most_rows_in_a_step(child) for child in node.get("Plans") or ())])
+
+
 def _detail_rows_read(plan):
     return {table: _rows_read(plan, table) for table in ("local_tracks", "local_track_files")}
 
@@ -358,8 +367,9 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
         with isolatedPostgres._connect(setup_url) as connection:
             _seed_calibration_library(connection)
             albums = connection.execute("select count(*) as albums from library.local_albums").fetchone()["albums"]
+        # As the app makes it: a repository given its own way to connect never answers from the stored rows.
         repository = browse.PostgresLibraryBrowseRepository(
-            {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, search_index.ENABLED_KEY: "1"}, connect=isolatedPostgres._connect,
+            {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, search_index.ENABLED_KEY: "1"},
         )
         started = time.monotonic()
         search_index._maintain(repository)
@@ -425,6 +435,9 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
             assert answer == live_answer, f"{query!r}: {matched} rows from the stored rows, {live_matched} live"
             assert read == {"local_tracks": 0, "local_track_files": 0}, (
                 f"{query!r} read tracks or files:\n" + "\n".join(map(str, _nodes(plan)))
+            )
+            assert _most_rows_in_a_step(plan) <= 10 * albums, (
+                f"{query!r}: a step's rows grow faster than the albums:\n" + "\n".join(map(str, _nodes(plan)))
             )
             if query == "song":
                 every_album = executed_statement[query]
@@ -499,9 +512,14 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
         assert relations.ensure_relation_projection_ready(repository._config, connect=isolatedPostgres._connect).get("ready")
         with isolatedPostgres._connect(runtime_url) as connection:
             assert search_index.usable(connection), "the answer timed below comes from the stored rows"
+        statements = []
+        original_statement = browse._search_preview_sql
+        monkeypatch.setattr(browse, "_search_preview_sql", lambda *args, **options: statements.append(
+            options.get("use_search_index")) or original_statement(*args, **options))
         started_answer = time.perf_counter()
         payload = repository.build_search_payload(query_params={"q": "song", "surface": "albums"})
         built = time.perf_counter()
+        assert statements == [True], "the whole answer is read once, from the stored rows"
         body = json.dumps(payload, default=str)
         written = time.perf_counter()
         with capsys.disabled():

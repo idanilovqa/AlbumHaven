@@ -33,12 +33,17 @@ async function loadDocument(page) {
   return page.observer;
 }
 
+// The record of long document waits is a module of its own; the fixture gets the real one.
+let documentWaits = null;
+test.before(async () => { documentWaits = await import('../e2e/helpers/firstDocumentGap.js'); });
+
 // The real fixture and the real helpers it calls, run against stand-in pages: no browser.
 function loadTestArtifacts() {
   const helpers = between('const ANSI = ', '\nconst functionalBrowserWarmupFixtures');
   const quiet = { log() {}, error() {} };
   const helper = (name) => vm.runInNewContext(`${helpers}\n${name}`, {
     URL, createHash, console: quiet, setTimeout, clearTimeout, performance: browserClock, PerformanceObserver: StandInObserver,
+    ...documentWaits,
   });
   const declared = helper(`({${between('  testArtifacts: ', '\n  stepLogger:')}}).testArtifacts`);
   const [fixture, options = {}] = Array.isArray(declared) ? declared : [declared];
@@ -180,7 +185,7 @@ test('the evidence stays bounded: 200 lines a tab, four other tabs, and a closed
       listeners.push(listenerCount(tabs[0]), listenerCount(tabs[5]));
     },
   });
-  assert.deepEqual(listeners, [5, 0], 'five listeners on a recorded tab, none on a tab past the limit');
+  assert.deepEqual(listeners, [7, 0], 'seven listeners on a recorded tab, none on a tab past the limit');
   const logs = [...attachments.keys()].filter((name) => /^tab-\d-runtime-log\.txt$/.test(name)).sort();
   assert.deepEqual(logs, ['tab-2-runtime-log.txt', 'tab-3-runtime-log.txt', 'tab-4-runtime-log.txt', 'tab-5-runtime-log.txt']);
   const lines = attachments.get('tab-2-runtime-log.txt').split('\n').slice(1);
@@ -203,7 +208,7 @@ test('a passing test attaches nothing, and every listener is removed', async () 
       duringTest = [listenerCount(testPage), listenerCount(testContext), listenerCount(tab)];
     },
   });
-  assert.deepEqual(duringTest, [5, 1, 5], 'five listeners a page, one on the context');
+  assert.deepEqual(duringTest, [7, 1, 7], 'seven listeners a page, one on the context');
   assert.equal(attachments.size, 0);
   assert.deepEqual([listenerCount(page), listenerCount(context), listenerCount(tab)], [0, 0, 0]);
 });
@@ -352,7 +357,7 @@ test('the request log is bounded on its own: 200 a tab, and console noise does n
       listeners = listenerCount(page);
     },
   });
-  assert.equal(listeners, 5, 'no listener of its own');
+  assert.equal(listeners, 7, 'no listener of its own');
   assert.match(attachments.get('requests.txt'), /POST 200 \/first$/);
   const many = await runTest({
     failed: true,
@@ -515,7 +520,7 @@ test('with long-task evidence switched off no observer is installed and no file 
       seen.push(tab.installs);
     },
   });
-  assert.deepEqual(seen, [4, 4, 0]);
+  assert.deepEqual(seen, [6, 6, 0]);
   assert.equal(page.installs, 0);
   assert.deepEqual([...attachments.keys()].filter((name) => name.includes('long-tasks')), []);
 });

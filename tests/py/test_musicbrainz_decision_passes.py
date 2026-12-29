@@ -53,6 +53,32 @@ def test_an_already_completed_repair_is_read_once_per_process():
     assert repository.calls == ["years", "track_order", "genre_missing"]
 
 
+def test_two_lanes_at_the_same_pass_take_away_that_one_only():
+    """The second lane begins the year repair while the first is still at it, and both are told that it is complete."""
+    class Meeting(Repository):
+        meets = True
+
+        def repair_original_years(self, *, limit, observed_at):
+            if self.meets:
+                self.meets = False
+                step.process_next(worker_id="second")
+            return super().repair_original_years(limit=limit, observed_at=observed_at)
+
+    done = {"checked": 7, "total": 7, "repaired": 0, "completed": True}
+    repository = Meeting([done, done], [{"checked": 7, "total": 7, "proposed": 1, "completed": True}])
+    step = OneTimeDecisionPasses(repository, now=lambda: NOW)
+
+    results = [step.process_next(worker_id="first") for _ in range(2)]
+
+    assert "track_order_backfill" in results[1], "the next pass still runs"
+    assert repository.calls == ["years", "years", "track_order"]
+
+    # Every pass complete already: the second lane empties the list while the first is at its first pass.
+    repository = Meeting([None, None])
+    step = OneTimeDecisionPasses(repository, now=lambda: NOW)
+    assert step.process_next(worker_id="first")["processed"] is False
+
+
 def test_the_track_order_backfill_runs_after_the_year_repair_until_completed():
     repository = Repository([None], [{"checked": 500, "total": 600, "proposed": 2, "completed": False},
                                      {"checked": 600, "total": 600, "proposed": 3, "completed": True}])

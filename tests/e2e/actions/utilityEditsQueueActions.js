@@ -120,6 +120,30 @@ export class UtilityEditsQueueActions {
     await row.getByRole('button', { name: 'Approve', exact: true }).click();
   }
 
+  // The album's one track order row, opened: each of `changes` (from, to) is a line of its list.
+  async openTrackOrder(album, changes) {
+    const row = this.changeRow('track_order', album, '');
+    await expect(row).toHaveCount(1);
+    await row.locator('.edits-queue-order > summary').filter({ visible: true }).click();
+    const moves = row.locator('.edits-queue-order__moves > li').filter({ visible: true });
+    await expect(moves).toHaveCount(changes.length);
+    for (const [index, [from, to]] of changes.entries()) {
+      await expect(moves.nth(index)).toContainText(from);
+      await expect(moves.nth(index)).toContainText(to);
+    }
+  }
+
+  async expectApprovalOffered(kind, album) {
+    const approve = this.changeRow(kind, album, '').getByRole('button', { name: 'Approve', exact: true });
+    await expect(approve).toHaveAttribute('aria-pressed', 'false');
+  }
+
+  async expectApproved(kind, album) {
+    const row = this.changeRow(kind, album, '');
+    await expect(row).toHaveCount(1);
+    await expect(row.getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 30000 });
+  }
+
   // Undo on that row: it stays listed, as Undone.
   async undoChange(kind, album, value) {
     const row = this.changeRow(kind, album, value);

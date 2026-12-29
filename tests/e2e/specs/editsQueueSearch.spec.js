@@ -10,13 +10,15 @@ import {
 // A part of the Cyrillic title, typed in capitals the title does not have, lists that album's applied changes and
 // nothing else; the other album is found by its own title; clearing the box lists the whole queue again. A third album,
 // whose release credits its artist otherwise for it and both its songs, has one row for that change: found by the new name, in
-// Grouped and in Flat, and undone and redone as one.
+// Grouped and in Flat, and undone and redone as one. A fourth album, whose two titles stand on each other's songs, has one
+// waiting track order change that names both and is approved as one.
 const CASE_FOLDER = 'edits-queue-search';
 const CYRILLIC_TITLE = 'Синие фонари и ветер';
 // A part of the second word, in the other case.
 const CYRILLIC_PART = 'ФОНАР';
 const LATIN_TITLE = 'Harbour Lanterns';
 const RENAMED_TITLE = 'Copper Bay';
+const CROSSED_TITLE = 'Tin Harbour';
 const FOUND_ONE_ALBUM = /\b1 album, 2 changes\b/u;
 let fixtures = [];
 
@@ -51,10 +53,11 @@ test('FTC-MBID-036 the Edits Queue search finds an applied change by a part of i
     fixtures.push(await createWriteUndoFixture({ caseFolder: CASE_FOLDER, title: CYRILLIC_TITLE }));
     fixtures.push(await createWriteUndoFixture({ caseFolder: CASE_FOLDER, title: LATIN_TITLE }));
     fixtures.push(await createWriteUndoFixture({ caseFolder: CASE_FOLDER, title: RENAMED_TITLE }));
+    fixtures.push(await createWriteUndoFixture({ caseFolder: CASE_FOLDER, title: CROSSED_TITLE }));
   } finally {
     await managedAppLifecycle.restart();
   }
-  const [cyrillic, latin, renamed] = fixtures;
+  const [cyrillic, latin, renamed, crossed] = fixtures;
   // The same words in another order: the same artist, so the change applies by itself.
   const releasedArtist = renamed.artist.split(' ').reverse().join(' ');
   await galleryActions.goto();
@@ -64,6 +67,7 @@ test('FTC-MBID-036 the Edits Queue search finds an applied change by a part of i
   await matchWriteUndoFixture(cyrillic);
   await matchWriteUndoFixture(latin);
   await matchWriteUndoFixture(renamed, { releasedArtist });
+  await matchWriteUndoFixture(crossed, { crossed: true });
   const released = WRITE_UNDO_SONGS.map((song) => song.released);
   const rowsOf = (rows, album) => rows.filter((text) => text.includes(album));
 
@@ -109,5 +113,15 @@ test('FTC-MBID-036 the Edits Queue search finds an applied change by a part of i
     await utilityEditsQueueActions.switchView('Flat');
     await utilityEditsQueueActions.expectOneArtistRow(renamed.album, { from: renamed.artist, to: releasedArtist });
     await utilityEditsQueueActions.switchView('Grouped');
+  });
+
+  await stepLogger.step('Titles on each other\'s songs are one waiting track order change, with no rename of their own, approved as one', async () => {
+    await utilityEditsQueueActions.search(crossed.token);
+    await utilityEditsQueueActions.waitForUsable('track_order', { timeout: 120000 });
+    expect(await utilityEditsQueueActions.readListedRows(), 'one row for both titles').toHaveLength(1);
+    await utilityEditsQueueActions.openTrackOrder(crossed.album, [['amber field', 'Quiet Water'], ['quiet water', 'Amber Field']]);
+    await utilityEditsQueueActions.expectApprovalOffered('track_order', crossed.album);
+    await utilityEditsQueueActions.approveChange('track_order', crossed.album, '');
+    await utilityEditsQueueActions.expectApproved('track_order', crossed.album);
   });
 });

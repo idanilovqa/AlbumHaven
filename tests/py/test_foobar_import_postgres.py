@@ -14,11 +14,12 @@ import pytest
 
 from music_app.services import foobar_import, foobar_write_back
 from music_app.services.foobar_database import read_foobar_folder
+from music_app.services.foobar_statistics import PLAY_TIMES_ID
 from music_app.services.lastfm import LastfmScrobble
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 from tests.py.test_background_jobs_postgres import connect, runtime_url  # noqa: F401 (live fixtures)
-from tests.py.test_foobar_sources import PLAY_TIMES, STATISTICS, Profile, location, play_times, statistics
+from tests.py.test_foobar_sources import PLAY_TIMES, STATISTICS, Profile, index_file, location, play_times, statistics
 from tests.py.test_lastfm_history_import_postgres import _add_album, _start, library  # noqa: F401 (live fixture)
 from tests.py.test_lastfm_history_import_postgres import _run as run_lastfm
 
@@ -289,6 +290,13 @@ def test_winter_times_stored_an_hour_early_are_corrected_before_they_are_compare
     assert [shown(foobar)[song]["foobar"]["only_foobar"] for song in (0, 1, 2)] == [0, 0, 2]
     stored = rows(foobar, "select stored_at, played_at from integration.foobar_plays where account_id = %s")
     assert all(row["played_at"] - row["stored_at"] == 3600 for row in stored)
+
+    # The same times in a foobar2000 1.x file name no first or last play: the corrected ones stay.
+    older = index_file(foobar.folder, PLAY_TIMES_ID, [(101, play_times([winter[0]])), (102, play_times([winter[1]]))])
+    choose(foobar, older)
+    assert foobar_import.source_status(foobar.library.config, foobar.library.account_id)["statistics"]
+    assert rows(foobar, "select stored_at, played_at from integration.foobar_plays where account_id = %s") == stored
+    assert [shown(foobar)[song]["foobar"]["only_foobar"] for song in (0, 1, 2)] == [0, 0, 2]
 
 
 def test_plays_without_a_time_use_the_larger_number_inside_their_range(foobar):
@@ -781,3 +789,95 @@ def test_backward_sync_never_takes_an_exports_record_for_foobars_own(foobar):
     run(foobar)
     status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
     assert (status["error"], status["write_back_waiting"]) == ("", 0)
+
+
+def test_a_removal_pressed_while_last_fm_is_compared_is_done(foobar, monkeypatch):
+    add_song(foobar, 0, 1, [SUMMER])
+    choose(foobar)
+    accept(foobar)
+    import_lastfm(foobar, scrobble(SUMMER, "Arrival"))
+    account = foobar.library.config, foobar.library.account_id
+    with foobar.library.owner_connect() as connection:
+        # As when Last.fm finished without having told this import yet.
+        connection.execute("update integration.foobar_sources set lastfm_counted_at = null where account_id = %s",
+                           (foobar.library.account_id,))
+        connection.commit()
+    original = foobar_import._compare_with_lastfm
+
+    def compare(*arguments):
+        monkeypatch.setattr(foobar_import, "_compare_with_lastfm", original)
+        foobar_import.remove_source(*account)
+        return original(*arguments)
+
+    monkeypatch.setattr(foobar_import, "_compare_with_lastfm", compare)
+    run(foobar)
+    run(foobar)
+    assert foobar_import.source_status(*account) == {"phase": "not_chosen"}
+
+
+def test_a_song_first_played_after_the_import_is_found_where_the_library_names_files_another_way(foobar, monkeypatch):
+    other = [f"/mnt/library/Northern Lights/Dawn/0{number} song.flac" for number in (1, 2, 3)]
+    with foobar.library.owner_connect() as connection:
+        for track_id, path in zip(foobar.tracks, other):
+            connection.execute("update library.local_track_files set private_path = %s where track_id = %s", (path, track_id))
+        connection.commit()
+    add_song(foobar, 0, 1)
+    choose(foobar)
+    accept(foobar)
+    add_song(foobar, 1, 2)
+    save_foobar(foobar)
+
+    def every_path(*_arguments):
+        raise AssertionError("a later read looked at every file of the library")
+
+    monkeypatch.setattr(foobar_import.store, "every_track_path", every_path)
+    run(foobar)
+    assert {row["track_id"]: row["play_count"] for row in rows(
+        foobar, "select track_id, play_count from integration.foobar_records where account_id = %s")} == {
+        foobar.tracks[0]: 1, foobar.tracks[1]: 2}
+
+
+def test_another_file_beside_an_added_export_is_never_read_for_it(foobar):
+    add_song(foobar, 0, 2)
+    choose(foobar)
+    accept(foobar)
+    export = text_export(foobar, "export.tsv", {"path": foobar.paths[1], "play_count": 5})
+    os.utime(export, (1_700_000_000, 1_700_000_000))
+    (foobar.folder / "notes.txt").write_text("not an export", encoding="utf-8")
+    choose(foobar, export)
+    run(foobar)
+    status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
+    assert (status["error"], status["statistics"]["name"], played(foobar, 1)) == ("", "export.tsv", 5)
+
+
+def test_an_added_file_that_is_gone_is_let_go(foobar):
+    add_song(foobar, 0, 2)
+    choose(foobar)
+    accept(foobar)
+    export = text_export(foobar, "export.tsv", {"path": foobar.paths[1], "play_count": 5})
+    foobar_import.choose_source(
+        foobar.library.config, foobar.library.account_id, foobar.library.library_id, ZONE, statistics=str(export))
+    export.unlink()
+    run(foobar)
+    run(foobar)
+    status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
+    assert (status["phase"], status["error"], "statistics" in status) == ("ready", "", False)
+
+
+def test_backward_sync_switched_off_during_a_run_writes_nothing(foobar, monkeypatch):
+    add_song(foobar, 0, 1)
+    choose(foobar)
+    accept(foobar)
+    enable_write_back(foobar)
+    listen(foobar, 0, datetime.now(timezone.utc))
+    add_song(foobar, 1, 1)
+    save_foobar(foobar)
+    original = foobar_import.read_foobar_folder
+
+    def read(*arguments):
+        foobar_import.change_source(foobar.library.config, foobar.library.account_id, write_back_enabled=False)
+        return original(*arguments)
+
+    monkeypatch.setattr(foobar_import, "read_foobar_folder", read)
+    run(foobar)
+    assert not (foobar.folder / foobar_write_back.BACKUP_FOLDER).exists()

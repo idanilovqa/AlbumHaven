@@ -154,6 +154,18 @@ def every_track_path(connection: Any, library_id: int) -> list[tuple[str, int]]:
            where tracks.library_id = %s""", (library_id,))]
 
 
+def matched_paths(connection: Any, account_id: int) -> list[tuple[str, str]]:
+    """Some files as foobar2000 and as the library write them: of the songs matched last by a path that differs."""
+    return [(row["theirs"], row["ours"]) for row in connection.execute(
+        """select file ->> 0 as theirs, own.private_path as ours
+           from (select files, track_id from integration.foobar_records
+                 where account_id = %s and evidence = 'path' order by id desc limit 200) records
+           cross join lateral jsonb_array_elements(records.files) as file
+           join library.local_track_files own on own.track_id = records.track_id
+           where lower(regexp_replace(file ->> 0, '^.*[/\\\\]', '')) = lower(regexp_replace(own.private_path, '^.*[/\\\\]', ''))
+        """, (account_id,))]
+
+
 def matched_track_ids(connection: Any, account_id: int, record_ids: Sequence[int] | None = None) -> list[int]:
     """The songs foobar2000 has records of: all of them, or those of some records."""
     only = "" if record_ids is None else "and id = any(%s)"

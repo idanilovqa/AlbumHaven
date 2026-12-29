@@ -444,7 +444,7 @@ def test_a_sorted_top_is_sorted_again_when_a_year_changes(db, music):
     assert titles_of(db, top) == ["Letters Home", "Static Bloom", "Dawn"]
 
 
-def test_changed_albums_wait_in_one_job_and_only_for_a_top_that_needs_them(db, music, monkeypatch):
+def test_changed_albums_wait_in_one_job_and_only_for_a_top_that_needs_them(db, music):
     def waiting():
         return [row["albums"] for row in db.execute(
             "select payload -> 'album_ids' as albums from ops.background_jobs where kind = %s and dedupe_key = %s",
@@ -457,8 +457,7 @@ def test_changed_albums_wait_in_one_job_and_only_for_a_top_that_needs_them(db, m
     album_top_updates.note_changed_albums(db, music.id, [3, 2])
     album_top_updates.note_changed_albums(db, music.id, [7])
     assert waiting() == [[2, 3, 7]]
-    monkeypatch.setattr(album_top_updates, "_ALBUMS_PER_JOB", 3)
-    album_top_updates.note_changed_albums(db, music.id, [8])
+    album_top_updates.note_changed_albums(db, music.id, range(1000, 1000 + album_top_updates._ALBUMS_PER_JOB - 2))
     assert waiting() == [None], "too many to name: every top is looked through"
     album_top_updates.note_changed_albums(db, music.id, [9])
     assert waiting() == [None]

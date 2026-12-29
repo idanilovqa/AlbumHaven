@@ -104,3 +104,18 @@ def test_every_request_waiting_for_the_first_context_says_so_in_its_steps(monkey
         waited = list(pool.map(request, range(4)))
     assert len(context_builds) == 1
     assert min(waited) >= 0.19, waited
+
+
+def test_a_failed_load_is_made_up_for_by_the_next_request(monkeypatch, context_builds):
+    build = cover_provider_http._build_http_ssl_context
+
+    def unreadable():
+        raise OSError("the certificate file cannot be read now")
+
+    monkeypatch.setattr(cover_provider_http, "_build_http_ssl_context", unreadable)
+    with pytest.raises(OSError):
+        cover_provider_http._http_ssl_context()
+    monkeypatch.setattr(cover_provider_http, "_build_http_ssl_context", build)
+
+    assert cover_provider_http._http_ssl_context() is cover_provider_http._http_ssl_context()
+    assert len(context_builds) == 1

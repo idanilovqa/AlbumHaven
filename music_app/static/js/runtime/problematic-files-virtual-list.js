@@ -263,14 +263,16 @@
     // read once its end is back in view.
     const renderNow = () => {
       trimKeptRoom();
-      // Rows that waited may stand above the ones on screen: the first of these stays where it is.
+      // Rows that waited may stand above the ones on screen of a scrolled list: the first of these stays where it is.
       let above = 0;
       if (heldItems && !mustWait(heldPush)) {
         const at = scrollsItself && !horizontal ? Math.floor(Number(list.scrollTop) / getStride()) : -1;
-        const first = items[at];
+        const first = at > 0 ? items[at] : null;
         releaseHeld();
-        const now = first ? items.findIndex((item) => item.key === first.key) : -1;
-        if (now >= 0) above = now - at;
+        // They only came, so it stands no higher than before: looked for past the rows that came above it.
+        let now = at;
+        while (first && now < items.length && items[now].key !== first.key) now += 1;
+        if (first && now < items.length) above = now - at;
       }
       if (scrollsItself || forcedOffset !== null) {
         renderPass(2, false);
@@ -293,16 +295,18 @@
     };
     // The spacers count every row alike, and rows differ (a long title takes two lines): as its window moves, a list
     // grows or shrinks by the difference. While the bar it scrolls by is held it stays as long as it was: it has a
-    // fixed height, and shows its content from the top or, once its last rows are mounted, up to the end (`toEnd`).
-    const spaceRows = (beforeSize, afterSize) => {
+    // fixed height and clips the rest, without scrolling itself. Once its last rows are mounted (`toEnd`) they stand
+    // at its end, and the spacer before them takes what they leave.
+    const spaceRows = (beforeSize, afterSize, toEnd) => {
       const dimension = horizontal ? 'width' : 'height';
-      before.style.cssText = `${dimension}:${beforeSize}px`;
+      if (heldLength) Object.assign(list.style, toEnd ? { display: 'flex', flexDirection: 'column' } : { display: '', flexDirection: '' });
+      before.style.cssText = toEnd ? 'flex:1 1 0px' : `${dimension}:${beforeSize}px`;
       after.style.cssText = `${dimension}:${afterSize}px`;
     };
     const holdLength = (length) => {
       heldLength = length;
-      Object.assign(list.style, length ? { boxSizing: 'border-box', height: `${length}px`, overflow: 'hidden' }
-        : { boxSizing: '', height: '', overflow: '' });
+      Object.assign(list.style, length ? { boxSizing: 'border-box', height: `${length}px`, overflow: 'clip' }
+        : { boxSizing: '', height: '', overflow: '', display: '', flexDirection: '' });
     };
     // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
     // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
@@ -327,10 +331,8 @@
       const focused = list.ownerDocument.activeElement;
       const toEnd = Boolean(heldLength) && !afterSize && offset > 0;
       const nextSpacerGeometry = `${beforeSize}:${afterSize}:${toEnd}`;
-      const spacersMove = spacerGeometry !== nextSpacerGeometry;
-      if (spacersMove) {
-        // Shown up to its end, the content is longer than the list, whatever its last rows take.
-        spaceRows(toEnd ? heldLength : beforeSize, afterSize);
+      if (spacerGeometry !== nextSpacerGeometry) {
+        spaceRows(beforeSize, afterSize, toEnd);
         spacerGeometry = nextSpacerGeometry;
       }
       if (before.parentNode !== list) list.replaceChildren(before, after);
@@ -372,7 +374,6 @@
           previous = node;
         }
       }
-      if (heldLength && (spacersMove || rowsChanged)) list.scrollTop = toEnd ? list.scrollHeight : 0;
       if (scrollsItself) {
         if (horizontal) list.scrollLeft = offset;
         else list.scrollTop = offset;
@@ -407,8 +408,6 @@
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
     const schedule = (event) => {
-      // A held list moved inside its own height by its pass (`toEnd`) was not scrolled.
-      if (heldLength && event?.target === list) return;
       if (event?.type === 'scroll') scrolledSincePass = true;
       if (disposed || frame) return;
       frame = global.requestAnimationFrame(renderNow);

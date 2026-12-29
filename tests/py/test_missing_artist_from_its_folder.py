@@ -131,3 +131,20 @@ def test_many_artists_in_one_flat_folder_are_compared_once_each(monkeypatch):
         compared.clear()
         _artists(_beside(ALBUM, [f"Singer {number}" for number in range(count)], lacking=(count + 1,)))
         assert len(compared) <= count
+
+
+@pytest.mark.parametrize("artist", ["Artista desconocido", "Неизвестный исполнитель", "[Unknown Artist]", " unknown  artist "])
+def test_a_placeholder_in_any_language_is_no_artist(artist):
+    entries = dict([*(_song(ALBUM, 1, number, artist="Orrin Vale") for number in range(1, 4)),
+                    _song(ALBUM, 1, 4, artist=artist)])
+    assert membership.identity_tags_missing(entries[list(entries)[-1]]) == (True, False)
+    assert _artists(entries) == {"Orrin Vale"}
+
+
+@pytest.mark.parametrize(("album", "missing"), [
+    ("Álbum desconocido", True), ("Unknown Album (3/15/2008 9:40:44 AM)", True), ("", True), (None, True),
+    ("Untitled", False), ("Unknown", False), ("Unknown Harbours", False)])
+def test_a_placeholder_album_beside_an_artist(album, missing):
+    assert membership.identity_tags_missing({"artist": "Orrin Vale", "album_artist": "Orrin Vale", "album": album}) == (
+        False, missing)
+    assert membership.identity_tags_missing({"artist": None, "album_artist": None, "album": "Untitled"}) == (True, True)

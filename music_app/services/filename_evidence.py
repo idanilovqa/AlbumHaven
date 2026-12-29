@@ -95,6 +95,13 @@ def is_placeholder(field: str, value: object) -> bool:
     return bool(pattern.match(text))
 
 
+def names_no_album(value: object) -> bool:
+    """An empty album tag, or one a ripping program wrote ("Unknown Album"). One word alone ("Untitled", "Unknown") may
+    well be an album's title."""
+    text = str(value or "").strip()
+    return not text or " " in text and is_placeholder("album", text)
+
+
 def title_missing(title: object, file_name: str) -> bool:
     """A track title that is a placeholder, or the file name the scanner used for want of a title tag."""
     stem = PureWindowsPath(file_name).stem.strip() if file_name else ""

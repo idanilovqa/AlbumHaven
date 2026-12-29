@@ -55,7 +55,7 @@ def held_after_edit(by: str, album: Mapping[str, object] | None, previous: Mappi
 def in_its_folders_album(entry: Mapping[str, object]) -> Mapping[str, object]:
     """The entry as the app groups it: with its folder's album where its own tags name neither artist nor album, and
     with that album's artist where its own tags are that album's and name none."""
-    from music_app.services.album_local_membership import NO_ALBUM_ARTIST, untagged
+    from music_app.services.album_local_membership import artist_tag_missing, untagged
 
     held = held_album(entry)
     if not held:
@@ -65,7 +65,7 @@ def in_its_folders_album(entry: Mapping[str, object]) -> Mapping[str, object]:
         return {**entry, **names, **({"artists": [names["artist"]]} if "artist" in names else {})}
     if untagged(entry):
         return {**entry, **held, "artists": [held["artist"]]}
-    if same_name(entry.get("album"), held["album"]) and entry.get("album_artist") in NO_ALBUM_ARTIST:
+    if same_name(entry.get("album"), held["album"]) and artist_tag_missing(entry.get("album_artist")):
         return {**entry, "album_artist": held["album_artist"]}
     return entry
 

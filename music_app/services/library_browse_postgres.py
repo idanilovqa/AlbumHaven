@@ -96,7 +96,7 @@ from music_app.services.multi_album_folders import strict_multi_album_folders_sq
 from music_app.services.relation_projection_builder import COMPATIBILITY_SEMANTICS_SQL
 from music_app.services.album_local_membership import (
     KEPT_LOOSE_LABEL,
-    NO_ALBUM_ARTIST,
+    artist_tag_missing,
     current_membership_label,
     local_album_membership_ctes_sql,
     missing_album_identity_tags,
@@ -7347,7 +7347,7 @@ def _cache_compact_inventory_payload(
 def _held_without_artist(entry: Mapping[str, object], problem: object, album_artist: object) -> bool:
     """Whether a song without an artist tag is on its album all the same: the scan put it there with its folder's songs
     (``folder_album_identities``), so it carries no membership label, and that album has an artist."""
-    return bool(entry.get("album_artist") in NO_ALBUM_ARTIST and album_artist not in NO_ALBUM_ARTIST
+    return bool(artist_tag_missing(entry.get("album_artist")) and not artist_tag_missing(album_artist)
                 and not current_membership_label(problem) and missing_album_identity_tags(entry) == "Missing artist")
 
 

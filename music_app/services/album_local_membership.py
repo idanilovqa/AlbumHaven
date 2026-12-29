@@ -197,10 +197,6 @@ def _lone_tracks_in_mixed_folders(
             and titles[folder][(_text(entry.get("album")), _text(entry.get("edition")))] == 1}
 
 
-_PLACEHOLDER_ARTISTS = frozenset({"", "unknown artist"})
-_PLACEHOLDER_ALBUMS = frozenset({"", "unknown album"})
-
-
 UNTAGGED_LABEL = "Missing artist and album"
 
 
@@ -225,31 +221,29 @@ def missing_album_identity_tags(entry: Mapping[str, object]) -> str | None:
 
 def identity_tags_missing(entry: Mapping[str, object]) -> tuple[bool, bool]:
     """Whether the file's own tags name no artist, and no album."""
-    missing = (all(_text(entry.get(field)) in _PLACEHOLDER_ARTISTS for field in ("album_artist", "artist")),
-               _text(entry.get("album")) in _PLACEHOLDER_ALBUMS)
-    # What ripping programs write in other languages, and with the day they read the disc, counts only where neither tag
-    # names anything: an artist may well have an album called "Untitled".
-    if not all(missing) and _names_nothing("album", str(entry.get("album") or "")) and all(
-            _names_nothing("artist", str(entry.get(field) or "")) for field in ("album_artist", "artist")):
-        return True, True
-    return missing
+    artist_missing = artist_tag_missing(entry.get("album_artist")) and artist_tag_missing(entry.get("artist"))
+    return artist_missing, _album_tag_missing(entry.get("album"), artist_missing)
 
 
 @lru_cache(maxsize=65536)
-def _names_nothing(field: str, value: str) -> bool:
+def artist_tag_missing(value: object) -> bool:
+    """Whether an artist tag is absent, or what a ripping program writes for one, in any language it is used in."""
     from music_app.services.filename_evidence import is_placeholder
 
-    return is_placeholder(field, value)
+    return is_placeholder("artist", value)
+
+
+@lru_cache(maxsize=65536)
+def _album_tag_missing(value: object, artist_missing: bool) -> bool:
+    """The same for an album tag. An artist may well have an album called "Untitled": beside one, that is its name."""
+    from music_app.services.filename_evidence import is_placeholder, names_no_album
+
+    return is_placeholder("album", value) if artist_missing else names_no_album(value)
 
 
 def untagged(entry: Mapping[str, object]) -> bool:
     """Whether the file's own tags name neither an artist nor an album."""
     return all(identity_tags_missing(entry))
-
-
-# How a file entry without an album artist says so, as the tag readers and the stored entries write it: compared as it
-# is, once for every file of a library.
-NO_ALBUM_ARTIST = frozenset({None, "", "Unknown Artist"})
 
 
 def folder_album_identities(entries: Collection[object]) -> dict[str, dict[str, object]]:
@@ -262,7 +256,7 @@ def folder_album_identities(entries: Collection[object]) -> dict[str, dict[str, 
 
     lacking: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
     for entry in [entry for entry in entries
-                  if isinstance(entry, dict) and entry.get("album_artist") in NO_ALBUM_ARTIST]:
+                  if isinstance(entry, dict) and artist_tag_missing(entry.get("album_artist"))]:
         if entry.get("path") and identity_tags_missing(entry) == (True, False) and _of_an_album(entry):
             lacking[_folder(entry["path"]), _text(entry["album"])].append(entry)
     if not lacking:

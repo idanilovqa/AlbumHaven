@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from music_app.services.album_local_membership import physical_album_folder_sql, untagged
-from music_app.services.filename_evidence import is_placeholder
+from music_app.services.filename_evidence import UNKNOWN_ARTISTS, is_placeholder
 from music_app.services.loose_track_states import CHANGES
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
@@ -224,7 +224,7 @@ _UNNAMED_SONGS_SQL = _active_library_cte() + """
       join library.local_tracks tracks
         on tracks.library_id = artists.library_id and tracks.artist_id = artists.id and tracks.id > passes.after_track_id
       join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
-      where artists.library_id = passes.library_id and artists.artist_key = 'unknown artist'
+      where artists.library_id = passes.library_id and artists.artist_key = any(%(unknown)s)
       order by tracks.id, files.id limit %(limit)s) songs on true
     order by songs.id
 """
@@ -427,7 +427,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         its folder or the songs beside it name. False with nothing left to do, or while a scan runs."""
         with self._connect(self._database_url) as connection:
             rows = [dict(row) for row in connection.execute(
-                _UNNAMED_SONGS_SQL, {"limit": _PLACEHOLDER_STEP}).fetchall()]
+                _UNNAMED_SONGS_SQL, {"limit": _PLACEHOLDER_STEP, "unknown": ["unknown", *UNKNOWN_ARTISTS]}).fetchall()]
         songs = [row for row in rows if row["id"] is not None]
         if not rows or songs and self._scan_running(self._config):
             return False

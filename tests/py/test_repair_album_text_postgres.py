@@ -180,3 +180,36 @@ def test_live_a_title_corrected_otherwise_is_kept_and_read_again(edit_route, rea
     _publish(edit_route, first)
     assert _scanned(edit_route, first, "title") == _persisted_title(edit_route, first) == "Corrected Elsewhere"
     assert build_text_repairs_for_entry({"title": _scanned(edit_route, first, "title")}) == {}
+
+
+def _touched(route, path):
+    os.utime(path, (Path(path).stat().st_atime, Path(path).stat().st_mtime + 3600))
+
+
+def _put_back_as_a_new_file(route, path):
+    """As a restored backup or a copied folder: another file number and time, the same content."""
+    copy = Path(path).with_suffix(".copy")
+    copy.write_bytes(Path(path).read_bytes())
+    os.replace(copy, path)
+    _touched(route, path)
+
+
+def _unknown_size_and_time(route, path):
+    _rows(route.setup_url, "update library.local_track_files set metadata = metadata "
+                           "#- '{scan_cache,file_entry,size}' #- '{scan_cache,file_entry,mtime}' "
+                           "where private_path = %s", (path,))
+
+
+@pytest.mark.parametrize("change", (_touched, _put_back_as_a_new_file, _unknown_size_and_time))
+def test_live_a_file_that_differs_from_the_library_in_size_or_time_alone_is_repaired(
+    edit_route, read_again, change,  # noqa: F811
+):
+    first = next(iter(edit_route.entries))
+    _misread(edit_route, "title", [first])
+    change(edit_route, first)
+
+    status, payload = _repair(edit_route, "title", [first])
+
+    assert status == 200 and payload["changed_count"] == 1, (status, payload)
+    assert _tag(first, "title") == _scanned(edit_route, first, "title") == READABLE
+    assert read_again == []

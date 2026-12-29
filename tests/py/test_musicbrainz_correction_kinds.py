@@ -518,6 +518,11 @@ def test_a_release_credited_to_another_artist_waits_for_approval_whole_however_w
     ("Robin Example", "Röbin Example", "auto"),
     ("Example, Robin", "Robin Example", "auto"),
     ("Robin Example Band", "Robin Example", "auto"),  # one name holds the other
+    ("Robin Example", "Robin Example Trio", "auto"),
+    ("Robin Example 2.0", "Robin Example", "auto"),
+    ("Example", "Robin Example", "auto"),
+    ("Robin", "Robbin", "auto"),  # one letter
+    ("Erik", "Eric", "auto"),
     ("Robin Example", "Robin Example & Casey Sample", "auto"),
     ("Casey Sample & Robin Example", "Robin Example & Casey Sample", "auto"),
     ("Unknown Artist", "Robin Example", "auto"),  # a placeholder names no one

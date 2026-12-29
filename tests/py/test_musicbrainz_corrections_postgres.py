@@ -6,6 +6,7 @@ decisions are stored as a recorded release lookup would store them.
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 
 import pytest
@@ -127,10 +128,14 @@ def _store_other_artists_release(connection, last_length_ms=200_000):
     _store_release(connection, RELEASE, songs[0]["album"], credit, [medium])
 
 
-def _match_artist(connection, found_by):
-    """The album 'rel-cedar' or its artist matched to the artist its release credits."""
+def _match_artist(connection, found_by, alias=None):
+    """The album 'rel-cedar' or its artist matched to the artist its release credits, who has one ``alias``."""
     connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
                        " values (%s, 'Robin Example', %s)", (OTHER_ARTIST, NOW))
+    if alias:
+        connection.execute(
+            "insert into integration.musicbrainz_artist_aliases (artist_mbid, alias_name, alias_normalized, provenance,"
+            " observed_at) values (%s, %s, lower(%s), 'fixture', %s)", (OTHER_ARTIST, alias, alias, NOW))
     connection.execute("delete from library.local_artist_musicbrainz_matches where local_artist_id ="
                        " (select artist_id from library.local_albums where album_key = 'rel-cedar')")
     if found_by == "its album":
@@ -147,15 +152,19 @@ def _match_artist(connection, found_by):
         (OTHER_ARTIST, "manual" if found_by == "a person" else "automatic", found_by != "its name"))
 
 
-@pytest.mark.parametrize(("found_by", "mode"), [
-    ("the artist's albums", "review"), ("its album", "review"), ("its name", "auto"), ("a person", "auto")])
-def test_an_artist_found_by_its_albums_alone_does_not_make_another_name_its_own(monkeypatch, found_by, mode):
-    """The approval rule asks whom the tag names. An artist found because the album is on its release is no answer; one
-    found by its name or an alias, or chosen by a person, is."""
+@pytest.mark.parametrize(("found_by", "alias", "mode"), [
+    ("the artist's albums", None, "review"), ("the artist's albums", "Casey Sample", "review"),
+    ("its album", None, "review"),
+    # The tag is "Amberline": an alias of the artist, whatever found it, with or without the tag's accents.
+    ("the artist's albums", "Amberline", "auto"), ("its album", "\u00c4mberl\u012bne", "auto"),
+    ("its name", None, "auto"), ("a person", None, "auto")])
+def test_an_artist_found_by_its_albums_alone_does_not_make_another_name_its_own(monkeypatch, found_by, alias, mode):
+    """The approval rule asks whom the tag names. An artist found because the album is on its release is no answer,
+    unless the tag is one of its names; one found by its name, or chosen by a person, is."""
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         _store_other_artists_release(connection)
-        _match_artist(connection, found_by)
+        _match_artist(connection, found_by, alias)
         _decide(connection, "rel-cedar")
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
@@ -166,6 +175,52 @@ def test_an_artist_found_by_its_albums_alone_does_not_make_another_name_its_own(
     library_writes_tags(setup_url, True)
     written = {row["field"] for row in repository.album_write(album_key="rel-cedar")["rows"]}
     assert ("album_artist" in written, "artist" in written) == ((mode == "auto"),) * 2
+
+
+@pytest.mark.parametrize("found_by", ["the artist's albums", "its album"])
+def test_an_alias_stored_after_the_comparison_takes_the_change_out_of_the_queue(monkeypatch, found_by):
+    from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_other_artists_release(connection)
+        _match_artist(connection, found_by)
+        if found_by == "its album":  # The artist itself is one of the library's others, which its lookup refreshes.
+            connection.execute(
+                "update library.local_artist_musicbrainz_matches set artist_mbid = %s, state = 'matched'"
+                " where local_artist_id = (select id from library.local_artists where name = 'Other')", (OTHER_ARTIST,))
+        _decide(connection, "rel-cedar")
+        looked_up = connection.execute(
+            "select local_artist_id as id from library.local_artist_musicbrainz_matches where artist_mbid = %s",
+            (OTHER_ARTIST,)).fetchone()["id"]
+    settings = {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}
+    corrections = MusicBrainzCorrectionsPostgresRepository(
+        settings, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    def mode():
+        corrections.refresh(observed_at=NOW)
+        return next(row[4] for row in _rows(corrections, "rel-cedar") if row[0] == "album_artist")
+
+    assert mode() == "review"
+    artist = {"mbid": OTHER_ARTIST, "canonical_name": "Robin Example",
+              "aliases": [{"name": "Amberline", "normalized_name": "amberline"}]}
+    enrichment = MusicBrainzEnrichmentPostgresRepository(
+        settings, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    assert enrichment.refresh_artist_projection(local_artist_id=looked_up, artist=artist, observed_at=NOW)
+    assert mode() == "auto"
+
+
+def test_the_artists_names_are_read_by_key(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        album = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+        connection.execute("set enable_seqscan = off")
+        for sql in (corrections_store._SIGNATURES_SQL, corrections_store._COMPARE_SQL):
+            plan = str(connection.execute("explain (format json) " + sql, {"album_ids": [album]}).fetchone())
+            assert "musicbrainz_artist_aliases" in plan
+            for table in ("musicbrainz_artist_aliases", "musicbrainz_artists", "local_artist_musicbrainz_matches",
+                          "local_album_artist_identities"):
+                assert not re.search(r"'Node Type': 'Seq Scan'[^{}]*'Relation Name': '" + table + "'", plan), table
 
 
 @pytest.mark.parametrize("last_length_ms", [200_000, 260_000])  # every length the same, or one differs

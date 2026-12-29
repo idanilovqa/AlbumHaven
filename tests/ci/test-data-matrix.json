@@ -90614,28 +90614,24 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
-    "test": "tests/e2e/specs/problematicMoveSection.functional.spec.js",
-    "case": "FTC-UTIL-PROBLEMS-051 the Move Album section of a New Arrivals album has its chevron left of its name, and closes and opens by mouse and keyboard without moving its header",
+    "test": "tests/e2e/specs/editsQueueSectionHeaders.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-051 a section of the Edits Queue has its chevron left of its name, and closes and opens by mouse and keyboard without moving its header",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
-    "executionWave": 3,
-    "appProcessScope": "isolated",
-    "appProcessOrder": "after-shared",
-    "setupGroup": "problem-move-section",
+    "setupGroup": "edits-queue-section-headers",
+    "executionWave": 2,
     "databaseScenarios": [
-      "settings:owned-new-arrivals-root"
+      "musicbrainz:edits-queue-section-headers"
     ],
-    "filesystemScenarios": [
-      "media-copy:settings-root-picker-new-arrivals-move-album"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
-      "detail-section-chevron-left-of-its-name",
-      "detail-section-closes-and-opens-without-moving-its-header"
+      "queue-section-chevron-left-of-its-name",
+      "queue-section-closes-and-opens-without-moving-its-header"
     ],
     "mutationOwnership": {
-      "databaseIdentity": "case:problem-move-section",
-      "filesystemCopy": "settings-root-picker-fixture/New Arrivals move section"
+      "databaseIdentity": "case:edits-queue-section-headers",
+      "filesystemCopy": "media/cases/edits-queue-section-headers"
     },
     "ownerApproval": "approved"
   },

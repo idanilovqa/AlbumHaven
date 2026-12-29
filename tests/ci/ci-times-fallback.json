@@ -1805,7 +1805,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/problematicDetailCover.functional.spec.js|FTC-MBID-043 the cover in the detail of an album listed by a MusicBrainz label opens full size, and Escape returns to the open detail": [
       16.6
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/problematicMoveSection.functional.spec.js|FTC-UTIL-PROBLEMS-051 the Move Album section of a New Arrivals album has its chevron left of its name, and closes and opens by mouse and keyboard without moving its header": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueSectionHeaders.spec.js|FTC-UTIL-PROBLEMS-051 a section of the Edits Queue has its chevron left of its name, and closes and opens by mouse and keyboard without moving its header": [
       60
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js|FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filtered and unselected and in place": [

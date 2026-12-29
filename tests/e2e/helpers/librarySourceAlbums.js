@@ -5,7 +5,7 @@ import { generatePlayableMp3Source, materializeTaggedAlbum, materializeTaggedTra
 
 // Writes one tagged, playable album into a test-owned library root folder before the
 // root is added through Settings, so the production scan reads it like any library.
-// `artist` is the album artist; each track names its own artist and title. A null `trackNumber` leaves its number tag empty.
+// `artist` is the album artist; each track names its own artist and title.
 export async function writeOwnedSourceAlbum(ownedRoot, { artist, album, tracks, folder = artist }) {
   const sourceRoot = fs.mkdtempSync(path.join(path.dirname(ownedRoot), '.source-album-'));
   try {
@@ -19,8 +19,7 @@ export async function writeOwnedSourceAlbum(ownedRoot, { artist, album, tracks, 
           await materializeTaggedTrack({
             source,
             destination: path.join(albumFolder, `${String(index + 1).padStart(2, '0')} - ${track.title}.mp3`),
-            metadata: { trackArtist: track.artist, albumArtist: artist, album, year: 2026, title: track.title,
-              trackNumber: track.trackNumber === undefined ? index + 1 : track.trackNumber ?? '' },
+            metadata: { trackArtist: track.artist, albumArtist: artist, album, year: 2026, title: track.title, trackNumber: index + 1 },
           });
         }
       },

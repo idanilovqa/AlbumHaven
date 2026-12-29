@@ -1794,13 +1794,6 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     };
   }
 
-  // Where a detail section's header, its chevron and its name stand, whether the section is open or closed.
-  async readDetailSectionBoxes(name) {
-    const { header, chevron, title } = this.utilityProblematicFilesTab.detailSection(name);
-    const [headerBox, chevronBox, titleBox] = [await header.boundingBox(), await chevron.boundingBox(), await title.boundingBox()];
-    return { header: headerBox, chevron: chevronBox, title: titleBox };
-  }
-
   async isMutationOverlayShown() {
     return (await this.utilityProblematicFilesTab.mutationOverlay.count()) > 0;
   }

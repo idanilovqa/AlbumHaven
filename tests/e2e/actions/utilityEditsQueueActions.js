@@ -228,6 +228,22 @@ export class UtilityEditsQueueActions {
     await expect(tab.tables).not.toHaveAttribute('inert', '', { timeout: 30000 });
   }
 
+  // A section's header as drawn: its box, its name's box, and the chevron the style sheet draws before the name (its
+  // width, how it is turned, and the space between it and the name).
+  async readKindHeader(kind) {
+    const title = await this.utilityEditsQueueTab.kindTitle(kind).elementHandle();
+    // parity-check: allow-read-only-measurement-evaluate -- a drawn mark has no element of its own to measure
+    return this.utilityEditsQueueTab.kindSummary(kind).evaluate((summary, name) => {
+      const box = (node) => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height }; };
+      const mark = getComputedStyle(summary, '::before');
+      const chevronWidth = Number.parseFloat(mark.width) || 0;
+      const start = summary.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(summary).paddingLeft);
+      return { header: box(summary), title: box(name),
+        chevron: { content: mark.content, width: chevronWidth, turned: mark.transform,
+          gap: name.getBoundingClientRect().left - start - chevronWidth } };
+    }, title);
+  }
+
   // The number the open menu shows beside a choice.
   async readFilterNumber(name) {
     const shown = (await this.utilityEditsQueueTab.filterNumber(name).innerText()).replace(/\D/gu, '');

@@ -632,7 +632,9 @@ test('a release without track lengths names the field, with its label in the sta
   assert.ok(label > 0 && heading > label, 'the label sits in the problem-label row above Detected problems');
   assert.match(html.slice(0, heading), /utility-album-problem-labels/);
   assert.match(html.slice(heading), /MusicBrainz has no track length for 2 of this release's 3 tracks\. Missing on MusicBrainz: track length\./);
-  assert.equal((html.match(/alert-label--info"[^>]*>No length</g) || []).length, 2);
+  for (const cells of [/data-cdt-column="remoteLength"[^>]*><span[^>]*alert-label--info"[^>]*>No length</g, /On MusicBrainz: <span[^>]*alert-label--info"[^>]*>No length</g]) {
+    assert.equal((html.match(cells) || []).length, 2, 'the desktop column and the phone row each hold it once a track');
+  }
   assert.match(html, /Part &lt;II&gt;/);
   assert.match(html, />5:09</);
   // No "has no info" explanation for an album that has a release.
@@ -672,6 +674,35 @@ test('a button that opens MusicBrainz shows the MusicBrainz badge, never the gen
   }
   assert.match(disabled, /search-field-button/);
   assert.match(disabled, /disabled/);
+});
+
+test('what MusicBrainz lacks is sorted by kind under section headings, and the label keeps its one filter name', () => {
+  const { context } = loadContext({});
+  const label = 'MBID: Remote info update needed';
+  const lengths = { field: 'track length', missing: 1, total: 1, rows: [{ disc_number: 1, track_number: 1, title_here: 'Example' }] };
+  const genreOnly = { key: 'g', problem_reasons: [label], musicbrainz_remote_reasons: ['genre'] };
+  const copied = { album_key: 'b', release_mbid: '0b6f1c1e-52a4-4a53-9c1d-6f0e6a4f7d21', tracks: [{ disc: 1, position: 2, title: 'Example', length_s: 200, local_s: 180 }] };
+  const both = { key: 'b', problem_reasons: ['Missing cover art', label], musicbrainz_remote_reasons: ['genre'],
+    musicbrainz_copied_lengths: copied, musicbrainz_remote_lengths: lengths };
+  const lengthsOnly = { key: 'l', problem_reasons: [label], musicbrainz_remote_lengths: lengths };
+  const heading = (title) => `<h4 class="utility-section-heading"><span class="utility-detail-section-title">${title}</span><span class="gallery-divider__line" aria-hidden="true"></span></h4>`;
+  const kinds = (album) => [...context.buildMusicBrainzAlbumSectionsHtml(album).matchAll(/data-musicbrainz-remote-kind="([a-z]+)"/g)].map((match) => match[1]);
+
+  const genre = context.buildMusicBrainzAlbumSectionsHtml(genreOnly);
+  assert.ok(genre.includes(`<div data-musicbrainz-remote-kind="genre">${heading('Genre')}<p class="utility-detail-meta" data-musicbrainz-remote-genre>MusicBrainz has no genre for this album.</p></div>`));
+  assert.deepEqual(kinds(genreOnly), ['genre']);
+  assert.deepEqual(kinds(both), ['genre', 'lengths', 'copied'], 'the kinds in one order');
+  const sections = context.buildMusicBrainzAlbumSectionsHtml(both);
+  assert.ok(sections.includes(`<div data-musicbrainz-remote-kind="lengths">${heading('Missing track lengths')}<p class="utility-detail-meta">MusicBrainz has no track length`));
+  assert.ok(sections.includes(`<div data-musicbrainz-remote-kind="copied">${heading('Repeated track lengths')}`));
+  assert.deepEqual(kinds(lengthsOnly), ['lengths']);
+  assert.doesNotMatch(context.buildMusicBrainzAlbumSectionsHtml(lengthsOnly), /no genre|>Genre</);
+  assert.deepEqual(kinds({ key: 'n', problem_reasons: ['Missing cover art'] }), [], 'no heading without something to list');
+
+  for (const album of [genreOnly, both, lengthsOnly]) {
+    assert.ok(Array.from(context.getAlbumProblemFilterReasons(album)).includes(label));
+    assert.equal(context.albumMatchesProblemFilters(album, [label]), true);
+  }
 });
 
 test('an opened album shows its MusicBrainz label with its other problems, never under Detected problems', () => {

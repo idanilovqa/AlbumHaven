@@ -4668,10 +4668,9 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
     album?.musicbrainz_unlinked ? buildMusicBrainzUnlinkedBodyHtml(album.musicbrainz_unlinked) : '',
     album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
-    album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : '',
+    buildMusicBrainzRemoteInfoHtml(album),
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
-    album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : '',
     album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
@@ -4768,11 +4767,11 @@ function musicBrainzEditionLength(seconds) {
 }
 
 // A table of an edition's tracks under its line, with the release page.
-function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells, note = '' }) {
+function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells, note = '', phone = { mobile: 'stack' } }) {
   const tracks = Array.isArray(edition.tracks) ? edition.tracks : [];
   const table = buildUtilityCompactTable({
     id, ariaLabel, columns, columnsConfig, headers: 'visible', density: 'compact', overflow: 'local',
-    mobile: 'stack', frame: 'outline',
+    ...phone, frame: 'outline',
     rows: tracks.map((track) => ({ key: `${track.disc}.${track.position}`, cells: cells(track) })),
   });
   return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
@@ -4814,19 +4813,35 @@ function buildMusicBrainzTracksToCombineHtml(combine) {
   });
 }
 
+// A table of track lengths on phones: one cell a track, its number and title on one line and each length under it
+// with its column's name. The column headers are for screen readers only.
+const MUSICBRAINZ_LENGTHS_PHONE = { mobile: 'grouped', mobileColumns: 'minmax(0,1fr)', mobileHeaders: 'hidden' };
+const musicBrainzLengthsColumns = (columns) => [...columns.map((column) => ({ ...column, visibility: 'desktop' })),
+  { key: 'summary', label: 'Track', visibility: 'mobile' }];
+// ``lengths``: each as [its column's name, its cell]. ``other``: another title of the track, with its column's name.
+function buildMusicBrainzLengthsSummaryHtml(number, title, lengths, other = null) {
+  const named = ([name, html]) => `${escapeHtml(name)}: ${html}`;
+  return `<span class="utility-track-problem-file">${escapeHtml(`${number}. ${title}`)}</span><span class="utility-detail-meta">${
+    other ? `<span class="utility-detail-meta-label">${named(other)}</span>` : ''}${lengths.map(named).join(' · ')}</span>`;
+}
+
 // An edition whose tracks repeat one title and one length: MusicBrainz's data needs the update.
 function buildMusicBrainzCopiedLengthsHtml(copied) {
   const words = MUSICBRAINZ_EDITION_WORDING.copiedColumns;
   return buildMusicBrainzEditionTracksHtml(copied, {
     id: 'problematic-musicbrainz-copied-lengths', ariaLabel: 'Tracks repeating a title and its length',
     line: MUSICBRAINZ_EDITION_WORDING.copiedLine, columns: '56px minmax(0,1.4fr) 100px 80px',
-    columnsConfig: [{ key: 'track', label: words.track }, { key: 'title', label: words.title },
-      { key: 'length', label: words.length }, { key: 'local', label: words.local }],
-    cells: (track) => ({
-      track: escapeHtml(track.position), title: escapeHtml(track.title || '—'),
-      length: escapeHtml(musicBrainzEditionLength(track.length_s)),
-      local: escapeHtml(musicBrainzEditionLength(track.local_s)),
-    }),
+    columnsConfig: musicBrainzLengthsColumns([{ key: 'track', label: words.track }, { key: 'title', label: words.title },
+      { key: 'length', label: words.length }, { key: 'local', label: words.local }]),
+    phone: MUSICBRAINZ_LENGTHS_PHONE,
+    cells: (track) => {
+      const length = escapeHtml(musicBrainzEditionLength(track.length_s));
+      const local = escapeHtml(musicBrainzEditionLength(track.local_s));
+      return {
+        track: escapeHtml(track.position), title: escapeHtml(track.title || '—'), length, local,
+        summary: buildMusicBrainzLengthsSummaryHtml(track.position, track.title || '—', [[words.length, length], [words.local, local]]),
+      };
+    },
   });
 }
 
@@ -4877,24 +4892,49 @@ async function pickMusicBrainzUnlinkedMatch(albumKey) {
 
 // "MBID: Remote info update needed" names the field MusicBrainz lacks; a missing value is a problem label.
 function buildMusicBrainzRemoteLengthsHtml(remote) {
+  const words = MUSICBRAINZ_EDITION_WORDING.copiedColumns;
   const rows = Array.isArray(remote?.rows) ? remote.rows : [];
   const lengthLabel = seconds => (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
     ? `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')}` : '—');
   const table = buildUtilityCompactTable({
     id: 'problematic-musicbrainz-remote-lengths', ariaLabel: 'Tracks without a length on MusicBrainz',
     columns: '56px minmax(0,1.2fr) minmax(0,1.2fr) 80px minmax(110px,0.8fr)',
-    columnsConfig: [{ key: 'track', label: 'Track' }, { key: 'here', label: 'Title here' },
-      { key: 'remote', label: 'Title on MusicBrainz' }, { key: 'length', label: 'Length here' },
-      { key: 'remoteLength', label: 'On MusicBrainz' }],
-    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
-    rows: rows.map(row => ({ key: `${row.disc_number}.${row.track_number}`, cells: {
-      track: escapeHtml(row.track_number ?? '—'), here: escapeHtml(row.title_here || '—'),
-      remote: escapeHtml(row.title_musicbrainz || '—'), length: escapeHtml(lengthLabel(row.length_here)),
-      remoteLength: buildAlertLabelHtml({ severity: 'info', message: 'No length' }),
-    } })),
+    columnsConfig: musicBrainzLengthsColumns([{ key: 'track', label: 'Track' }, { key: 'here', label: 'Title here' },
+      { key: 'remote', label: words.title }, { key: 'length', label: 'Length here' },
+      { key: 'remoteLength', label: words.length }]),
+    headers: 'visible', density: 'compact', overflow: 'local', ...MUSICBRAINZ_LENGTHS_PHONE, frame: 'outline',
+    rows: rows.map((row) => {
+      const number = row.track_number ?? '—';
+      const here = row.title_here || '—';
+      const remoteTitle = escapeHtml(row.title_musicbrainz || '—');
+      const length = escapeHtml(lengthLabel(row.length_here));
+      const remoteLength = buildAlertLabelHtml({ severity: 'info', message: 'No length' });
+      return { key: `${row.disc_number}.${row.track_number}`, cells: {
+        track: escapeHtml(number), here: escapeHtml(here), remote: remoteTitle, length, remoteLength,
+        summary: buildMusicBrainzLengthsSummaryHtml(number, here, [['Length here', length], [words.length, remoteLength]],
+          remoteTitle === escapeHtml(here) ? null : [words.title, remoteTitle]),
+      } };
+    }),
   });
   return `<p class="utility-detail-meta">MusicBrainz has no ${escapeHtml(remote.field || 'track length')} for ${escapeHtml(remote.missing)} of this release's ${escapeHtml(remote.total)} tracks. Missing on MusicBrainz: ${escapeHtml(remote.field || 'track length')}. Adding them on MusicBrainz clears this; the app's own MusicBrainz editor will offer it later.</p>
     <div class="utility-detected-table">${table}</div>`;
+}
+
+// "MBID: Remote info update needed": what MusicBrainz lacks for the album, sorted by kind, each kind under its own
+// section heading (the server stores the genre reason as musicbrainz_remote_reasons, the lengths as their rows).
+const MUSICBRAINZ_REMOTE_KINDS = { genre: 'Genre', lengths: 'Missing track lengths', copied: 'Repeated track lengths' };
+const MUSICBRAINZ_REMOTE_GENRE_TEXT = 'MusicBrainz has no genre for this album.';
+function buildMusicBrainzRemoteInfoHtml(album) {
+  const reasons = Array.isArray(album?.musicbrainz_remote_reasons) ? album.musicbrainz_remote_reasons : [];
+  const kinds = [
+    ['genre', reasons.includes('genre')
+      ? `<p class="utility-detail-meta" data-musicbrainz-remote-genre>${escapeHtml(MUSICBRAINZ_REMOTE_GENRE_TEXT)}</p>` : ''],
+    ['lengths', album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : ''],
+    ['copied', album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : ''],
+  ];
+  return kinds.filter(([, html]) => html)
+    .map(([kind, html]) => `<div data-musicbrainz-remote-kind="${kind}">${buildUtilitySectionHeading(MUSICBRAINZ_REMOTE_KINDS[kind])}${html}</div>`)
+    .join('');
 }
 
 function buildMusicBrainzAlbumLookupHtml(album) {

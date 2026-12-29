@@ -9636,6 +9636,7 @@ test('a problem row without a suggested edit shows its current values', () => {
 // own sentence, and the label is drawn as every other file problem.
 test('a damaged or empty file\'s row says what is wrong with it', () => {
   const { context } = loadProblematicTrackNavigationHelpers();
+  context.escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   context.state.utility.selectedProblemFilters = [];
   context.state.utility.searchQuery = '';
   const row = (path, reason, sentence) => ({

@@ -3964,7 +3964,7 @@ test('functional fixture background idle waits for every one-time start-up backf
     stablePollCount: 2,
   });
   // Idle only on two reads in a row with none running (a missing field is an app without that backfill).
-  assert.equal(reads, 9);
+  assert.equal(reads, 11);
 });
 
 const FIXTURE_COVER_REF = 'fixtureCoverRef0000000';

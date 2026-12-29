@@ -1,6 +1,9 @@
 -- depends on: 0393_mark_musicbrainz_labels_for_problematic_index.sql
 -- depends on: 0412_create_musicbrainz_genre_catalog.sql
 -- depends on: 0415_create_copy_container_folders.sql
+-- depends on: 0440_add_musicbrainz_bonus_disc_items.sql
+-- depends on: 0442_allow_boxset_part_decisions.sql
+-- depends on: 0465_index_musicbrainz_bonus_disc_decisions.sql
 -- "MBID: Remote info update needed" for an album whose MusicBrainz release group carries no genre.
 --
 -- 1. The flag reason musicbrainz_genre_missing. An album has it while its decision names a release group that was
@@ -16,9 +19,11 @@
 --    (musicbrainz_remote_reasons), for the album's detail.
 -- 4. library.musicbrainz_genre_missing_backfill: cursor, progress and completion marker of the one-time pass that
 --    flags the albums decided before this migration (the application's decision passes, a batch at a time).
+-- 5. A decision saved reads its release group for the flag, one row. 0440 read every decision of that group to learn
+--    that none is a bonus disc; it now asks 0465's index, which holds only those. Its answer is the same.
 --
--- Rollback: drop the four triggers and the functions and delete the flags of this reason; 0393's triggers mark each
--- album they clear.
+-- Rollback: drop the four triggers and the functions, delete the flags of this reason (0393's triggers mark each
+-- album they clear) and re-run 0440's mark_musicbrainz_bonus_disc_group.
 
 alter table library.musicbrainz_contribution_flags
   drop constraint if exists musicbrainz_contribution_flags_reason_check;
@@ -47,19 +52,20 @@ returns boolean language sql stable set search_path = pg_catalog as $$
 $$;
 revoke all on function integration.musicbrainz_release_group_shows_genre(jsonb, jsonb) from public;
 
--- Sets or clears the flag of each album named, by key: its decision, the decision's release group, its flag.
-create or replace function library.refresh_genre_missing_flags(selected_library_ids bigint[], selected_album_keys text[])
+-- Sets or clears the flag of each album named, by key, from the release group its decision names: no group clears it.
+-- Every caller holds the decision's row, so it is not read again.
+create or replace function library.refresh_genre_missing_flags(
+  selected_library_ids bigint[], selected_album_keys text[], selected_release_groups uuid[])
 returns void language sql security definer set search_path = pg_catalog as $$
   with affected as (
-    select distinct named.library_id, named.album_key
-    from unnest(selected_library_ids, selected_album_keys) as named(library_id, album_key)
+    select distinct named.library_id, named.album_key, named.release_group_mbid
+    from unnest(selected_library_ids, selected_album_keys, selected_release_groups)
+      as named(library_id, album_key, release_group_mbid)
     where named.library_id is not null and named.album_key is not null
   ), wanted as (
     select affected.library_id, affected.album_key
     from affected
-    join library.local_album_musicbrainz_releases decision
-      on decision.library_id = affected.library_id and decision.album_key = affected.album_key
-    join integration.musicbrainz_release_groups release_group on release_group.mbid = decision.release_group_mbid
+    join integration.musicbrainz_release_groups release_group on release_group.mbid = affected.release_group_mbid
     where jsonb_typeof(release_group.tags) = 'array'
       and not integration.musicbrainz_release_group_shows_genre(release_group.genres, release_group.tags)
   ), cleared as (
@@ -75,12 +81,13 @@ returns void language sql security definer set search_path = pg_catalog as $$
   select wanted.library_id, 'album', wanted.album_key, 'automatic', 'musicbrainz_genre_missing' from wanted
   on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing;
 $$;
-revoke all on function library.refresh_genre_missing_flags(bigint[], text[]) from public;
+revoke all on function library.refresh_genre_missing_flags(bigint[], text[], uuid[]) from public;
 
 create or replace function library.flag_albums_of_changed_release_groups()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
-  perform library.refresh_genre_missing_flags(array_agg(decision.library_id), array_agg(decision.album_key))
+  perform library.refresh_genre_missing_flags(
+    array_agg(decision.library_id), array_agg(decision.album_key), array_agg(decision.release_group_mbid))
   from (select changed.mbid
         from changed_groups changed join previous_groups previous on previous.mbid = changed.mbid
         where (previous.genres, previous.tags) is distinct from (changed.genres, changed.tags)) written
@@ -106,23 +113,26 @@ create or replace function library.flag_albums_of_changed_release_decisions()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
   if tg_op = 'INSERT' then
-    perform library.refresh_genre_missing_flags(array_agg(written.library_id), array_agg(written.album_key))
+    perform library.refresh_genre_missing_flags(
+      array_agg(written.library_id), array_agg(written.album_key), array_agg(written.release_group_mbid))
     from changed_decisions written
     having count(*) > 0;
   elsif tg_op = 'DELETE' then
-    perform library.refresh_genre_missing_flags(array_agg(written.library_id), array_agg(written.album_key))
+    perform library.refresh_genre_missing_flags(
+      array_agg(written.library_id), array_agg(written.album_key), array_agg(null::uuid))
     from previous_decisions written
     having count(*) > 0;
   else
     -- A decision that kept its album and its release group changes nothing here.
-    perform library.refresh_genre_missing_flags(array_agg(written.library_id), array_agg(written.album_key))
+    perform library.refresh_genre_missing_flags(
+      array_agg(written.library_id), array_agg(written.album_key), array_agg(written.release_group_mbid))
     from (
-      select changed.library_id, changed.album_key from changed_decisions changed
+      select changed.library_id, changed.album_key, changed.release_group_mbid from changed_decisions changed
       where not exists (select 1 from previous_decisions previous
                         where previous.library_id = changed.library_id and previous.album_key = changed.album_key
                           and previous.release_group_mbid is not distinct from changed.release_group_mbid)
       union all
-      select previous.library_id, previous.album_key from previous_decisions previous
+      select previous.library_id, previous.album_key, null::uuid from previous_decisions previous
       where not exists (select 1 from changed_decisions changed
                         where changed.library_id = previous.library_id and changed.album_key = previous.album_key)
     ) written
@@ -149,6 +159,26 @@ create trigger release_decision_genre_missing_delete
   referencing old table as previous_decisions
   for each statement execute function library.flag_albums_of_changed_release_decisions();
 
+-- 0440's function, asking 0465's index whether the group has a bonus disc: a bonus disc always has its disc position
+-- (0442's check).
+create or replace function library.mark_musicbrainz_bonus_disc_group(
+  p_library_id bigint, p_release_group uuid, was_bonus boolean)
+returns void language sql security definer set search_path = pg_catalog as $$
+  insert into library.musicbrainz_correction_refresh_marks (album_id)
+  select albums.id
+  from library.local_album_musicbrainz_releases decision
+  join library.local_albums albums
+    on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+  where decision.release_group_mbid = p_release_group and decision.library_id = p_library_id
+    and decision.state = 'release'
+    and (was_bonus or exists (
+      select 1 from library.local_album_musicbrainz_releases bonus
+      where bonus.release_group_mbid = p_release_group and bonus.library_id = p_library_id
+        and bonus.state = 'release' and bonus.diagnostic = 'bonus_disc_of_local_album'
+        and bonus.disc_position is not null));
+$$;
+revoke all on function library.mark_musicbrainz_bonus_disc_group(bigint, uuid, boolean) from public;
+
 create table if not exists library.musicbrainz_genre_missing_backfill (
   library_id bigint primary key references library.libraries(id) on delete cascade,
   total_groups bigint not null check (total_groups >= 0),
@@ -167,7 +197,7 @@ do $privileges$
 begin
   if pg_catalog.to_regrole('album_haven_app') is not null then
     grant select, insert, update on table library.musicbrainz_genre_missing_backfill to album_haven_app;
-    grant execute on function library.refresh_genre_missing_flags(bigint[], text[]) to album_haven_app;
+    grant execute on function library.refresh_genre_missing_flags(bigint[], text[], uuid[]) to album_haven_app;
   end if;
   if pg_catalog.to_regrole('album_haven_readonly') is not null then
     grant select on table library.musicbrainz_genre_missing_backfill to album_haven_readonly;

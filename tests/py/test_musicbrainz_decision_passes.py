@@ -42,7 +42,7 @@ def test_the_repair_step_runs_until_completed_then_never_reads_again():
 
     assert [result["processed"] for result in results] == [True, True, False, False]
     assert results[1]["original_year_repair"]["completed"] is True
-    assert repository.calls == ["years", "years", "track_order"], "then the completed backfill is read once"
+    assert repository.calls == ["years", "years", "track_order", "genre_missing"], "then each completed pass is read once"
 
 
 def test_an_already_completed_repair_is_read_once_per_process():
@@ -50,7 +50,7 @@ def test_an_already_completed_repair_is_read_once_per_process():
     step = OneTimeDecisionPasses(repository, now=lambda: NOW)
 
     assert [step.process_next(worker_id="w")["processed"] for _ in range(3)] == [False, False, False]
-    assert repository.calls == ["years", "track_order"]
+    assert repository.calls == ["years", "track_order", "genre_missing"]
 
 
 def test_the_track_order_backfill_runs_after_the_year_repair_until_completed():
@@ -62,7 +62,7 @@ def test_the_track_order_backfill_runs_after_the_year_repair_until_completed():
 
     assert [result["processed"] for result in results] == [True, True, False, False]
     assert results[0]["track_order_backfill"] == {"checked": 500, "total": 600, "proposed": 2, "completed": False}
-    assert repository.calls == ["years", "track_order", "track_order"]
+    assert repository.calls == ["years", "track_order", "track_order", "genre_missing"]
 
 
 def _row(**changes):

@@ -1349,7 +1349,8 @@ _GENRE_MISSING_BATCH = """
       order by decision.release_group_mbid
       limit %(limit)s
     ), flagged as (
-      select library.refresh_genre_missing_flags(array_agg(decision.library_id), array_agg(decision.album_key))
+      select library.refresh_genre_missing_flags(
+        array_agg(decision.library_id), array_agg(decision.album_key), array_agg(decision.release_group_mbid))
       from library.local_album_musicbrainz_releases decision
       join batch on batch.release_group_mbid = decision.release_group_mbid
       where decision.library_id = %(library_id)s

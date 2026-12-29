@@ -11450,11 +11450,11 @@ def test_rejected_album_membership_duplicate_remains_a_physical_problem():
     from music_app.services.library_browse_postgres import _physical_file_problem_reasons
 
     reason = "Duplicate track outside album folder"
-    assert reason in list(_physical_file_problem_reasons({"local_album_membership_problem": reason}))
+    assert reason in list(_physical_file_problem_reasons({"local_album_membership_problem": reason}, {}))
     # Owner (2026-11-24): a copy in a folder of copied songs shows only the duplicate type.
     assert list(_physical_file_problem_reasons({
         "local_album_membership_problem": reason, "_mixed_album_folder": True,
-    })) == [reason]
+    }, {})) == [reason]
 
 
 @pytest.mark.parametrize("changed_field,changed_value", [
@@ -20071,9 +20071,9 @@ def test_a_display_correction_is_a_problematic_file_until_written():
 
     assert list(_physical_file_problem_reasons({"text_corrections": {
         "artist": {"original": "??", "corrected": "A", "kind": "lost_characters"},
-        "album_artist": {"original": "\u00c3\u00a9", "corrected": "\u00e9", "kind": "decoded"}}})) == [
+        "album_artist": {"original": "\u00c3\u00a9", "corrected": "\u00e9", "kind": "decoded"}}}, {})) == [
         "Track artist unreadable \u2014 using album artist", "Encoding problem"]
-    assert list(_physical_file_problem_reasons({})) == []
+    assert list(_physical_file_problem_reasons({}, {})) == []
 
 
 def test_loose_track_search_normalizes_the_alias_map_once_per_request_not_per_track():

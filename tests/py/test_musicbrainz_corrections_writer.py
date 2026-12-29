@@ -216,6 +216,20 @@ def test_an_album_in_one_file_records_its_split_or_cue_sheet(monkeypatch, saves,
     assert entry["undo_ref"] == (None if kind == "one_file_split" else "cue_sheet:4")
 
 
+def test_a_sheet_that_waits_for_its_files_levels_is_no_failure_and_no_entry(monkeypatch, saves, logged):
+    from music_app.services.musicbrainz_one_file_steps import SheetWaits
+
+    row = {**_row("cue", "3", current="Harbor Lights.flac"), "kind": "one_file_cue"}
+    repository = Repository({"lumor": {**ALBUM, "rows": [row]}})
+    outcomes = []
+    repository.record_write_outcome = lambda **kwargs: outcomes.append(kwargs)
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(writer, "_write_one_file",
+                        lambda album, album_key, rows, recorded, _finished: SheetWaits("Harbor Lights.flac waits."))
+    _run(writer, actor_account_id=7, total_rows=1)
+    assert logged == [] and outcomes == []
+
+
 def _convert_row():
     return {**_row("convert", "2", current="WavPack"), "kind": "files_convert"}
 

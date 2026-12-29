@@ -622,8 +622,11 @@ class MusicBrainzCorrectionsWriter:
         # Of several files, each file on its own (its rows' track number), one Log History entry each. A file to split
         # is cut at its published sheet's songs: each one lacking them gets its sheet first, as a step of its own, and
         # no file is cut until every one has them.
+        from music_app.services.musicbrainz_one_file_steps import SheetWaits
+
         parts = sorted({int(row.get("track_number") or 0) for row in one_file})
         uncut: set[int] = set()
+        waiting: set[int] = set()
         for part in parts:
             file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
             if not any(row["kind"] == SPLIT_KIND for row in file_rows):
@@ -631,7 +634,10 @@ class MusicBrainzCorrectionsWriter:
             written_sheets = []
             needed, reason = await run_in_threadpool(self._sheet_before_split, album, album_key, file_rows,
                                                      written_sheets)
-            if reason:
+            if isinstance(reason, SheetWaits):
+                uncut.update(parts)  # Nothing is cut before every file has its sheet's songs.
+                waiting.update(parts)
+            elif reason:
                 _LOGGER.warning("MusicBrainz corrections could not write the CUE sheet a split needs: %s", reason)
                 refused.append(reason)
                 uncut.update(parts)
@@ -642,13 +648,15 @@ class MusicBrainzCorrectionsWriter:
                     undo_ref=ref("cue_sheet", written_sheets))
         for part in parts:
             file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
-            if part in uncut and any(row["kind"] == SPLIT_KIND for row in file_rows):
+            if part in waiting or (part in uncut and any(row["kind"] == SPLIT_KIND for row in file_rows)):
                 continue
             written_sheets: list[int] = []
             # A split stays listed as finished, with what becomes of its old file.
             finished = next((_finished_row(row) for row in file_rows if row["kind"] == SPLIT_KIND), None)
             reason = await run_in_threadpool(self._write_one_file, album, album_key, file_rows, written_sheets, finished)
-            if reason:
+            if isinstance(reason, SheetWaits):
+                waiting.add(part)  # Its levels are read again first: no failure, no entry, the row as it is.
+            elif reason:
                 _LOGGER.warning("MusicBrainz corrections could not write an album in one file: %s", reason)
                 refused.append(reason)
             else:

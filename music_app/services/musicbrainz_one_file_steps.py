@@ -181,6 +181,11 @@ class ApprovalOutdated(str):
     waits for approval again and the next Write to files leaves it alone."""
 
 
+class SheetWaits(str):
+    """A CUE sheet write's answer when nothing was tried: the file is not the one its levels were read for, so the
+    sheet waits for them to be read again. No step is recorded and no failure; the writer leaves the row as it is."""
+
+
 class _OutdatedDuringStep(FileStepFailed):
     pass
 
@@ -443,11 +448,20 @@ class OneFileSteps(FileConversion):
         so the sheet waits for a save in flight and no save starts beside it."""
         from music_app.services import save_tasks
 
+        audio = Path(str(plan["path"]))
+        try:
+            asked_for: Mapping[str, object] | None = file_identity(audio)
+        except OSError:
+            asked_for = None
         reservation = save_tasks.acquire_structural_tag_edit_reservation(
             save_tasks.structural_tag_edit_resource_keys(str(plan["album_key"]), {str(plan["path"])}))
         if reservation is None:
             return CUE_FAILED
         try:
+            # A save the sheet waited for wrote the file: its levels are read again first, as for any file not
+            # measured yet, and the sheet is asked for again then.
+            if asked_for is not None and not unchanged_since(audio, asked_for):
+                return SheetWaits(not_measured_yet(str(audio)))
             return self._write_cue_reserved(plan, replace=replace, recorded=recorded)
         finally:
             reservation.release()

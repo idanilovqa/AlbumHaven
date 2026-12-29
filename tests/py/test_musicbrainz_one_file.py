@@ -680,6 +680,28 @@ def test_the_cue_sheet_is_written_under_the_albums_reservation_as_a_split_is(tmp
     assert [step["state"] for step in database.steps.values()] == ["done"]
 
 
+def test_a_file_rewritten_by_the_save_the_sheet_waited_for_records_nothing_and_waits(tmp_path, monkeypatch):
+    """Its levels were read for the file as it was: the sheet waits for them to be read again, with no step and
+    no failure, like any album not measured yet."""
+    from music_app.services import save_tasks
+    from music_app.services.musicbrainz_one_file_steps import SheetWaits
+
+    audio = tmp_path / "Tidewater Hours.mp3"
+    audio.write_bytes(b"audio")
+    released = []
+
+    def acquire(_keys):
+        audio.write_bytes(b"audio with other tags")  # The save that held the reservation wrote the file.
+        return type("Reservation", (), {"release": lambda self: released.append(True)})()
+
+    monkeypatch.setattr(save_tasks, "acquire_structural_tag_edit_reservation", acquire)
+    database = _Database()
+    steps, reconciled = _steps(database)
+    waits = steps.write_cue(_plan(tmp_path))
+    assert isinstance(waits, SheetWaits) and released == [True]
+    assert not database.steps and not reconciled and not (tmp_path / "Tidewater Hours.cue").exists()
+
+
 def test_a_cue_sheet_that_fails_gives_the_albums_reservation_back(tmp_path, monkeypatch):
     from music_app.services import save_tasks
 

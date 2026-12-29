@@ -822,6 +822,25 @@ def test_live_every_album_of_a_folder_learns_that_the_folder_holds_several_or_no
     assert settle(deleted=[loose["path"]]) == both
 
 
+def test_live_an_album_behind_many_loose_songs_of_its_folder_learns_that_another_album_left(loose_library):
+    """Loose songs with an album tag make the folder no collection, and they may all lie before the albums' files."""
+    fixture = loose_library
+    _watcher_pass(fixture, active=[fixture.stray("Shelf", title=f"00 stray {number:02d}") for number in range(25)])
+    unfinished = {**fixture.entry("Owner/Shelf/Third - 05.flac", album="Third Album"), "track_number": 5}
+    _watcher_pass(fixture, active=[
+        unfinished, *(fixture.entry(f"Owner/Shelf/{name} - 01.flac", album=f"{name} Album") for name in ("First", "Second"))])
+
+    def mixed():
+        _finish_live_reconciliation(fixture.config)
+        _assert_read_is_a_full_rebuild(fixture)
+        return {item["name"] for item in _indexed_problematic_items(fixture.database_url, limit=50)
+                if "Mixed album metadata in one folder" in item["problem_reasons"]}
+
+    assert mixed() == set()
+    _watcher_pass(fixture, deleted=[unfinished["path"]])
+    assert {"First Album", "Second Album"} <= mixed()
+
+
 def test_live_a_broken_file_of_an_album_is_looked_at_again_when_another_album_s_file_arrives(loose_library):
     fixture = loose_library
     # No length, as every file without sound: only such a song's stored entry is opened for a read problem.

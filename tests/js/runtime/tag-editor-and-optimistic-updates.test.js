@@ -1024,20 +1024,23 @@ test('track modal hands a track row Latin form to the track table only beside th
     buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
     document: { documentElement: null },
   });
-  const tracks = [['夜明け', null], ['焦燥', 'A corrected title'], ['Kiss', null]].map(([title, display], index) => ({
-    path: `C:/Music/${index}.flac`, title, display_title: display, track_number: index + 1, disc_number: 1,
-    duration_seconds: 180,
-  }));
+  const tracks = [['夜明け', null], ['焦燥', 'A corrected title'], ['Kiss', null], ['Yuki', '雪', 'Yuki']].map(
+    ([title, display, latin], index) => ({
+      path: `music/${index}.flac`, title, display_title: display, track_number: index + 1, disc_number: 1,
+      duration_seconds: 180, display_title_transliteration: latin, display_title_transliteration_language: latin && 'jpn',
+    }));
   context.buildTrackListHtml(tracks, {
     track_rows: [
       { path: tracks[0].path, track_number: 1, title: '夜明け', title_transliteration: 'Yoake' },
       { path: tracks[1].path, track_number: 2, title: '焦燥', title_transliteration: 'Shousou' },
       { path: tracks[2].path, track_number: 3, title: 'Kiss' },
+      { path: tracks[3].path, track_number: 4, title: 'Yuki' },
     ],
   });
 
   assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => [track.title, track.titleTransliteration]),
-    [['夜明け', 'Yoake'], ['A corrected title', ''], ['Kiss', '']]);
+    [['夜明け', 'Yoake'], ['A corrected title', ''], ['Kiss', ''], ['雪', 'Yuki']]);
+  assert.equal(tableConfig.groups[0].tracks[3].titleTransliterationLanguage, 'jpn');
 });
 
 test('track modal playback refresh preserves generic Play track and Pause track accessible names', () => {

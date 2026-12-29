@@ -815,6 +815,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0772_move_album_part_tracks_by_key.sql",
         "0773_read_attention_albums_of_changed_tracks_by_key.sql",
         "0774_add_edits_queue_search_text.sql",
+        "0775_index_corrected_titles_beyond_latin.sql",
         "0776_count_other_local_editions_by_key.sql",
         "0777_place_and_join_editions_known_only_from_discogs.sql",
         "0778_mark_problematic_rows_written_for_a_folder_neighbour.sql",

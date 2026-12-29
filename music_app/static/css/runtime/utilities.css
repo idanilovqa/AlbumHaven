@@ -2242,6 +2242,11 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
   margin-top: 10px;
 }
 
+/* The kinds of "MBID: Remote info update needed" in a detail, as far apart as the sections of MusicBrainz Info. */
+[data-musicbrainz-remote-kind] + [data-musicbrainz-remote-kind] {
+  margin-top: 18px;
+}
+
 .musicbrainz-info__line {
   display: flex;
   flex-wrap: wrap;

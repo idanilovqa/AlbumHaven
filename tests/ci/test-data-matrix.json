@@ -77544,6 +77544,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicBrainzRemoteKinds.spec.js",
+    "case": "the kinds of remote info an album lacks stand apart under their headings, desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-remote-info-kinds"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicBrainzRemoteKinds.spec.js",
+    "case": "the kinds of remote info an album lacks stand apart under their headings, phone-390",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-remote-info-kinds"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
     "case": "an unchanged header with genres keeps Close and an open genre list when the details answer",
     "profile": null,

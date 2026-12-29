@@ -147,7 +147,7 @@ def test_a_folder_in_the_files_place_is_left_to_its_write(disk, tmp_path):
     """The write then says that the file cannot be written. "Replaced" would send the user to reopen for nothing."""
     disk.update(identity=(7, 200), stat=tmp_path.stat())
     assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, lambda _path: (7, 100), workers=1) == (
-        {}, [])
+        {}, [], [])
 
 
 def test_without_a_reservation_only_marked_songs_are_checked(disk):

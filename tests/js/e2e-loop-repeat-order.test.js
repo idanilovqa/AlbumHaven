@@ -11,7 +11,7 @@ const STEP_SECONDS = 0.02;
 
 // The page's rules (utility-loop-playback.js, bootstrap-utility-event-handlers.js): repeat is a flag any loop's
 // button toggles, playing or paused; a loop that ends starts over only if the flag is on, else it stays at its end.
-function standInLoopPage({ repeatClickSeconds }) {
+function standInLoopPage({ repeatClickSeconds, snapshotSeconds = 0 }) {
   const audio = { duration: LOOP_SECONDS, currentTime: 0, paused: true, readyState: 4, networkState: 1 };
   let repeat = false;
   let waited = 0;
@@ -31,7 +31,11 @@ function standInLoopPage({ repeatClickSeconds }) {
   const loopEntryCard = {
     entryByName: () => entry,
     audioSelectorByLoopId: () => 'audio',
-    readAudioSnapshot: async () => ({ currentTime: audio.currentTime, duration: audio.duration, paused: audio.paused }),
+    // The page answers [snapshotSeconds] after it was asked: a busy runner.
+    readAudioSnapshot: async () => {
+      advance(snapshotSeconds);
+      return { currentTime: audio.currentTime, duration: audio.duration, paused: audio.paused };
+    },
     playButtonForEntry: () => ({ click: async () => { if (audio.currentTime >= LOOP_SECONDS) audio.currentTime = 0; audio.paused = false; } }),
     repeatButtonForEntry: () => ({
       getAttribute: async () => String(repeat),
@@ -84,6 +88,18 @@ test('a loop whose repeat is pressed before Play cycles however late the repeat 
     assert.equal(cycled.paused, false);
     assert.equal(audio.paused, false);
     assert.ok(waitedSeconds() < 3, `two cycles of a 0.6 s loop, not a timeout: waited ${waitedSeconds()} s`);
+  }
+});
+
+// PR Gates run 52476468456: the first look at the repeating loop came less than 0.2 s before its end, so the wait
+// for a point 0.2 s further on ran out after 60 s while the loop went on playing.
+test('a repeating short loop is seen to play wherever in the loop the first look lands', async () => {
+  for (const snapshotSeconds of [0, 0.1, 0.3, 0.45, 0.55]) {
+    const { actions, audio, waitedSeconds } = await loopActions({ repeatClickSeconds: 0, snapshotSeconds });
+    await actions.enableRepeatByName('Expiry Lease Loop');
+    await actions.playLoopByName('Expiry Lease Loop');
+    assert.equal(audio.paused, false);
+    assert.ok(waitedSeconds() < 1, `first look after ${snapshotSeconds} s: waited ${waitedSeconds()} s`);
   }
 });
 

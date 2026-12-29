@@ -125,7 +125,7 @@ def test_live_the_totals_equal_a_count_after_every_statement_that_writes_a_loose
 
 def test_live_a_change_that_keeps_its_state_and_hour_tells_the_totals_nothing(watcher_repair_inventory):
     """The WHEN of the updates' trigger is the whole gate: the same match saved again and a change of the sort names add
-    no row to the totals. Each trigger is a row trigger."""
+    no row to the totals. Each trigger is a row trigger, the one that tells a decision's folder among them."""
     fixture = watcher_repair_inventory
     (track,) = _seeded(fixture, "certain")
     _found_again(fixture, track, _title(track))
@@ -140,6 +140,7 @@ def test_live_a_change_that_keeps_its_state_and_hour_tells_the_totals_nothing(wa
                              " from pg_trigger where tgrelid = %s::regclass and not tgisinternal order by 1",
                     (_CHANGES,))
     assert [(row["tgname"], row["each_row"], row["gated"]) for row in triggers] == [
+        ("local_track_musicbrainz_corrections_untagged_folder", True, True),
         ("loose_track_correction_states_delete", True, False), ("loose_track_correction_states_insert", True, False),
         ("loose_track_correction_states_update", True, True)]
 

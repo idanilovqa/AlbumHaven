@@ -11375,6 +11375,7 @@ def _selected_artist_album_payloads(
     retain_rejected_if_empty: bool = False,
 ) -> list[dict[str, object]]:
     from music_app.services.album_local_membership import rejected_local_album_paths
+    from music_app.services.untagged_folder_albums import in_its_folders_album
 
     membership_entries = []
     for row in rows:
@@ -11509,9 +11510,10 @@ def _selected_artist_album_payloads(
                 "cue_segment_ref": row_payload.get("cue_segment_ref"),
                 "source_kind": row_payload.get("cue_source_kind"),
                 "title": str(cue_metadata.get("title") or row_payload.get("track_title") or "").strip(),
+                # A song without an artist tag names the artist its folder's album gives it, not the placeholder.
                 "artist": str(
                     cue_metadata.get("artist")
-                    or file_entry.get("artist")
+                    or in_its_folders_album(file_entry).get("artist")
                     or track_metadata.get("artist")
                     or row_payload.get("track_artist_name")
                     or album.get("album_artist")

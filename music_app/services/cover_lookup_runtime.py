@@ -657,6 +657,7 @@ def remember_remote_cover_card_preview(
     database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     if database_url and cover_cache_writable(config) and len(preview[0]) <= _STORED_REMOTE_PREVIEW_MAX_BYTES:
         _store_remote_cover_preview(database_url, image_url, preview, connect or leased_connection)
+        mark_request_step("remote_cover_row_written")
     return preview
 
 

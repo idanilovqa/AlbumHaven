@@ -13,7 +13,7 @@ const workflowPath = path.join(root, '.github', 'workflows', 'pr-gates.yml');
 const NO_PERFORMANCE = {
   e2e_performance_ci: [], e2e_performance_ci_wave3: [],
   e2e_functional: [{ name: 'functional-job-1', lanes: ['a'] }], e2e_functional_wave2: [],
-  test_python: [6], test_python_wave2: [1, 2, 3, 4, 5, 7, 8],
+  test_python: [6], test_python_wave2: [1, 2, 3, 4, 5, 7, 8, 9, 10],
   e2e_mobile: ['1', '2', '3'], e2e_mobile_wave2: [],
 };
 // Every copy of a job the focused gate requires skipped is skipped too.

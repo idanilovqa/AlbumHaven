@@ -96,6 +96,25 @@ def write_many(connection: Any, statement: str, params: Mapping[str, object]) ->
     return row
 
 
+def hold_folders_sql(decided: str) -> str:
+    """The CTE ``held_folders``: the untagged folders (0952) of the songs whose album or artist is ``decided`` (a FROM
+    item of track_id and field), locked by their ids. A decision takes them before its changes, with HELD_FOLDERS_SQL
+    in its condition, as the folder's own work and a file's removal do: the change's trigger writes the folder."""
+    return f"""held_folders as materialized (
+      select 1 from library.untagged_folder_matches folders
+      where folders.id in (
+        select matches.untagged_folder_id from {decided} as decided(track_id, field)
+        join active_library on true
+        join library.local_track_musicbrainz_matches matches
+          on matches.library_id = active_library.library_id and matches.track_id = decided.track_id
+        where decided.field in ('album', 'artist'))
+      order by folders.id for no key update of folders
+    )"""
+
+
+HELD_FOLDERS_SQL = "(select count(*) from held_folders) >= 0"
+
+
 # Before a statement that writes several changes of one track: they are locked in the same order. The condition is read
 # before any row, so the locks are taken even where that statement finds nothing to write.
 HOLD_TRACK_SQL = f"""with held as materialized (

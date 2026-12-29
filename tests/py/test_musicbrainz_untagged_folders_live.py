@@ -341,8 +341,8 @@ def test_live_a_decision_made_while_the_folder_is_compared_is_kept(library):
 
 @pytest.mark.parametrize("work", ["store", "forget"])
 def test_live_a_decision_that_meets_the_folders_background_work_ends_and_is_kept(library, work):
-    """The decision has a song's change when the background work comes, and then takes the folder: both take the changes
-    before the folder, so the background waits, and neither for the other."""
+    """Made while the background work is about to store: both take the folder first, so that work waits for the decision,
+    and then finds the folder decided on."""
     library.add("New/Harbour rip", HARBOUR, step=10)
     library.scan()
     library.match()
@@ -363,13 +363,11 @@ def test_live_a_decision_that_meets_the_folders_background_work_ends_and_is_kept
 
     click = isolatedPostgres._connect(library.fixture.setup_url)
     try:
-        click.execute("select 1 from library.local_track_musicbrainz_corrections where track_id = %s for update",
-                      (library.changes("artist")[-1]["track_id"],))
+        assert library.decide("undone", "applied", connect=lambda _url: nullcontext(click)) == 2 * len(HARBOUR)
         thread = threading.Thread(target=background)
         thread.start()
         thread.join(1.0)
         assert thread.is_alive(), "the background waits for the decision"
-        assert library.decide("undone", "applied", connect=lambda _url: nullcontext(click)) == 2 * len(HARBOUR)
         click.commit()
         thread.join(30)
     finally:
@@ -377,6 +375,91 @@ def test_live_a_decision_that_meets_the_folders_background_work_ends_and_is_kept
     assert ended == ["done"]
     assert library.folder() == ("certain", "whole_release", "undone", False)
     assert {row["decision"] for row in library.changes("album", "artist")} == {"undone"}
+
+
+def test_live_a_decision_that_meets_the_end_of_a_files_write_ends(library):
+    """An album taken out of a file again: the write tells the file, which marks its folder, before the change."""
+    from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
+
+    library.add("New/Harbour rip", HARBOUR, step=10)
+    library.scan()
+    library.match()
+    change = library.changes("album")[0]
+    [file] = library.run("update library.local_track_files set metadata = jsonb_set(metadata,"
+                         " '{scan_cache,file_entry,kept_loose_album}', '\"Harbour\"') where track_id = %s"
+                         " returning id, (select library_id from library.local_tracks where id = track_id)",
+                         (change["track_id"],))
+    ended = []
+
+    def write():
+        try:
+            LooseTrackEdits(library.fixture.config, connect=isolatedPostgres._connect).written({
+                "library_id": file["library_id"], "track_id": change["track_id"], "file_id": file["id"],
+                "changes": [{**change, "put_back": True}]}, now=library.now)
+            ended.append("done")
+        except Exception as error:  # noqa: BLE001 - the case says what the write failed with
+            ended.append(type(error).__name__)
+
+    click = isolatedPostgres._connect(library.fixture.setup_url)
+    try:
+        click.execute("select 1 from library.untagged_folder_matches for update")  # as a decision begins
+        thread = threading.Thread(target=write)
+        thread.start()
+        thread.join(1.0)
+        assert thread.is_alive(), "the write waits for the decision"
+        assert library.decide("undone", "applied", connect=lambda _url: nullcontext(click)) == 2 * len(HARBOUR)
+        click.commit()
+        thread.join(30)
+    finally:
+        click.close()
+    assert ended == ["done"]
+
+
+def _undo_all(library):
+    """One page of Undo for everything the queue lists."""
+    from music_app.services.loose_track_states import listed_keys, write_many
+    from music_app.services.musicbrainz_loose_track_edits_postgres import DECIDE_NEXT_TRACKS_SQL
+
+    [row] = library.run("select distinct library_id from library.local_track_musicbrainz_corrections")
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        return write_many(connection, DECIDE_NEXT_TRACKS_SQL, {
+            **row, "after": 0, "limit": 100, "sections": ["applied"], "loose_left": [], "loose_keys": listed_keys(),
+            "kinds": None, "from_states": ["applied"], "rests": None, "decision": "undone", "account_id": None,
+            "started_at": library.now, "now": library.now})["decided"]
+
+
+@pytest.mark.parametrize("undo, fields", [(lambda library: library.decide("undone", "applied"), 2), (_undo_all, 3)],
+                         ids=["one song", "everything listed"])
+def test_live_a_decision_that_meets_a_songs_removal_waits_for_it_and_decides_the_others(library, undo, fields):
+    """The removal has marked the folder and then drops the song's changes: a decision that held them already, waiting
+    for the folder, would end one of the two."""
+    library.add("New/Harbour rip", HARBOUR, step=10)
+    library.scan()
+    library.match()
+    removed = library.changes("artist")[-1]["track_id"]
+    ended = []
+
+    def click():
+        try:
+            ended.append(undo(library))
+        except Exception as error:  # noqa: BLE001 - the case says what the click failed with
+            ended.append(type(error).__name__)
+
+    removal = isolatedPostgres._connect(library.fixture.setup_url)
+    try:
+        removal.execute("delete from library.local_track_files where track_id = %s", (removed,))
+        thread = threading.Thread(target=click)
+        thread.start()
+        thread.join(1.0)
+        assert thread.is_alive(), "the decision waits for the removal"
+        removal.execute("delete from library.local_tracks where id = %s", (removed,))
+        removal.commit()
+        thread.join(30)
+    finally:
+        removal.close()
+    assert ended == [fields * (len(HARBOUR) - 1)]
+    assert {row["decision"] for row in library.changes("album", "artist")} == {"undone"}
+    assert library.folder()[2] == "undone"
 
 
 def test_live_folders_of_one_box_are_each_its_discs_once_all_were_asked(library):

@@ -309,8 +309,8 @@ const AUTO_STABLE_FORCE_PREFIX = 'Automatic after release ';
  * The forced stable gate in place of a complete pipeline, for a commit main contains
  * (`mainStatus` is GitHub's comparison of the commit to main: `ahead` when main descends from it,
  * `identical` at its tip), with a printable reason. The repository owner may dispatch it, and so
- * may Android Auto Stable for a release merged without a passed pipeline (owner, December 5,
- * 2026: even an admin-merged release gets its stable APK). The stable release check still
+ * may Android Auto Stable for a release merged without a passed pipeline, once its phone jobs have
+ * passed on the same files. The stable release check still
  * applies, and this run's own smoke checks are recorded as its evidence, with the run that tested
  * the same files on phones (`phoneTests`, from findPhoneTestRun). Android Auto Stable is refused
  * without that run; the owner's own force goes on and records that there is none.

@@ -142,7 +142,8 @@ def test_live_albums_are_read_batch_by_batch_and_again_only_after_a_pause(watche
                           "release_group_title": "Harbour Glass", "songs": 4, "asked": 3, "agreeing": 2},
                  due_at=LATER, now=LATER)
     # The album waits in the Edits Queue for a decision, needs no tag corrected, and is saved once approved.
-    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_corrections_postgres import (
+        _STORE_ROWS_SQL, MusicBrainzCorrectionsPostgresRepository)
 
     marked = [row["album_key"] for row in _run(fixture, "select albums.album_key from library.local_albums albums join"
               " library.musicbrainz_correction_refresh_marks marks on marks.album_id = albums.id")]
@@ -173,6 +174,34 @@ def test_live_albums_are_read_batch_by_batch_and_again_only_after_a_pause(watche
     [stored] = _run(fixture, "select result, songs, asked, agreeing from library.sound_lookups where id = %s",
                     (lookup["id"],))
     assert tuple(stored.values()) == ("suggested", 4, 3, 2)
+
+    # Open pages are told of the album when its approved release is taken to be saved, when it is not saved after
+    # all, and once its row left the queue; of nothing while the row stands.
+    def told():
+        return [row["refs"] for row in _run(fixture, "select refs from library.change_events"
+                                                     " where 'sound_releases' = any(kinds) order by revision")]
+
+    [album] = _run(fixture, "select id, library_id from library.local_albums where album_key = %s", (lookup["album_key"],))
+    corrections.refresh(album_ids=[album["id"]])
+    kept = {"rows": json.dumps(_run(fixture, "select library_id, album_key, field, disc_number, track_number, current_value,"
+                                             " proposed_value, kind, mode, shown_only from"
+                                             " library.local_album_musicbrainz_correction_rows where album_key = %s",
+                                    (lookup["album_key"],))),
+            "now": LATER, "library_ids": [album["library_id"]], "album_keys": [lookup["album_key"]],
+            "sound_albums": [lookup["album_key"]]}
+    _run(fixture, _STORE_ROWS_SQL, kept)
+    saving = {"sound_release_saving_album_keys": [lookup["album_key"]]}
+    assert told() == [saving]
+    store.hold(approved, LATER)
+    held = {"sound_release_held_album_keys": [lookup["album_key"]]}
+    assert told() == [saving, held]
+    named = {"sound_release_album_keys": [lookup["album_key"]]}
+    _run(fixture, _STORE_ROWS_SQL, {**kept, "rows": "[]", "sound_albums": []})
+    assert told() == [saving, held, named]
+    _run(fixture, _STORE_ROWS_SQL, kept)
+    store.drop(lookup)
+    corrections.refresh(album_ids=[album["id"]])
+    assert told() == [saving, held, named, named]
 
 
 def _approved_read(fixture):

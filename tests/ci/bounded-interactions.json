@@ -6971,6 +6971,28 @@
       "rollback": "Test-only contract; MusicBrainz Info is unchanged. Reverting removes the test and returns this entry to unproven hazards, which the guard rejects."
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#changeEditsQueueRows",
+      "action": "The Edits Queue's loaded rows changed in place, then the queue's counts read once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#changeEditsQueueRows:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/edits"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#clearEditsQueueApplied",
       "action": "Clear applied in the Edits Queue: one request clears the applied section, then the queue is read again",
       "entrypoints": [
@@ -7484,9 +7506,8 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#sendEditsQueueDecisions",
-      "action": "The decisions on given rows, then the queue's counts read once",
+      "action": "The decisions on given rows, 500 a request",
       "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:readEditsQueueJson",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:sendEditsQueueChange"
       ],
       "owners": [
@@ -7500,8 +7521,7 @@
       "proof": "static",
       "requestOwnership": {
         "allowed": [
-          "/api/musicbrainz/corrections/rows/*",
-          "/api/musicbrainz/corrections/edits"
+          "/api/musicbrainz/corrections/rows/*"
         ],
         "forbidden": []
       }

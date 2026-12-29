@@ -34447,12 +34447,15 @@ const libraryLiveEvents = {
   pendingKinds: new Set(),
   pendingCollectionNames: new Set(),
   pendingAllCollections: false,
+  pendingAllSoundReleases: false,
 
   pendingInventoryRevision: 0,
 
   pendingRatedAlbumKeys: new Set(),
 
   pendingCoverAlbumKeys: new Set(),
+
+  pendingSoundReleases: new Map(),
 
   coverChanges: 0,
   flushTimer: 0,
@@ -34469,6 +34472,9 @@ function readLibraryLiveEventsCursor(value) {
   const cursor = Number(value);
   return Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null;
 }
+
+const LIBRARY_LIVE_SOUND_RELEASE_REFS = [['sound_release_saving_album_keys', 'saving'],
+  ['sound_release_held_album_keys', 'held'], ['sound_release_album_keys', 'left']];
 
 
 function noteLibraryLiveChange(message) {
@@ -34496,6 +34502,12 @@ function noteLibraryLiveChange(message) {
         noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
       }
     }
+    for (const [refsKey, became] of LIBRARY_LIVE_SOUND_RELEASE_REFS) {
+      for (const key of Array.isArray(refs[refsKey]) ? refs[refsKey] : []) {
+        libraryLiveEvents.pendingSoundReleases.set(String(key), became);
+      }
+    }
+    if (bulk.has('sound_releases')) libraryLiveEvents.pendingAllSoundReleases = true;
     if (bulk.has('collections')) libraryLiveEvents.pendingAllCollections = true;
     for (const name of Array.isArray(refs.collection_names) ? refs.collection_names : []) {
       libraryLiveEvents.pendingCollectionNames.add(String(name));
@@ -34547,7 +34559,7 @@ function scheduleLibraryLiveEventsFlush(delay) {
 
 
 
-const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings']);
+const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings', 'sound_releases']);
 
 const LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS = 1000;
 
@@ -34565,12 +34577,16 @@ function flushLibraryLiveEvents() {
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
   const coverAlbumKeys = libraryLiveEvents.pendingCoverAlbumKeys;
+  const soundReleases = libraryLiveEvents.pendingSoundReleases;
+  const allSoundReleases = libraryLiveEvents.pendingAllSoundReleases || resync;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
+  libraryLiveEvents.pendingAllSoundReleases = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
   libraryLiveEvents.pendingRatedAlbumKeys = new Set();
   libraryLiveEvents.pendingCoverAlbumKeys = new Set();
+  libraryLiveEvents.pendingSoundReleases = new Map();
   const viewKinds = [...kinds].filter((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind));
   if (viewKinds.length) {
 
@@ -34579,6 +34595,8 @@ function flushLibraryLiveEvents() {
     else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
+  if (allSoundReleases) void refreshEditsQueueAfterChange();
+  else if (soundReleases.size) void followEditsQueueSoundReleases(soundReleases);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {
     const controller = window.AlbumHavenAppearance?.instance?.controller;
@@ -35652,7 +35670,10 @@ function buildCompactDataTableRowsHtml(config = {}) {
       .join(' ');
     const selected = row?.ariaSelected === true ? ' aria-selected="true"' : '';
     const disabled = row?.ariaDisabled === true ? ' aria-disabled="true"' : '';
-    const busy = row?.ariaBusy === true ? ' aria-busy="true"' : '';
+
+    const busyLabel = String(row?.busyLabel || '').trim();
+    const busy = row?.ariaBusy === true || busyLabel
+      ? ` aria-busy="true"${busyLabel ? ` data-cdt-busy-label="${escapeHtml(busyLabel)}"` : ''}` : '';
     const dataAttributes = Object.entries(row?.dataAttributes || {}).map(([name, value]) => {
       const normalizedName = String(name || '').trim().toLowerCase();
       return /^[a-z0-9-]+$/.test(normalizedName)
@@ -36549,7 +36570,12 @@ var TrackSelectionController = class {
 
     if (event?.target?.closest?.('button, a, input, textarea, select, summary, [contenteditable=true]')) return null;
     const row = event?.target?.closest?.(this.rowSelector);
-    return row && this.root?.querySelectorAll ? row : null;
+    return row && !this.isAtWork(row) && this.root?.querySelectorAll ? row : null;
+  }
+
+
+  isAtWork(row) {
+    return row?.getAttribute?.('aria-busy') === 'true';
   }
 
   pathForRow(row) {
@@ -36795,7 +36821,9 @@ var TrackSelectionController = class {
   }
 
   handleKeyDown(event) {
-    const row = this.rowFromEvent(event);
+
+
+    const row = this.isAtWork(event?.target) ? event.target : this.rowFromEvent(event);
     const path = this.pathForRow(row);
     if (!path) return;
     if (event.key === 'Escape' && this.selectedPaths.size) {
@@ -36804,6 +36832,10 @@ var TrackSelectionController = class {
       return;
     }
     if (event.key !== ' ' && event.key !== 'Spacebar') return;
+    if (this.isAtWork(row)) {
+      event.preventDefault?.();
+      return;
+    }
     if (event.shiftKey && this.anchorPath) this.selectRange(this.anchorPath, path, event.ctrlKey || event.metaKey);
     else this.toggle(path);
     event.preventDefault?.();
@@ -44097,13 +44129,36 @@ function mountAlertsAppearanceEditor(detail) {
     const height = node.getBoundingClientRect().height;
     change(true);
     const grown = node.getBoundingClientRect().height - height;
-    if (!grown) return;
+    if (grown) scrollWithGrowth(scroller, top, grown);
+  }
+
+
+  function scrollWithGrowth(scroller, top, grown) {
 
     if (keptRoom?.scroller === scroller) {
       keptRoom.top += grown;
       setKeptRoom(keptRoom.height + grown);
     }
     scroller.scrollTop = top + grown;
+  }
+
+
+
+
+  function keepRowsPlace(content, change, { rows, visibleTop = 0, mount }) {
+    const scroller = scrolledDown(content);
+    if (!scroller) {
+      change();
+      return;
+    }
+    const seen = [...rows()].map(([key, row]) => ({ key, box: row.getBoundingClientRect() }))
+      .filter(({ box }) => box.bottom > visibleTop && box.top < visibleBottom(content, scroller));
+    change();
+    const mounted = rows();
+    const kept = seen.find(({ key }) => mounted.has(key)) || seen.find(({ key }) => mount(key));
+    const row = kept && (mounted.get(kept.key) || rows().get(kept.key));
+    const moved = row ? row.getBoundingClientRect().top - kept.box.top : 0;
+    if (moved) scrollWithGrowth(scroller, scroller.scrollTop, moved);
   }
 
 
@@ -44513,7 +44568,7 @@ function mountAlertsAppearanceEditor(detail) {
     return { render, reveal, sync, moved, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent, visibleBottom };
+  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, visibleBottom };
 }(window));
 
 // END js/runtime/problematic-files-virtual-list.js
@@ -61428,9 +61483,15 @@ function buildEditsQueueTopActionsHtml() {
 
 
 
+
+function editsQueueRowSaving(row) {
+  return row.saving === true || (row.members || []).some((member) => member.saving === true);
+}
+
 function editsQueueRowActionOff(row, action) {
   const writesFile = action === 'redo' ? row.kind === 'one_file_cue' : action === 'undo' && row.state === 'written';
   return editsQueue.busy === 'queue' || Boolean(editsQueue.deciding) || (row.members || [row]).some((member) => editsQueue.waiting.has(member.id))
+    || editsQueueRowSaving(row)
     || !canReviewMusicBrainzCorrections() || (action === 'approve' && editsQueueLacksFolder(row))
     || (writesFile && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true);
 }
@@ -61689,6 +61750,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
     : row.fieldLabel || editsQueueFieldLabel(row.field);
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
+    busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change, source,
@@ -62159,6 +62221,18 @@ function updateEditsQueueAfterRelease() {
 
 
 
+
+function updateEditsQueueKindsInPlace(tables) {
+  const rows = () => new Map([...tables.querySelectorAll('[data-edits-queue-row]')]
+    .map((row) => [row.getAttribute('data-edits-queue-row'), row]));
+  editsQueueVirtualList().keepRowsPlace(tables, () => updateEditsQueueKinds(tables), { rows, visibleTop: editsQueueVisibleTop(),
+    mount: (id) => {
+      const list = editsQueue.lists.get(editsQueueListedRows().find((row) => row.id === id)?.kind);
+      list?.reveal(id);
+      return Boolean(list);
+    } });
+}
+
 function updateEditsQueueInPlace() {
   const tables = editsQueueDrawnTables();
   if (!tables) return false;
@@ -62173,7 +62247,7 @@ function updateEditsQueueInPlace() {
   pruneEditsQueueSelection();
   updateEditsQueueNotices(tables);
   if (flat) renderEditsQueueKind('flat');
-  else updateEditsQueueKinds(tables);
+  else updateEditsQueueKindsInPlace(tables);
   tables.querySelectorAll('[data-edits-queue-unreadable]').forEach((slot) => {
     if (slot.firstElementChild && !editsQueueUnreadableKeys(slot.getAttribute('data-edits-queue-unreadable')).length) slot.replaceChildren();
   });
@@ -62604,6 +62678,36 @@ function refreshEditsQueueAfterChange() {
   if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(true);
   editsQueue.kinds = null;
   return null;
+}
+
+
+
+
+
+function followEditsQueueSoundReleases(states) {
+  const left = [...states.values()].includes('left');
+  if (editsQueue.loading || !editsQueue.kinds || state.utility.activeTab !== 'edits-queue') {
+    return left ? refreshEditsQueueAfterChange() : null;
+  }
+  const now = (row) => (row.kind === 'sound_release' ? states.get(row.album_key) : undefined);
+  setEditsQueueRowsSaving((row) => (now(row) ? now(row) === 'saving' : row.saving === true));
+  return left ? changeEditsQueueRows((row) => (now(row) === 'left' ? [] : [row])) : null;
+}
+
+
+
+function setEditsQueueRowsSaving(saving) {
+  const kinds = new Set();
+  Object.values(editsQueue.pages).forEach((page) => {
+    page.rows.forEach((row, index) => {
+      if (saving(row) === (row.saving === true)) return;
+      const { saving: _was, ...rest } = row;
+      page.rows[index] = row.saving ? rest : { ...rest, saving: true };
+      kinds.add(row.kind);
+    });
+  });
+  if (editsQueue.view === 'flat' ? kinds.size : false) renderEditsQueueKind('flat');
+  else kinds.forEach((kind) => renderEditsQueueKind(kind));
 }
 
 function applyEditsQueueCounts(payload) {
@@ -63310,13 +63414,16 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     return;
   }
   const next = { approve: 'approved', unapprove: 'pending', undo: 'undone', redo: 'applied' }[action];
-  Object.values(editsQueue.pages).forEach((page) => {
-    page.rows = page.rows.flatMap((row) => {
-      if (!ids.has(row.id)) return [row];
+  await changeEditsQueueRows((row) => {
+    if (!ids.has(row.id)) return [row];
 
-      return next === 'undone' && row.section === 'review' ? [] : [{ ...row, state: next }];
-    });
-  });
+    return next === 'undone' && row.section === 'review' ? [] : [{ ...row, state: next }];
+  }, release);
+}
+
+
+async function changeEditsQueueRows(change, release = () => {}) {
+  Object.values(editsQueue.pages).forEach((page) => { page.rows = page.rows.flatMap(change); });
 
   if (editsQueue.loading) editsQueue.outdated = true;
   release();

@@ -278,9 +278,10 @@ def test_a_page_read_after_the_queue_marks_what_came_since(monkeypatch):
                    "/api/musicbrainz/corrections/edits/case?section=review&seen=later")[0] == 400
 
 
-# What the page itself puts on a row it draws: its place in the list, its joined members and words, and what its
-# "Move to" box holds. Everything else it reads of a row is the server's.
-_PAGE_MADE_ROW_FIELDS = {"id", "section", "members", "changes", "save_id", "fieldLabel", "tracksLabel", "move_typed", "move_error"}
+# What the page itself puts on a row it draws: its place in the list, its joined members and words, what its
+# "Move to" box holds, and that it is being saved now. Everything else it reads of a row is the server's.
+_PAGE_MADE_ROW_FIELDS = {"id", "section", "members", "changes", "save_id", "fieldLabel", "tracksLabel", "move_typed", "move_error",
+                         "saving"}
 
 
 def test_every_row_field_the_queues_page_reads_is_in_the_routes_answer():

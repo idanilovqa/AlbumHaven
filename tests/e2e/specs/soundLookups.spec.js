@@ -51,6 +51,8 @@ test('FTC-MBID-058 a release found by the songs\' sound waits in the Edits Queue
 
   await stepLogger.step('Approved, it leaves the queue by itself once it is saved, and what the release corrects is listed as applied', async () => {
     await utilityEditsQueueActions.approveChange(KIND, scenes.pasted, FOUND);
+    // The queue stays open: nothing is clicked, closed or loaded again until the row has gone.
+    await utilityEditsQueueActions.expectNoChangesOf(scenes.pasted, { kind: KIND, timeout: 90_000 });
     await expect(async () => {
       await settingsModalAppBarActions.closeSettings();
       await settingsModalAppBarActions.openSettings();

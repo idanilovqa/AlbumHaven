@@ -803,14 +803,22 @@ _PRUNE_SQL = _active_library_cte() + f"""
     where flags.library_id = pruned.library_id and flags.album_key = pruned.album_key
       and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason in {_COMPARED_FLAG_REASONS};
 """
-_PRUNE_ROWS_SQL = _active_library_cte() + """
-    delete from library.local_album_musicbrainz_correction_rows correction
-    using active_library
-    where correction.library_id = active_library.library_id
-      and correction.album_key = any(%(album_keys)s::text[])
-      and not exists (select 1 from library.local_album_musicbrainz_corrections stored
-                      where stored.library_id = correction.library_id and stored.album_key = correction.album_key);
+# Tells open pages (0189) the albums whose release found by sound left the Edits Queue: of the rows ``gone``, those
+# ``left``. It names no album, and costs no event, where none did.
+_TELL_SOUND_RELEASES_SQL = f"""
+    select library.note_change(gone.library_id, null, 'sound_releases', 'sound_release_album_keys', array_agg(gone.album_key))
+    from {{gone}} gone where gone.kind = '{SOUND_KIND}' {{left}} group by gone.library_id;
 """
+_PRUNE_ROWS_SQL = _active_library_cte() + """
+    , pruned as (
+      delete from library.local_album_musicbrainz_correction_rows correction
+      using active_library
+      where correction.library_id = active_library.library_id
+        and correction.album_key = any(%(album_keys)s::text[])
+        and not exists (select 1 from library.local_album_musicbrainz_corrections stored
+                        where stored.library_id = correction.library_id and stored.album_key = correction.album_key)
+      returning correction.library_id, correction.album_key, correction.kind
+    )""" + _TELL_SOUND_RELEASES_SQL.format(gone="pruned", left="")
 
 _STORE_SQL = f"""
     with incoming as (
@@ -862,24 +870,24 @@ _STORE_ROWS_SQL = """
              min(applied_at) as applied_at
       from replaced where mode = 'auto'
       group by library_id, album_key, field, disc_number, track_number, current_value, proposed_value
-    )
-    insert into library.local_album_musicbrainz_correction_rows (
-      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra,
-      shown_only, pair_proven, after_undo, local_track_id, song_track_id, search_text, joined_kind,
-      applied_at)
-    select rows.library_id, rows.album_key, rows.field, rows.disc_number, rows.track_number, rows.current_value,
-           rows.proposed_value, rows.kind, rows.mode, coalesce(rows.extra, false), coalesce(rows.shown_only, false),
-           coalesce(rows.pair_proven, false), coalesce(rows.after_undo, false), rows.local_track_id, rows.song_track_id,
-           rows.search_text, rows.joined_kind,
-           case when rows.mode <> 'auto' then null
-                when applied.album_key is not null then applied.applied_at
-                else %(now)s end
-    from jsonb_to_recordset(%(rows)s::jsonb) as rows(
-      library_id bigint, album_key text, field text, disc_number integer, track_number integer,
-      current_value text, proposed_value text, kind text, mode text, extra boolean, shown_only boolean,
-      pair_proven boolean, after_undo boolean, local_track_id bigint, song_track_id bigint, search_text text, joined_kind text)
-    left join applied using (library_id, album_key, field, disc_number, track_number, current_value, proposed_value);
-"""
+    ), stored as (
+      insert into library.local_album_musicbrainz_correction_rows (
+        library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra,
+        shown_only, pair_proven, after_undo, local_track_id, song_track_id, search_text, joined_kind,
+        applied_at)
+      select rows.library_id, rows.album_key, rows.field, rows.disc_number, rows.track_number, rows.current_value,
+             rows.proposed_value, rows.kind, rows.mode, coalesce(rows.extra, false), coalesce(rows.shown_only, false),
+             coalesce(rows.pair_proven, false), coalesce(rows.after_undo, false), rows.local_track_id, rows.song_track_id,
+             rows.search_text, rows.joined_kind,
+             case when rows.mode <> 'auto' then null
+                  when applied.album_key is not null then applied.applied_at
+                  else %(now)s end
+      from jsonb_to_recordset(%(rows)s::jsonb) as rows(
+        library_id bigint, album_key text, field text, disc_number integer, track_number integer,
+        current_value text, proposed_value text, kind text, mode text, extra boolean, shown_only boolean,
+        pair_proven boolean, after_undo boolean, local_track_id bigint, song_track_id bigint, search_text text, joined_kind text)
+      left join applied using (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
+    )""" + _TELL_SOUND_RELEASES_SQL.format(gone="replaced", left="and not gone.album_key = any(%(sound_albums)s::text[])")
 
 # The given albums, each once. A read of their rows looks each album up by its key in a lateral of its own (offset 0
 # keeps the planner from joining it as one set), so it reads those albums whatever the library holds.
@@ -3090,7 +3098,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                 "album_keys": [album["album_key"] for album in albums]})
             connection.execute(_STORE_ROWS_SQL, {
                 "rows": json.dumps(rows), "now": now, "library_ids": sorted({album["library_id"] for album in albums}),
-                "album_keys": [album["album_key"] for album in albums]})
+                "album_keys": [album["album_key"] for album in albums],
+                "sound_albums": sorted({row["album_key"] for row in rows if row["kind"] == SOUND_KIND})})
             if found := sorted({row["album_key"] for row in rows if row["kind"] == "release_folder"}):
                 _propose_folders(connection, found, now)
             # Before the groups are stored: they tell which albums already waited.

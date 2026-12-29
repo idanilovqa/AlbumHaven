@@ -538,9 +538,15 @@ function buildEditsQueueTopActionsHtml() {
 
 // Whether a row's button is off: while its own decision is on its way or the whole queue is being decided, and where it
 // is not allowed. Undoing a written CUE sheet removes a file and redoing one writes it: only where files may be written.
+// A row is being saved now; one standing for several is when any of them is.
+function editsQueueRowSaving(row) {
+  return row.saving === true || (row.members || []).some((member) => member.saving === true);
+}
+
 function editsQueueRowActionOff(row, action) {
   const writesFile = action === 'redo' ? row.kind === 'one_file_cue' : action === 'undo' && row.state === 'written';
   return editsQueue.busy === 'queue' || Boolean(editsQueue.deciding) || (row.members || [row]).some((member) => editsQueue.waiting.has(member.id))
+    || editsQueueRowSaving(row)
     || !canReviewMusicBrainzCorrections() || (action === 'approve' && editsQueueLacksFolder(row))
     || (writesFile && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true);
 }
@@ -799,6 +805,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
     : row.fieldLabel || editsQueueFieldLabel(row.field);
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
+    busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change, source,
@@ -1269,6 +1276,18 @@ function updateEditsQueueAfterRelease() {
 
 // The drawn queue takes in what changed: a row that did not change keeps its node, its buttons and its place. False
 // when there is no drawn queue to update.
+// The kinds drawn again: the first row on screen that is still listed stays where it is, also when a kind above it left.
+function updateEditsQueueKindsInPlace(tables) {
+  const rows = () => new Map([...tables.querySelectorAll('[data-edits-queue-row]')]
+    .map((row) => [row.getAttribute('data-edits-queue-row'), row]));
+  editsQueueVirtualList().keepRowsPlace(tables, () => updateEditsQueueKinds(tables), { rows, visibleTop: editsQueueVisibleTop(),
+    mount: (id) => {
+      const list = editsQueue.lists.get(editsQueueListedRows().find((row) => row.id === id)?.kind);
+      list?.reveal(id);
+      return Boolean(list);
+    } });
+}
+
 function updateEditsQueueInPlace() {
   const tables = editsQueueDrawnTables();
   if (!tables) return false;
@@ -1283,7 +1302,7 @@ function updateEditsQueueInPlace() {
   pruneEditsQueueSelection();
   updateEditsQueueNotices(tables);
   if (flat) renderEditsQueueKind('flat');
-  else updateEditsQueueKinds(tables);
+  else updateEditsQueueKindsInPlace(tables);
   tables.querySelectorAll('[data-edits-queue-unreadable]').forEach((slot) => {
     if (slot.firstElementChild && !editsQueueUnreadableKeys(slot.getAttribute('data-edits-queue-unreadable')).length) slot.replaceChildren();
   });
@@ -1714,6 +1733,36 @@ function refreshEditsQueueAfterChange() {
   if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(true);
   editsQueue.kinds = null;
   return null;
+}
+
+// What became of approved releases found by sound, by album: 'saving' (it is being saved now: its row says so), 'held'
+// (not saved after all: the row is as before) or 'left' (saved, or no longer suggested: the row leaves the open queue).
+// All in place, with every loaded page kept. A row that left has the counts read; one that only says "Saving" reads
+// nothing and draws its own kind alone.
+function followEditsQueueSoundReleases(states) {
+  const left = [...states.values()].includes('left');
+  if (editsQueue.loading || !editsQueue.kinds || state.utility.activeTab !== 'edits-queue') {
+    return left ? refreshEditsQueueAfterChange() : null;
+  }
+  const now = (row) => (row.kind === 'sound_release' ? states.get(row.album_key) : undefined);
+  setEditsQueueRowsSaving((row) => (now(row) ? now(row) === 'saving' : row.saving === true));
+  return left ? changeEditsQueueRows((row) => (now(row) === 'left' ? [] : [row])) : null;
+}
+
+// Which loaded rows are being saved now, as `saving(row)` says: each says "Saving" over itself until it is no longer.
+// The flag stands on the row, so a row mounted later comes up with it. Reads nothing; draws only the kinds it changed.
+function setEditsQueueRowsSaving(saving) {
+  const kinds = new Set();
+  Object.values(editsQueue.pages).forEach((page) => {
+    page.rows.forEach((row, index) => {
+      if (saving(row) === (row.saving === true)) return;
+      const { saving: _was, ...rest } = row;
+      page.rows[index] = row.saving ? rest : { ...rest, saving: true };
+      kinds.add(row.kind);
+    });
+  });
+  if (editsQueue.view === 'flat' ? kinds.size : false) renderEditsQueueKind('flat');
+  else kinds.forEach((kind) => renderEditsQueueKind(kind));
 }
 
 function applyEditsQueueCounts(payload) {
@@ -2420,17 +2469,20 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     return;
   }
   const next = { approve: 'approved', unapprove: 'pending', undo: 'undone', redo: 'applied' }[action];
-  Object.values(editsQueue.pages).forEach((page) => {
-    page.rows = page.rows.flatMap((row) => {
-      if (!ids.has(row.id)) return [row];
-      // An undone waiting row leaves the queue; an undone automatic one stays in its history.
-      return next === 'undone' && row.section === 'review' ? [] : [{ ...row, state: next }];
-    });
-  });
-  // A read of the queue on its way may have started before this decision.
+  await changeEditsQueueRows((row) => {
+    if (!ids.has(row.id)) return [row];
+    // An undone waiting row leaves the queue; an undone automatic one stays in its history.
+    return next === 'undone' && row.section === 'review' ? [] : [{ ...row, state: next }];
+  }, release);
+}
+
+// The loaded rows as `change` returns each (none: it left the queue), every page and the selection of the others kept.
+async function changeEditsQueueRows(change, release = () => {}) {
+  Object.values(editsQueue.pages).forEach((page) => { page.rows = page.rows.flatMap(change); });
+  // A read of the queue on its way may have started before this change.
   if (editsQueue.loading) editsQueue.outdated = true;
   release();
-  // The decided rows show it at once; the counts follow.
+  // The changed rows show it at once; the counts follow.
   if (editsQueueDrawnTables() && state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
   editsQueue.countsAsked += 1;
   const asked = editsQueue.countsAsked;

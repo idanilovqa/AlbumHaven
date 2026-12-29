@@ -473,6 +473,22 @@ test('TrackSelectionController caches rows, suppresses native drag selection, an
   assert.equal(harness.queryCount(), 1, 'clear must reuse the cached row index');
 });
 
+test('Space on a row at work neither selects it nor scrolls the page, and Escape on it clears the selection', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const controller = new context.TrackSelectionController(harness.root);
+  let kept = 0;
+  const press = (row, key) => harness.dispatch('keydown', row, { key, preventDefault: () => { kept += 1; } });
+  press(harness.rows[0], ' ');
+  assert.deepEqual([Array.from(controller.getSelectedPaths()), kept], [['one'], 1]);
+  const { getAttribute } = harness.rows[1];
+  harness.rows[1].getAttribute = name => (name === 'aria-busy' ? 'true' : getAttribute?.call(harness.rows[1], name));
+  press(harness.rows[1], ' ');
+  assert.deepEqual([Array.from(controller.getSelectedPaths()), kept], [['one'], 2]);
+  press(harness.rows[1], 'Escape');
+  assert.deepEqual([Array.from(controller.getSelectedPaths()), kept], [[], 3]);
+});
+
 test('TrackSelectionController ends drag when the pointer is released outside the table', () => {
   const context = loadTrackTable();
   const harness = createSelectionHarness(context);

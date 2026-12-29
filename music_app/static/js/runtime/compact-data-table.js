@@ -55,7 +55,10 @@ function buildCompactDataTableRowsHtml(config = {}) {
       .join(' ');
     const selected = row?.ariaSelected === true ? ' aria-selected="true"' : '';
     const disabled = row?.ariaDisabled === true ? ' aria-disabled="true"' : '';
-    const busy = row?.ariaBusy === true ? ' aria-busy="true"' : '';
+    // busyLabel: the row is at work, and says so in one word drawn over it (its cells keep their size).
+    const busyLabel = String(row?.busyLabel || '').trim();
+    const busy = row?.ariaBusy === true || busyLabel
+      ? ` aria-busy="true"${busyLabel ? ` data-cdt-busy-label="${escapeHtml(busyLabel)}"` : ''}` : '';
     const dataAttributes = Object.entries(row?.dataAttributes || {}).map(([name, value]) => {
       const normalizedName = String(name || '').trim().toLowerCase();
       return /^[a-z0-9-]+$/.test(normalizedName)

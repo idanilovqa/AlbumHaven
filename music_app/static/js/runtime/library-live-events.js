@@ -18,12 +18,15 @@ const libraryLiveEvents = {
   pendingKinds: new Set(),
   pendingCollectionNames: new Set(),
   pendingAllCollections: false,
+  pendingAllSoundReleases: false,
   // The newest inventory revision the pending changes name, or Infinity when one names none.
   pendingInventoryRevision: 0,
   // Albums whose ratings changed (old and new keys of a re-keyed album): only their details are dropped.
   pendingRatedAlbumKeys: new Set(),
   // Albums whose cover was saved: with nothing else pending, only these are read again.
   pendingCoverAlbumKeys: new Set(),
+  // What became of approved releases found by sound, by album: the newest of 'saving', 'held' and 'left'.
+  pendingSoundReleases: new Map(),
   // How many changes that may concern a cover arrived: a cover run's end compares it with the count before the run.
   coverChanges: 0,
   flushTimer: 0,
@@ -40,6 +43,9 @@ function readLibraryLiveEventsCursor(value) {
   const cursor = Number(value);
   return Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null;
 }
+
+const LIBRARY_LIVE_SOUND_RELEASE_REFS = [['sound_release_saving_album_keys', 'saving'],
+  ['sound_release_held_album_keys', 'held'], ['sound_release_album_keys', 'left']];
 
 // Collects one event's work; repeated events within the window cost one refresh.
 function noteLibraryLiveChange(message) {
@@ -67,6 +73,12 @@ function noteLibraryLiveChange(message) {
         noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
       }
     }
+    for (const [refsKey, became] of LIBRARY_LIVE_SOUND_RELEASE_REFS) {
+      for (const key of Array.isArray(refs[refsKey]) ? refs[refsKey] : []) {
+        libraryLiveEvents.pendingSoundReleases.set(String(key), became);
+      }
+    }
+    if (bulk.has('sound_releases')) libraryLiveEvents.pendingAllSoundReleases = true;
     if (bulk.has('collections')) libraryLiveEvents.pendingAllCollections = true;
     for (const name of Array.isArray(refs.collection_names) ? refs.collection_names : []) {
       libraryLiveEvents.pendingCollectionNames.add(String(name));
@@ -118,7 +130,7 @@ function scheduleLibraryLiveEventsFlush(delay) {
 // Kinds owned by one surface each; every other kind (inventory, covers, ratings, track
 // preferences, MusicBrainz matches, a resync or a kind this page does not know yet) reaches the
 // gallery, album pages and Problematic Files through the view refresh.
-const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings']);
+const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings', 'sound_releases']);
 // A watcher burst commits many small changes; the view follows them at most once a second.
 const LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS = 1000;
 
@@ -136,12 +148,16 @@ function flushLibraryLiveEvents() {
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
   const coverAlbumKeys = libraryLiveEvents.pendingCoverAlbumKeys;
+  const soundReleases = libraryLiveEvents.pendingSoundReleases;
+  const allSoundReleases = libraryLiveEvents.pendingAllSoundReleases || resync;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
+  libraryLiveEvents.pendingAllSoundReleases = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
   libraryLiveEvents.pendingRatedAlbumKeys = new Set();
   libraryLiveEvents.pendingCoverAlbumKeys = new Set();
+  libraryLiveEvents.pendingSoundReleases = new Map();
   const viewKinds = [...kinds].filter((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind));
   if (viewKinds.length) {
     // An unnamed change notes a revision: without one, every pending change is a cover save that names its albums.
@@ -150,6 +166,8 @@ function flushLibraryLiveEvents() {
     else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
+  if (allSoundReleases) void refreshEditsQueueAfterChange();
+  else if (soundReleases.size) void followEditsQueueSoundReleases(soundReleases);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {
     const controller = window.AlbumHavenAppearance?.instance?.controller;

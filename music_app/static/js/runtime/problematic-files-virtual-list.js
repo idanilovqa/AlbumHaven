@@ -60,13 +60,36 @@
     const height = node.getBoundingClientRect().height;
     change(true);
     const grown = node.getBoundingClientRect().height - height;
-    if (!grown) return;
+    if (grown) scrollWithGrowth(scroller, top, grown);
+  }
+
+  // What stands above the screen grew by `grown` (shrank, below nothing): the page scrolls on by as much from `top`.
+  function scrollWithGrowth(scroller, top, grown) {
     // The kept room is a height of the whole page: what grew above the screen would use it up.
     if (keptRoom?.scroller === scroller) {
       keptRoom.top += grown;
       setKeptRoom(keptRoom.height + grown);
     }
     scroller.scrollTop = top + grown;
+  }
+
+  // Runs `change`; once the user has scrolled down, the first row on screen that `content` still lists stays where it
+  // was, whatever came or went above it. `rows`: the mounted rows by key. `mount(key)` mounts a row still listed that
+  // the change left out of its list's window, and says whether it did.
+  function keepRowsPlace(content, change, { rows, visibleTop = 0, mount }) {
+    const scroller = scrolledDown(content);
+    if (!scroller) {
+      change();
+      return;
+    }
+    const seen = [...rows()].map(([key, row]) => ({ key, box: row.getBoundingClientRect() }))
+      .filter(({ box }) => box.bottom > visibleTop && box.top < visibleBottom(content, scroller));
+    change();
+    const mounted = rows();
+    const kept = seen.find(({ key }) => mounted.has(key)) || seen.find(({ key }) => mount(key));
+    const row = kept && (mounted.get(kept.key) || rows().get(kept.key));
+    const moved = row ? row.getBoundingClientRect().top - kept.box.top : 0;
+    if (moved) scrollWithGrowth(scroller, scroller.scrollTop, moved);
   }
 
   // The element whose scroll bar the user holds: pressed beside its content, until it is let go. A bar tells of its
@@ -476,5 +499,5 @@
     return { render, reveal, sync, moved, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent, visibleBottom };
+  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, visibleBottom };
 }(window));

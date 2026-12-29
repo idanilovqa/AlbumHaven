@@ -70,20 +70,25 @@ def _exchange(first, second):
     parked.rename(second)
 
 
+def _nine_seconds(tmp_path):
+    """The album's own files are too short for a length to be read from them."""
+    import imageio_ffmpeg
+
+    longer = tmp_path / "longer.mp3"
+    subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+         "-i", "sine=frequency=440:duration=9:sample_rate=44100", "-codec:a", "libmp3lame", "-q:a", "9",
+         str(longer)], check=True, capture_output=True)
+    return longer
+
+
 @pytest.fixture(params=("other-length", "same-length"))
 def songs(request, edit_route, tmp_path, monkeypatch):  # noqa: F811
     """Two songs of one album, known to the library by their file numbers, and what an open page shows of them."""
-    import imageio_ffmpeg
-
     monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "a made-up key of a test, long enough to sign with")
     first, second, _third = edit_route.entries
     if request.param == "other-length":
-        longer = tmp_path / "longer.mp3"
-        subprocess.run(
-            [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
-             "-i", "sine=frequency=440:duration=9:sample_rate=44100", "-codec:a", "libmp3lame", "-q:a", "9",
-             str(longer)], check=True, capture_output=True)
-        _write_mp3(longer, Path(second), title=edit_route.entries[second]["title"], number=2)
+        _write_mp3(_nine_seconds(tmp_path), Path(second), title=edit_route.entries[second]["title"], number=2)
     _publish(edit_route, first, second)
     stored = _rows(
         edit_route.setup_url, "select file_object_id from library.local_track_files where private_path = any(%s)",
@@ -191,6 +196,68 @@ def test_live_one_exchanged_song_keeps_the_whole_save_from_being_written(songs):
         route, {third: {"genre": "Jazz"}, first: {"title": NEW_TITLE}}, tracks=page)
     _assert_refused_and_nothing_written(route, first, second, status, payload)
     assert _entry(third)["genre"] != "Jazz", "the save is refused as a whole"
+
+
+def _a_song_without_a_number_and_with_a_wrong_stored_length(route, first, tmp_path, monkeypatch):
+    """The library knows the song by path alone, as on a drive that numbers no files, and holds a wrong length of
+    it. Answers the paths the library is asked to read again."""
+    from music_app.services import save_tasks
+
+    _write_mp3(_nine_seconds(tmp_path), Path(first), title=route.entries[first]["title"], number=1)
+    _publish(route, first)
+    _rows(route.setup_url, "update library.local_track_files set file_volume_id = null, file_object_id = null "
+                           "where private_path = %s", (first,))
+    _rows(route.setup_url, "update library.local_tracks set duration_seconds = 90 where id = "
+                           "(select track_id from library.local_track_files where private_path = %s)", (first,))
+    asked = []
+    monkeypatch.setattr(save_tasks, "_media_write_reconcile", asked.append)
+    return asked
+
+
+def _save_from_a_reopened_editor(route, path):
+    page = _shown_tracks(route)
+    shown = next(track for track in page if track["file_name"] == Path(path).name)
+    assert round(float(shown["duration_seconds"])) == 90, "the page shows the wrongly stored length"
+    status, payload, _elapsed = _post_edit(route, {shown["path"]: {"title": NEW_TITLE}}, tracks=page)
+    return status, payload
+
+
+def _stored_length(route, path):
+    return float(_rows(route.setup_url, """select tracks.duration_seconds from library.local_track_files files
+        join library.local_tracks tracks on tracks.id = files.track_id where files.private_path = %s""", (path,))[0][
+            "duration_seconds"])
+
+
+def test_live_a_wrong_stored_length_does_not_keep_a_save_from_being_written(songs, monkeypatch, tmp_path):
+    """Nobody replaced the file: its tags are the ones the page showed, so the save is written at the first try.
+    The save asks for the file to be read again, and that read stores its real length."""
+    route, first, _second, _page = songs
+    asked = _a_song_without_a_number_and_with_a_wrong_stored_length(route, first, tmp_path, monkeypatch)
+
+    status, payload = _save_from_a_reopened_editor(route, first)
+    assert status == 200 and payload.get("ok") is True, (status, payload)
+    assert (_file_title(first), _persisted_title(route, first)) == (NEW_TITLE, NEW_TITLE)
+    assert [Path(path) for path in asked] == [Path(first)], "the save asks for this file to be read again"
+
+    _publish(route, first)  # the read of the path that was asked for, as the watcher makes it
+    assert round(_stored_length(route, first)) == 9
+
+
+def test_live_other_tags_at_the_path_of_a_song_with_a_wrong_stored_length_are_not_overwritten(
+        songs, monkeypatch, tmp_path):
+    """A tag the page showed has another value in the file: someone changed it elsewhere, or it is another song."""
+    route, first, _second, _page = songs
+    _a_song_without_a_number_and_with_a_wrong_stored_length(route, first, tmp_path, monkeypatch)
+    from mutagen.id3 import ID3, TDRC
+
+    tags = ID3(first)
+    tags.add(TDRC(encoding=3, text=["2025"]))  # the page shows the year the library holds, 2026
+    tags.save(first)
+
+    status, payload = _save_from_a_reopened_editor(route, first)
+    assert (status, payload.get("code")) == (409, "file_replaced"), (status, payload)
+    assert payload.get("error") == "This file was replaced on disk; reopen Edit Tags to see its current tags."
+    assert _file_title(first) == route.entries[first]["title"], "a refused save writes nothing"
 
 
 def test_live_an_exception_is_never_set_on_another_song(songs):
@@ -359,6 +426,29 @@ def test_live_a_page_from_before_the_sign_in_key_was_replaced_never_writes_into_
     _publish(route, first, second)
     status, payload, _elapsed = _post_edit(route, {first: {"title": NEW_TITLE}}, tracks=page)
     _assert_refused_and_nothing_written(route, first, second, status, payload)
+
+
+def test_live_recovery_settles_a_save_whose_every_file_is_gone(songs):
+    """The app stopped in a save and the album was deleted before the next start. The record is closed, with its files
+    still named in it."""
+    from music_app.services.library_roots import library_root_cache_identity
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+    from music_app.services.tag_edit_recovery import reconcile_unfinished_tag_edit_intents_on_startup
+
+    route, first, second, _page = songs
+    PostgresTagEditIntentRepository(route.config).prepare_intent(
+        library_root_identity=library_root_cache_identity(route.config),
+        changes=[{"path": path, "old_values": {"title": "Old"}, "requested_values": {"title": NEW_TITLE},
+                  "file_number": _file_number(path)} for path in (first, second)])
+    for path in (first, second):
+        Path(path).unlink()
+
+    summary = reconcile_unfinished_tag_edit_intents_on_startup(
+        SimpleNamespace(config=route.config, logger=logging.getLogger(__name__)))
+
+    assert summary["rolled_back"] == 1 and summary["failed"] == 0, summary
+    records = _rows(route.setup_url, "select status, jsonb_array_length(changes) as files from library.tag_edit_intents")
+    assert [(row["status"], row["files"]) for row in records] == [("rolled_back", 2)]
 
 
 def test_live_recovery_after_a_stop_never_puts_old_tags_into_another_song(songs):

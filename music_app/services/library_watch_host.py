@@ -19,6 +19,8 @@ import sys
 import threading
 import time
 
+from music_app.services import foreground_requests
+
 # A reconciliation stops at its next cancellation point once the reconciler is
 # stopped; one already publishing gets this long to commit and queue its
 # follow-up work before the later "runtime" stage closes the shared pools.
@@ -546,6 +548,7 @@ class LibraryWatchHost:
             if self.targeted_reconciler.wait_for_stop(CATCH_UP_SCAN_POLL_SECONDS):
                 raise RuntimeError("Library watcher catch-up stopped before the scan finished.")
 
+    @foreground_requests.giving_the_interpreter_up()
     def catch_up_library_roots(self, root_ids: frozenset[str], *, stopping=lambda: False) -> None:
         """``stopping`` is the supervisor's stop while its own catch-up runs (the scheduler's recovery lane passes
         none: the reconciler's stop ends it). Asked before each root, before each file of the root being read and
@@ -608,6 +611,7 @@ class LibraryWatchHost:
                         .recovery_publication_guard(recovery_started_at)
                     ),
                     reuse_unchanged_entries=True,
+                    publish_only_changes=True,
                     interrupted=stopping_or_scanning,
                 )
                 if getattr(result, "health", None) != "deferred":

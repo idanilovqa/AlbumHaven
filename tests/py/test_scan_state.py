@@ -1120,6 +1120,78 @@ def test_no_full_collector_pass_runs_while_a_scan_loads_and_groups_the_stored_li
     assert during["lets others have the interpreter"] and not foreground_requests._gives_up.get()
 
 
+def _entry(path, title, mtime):
+    return {"path": path, "title": title, "artist": "Artist", "album_artist": "Artist", "album": "Album",
+            "mtime": mtime, "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION}
+
+
+@pytest.mark.parametrize("in_memory", [False, True], ids=["empty memory", "library in memory"])
+def test_the_stored_library_is_indexed_before_the_lock_and_keeps_what_was_saved_meanwhile(
+    runtime_config, runtime_logger, library_state, monkeypatch, in_memory,
+):
+    """Requests take that lock: 14,673 albums held it for about 0.3 s. A tag save between the stored library's read
+    and its publication stays."""
+    from music_app.services.library_album_index import LibraryAlbumIndex, library_album_index, merge_file_cache_entries
+
+    paths = [str(Path(f"/music/Artist/Album/{number:02}.flac")) for number in range(1, 4)]
+    stored = {path: _entry(path, "Stored", 1.0) for path in paths}
+    lock, reads, indexed = scan_state.Lock(), [], []
+
+    class StoredLibrary:
+        backend = "fake"
+
+        def load_snapshot(self, _root_identity):
+            return deepcopy(stored), 2.0, {"artists": ["Artist"]}, 1.0, None
+
+    class Index(LibraryAlbumIndex):
+        def __init__(self, albums, **options):
+            if not indexed:
+                def read():
+                    reads.append(lock.acquire(timeout=1))
+                    if reads[-1]:
+                        lock.release()
+
+                reader = Thread(target=read)
+                reader.start()
+                reader.join()
+                merge_file_cache_entries(library_state, {paths[1]: _entry(paths[1], "Saved meanwhile", 5.0)})
+            indexed.append(len(albums))
+            super().__init__(albums, **options)
+
+    library_state.update({
+        "file_cache": deepcopy(stored) if in_memory else {}, "albums": [], "last_scan": 0.0,
+        "relation_views": {"artists": []},
+    })
+    monkeypatch.setattr(scan_state, "_scan_cache_adapter", lambda cfg: StoredLibrary())
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda cfg: set())
+    monkeypatch.setattr("music_app.services.library_album_index.LibraryAlbumIndex", Index)
+    monkeypatch.setattr(scan_state, "LibraryAlbumIndex", Index, raising=False)
+    at_the_walk = {}
+
+    def walk(**_kwargs):
+        at_the_walk.update({
+            path: (library_state["file_cache"][path]["title"],
+                   [track.title for album in library_album_index(library_state).albums_with_any_track([path])
+                    for track in album.tracks if str(track.path) == path])
+            for path in paths
+        })
+        raise scan_state.ScanCancelled("the walk is not this test's")
+
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=lock,
+        scan_music_incremental=walk, refresh_relation_views=lambda **_kwargs: None,
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+    )
+
+    assert reads == [True], "a request could not take the lock while the albums were indexed"
+    assert at_the_walk == {
+        paths[0]: ("Stored", ["Stored"]),
+        paths[1]: ("Saved meanwhile", ["Saved meanwhile"]),
+        paths[2]: ("Stored", ["Stored"]),
+    }
+
+
 def test_scan_cache_adapter_selects_postgres_when_adapter_is_available(runtime_config, monkeypatch):
     class FakePsycopg:
         def connect(self):

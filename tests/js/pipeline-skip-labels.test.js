@@ -10,6 +10,7 @@ const { applyPipelineSkips } = require('../../scripts/ci/classify-pr-review-scop
 const { ANDROID_JOBS, REQUIRED_JOBS, validateCloudVerificationGate } = require('../../scripts/ci/validate-cloud-verification-gate.cjs');
 // The run's planned functional jobs (scripts/ci/plan-ci.cjs functional_jobs_json names).
 const FUNCTIONAL_JOBS = ['functional-job-1', 'functional-job-2'];
+const { FUNCTIONAL_CASE_COUNT } = require('../../scripts/ci/validate-functional-shards.cjs');
 const { workflowJobOf } = require('../../scripts/ci/pipeline-change-class.cjs');
 const { PERFORMANCE_PROFILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
@@ -124,7 +125,7 @@ test('CLI emits independent controls while retaining every full test family', ()
     assert.equal(values.skip_tests, String(labels.includes('skip_tests')));
     assert.equal(values.pipeline_mode, 'full');
     assert.equal(values.functional_change, 'true');
-    assert.equal(values.functional_case_count, '430', 'every functional case');
+    assert.equal(values.functional_case_count, String(FUNCTIONAL_CASE_COUNT), 'every functional case');
     assert.deepEqual(JSON.parse(values.performance_selection_json),
       Object.fromEntries(Object.entries(PERFORMANCE_PROFILES).map(([profile, config]) => [profile, config.targets])));
     assert.equal(values.run_phase7_auth, 'true');

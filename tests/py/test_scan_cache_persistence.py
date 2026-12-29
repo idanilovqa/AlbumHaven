@@ -5581,7 +5581,7 @@ def test_postgres_scan_cache_snapshot_seeds_missing_ratings_on_every_publication
     ]
 
 
-def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(monkeypatch):
+def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(monkeypatch, caplog):
     from music_app.services import scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -5650,13 +5650,19 @@ def test_postgres_scan_cache_snapshot_seeds_after_inventory_and_snapshot_writes(
         ],
     )
 
-    adapter.save_snapshot(
-        {},
-        "root-identity",
-        5.0,
-        publication_commit_guard=guard,
-    )
+    with caplog.at_level("INFO", logger=scan_cache_persistence.__name__):
+        adapter.save_snapshot(
+            {},
+            "root-identity",
+            5.0,
+            publication_commit_guard=guard,
+        )
 
+    # One line of counts and times when it ends; this one publishes no relations.
+    line, = [record.getMessage() for record in caplog.records if "Library publication files=" in record.getMessage()]
+    assert re.fullmatch(
+        r"Library publication files=0 albums=1 lock_wait_ms=\d+ lock_held_ms=\d+ "
+        r"facts_ms=0 entries_ms=0 search_tables_ms=0 gallery_ms=0", line), line
     assert events == [
         "album_inventory",
         "scan_snapshot",

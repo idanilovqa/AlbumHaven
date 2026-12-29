@@ -584,6 +584,9 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
   const viewReads = [];
   const coverReads = [];
   const navigations = [];
+  // Every read that can bring a cover, in order: a failure below then names the one the page chose instead.
+  const reads = [];
+  const readsSeen = (expected) => `${expected} Reads seen: ${reads.join(', ') || 'none'}.`;
   let lastBusyStatusAt = 0;
   let before;
   await stepLogger.step('Open the artist whose two albums have small covers', async () => {
@@ -592,6 +595,9 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
     before = await shownCovers();
     page.on('request', (request) => {
       const url = new URL(request.url());
+      if (['/view-data', '/album-covers', '/album-details'].includes(url.pathname)) {
+        reads.push(`${new Date().toISOString().slice(11, 23)} ${url.pathname}`);
+      }
       if (url.pathname === '/view-data' && !isSourceTotalsUrl(request.url())) viewReads.push(Date.now());
       if (url.pathname === '/album-covers') coverReads.push(url.searchParams.get('ids').split(','));
     });
@@ -619,14 +625,14 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
         return shown.map((source, index) => source !== before[index]);
       }, { timeout: 30000, message: 'Expected both open cards to show their new cover' }).toEqual([true, true]);
       expect(navigations).toEqual([]);
-      expect(coverReads).toHaveLength(1);
+      expect(coverReads, readsSeen('One read of both covers.')).toHaveLength(1);
       expect(new Set(coverReads[0]).size).toBe(2);
       expect(lastBusyStatusAt, 'The page saw the cover search running.').toBeGreaterThan(0);
       // Two more status checks: a view load that had to wait would start with one of them.
       for (let checks = 0; checks < 2; checks += 1) {
         await page.waitForResponse(response => new URL(response.url()).pathname === '/status' && response.ok(), { timeout: 30000 });
       }
-      expect(viewReads.filter(readAt => readAt > lastBusyStatusAt), 'View loads after the cover search ended.').toEqual([]);
+      expect(viewReads.filter(readAt => readAt > lastBusyStatusAt), readsSeen('No view load after the cover search ended.')).toEqual([]);
       expect(coverReads).toHaveLength(1);
     });
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);

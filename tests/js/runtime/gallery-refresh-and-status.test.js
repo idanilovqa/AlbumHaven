@@ -10214,6 +10214,25 @@ for (const size of [3, 30000]) {
   });
 }
 
+// FTC-COVERS-076: a scan's second commit reaches the page after the reload that followed the scan, while its cover
+// search runs. The reload it asks for must not wait for the search's end: until then it refused every named cover.
+test('an inventory change during a cover run is shown at once, and the covers named later cost one request', async () => {
+  const { context, calls, reloads, status, named } = coverRunPage(3);
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+  await status(false);
+  await status(true);
+  context.requestLibraryChangeViewRefresh(6);
+  await status(true);
+  assert.deepEqual([calls.viewReloads, reloads()], [1, false], 'the change waits for the cover run');
+  await named(['album-0']);
+  await named(['album-1']);
+  await status(true);
+  await status(false, { changed: true });
+  await status(false);
+  assert.deepEqual(calls.batches, ['/album-covers?ids=1,2']);
+  assert.deepEqual([calls.reads, calls.viewReloads, reloads()], [[], 1, false]);
+});
+
 test('a cover run that changed only albums this page does not hold reads nothing', async () => {
   const { calls, reloads, status, named } = coverRunPage(3);
   await status(true);

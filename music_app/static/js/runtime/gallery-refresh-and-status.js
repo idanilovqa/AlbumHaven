@@ -3252,7 +3252,8 @@ async function pollStatus() {
     if (
       state.ui.pendingInventoryMutationViewRefresh
       && inventoryRefreshAllowed
-      && !coverBusyNow
+      // A cover search alone holds nothing back: a reload left pending would refuse the covers the search names.
+      && !(coverBusyNow && busyNow)
       && !state.busy
       && !hasPendingSidebarNavigation()
     ) {

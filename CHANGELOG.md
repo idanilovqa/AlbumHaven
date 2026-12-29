@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.235 - 2026-12-28
+
+- Gallery: when another gallery view is chosen while more albums are loading, the albums that were on their way are asked for again instead of staying away until the next scroll.
+
 ## 0.12.234 - 2026-12-28
 
 - Covers: when automatic covers have been found, an open artist page or search reads only the changed albums' covers instead of loading the whole page again.

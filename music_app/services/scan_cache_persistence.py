@@ -12235,7 +12235,9 @@ _FEATURED_ROW_NOT_CURRENT = f"""
 
 
 def _synchronize_local_album_featured_artists_sql() -> str:
-    """Delete every synchronized credit the snapshot does not name, over the whole library."""
+    """Delete every synchronized credit the snapshot does not name, over the whole library. The snapshot does not name
+    an album whose songs are joined to another (album_bonus_joins): it keeps its credits, or it would be on no artist
+    once the join is taken apart."""
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -12247,12 +12249,24 @@ def _synchronize_local_album_featured_artists_sql() -> str:
           where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
           limit 1
         ),
-        {_CURRENT_FEATURED_ROWS_CTE}
+        {_CURRENT_FEATURED_ROWS_CTE},
+        joined_albums as (
+          select albums.id
+          from bootstrap_context
+          join library.album_bonus_joins joins on joins.library_id = bootstrap_context.library_id
+          join lateral (
+            select id from library.local_albums
+            where library_id = joins.library_id and album_key = joins.bonus_album_key
+            limit 1
+          ) as albums on true
+          where joins.state = 'joined' and joins.applied_at is not null
+        )
         delete from library.local_album_featured_artists
         using bootstrap_context
         where library.local_album_featured_artists.library_id = bootstrap_context.library_id
           and library.local_album_featured_artists.metadata ->> 'source'
               = any(%(synchronized_sources)s::text[])
+          and library.local_album_featured_artists.album_id not in (select id from joined_albums)
           {_FEATURED_ROW_NOT_CURRENT};
     """
 

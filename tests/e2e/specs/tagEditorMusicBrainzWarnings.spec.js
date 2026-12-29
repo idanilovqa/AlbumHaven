@@ -343,8 +343,9 @@ test("FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks
     const after = await songArtists();
     expect(after.filter((artist) => artist === changed)).toHaveLength(1);
     expect(after.filter((artist, place) => artist !== before[place])).toEqual([changed]);
-    expect(await readMatchAndExceptions({ artist: ARTIST, album: ALBUM })).toEqual({ match: 'release', exceptions: [
-      { field: 'artist', user_value: changed, musicbrainz_value: ARTIST }] });
+    // The save stores the answer; the comparison that follows it in the background records the exception.
+    await expect.poll(() => readMatchAndExceptions({ artist: ARTIST, album: ALBUM }), { timeout: 30_000 }).toEqual({
+      match: 'release', exceptions: [{ field: 'artist', user_value: changed, musicbrainz_value: ARTIST }] });
   });
 });
 

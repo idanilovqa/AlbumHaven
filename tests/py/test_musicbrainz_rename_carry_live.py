@@ -281,6 +281,56 @@ def test_live_one_song_s_new_artist_keeps_its_own_exception_or_unlinks_its_album
     assert _match_by_album(fixture) == {"Signal Atlas": ("automatic", RELEASE, 1)}
 
 
+@pytest.mark.parametrize("choice", ["continue", "unlink"])
+def test_live_an_answer_follows_its_song_s_file_moved_before_the_comparison(watcher_repair_inventory, choice):
+    """The answer names its file by path; a move between the save and the comparison must not lose the choice."""
+    from datetime import datetime, timezone
+
+    from music_app.services.moved_track_files import repoint_track_files
+    from music_app.services.musicbrainz_tag_edit_choice import apply_song_answers
+
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    _credit_the_songs(fixture)
+    [second] = [path for path in entries if "Tidewater" in path]
+    intent_id = _prepared_intent(fixture, entries, [second], choice, artist="Lumo Duo")
+    _complete(fixture, intent_id)
+    with isolatedPostgres._connect(fixture.setup_url) as moving, isolatedPostgres._connect(fixture.setup_url) as comparing:
+        assert repoint_track_files(moving, [
+            {"old_path": second, "new_path": second.replace("02. Tidewater", "02 - Tidewater")}]) == 1
+        # While the move is not finished, the comparison neither waits for it nor uses the answer up.
+        comparing.execute("set local lock_timeout = '2s'")
+        apply_song_answers(comparing, intent_id, datetime.now(timezone.utc))
+        comparing.commit()
+        moving.commit()
+    assert _match_by_album(fixture) == {"Signal Atlas": ("automatic", RELEASE, 1)}
+
+    _compare(fixture)
+
+    if choice == "unlink":
+        assert _match_by_album(fixture) == {"Signal Atlas": (None, None, 0)}
+    else:
+        assert ("Signal Atlas", "artist", "Lumo Duo", "Oru Sund", "confirmed_edit") in _exceptions(fixture)
+
+
+def test_live_a_move_to_a_path_already_held_leaves_the_waiting_answer_at_its_file(watcher_repair_inventory):
+    from music_app.services.moved_track_files import repoint_track_files
+
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    _credit_the_songs(fixture)
+    [second] = [path for path in entries if "Tidewater" in path]
+    [third] = [path for path in entries if "Copper Sky" in path]
+    _complete(fixture, _prepared_intent(fixture, entries, [second], "continue", artist="Lumo Duo"))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert repoint_track_files(connection, [{"old_path": second, "new_path": third}]) == 0
+        connection.commit()
+
+    _compare(fixture)
+
+    assert ("Signal Atlas", "artist", "Lumo Duo", "Oru Sund", "confirmed_edit") in _exceptions(fixture)
+
+
 def test_live_an_album_matched_by_hand_after_the_save_is_not_unlinked_by_its_answer(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     entries, _old_key = _seed_matched_album(fixture, "automatic")

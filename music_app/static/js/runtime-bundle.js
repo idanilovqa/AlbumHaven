@@ -44344,6 +44344,19 @@ function mountAlertsAppearanceEditor(detail) {
     let heldPush = false;
 
     let compareRows = false;
+
+
+    const countRowsAbove = (change) => {
+      const at = scrollsItself && !horizontal ? Math.floor(Number(list.scrollTop) / getStride()) : -1;
+      const first = at > 0 ? items[at] : null;
+      const listed = items.length;
+      change();
+      if (!first) return 0;
+      for (let came = 0; came <= items.length - listed; came += 1) {
+        if (items[at + came]?.key === first.key) return came;
+      }
+      return 0;
+    };
     const releaseHeld = () => {
       if (heldItems) {
         items = heldItems;
@@ -44434,19 +44447,10 @@ function mountAlertsAppearanceEditor(detail) {
     const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && endInView());
 
 
-    const renderNow = () => {
+
+    const renderNow = (above = 0) => {
       trimKeptRoom();
-
-      let above = 0;
-      if (heldItems && !mustWait(heldPush)) {
-        const at = scrollsItself && !horizontal ? Math.floor(Number(list.scrollTop) / getStride()) : -1;
-        const first = at > 0 ? items[at] : null;
-        releaseHeld();
-
-        let now = at;
-        while (first && now < items.length && items[now].key !== first.key) now += 1;
-        if (first && now < items.length) above = now - at;
-      }
+      if (heldItems && !mustWait(heldPush)) above = countRowsAbove(releaseHeld);
       if (scrollsItself || forcedOffset !== null) {
         renderPass(2, false);
         if (above) {
@@ -44585,7 +44589,7 @@ function mountAlertsAppearanceEditor(detail) {
     const schedule = (event) => {
       if (event?.type === 'scroll') scrolledSincePass = true;
       if (disposed || frame) return;
-      frame = global.requestAnimationFrame(renderNow);
+      frame = global.requestAnimationFrame(() => renderNow());
     };
 
 
@@ -44636,11 +44640,11 @@ function mountAlertsAppearanceEditor(detail) {
       }
       heldItems = null;
       const previousSelectedKey = selectedKey;
-      items = Array.isArray(nextItems) ? nextItems : [];
+      const above = countRowsAbove(() => { items = Array.isArray(nextItems) ? nextItems : []; });
       compareRows = Boolean(rowVersion);
       selectedKey = String(nextSelectedKey || '');
       footerText = String(nextFooter || '');
-      renderNow();
+      renderNow(above);
       if (selectedKey !== previousSelectedKey) {
         reveal(selectedKey);
         renderNow();
@@ -85499,8 +85503,12 @@ function findReturnSection(found) {
   return holding.find(section => section.group.artist === found.group.artist) || holding[0] || null;
 }
 
+const isAtLoadedEnd = scroll => scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 2;
+
+
+
 async function alignReturnAlbum(attempt, place, found) {
-  if (typeof virtualGrid === 'undefined' || !virtualGrid) return;
+  if (typeof virtualGrid === 'undefined' || !virtualGrid) return false;
   const scroll = document.getElementById('albums-scroll');
 
 
@@ -85509,7 +85517,7 @@ async function alignReturnAlbum(attempt, place, found) {
   if (!section) {
 
     await waitWhileReturning(attempt, () => !(section = findReturnSection(found)));
-    if (!section || !attempt.active) return;
+    if (!section || !attempt.active) return false;
     virtualGrid.scrollToArtist?.(section.group.artist);
   }
   const anchor = {
@@ -85525,14 +85533,17 @@ async function alignReturnAlbum(attempt, place, found) {
 
   let previousTop = null;
   let stable = 0;
+  let stoppedAtEnd = false;
   for (let frame = 0; frame < RETURN_ALIGN_FRAMES && stable < RETURN_STABLE_FRAMES; frame += 1) {
-    if (!attempt.active) return;
+    if (!attempt.active) return false;
     virtualGrid.restoreOwnedScrollAnchor(anchor);
     virtualGrid.render();
+    stoppedAtEnd = isAtLoadedEnd(scroll);
     stable = previousTop === scroll.scrollTop ? stable + 1 : 0;
     previousTop = scroll.scrollTop;
     await waitForReturnFrame();
   }
+  return stoppedAtEnd;
 }
 
 
@@ -85599,25 +85610,27 @@ async function returnToGalleryPlace(attempt, place) {
     if (scroll && attempt.active) scroll.scrollTop = place.top;
   }
   if (!found || !attempt.active) return;
-  await alignReturnAlbum(attempt, place, found);
+  let stoppedAtEnd = await alignReturnAlbum(attempt, place, found);
   if (attempt.active && isReturnViewLoading()) {
     if (!await waitWhileReturning(attempt, isReturnViewLoading)) return;
     found = findReturnAlbum(place.album, place.artist);
-    if (found) await alignReturnAlbum(attempt, place, found);
+    if (found) stoppedAtEnd = await alignReturnAlbum(attempt, place, found);
   }
 
 
 
 
   const scroll = document.getElementById('albums-scroll');
-  const atLoadedEnd = () => scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 2;
-  for (let page = 0; found && page < RETURN_PAGE_LIMIT; page += 1) {
-    if (!attempt.active || !isPagedRootGallery() || !state.view.gallery_page?.has_more || !atLoadedEnd()) break;
-    const onItsWay = isRootGalleryPageRequestLoading();
-    if (!await loadNextRootGalleryPage() && !onItsWay) break;
-    if (!await waitWhileReturning(attempt, isRootGalleryPageRequestLoading)) return;
+  for (let page = 0; found && stoppedAtEnd && page < RETURN_PAGE_LIMIT; page += 1) {
+    if (!attempt.active || !isPagedRootGallery()) break;
+    if (isAtLoadedEnd(scroll)) {
+      if (!state.view.gallery_page?.has_more) break;
+      const onItsWay = isRootGalleryPageRequestLoading();
+      if (!await loadNextRootGalleryPage() && !onItsWay) break;
+      if (!await waitWhileReturning(attempt, isRootGalleryPageRequestLoading)) return;
+    }
     found = findReturnAlbum(place.album, place.artist);
-    if (found) await alignReturnAlbum(attempt, place, found);
+    if (found) stoppedAtEnd = await alignReturnAlbum(attempt, place, found);
   }
   if (!attempt.active) return;
 

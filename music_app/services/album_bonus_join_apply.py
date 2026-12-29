@@ -338,7 +338,8 @@ where joins.library_id = joined.library_id and joins.bonus_album_key = joined.bo
 # No longer applied: the carried ratings unchanged since leave the main album while the bonus album's row still
 # holds the original, and a join the pass ends (a reason
 # given) is recorded apart. Only a record still as the pass read it: one joined for a reason given, one already
-# apart for none (the user's, whose reason stays).
+# apart for none (the user's, whose reason stays). A bonus album without its own artist's credit gets it back: a full
+# scan took it while the album held no song, and the Gallery lists an album by its credits.
 _NOT_APPLIED_SQL = """
 with ended as (
   select joins.library_id, joins.bonus_album_key, joins.main_album_key, joins.carried, given.reason
@@ -354,6 +355,18 @@ with ended as (
     and ratings.rating is not distinct from carried.rating and ratings.updated_at = carried.updated_at
     and exists (select 1 from library.local_albums bonus where bonus.library_id = ended.library_id
                 and bonus.album_key = ended.bonus_album_key)
+), credited as (
+  insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind, metadata)
+  select ended.library_id, bonus.id, bonus.artist_id, 'owner', '{"source": "runtime_scan_cache"}'::jsonb
+  from ended
+  cross join lateral (
+    select albums.id, albums.artist_id from library.local_albums albums
+    where albums.library_id = ended.library_id and albums.album_key = ended.bonus_album_key
+    offset 0) bonus
+  where bonus.artist_id is not null and not exists (
+    select 1 from library.local_album_featured_artists held
+    where held.album_id = bonus.id and held.featured_kind = 'owner')
+  on conflict (library_id, album_id, artist_id, featured_kind) do nothing
 )
 update library.album_bonus_joins joins
 set state = 'apart', reason = coalesce(ended.reason, joins.reason),

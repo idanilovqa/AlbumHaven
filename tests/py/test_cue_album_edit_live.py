@@ -124,7 +124,8 @@ def _service(fixture):
 
     return CueCorrectionService(fixture.config, connect=isolatedPostgres._connect,
                                 write_enabled=lambda _library_id: True,
-                                external_writer=SimpleNamespace(write_program=write_program))
+                                external_writer=SimpleNamespace(
+                                    write_program=write_program, has_retained_revision=lambda **_kwargs: False))
 
 
 def _payload(track, **edit):

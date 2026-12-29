@@ -482,6 +482,43 @@ test('while its scroll bar is held a list takes in no rows read ahead, and lists
   virtualList.dispose();
 });
 
+test('rows a render brings above the first one on screen leave it where it is, and nothing else moves the list', () => {
+  const { api, frames } = loadVirtualList();
+  const list = createList();
+  const virtualList = api.create({ list, renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>` });
+  const rows = makeItems(100);
+  const came = (prefix, count) => Array.from({ length: count }, (_value, index) => ({ key: `${prefix}-${index}` }));
+  const scrollTo = (top) => {
+    list.scrollTop = top;
+    list.emit('scroll');
+    frames.splice(0).forEach((frame) => frame());
+  };
+  virtualList.render(rows, '', { ahead: true, pushes: false });
+
+  // Row 50 is the first on screen, 10 px of it scrolled away. Three rows come above it, two below.
+  scrollTo(50 * 68 + 10);
+  const listed = [...rows.slice(0, 30), ...came('above', 3), ...rows.slice(30, 80), ...came('below', 2), ...rows.slice(80)];
+  virtualList.render(listed, '', { ahead: true, pushes: false });
+  assert.equal(list.scrollTop, 53 * 68 + 10);
+  assert.ok(mountedKeys(list.innerHTML).includes('album-50'));
+
+  // The same rows again, rows only below, the first row moved down the list, and rows gone: the list stays.
+  const moved = [...listed.filter(({ key }) => key !== 'album-50'), { key: 'album-50' }];
+  for (const next of [listed, [...listed, ...came('last', 5)], [...moved, ...came('later', 5)], rows.slice(10)]) {
+    virtualList.render(listed, '');
+    scrollTo(53 * 68 + 10);
+    virtualList.render(next, '', { ahead: true, pushes: false });
+    assert.equal(list.scrollTop, 53 * 68 + 10);
+  }
+
+  // At the top the rows that came are shown.
+  scrollTo(0);
+  virtualList.render([...came('first', 3), ...listed], '');
+  assert.equal(list.scrollTop, 0);
+  assert.equal(mountedKeys(list.innerHTML)[0], 'first-0');
+  virtualList.dispose();
+});
+
 test('dispose removes listeners and cancels later rendering', () => {
   const { api, frames } = loadVirtualList();
   const list = createList();

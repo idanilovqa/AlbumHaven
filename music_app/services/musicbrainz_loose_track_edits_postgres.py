@@ -13,8 +13,8 @@ from psycopg.rows import dict_row
 
 from music_app.services.edits_queue_states import QueueFilter
 from music_app.services.loose_track_states import (
-    CHANGES as _CHANGES, HELD_SQL, HOLD_TRACK_SQL, folders_not_held_sql, hold_folders, keys_of, listed_keys,
-    many_changes_sql, write_many)
+    CHANGES as _CHANGES, FOLDERS_HELD_SQL, HELD_SQL, HOLD_TRACK_SQL, held_folders_sql, keys_of, listed_keys,
+    many_changes_sql, with_folders_held, write_many)
 from music_app.services.musicbrainz_corrections_postgres import LOOSE_WRITTEN_NOW_SQL, leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_track_edits import KIND, album_written
@@ -106,8 +106,6 @@ _DECIDE = f"""
         decision = %(decision)s, decided_at = %(now)s, decided_by_account_id = %(account_id)s,
         leaves_at = case when %(decision)s = 'undone' then {_LEAVES} else changes.leaves_at end
 """
-_PICKED_FOLDERS_SQL = folders_not_held_sql(
-    _active_library_cte(), "unnest(%(track_ids)s::bigint[], %(fields)s::text[])")
 # The picked rows are a page at most, computed once and each joined by the table's key; a single one is named itself.
 _PICKED_SQL = _active_library_cte() + """,
     picked as materialized (
@@ -125,22 +123,25 @@ _IS_THE_ONE_SQL = _IS_CHANGE_SQL.format(track_id="(%(track_ids)s::bigint[])[1]",
     name: f"(%({name}s)s::text[])[1]" for name in ("field", "current_value", "proposed_value")})
 
 
-def _picked_writes(sets: str, *, only: str = "true") -> tuple[str, str]:
-    """The update that ``sets`` the picked changes which meet ``only``: of one, and of many for write_many. Each tells
-    how many were ``written``."""
+def _picked_writes(sets: str, *, only: str = "true") -> tuple[str, str, str]:
+    """The update that ``sets`` the picked changes which meet ``only``: of one, of many for write_many, and of those with
+    songs of an untagged folder, for with_folders_held. Each tells how many were ``written``."""
     return (f"""{_active_library_cte()}, written as (
       update {_CHANGES} changes set {sets}
       from active_library where {_IS_THE_ONE_SQL} and {only}
       returning 1
     )
     select count(*) as written from written
-""", many_changes_sql(_PICKED_SQL, sets=sets, source="active_library, picked", where=f"{_IS_PICKED_SQL} and {only}"))
+""", many_changes_sql(_PICKED_SQL, sets=sets, source="active_library, picked", where=f"{_IS_PICKED_SQL} and {only}"),
+            many_changes_sql(_PICKED_SQL + held_folders_sql("picked"), sets=sets, source="active_library, picked",
+                             where=f"{FOLDERS_HELD_SQL} and {_IS_PICKED_SQL} and {only}",
+                             result="select count(*) as written, (select id from busy) as busy from written"))
 
 
-_DECIDE_ONE_SQL, _DECIDE_PICKED_SQL = _picked_writes(_DECIDE, only="changes.leaves_at > %(now)s")
+_DECIDE_ONE_SQL, _DECIDE_PICKED_SQL, _DECIDE_FOLDERS_SQL = _picked_writes(_DECIDE, only="changes.leaves_at > %(now)s")
 # Redo of the picked ones: a certain change is applied again and one that waited is approved, whenever it had left the
 # queue. Where the old value is already back in the file, the write starts anew; where it is still owed, it no longer is.
-_REDO_ONE_SQL, _REDO_PICKED_SQL = _picked_writes(f"""
+_REDO_ONE_SQL, _REDO_PICKED_SQL, _REDO_FOLDERS_SQL = _picked_writes(f"""
         decision = case when changes.state = 'review' then 'approved' end, decided_at = %(now)s,
         decided_by_account_id = %(account_id)s,
         written_at = case when changes.put_back_at is null then changes.written_at end, put_back_at = null,
@@ -165,10 +166,12 @@ _NEXT_TRACKS_SQL = f"""
       order by changes.track_id
       limit %(limit)s
     ), listed as materialized (
-      select own.track_id, own.field, own.state = any(%(from_states)s::text[]) and own.on_page as decidable
+      select own.track_id, own.field, own.current_value, own.proposed_value,
+             own.state = any(%(from_states)s::text[]) and own.on_page as decidable
       from page
       cross join lateral (
-        select changes.track_id, changes.field, {_STATE_SQL} as state, coalesce((
+        select changes.track_id, changes.field, changes.current_value, changes.proposed_value,
+               {_STATE_SQL} as state, coalesce((
                  select matches.observed_at <= %(started_at)s from library.local_track_musicbrainz_matches matches
                  where matches.library_id = changes.library_id and matches.track_id = changes.track_id), false)
                  and (%(rests)s::jsonb is null or changes.decided_at is null
@@ -179,13 +182,16 @@ _NEXT_TRACKS_SQL = f"""
           and {_IN_RESTS_SQL} offset 0
       ) own
     )"""
-_NEXT_FOLDERS_SQL = folders_not_held_sql(_NEXT_TRACKS_SQL, "(select track_id, field from listed where decidable)")
+# One statement reads the page, takes its folders and decides. A change that meanwhile became another one is left.
 _DECIDE_NEXT_TRACKS_SQL = many_changes_sql(
-    _NEXT_TRACKS_SQL, sets=_DECIDE, source="listed",
-    where=f"""listed.decidable and changes.library_id = %(library_id)s and changes.track_id = listed.track_id
-        and changes.field = listed.field and {_STATE_SQL} = any(%(from_states)s::text[])""",
+    _NEXT_TRACKS_SQL + held_folders_sql("(select track_id, field from listed where decidable)"),
+    sets=_DECIDE, source="listed",
+    where=f"""{FOLDERS_HELD_SQL} and listed.decidable
+        and changes.library_id = %(library_id)s and changes.track_id = listed.track_id
+        and changes.field = listed.field and changes.current_value = listed.current_value
+        and changes.proposed_value = listed.proposed_value and {_STATE_SQL} = any(%(from_states)s::text[])""",
     result="""select (select max(track_id) from page) as last_track_id, (select count(*) from page) as tracks,
-           (select count(*) from written) as decided""")
+           (select count(*) from written) as decided, (select id from busy) as busy""")
 # The album and artist of every song of the folders the picked changes, as they are stored, are of (0952).
 _FOLDER_CHANGES_SQL = _active_library_cte() + f""",
     folders as materialized (
@@ -287,8 +293,7 @@ def loose_params(queue_filter: QueueFilter | None, section: str | None = None) -
 def decide_next_tracks(connection: Any, params: Mapping[str, object]) -> dict[str, object]:
     """One page of a decision on everything listed: its ``last_track_id``, how many ``tracks`` and how many changes were
     ``decided``. The transaction must be open."""
-    hold_folders(connection, _NEXT_FOLDERS_SQL, params)
-    return write_many(connection, _DECIDE_NEXT_TRACKS_SQL, params)
+    return with_folders_held(connection, lambda: write_many(connection, _DECIDE_NEXT_TRACKS_SQL, params))
 
 
 class LooseTrackEdits:
@@ -328,30 +333,32 @@ class LooseTrackEdits:
         """Record ``decision`` ("approved", "undone", "redo" to take an undone one back, or None to withdraw an
         approval) for the picked changes in one of ``from_states``; how many were decided. The album or artist of one
         song of an untagged folder is decided for all its songs: they are one release or none."""
-        picked = self._with_their_folders(picked)
+        of_folders = self._changes_of_their_folders(picked)
+        picked = list({(int(row["track_id"]), row["field"]): row for row in (*picked, *of_folders)}.values())
         params = {
             "decision": decision, "from_states": list(from_states), "account_id": actor_account_id, "now": now,
             "track_ids": [int(row["track_id"]) for row in picked],
             "fields": [str(row["field"]) for row in picked],
             "current_values": [str(row["current_value"]) for row in picked],
             "proposed_values": [str(row["proposed_value"]) for row in picked]}
-        one, many = (_REDO_ONE_SQL, _REDO_PICKED_SQL) if decision == "redo" else (_DECIDE_ONE_SQL, _DECIDE_PICKED_SQL)
-        with self._connect(self._database_url) as connection, connection.transaction():
-            if any(row["field"] in ("album", "artist") for row in picked):
-                hold_folders(connection, _PICKED_FOLDERS_SQL, params)
+        one, many, with_folders = ((_REDO_ONE_SQL, _REDO_PICKED_SQL, _REDO_FOLDERS_SQL) if decision == "redo"
+                                   else (_DECIDE_ONE_SQL, _DECIDE_PICKED_SQL, _DECIDE_FOLDERS_SQL))
+        with self._connect(self._database_url) as connection:
+            if of_folders:
+                return int(with_folders_held(connection, lambda: write_many(connection, with_folders, params))["written"])
             if len(picked) > 1:
                 return int(write_many(connection, many, params)["written"])
             with connection.cursor(row_factory=dict_row) as cursor:
                 return int(cursor.execute(one, params).fetchone()["written"])
 
-    def _with_their_folders(self, picked: list[Mapping[str, object]]) -> list[Mapping[str, object]]:
+    def _changes_of_their_folders(self, picked: list[Mapping[str, object]]) -> list[dict[str, object]]:
+        """The album and artist changes of all songs of the picked ones' untagged folders; none without a folder."""
         named = [row for row in picked if row["field"] in ("album", "artist")]
-        rows = self._rows(_FOLDER_CHANGES_SQL, {
+        return self._rows(_FOLDER_CHANGES_SQL, {
             "track_ids": [int(row["track_id"]) for row in named],
             "current_values": [str(row["current_value"]) for row in named],
             "proposed_values": [str(row["proposed_value"]) for row in named],
             "fields": [str(row["field"]) for row in named]}) if named else []
-        return list({(int(row["track_id"]), row["field"]): row for row in (*picked, *rows)}.values())
 
     def clear_applied(self, *, now: datetime) -> int:
         """Clear applied: every applied, written or undone change leaves the queue. A put-back still owed is made."""

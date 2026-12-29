@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  offscreenHeadlessArgs,
   resolveBrowserProjectUse,
   resolveRuntimeFlags,
 } = require('../../scripts/playwright-runtime-flags.cjs');
@@ -15,14 +16,14 @@ test('resolveBrowserProjectUse uses the verified Chrome executable without chang
       browserName: 'chromium',
       serviceWorkers: 'block',
       launchOptions: {
-        args: ['--disable-stack-profiler'],
+        args: ['--disable-stack-profiler', ...offscreenHeadlessArgs()],
         executablePath: 'C:\\runner-tools\\chrome-win64\\chrome.exe',
       },
     },
   );
   assert.deepEqual(
     resolveBrowserProjectUse('chrome', {}),
-    { browserName: 'chromium', serviceWorkers: 'block', channel: 'chrome', launchOptions: { args: ['--disable-stack-profiler'] } },
+    { browserName: 'chromium', serviceWorkers: 'block', channel: 'chrome', launchOptions: { args: ['--disable-stack-profiler', ...offscreenHeadlessArgs()] } },
   );
 });
 
@@ -31,6 +32,20 @@ test('resolveBrowserProjectUse blocks the device-copy worker unless a spec allow
     assert.equal(resolveBrowserProjectUse(browser, {}).serviceWorkers, 'block', browser);
   }
   assert.equal(resolveBrowserProjectUse('chromium', { PLAYWRIGHT_SERVICE_WORKERS: 'allow' }).serviceWorkers, 'allow');
+});
+
+test('offscreenHeadlessArgs moves only local headless Windows windows off the screen', () => {
+  const args = (overrides) => offscreenHeadlessArgs({ argv: ['test'], env: {}, platform: 'win32', ...overrides });
+
+  assert.deepEqual(args(), ['--window-position=-32000,-32000']);
+  assert.deepEqual(args({ platform: 'linux' }), []);
+  assert.deepEqual(args({ env: { CI: 'true' } }), []);
+  assert.deepEqual(args({ env: { PWDEBUG: '1' } }), []);
+  assert.deepEqual(args({ env: { PLAYWRIGHT_HEADLESS: 'false' } }), []);
+
+  const env = {};
+  assert.deepEqual(args({ argv: ['test', '--headed'], env }), []);
+  assert.deepEqual(args({ env }), [], 'a worker of a headed run stays headed');
 });
 
 test('resolveRuntimeFlags parses run-timeout-ms and removes it from Playwright passthrough args', () => {

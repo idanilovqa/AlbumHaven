@@ -197,6 +197,19 @@
     let heldPush = false;
     // Whether the next pass compares the mounted rows with their items: after a render, never for a scroll.
     let compareRows = false;
+    // Runs `change`, which gives the list its new items. Answers how many rows came above the first one on screen of a
+    // list scrolled down: it is looked for no further than the rows that came, so a row that only moved is not followed.
+    const countRowsAbove = (change) => {
+      const at = scrollsItself && !horizontal ? Math.floor(Number(list.scrollTop) / getStride()) : -1;
+      const first = at > 0 ? items[at] : null;
+      const listed = items.length;
+      change();
+      if (!first) return 0;
+      for (let came = 0; came <= items.length - listed; came += 1) {
+        if (items[at + came]?.key === first.key) return came;
+      }
+      return 0;
+    };
     const releaseHeld = () => {
       if (heldItems) {
         items = heldItems;
@@ -287,19 +300,10 @@
     const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && endInView());
     // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
     // read once its end is back in view.
-    const renderNow = () => {
+    // `above`: how many rows this render brought above the ones on screen. The first of these stays where it is.
+    const renderNow = (above = 0) => {
       trimKeptRoom();
-      // Rows that waited may stand above the ones on screen of a scrolled list: the first of these stays where it is.
-      let above = 0;
-      if (heldItems && !mustWait(heldPush)) {
-        const at = scrollsItself && !horizontal ? Math.floor(Number(list.scrollTop) / getStride()) : -1;
-        const first = at > 0 ? items[at] : null;
-        releaseHeld();
-        // They only came, so it stands no higher than before: looked for past the rows that came above it.
-        let now = at;
-        while (first && now < items.length && items[now].key !== first.key) now += 1;
-        if (first && now < items.length) above = now - at;
-      }
+      if (heldItems && !mustWait(heldPush)) above = countRowsAbove(releaseHeld);
       if (scrollsItself || forcedOffset !== null) {
         renderPass(2, false);
         if (above) {
@@ -438,7 +442,7 @@
     const schedule = (event) => {
       if (event?.type === 'scroll') scrolledSincePass = true;
       if (disposed || frame) return;
-      frame = global.requestAnimationFrame(renderNow);
+      frame = global.requestAnimationFrame(() => renderNow());
     };
 
     // Opening the modal changes this viewport without resizing the window.
@@ -489,11 +493,11 @@
       }
       heldItems = null;
       const previousSelectedKey = selectedKey;
-      items = Array.isArray(nextItems) ? nextItems : [];
+      const above = countRowsAbove(() => { items = Array.isArray(nextItems) ? nextItems : []; });
       compareRows = Boolean(rowVersion);
       selectedKey = String(nextSelectedKey || '');
       footerText = String(nextFooter || '');
-      renderNow();
+      renderNow(above);
       if (selectedKey !== previousSelectedKey) {
         reveal(selectedKey);
         renderNow();

@@ -51,7 +51,7 @@ _REPOINT_SQL = """
     ),
     -- Per library, as the track key's index leads with it; offset 0 keeps the lookup per moved file.
     keyed as (
-      select track.id, moved.new_path
+      select track.id, moved.old_path, moved.new_path
       from moved
       cross join library.libraries libraries
       cross join lateral (
@@ -62,12 +62,28 @@ _REPOINT_SQL = """
         select true from library.local_tracks existing
         where existing.library_id = libraries.id and existing.track_key = moved.new_path limit 1) is null
     ),
+    -- A saved answer about a song's artist that the comparison has not applied yet (musicbrainz_tag_edit_choice)
+    -- names its file by path: it follows the file, or the choice would be lost.
+    answered as (
+      update library.tag_edit_intents intent
+         set changes = (
+           select jsonb_agg(change || jsonb_build_object('path', coalesce(
+             (select keyed.new_path from keyed where keyed.old_path = change ->> 'path' limit 1), change ->> 'path'))
+             order by position)
+           from jsonb_array_elements(intent.changes) with ordinality as held(change, position))
+       where intent.changes @> '[{"song_artist_answer": "waiting"}]' and intent.status = 'completed'
+         and exists (select 1 from jsonb_array_elements(intent.changes) as held(change)
+                     join keyed on keyed.old_path = change ->> 'path')
+      returning intent.id
+    ),
     tracks as (
       update library.local_tracks
          set track_key = keyed.new_path
         from keyed
        where library.local_tracks.id = any(array(select id from keyed))
          and library.local_tracks.id = keyed.id
+         -- The answers first, as the comparison takes them: an answer, then its songs.
+         and (select count(*) from answered) >= 0
       returning library.local_tracks.id
     )
     update library.local_track_files files

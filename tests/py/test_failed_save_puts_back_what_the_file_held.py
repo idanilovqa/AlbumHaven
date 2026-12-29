@@ -10,6 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 from mutagen.easyid3 import EasyID3
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, ID3
+from mutagen.mp4 import MP4, MP4Cover
 
 from music_app.routes import api_wave_a_asgi_routes
 from music_app.services import (
@@ -18,6 +21,7 @@ from music_app.services import (
 )
 from music_app.services.media_write_reservations import MediaFileChanged
 from music_app.services.tag_edit_intents_postgres import _validate_changes
+from tests.py.lossless_formats_testing import decodes_cleanly, write_tagged_track
 
 
 def _mp3(path, tags):
@@ -267,9 +271,9 @@ def _saved(jobs, workers=4, meanwhile=lambda: None):
 def _opens(monkeypatch):
     opened, open_file = [], metadata.MutagenFile
 
-    def counted(path, *args, **kwargs):
-        opened.append(str(path))
-        return open_file(path, *args, **kwargs)
+    def counted(source, *args, **kwargs):
+        opened.append(str(getattr(source, "name", source)))  # a path, or a file without its pictures
+        return open_file(source, *args, **kwargs)
 
     monkeypatch.setattr(metadata, "MutagenFile", counted)
     return opened
@@ -285,6 +289,71 @@ def test_a_save_opens_each_file_no_more_often_than_before(monkeypatch, tmp_path)
     assert sorted(opened) == sorted(songs * 2)
     assert all(values.tags == {"genre": ["Rock"], "title": ["Song"]} for values in held.values())
     assert all(_held(Path(song)) == {**_FULL, "title": ["New"], "genre": ["Jazz"]} for song in songs)
+
+
+_PICTURE = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 40
+
+
+def _add_picture(path):
+    if path.suffix == ".flac":
+        audio, picture = FLAC(path), Picture()
+        picture.data, picture.mime, picture.type = _PICTURE, "image/png", 3
+        audio.add_picture(picture)
+    else:
+        audio = MP4(path)
+        audio["covr"] = [MP4Cover(_PICTURE, MP4Cover.FORMAT_PNG)]
+    audio.save()
+
+
+def _picture(path):
+    return FLAC(path).pictures[0].data if path.suffix == ".flac" else bytes(MP4(path)["covr"][0])
+
+
+@pytest.mark.parametrize("suffix", [".flac", ".m4a", ".ogg", ".wv", ".tta"])
+@pytest.mark.parametrize("title", ["New", "New" * 9000], ids=["fits", "moves the audio"])
+def test_every_kind_of_song_is_written_whole_from_its_opened_tags(monkeypatch, tmp_path, suffix, title):
+    path = write_tagged_track(tmp_path / f"01{suffix}", seconds=1, encoder={".flac": "flac"}.get(suffix), tags={
+        "title": "Song", "artist": "Artist", "album": "Album"})
+    with_picture = suffix in (".flac", ".m4a")
+    if with_picture:
+        _add_picture(path)
+    opened = _opens(monkeypatch)
+
+    held = _saved([(str(path), {"path": str(path)}, {"title": title})])
+
+    assert opened == [str(path)] * 2 and held[str(path)].tags == {"title": ["Song"]}
+    audio = metadata.open_tag_file(path, easy=True)
+    assert {name: audio.get(name) for name in ("title", "artist", "album")} == {
+        "title": [title], "artist": ["Artist"], "album": ["Album"]}
+    assert not with_picture or _picture(path) == _PICTURE
+    assert decodes_cleanly(path) == pytest.approx(1, abs=0.1)
+
+
+@pytest.mark.parametrize("suffix", [".mp3", ".flac"])
+def test_reading_a_write_back_loads_no_picture_and_still_finds_a_wrong_value(monkeypatch, tmp_path, suffix):
+    path = tmp_path / f"01{suffix}"
+    if suffix == ".mp3":
+        _mp3(path, _FULL)
+        tags = ID3(path)
+        tags.add(APIC(encoding=3, mime="image/png", type=3, desc="", data=_PICTURE))
+        tags.save(path)
+    else:
+        write_tagged_track(path, seconds=1, encoder="flac", tags={"title": "Song"})
+        _add_picture(path)
+    read, open_file = [], metadata.MutagenFile
+
+    def noted(source, *args, **kwargs):
+        audio = open_file(source, *args, **kwargs)
+        read.append(_PICTURE[:64] in source.read(-1) if hasattr(source, "read") and not source.seek(0) else True)
+        return audio
+
+    monkeypatch.setattr(metadata, "MutagenFile", noted)
+    metadata.apply_text_repairs_to_file(path, {"title": "New"})
+    assert read == [True, False], "the write needs the picture, the check of its text does not"
+
+    monkeypatch.setattr(metadata, "open_written_tags", lambda target: {"title": ["Other"]})
+    with pytest.raises(metadata.TagVerificationError):
+        metadata.apply_text_repairs_to_file(path, {"title": "Newer"})
 
 
 def test_opened_tags_past_the_memory_limit_are_opened_again_by_the_write(monkeypatch, tmp_path):

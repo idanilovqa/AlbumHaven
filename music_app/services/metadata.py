@@ -708,6 +708,17 @@ def open_tag_file(path: Path, *, easy: bool):
     return ApeTagFile(path) if is_apev2_tagged(audio) else audio
 
 
+def open_written_tags(path: Path):
+    """The file's tags read back after a write. MP3 and FLAC pictures are skipped, not loaded: only text is compared."""
+    from music_app.services.art_free_tag_reader import open_art_free
+
+    view = open_art_free(path) if path.suffix.lower() in {".mp3", ".flac"} else None
+    if view is None:
+        return open_tag_file(path, easy=True)
+    with view:
+        return MutagenFile(view, easy=True)
+
+
 class TagVerificationError(RuntimeError):
     """The file was saved but does not hold a requested value (ID3 stores the year 200 as "0200")."""
 
@@ -786,7 +797,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     if requested_standard_fields:
         try:
             with file_write_step("read_back", file_unchanged=not standard_fields_changed):
-                verified_audio = open_tag_file(path, easy=True)
+                verified_audio = open_written_tags(path)
                 if verified_audio is None:
                     raise RuntimeError("the file is no longer one with tags")
         except Exception as exc:

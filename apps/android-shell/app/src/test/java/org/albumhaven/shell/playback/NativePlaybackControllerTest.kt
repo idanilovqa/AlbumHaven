@@ -1128,6 +1128,17 @@ class NativePlaybackControllerTest {
     }
 
     @Test
+    fun everyPositionNamesTheMomentItWasRead() {
+        val harness = ControllerHarness(first, outputModel = true)
+        harness.load(1, first)
+        harness.runUntil { harness.events.count { it is NativePlaybackEvent.Position } >= 2 }
+
+        val (earlier, later) = harness.events.filterIsInstance<NativePlaybackEvent.Position>().takeLast(2).map { it.snapshot.positionAtMs!! }
+        assertTrue("$earlier, then $later", later - earlier >= NativePlaybackController.POSITION_INTERVAL_MS)
+        assertEquals(harness.controller.snapshot.positionAtMs, later)
+    }
+
+    @Test
     fun aSeekReportsItsTargetUntilItCutsOverAndNeverMovesBack() {
         val long = SyntheticTrack(tag = 3, frames = 20L * RATE)
         val harness = ControllerHarness(long)

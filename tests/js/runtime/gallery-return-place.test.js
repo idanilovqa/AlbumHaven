@@ -423,6 +423,29 @@ test('a page already on its way when the series is aligned is waited for, not as
   assert.equal(calls.done, 1);
 });
 
+test('the last page may arrive in any frame of the alignment, the one after its last step too: the album stands at its place', async () => {
+  for (let arrival = 1; arrival <= 14; arrival += 1) {
+    const loading = { arrived: false };
+    const { context, calls, scroll, place } = seriesEndingAtItsAlbum({ nextPages: [], loading });
+    let frames = 0;
+    context.scheduleBrowserAnimationFrame = callback => setImmediate(() => {
+      frames += 1;
+      if (frames === arrival) {
+        loading.arrived = true;
+        context.state.view.gallery_page.has_more = false;
+      }
+      callback();
+    });
+    context.isRootGalleryPageRequestLoading = () => !loading.arrived;
+    context.loadNextRootGalleryPage = async () => false;
+
+    await context.initReturnPlace();
+
+    assert.equal(scroll.scrollTop, place.top, `the page arrived in frame ${arrival}`);
+    assert.equal(calls.done, 1);
+  }
+});
+
 test('a scroll or press while the rows below the album are awaited takes over: the page comes, the gallery is not moved again', async () => {
   for (const input of ['wheel', 'touchstart', 'keydown', 'pointerdown']) {
     const loading = { arrived: false };

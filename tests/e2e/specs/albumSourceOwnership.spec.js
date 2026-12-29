@@ -592,6 +592,8 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
   const other = await freshBrowserSession.create();
   let renameShownAt = 0;
   let lastBusyStatusAt = 0;
+  // The page's last status check: only a cover search was running.
+  let onlySearching = false;
   let before;
   await stepLogger.step('Open the artist whose two albums have small covers', async () => {
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
@@ -609,6 +611,7 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
       if (new URL(response.url()).pathname !== '/status' || !response.ok()) return;
       const answeredAt = Date.now();
       const status = await response.json().catch(() => ({}));
+      onlySearching = Boolean(status.covers_in_progress && !status.scan_in_progress);
       if (status.covers_in_progress) lastBusyStatusAt = Math.max(lastBusyStatusAt, answeredAt);
     });
     page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
@@ -629,13 +632,22 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
       // The page's status checks see the search running, as they do in a library of real size.
       await setCoverLookupProviderLatency(testInfo, 3);
       await coverLookupActions.resetProviderFixtureEvidence();
-      await appBarActions.triggerIncrementalScanAndWait();
+      // The scan indicator spins until the covers are searched too, so only the scan itself is waited for. The search
+      // then goes on through this case's other albums, one request every 1.5 seconds: far longer than one save takes.
+      await appBarActions.triggerIncrementalScanAndWaitForBusy();
+      await appBarActions.waitForIncrementalScanComplete();
+      await expect.poll(() => onlySearching, {
+        timeout: 15000, intervals: [100], message: 'The page sees the cover search running after the scan.',
+      }).toBe(true);
       const [saved] = await Promise.all([
         other.tagEditorActions.applyAndWaitForSavedFiles(),
         expect(galleryActions.galleryPage.albumCard.cardByAlbumName(renamed), 'The rename made elsewhere shows.')
           .toHaveCount(1, { timeout: 30000 }).then(() => { renameShownAt = Date.now(); }),
       ]);
       expect(saved.save_task_status).toBe('completed');
+      await expect.poll(() => lastBusyStatusAt, {
+        timeout: 10000, message: 'The cover search still ran when the rename made elsewhere showed.',
+      }).toBeGreaterThan(renameShownAt);
       for (const album of albums) await coverLookupActions.waitForAutomaticProviderSearch({ album });
       await appBarActions.waitForScanAndCoverRefreshIdle();
     });
@@ -647,7 +659,6 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
       expect(navigations).toEqual([]);
       expect(coverReads, readsSeen('One read of both covers.')).toHaveLength(1);
       expect(new Set(coverReads[0]).size).toBe(2);
-      expect(lastBusyStatusAt, 'The cover search still ran when the rename made elsewhere showed.').toBeGreaterThan(renameShownAt);
       // Two more status checks: a view load that had to wait would start with one of them.
       for (let checks = 0; checks < 2; checks += 1) {
         await page.waitForResponse(response => new URL(response.url()).pathname === '/status' && response.ok(), { timeout: 30000 });

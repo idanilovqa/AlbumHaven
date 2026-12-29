@@ -16,6 +16,10 @@ from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live 
 )
 from tests.py.test_queued_tag_save_of_renamed_songs_postgres import _entry, _publish
 
+# The repair asks its reservation for the stored file numbers and to have a file read again; the in-process stand-in
+# answers neither.
+pytestmark = pytest.mark.real_media_write_reservations
+
 READABLE = "\u041f\u0435\u0441\u043d\u044f \u041e \u0414\u043e\u043c\u0435"
 MISREAD = READABLE.encode("cp1251").decode("latin-1")
 FRAMES = {"title": "TIT2", "album_artist": "TPE2", "artist": "TPE1"}

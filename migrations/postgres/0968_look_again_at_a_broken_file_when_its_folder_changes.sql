@@ -9,7 +9,8 @@
 --    changes neither and stops at the comparison; a folder without a broken file costs one empty lookup.
 -- 3. Only a broken file whose name has a number in common with the changed file's is marked: no other can be its copy.
 -- 4. Whether a folder holds several albums is said of each album in it. An album that arrives is marked itself, and its
---    evaluation tells the others; when files leave a folder, one album still in it is marked in their place.
+--    evaluation tells the others; when an album's files leave a folder, one album still in it is marked in their place.
+--    A loose song marks its folder (0294), whose evaluation takes one of its albums with it.
 -- 5. The entries of the broken files there are now are marked once. Nothing is inferred from the data.
 --
 -- Rollback: drop the three triggers, the four functions and the index.
@@ -79,8 +80,8 @@ begin
 end $$;
 revoke all on function library.mark_broken_files_of_folders(bigint[], text[], text[]) from public;
 
--- Marks one album of each folder: evaluating it finds the others whose entries the folder's change concerns. A few files
--- by the folder's index key (0088's expression) are enough to find one.
+-- Marks one album of each folder: evaluating it finds the others whose entries the folder's change concerns. The folder's
+-- files are read by its index key (0088's expression) up to the first one of an album: loose songs may lie before it.
 create or replace function library.mark_an_album_of_folders(root_ids bigint[], folders text[])
 returns void language plpgsql security definer set search_path = pg_catalog as $$
 declare selected record;
@@ -96,7 +97,7 @@ begin
           and regexp_replace(case when library.local_path_style(files.private_path) = 'windows'
             then replace(library.local_path_key(files.private_path), chr(92), '/')
             else library.local_path_key(files.private_path) end, '/[^/]*$', '') = changed.folder
-        limit 20) files
+        offset 0) files
       cross join lateral (
         select tracks.library_id, tracks.album_id from library.local_tracks tracks
         where tracks.id = files.track_id offset 0) songs
@@ -124,12 +125,15 @@ begin
     select array_agg(library_root_id), array_agg(scan_physical_parent), array_agg(private_path)
       into root_ids, folders, file_paths
     from companion_old_files where scan_cache_stale is false;
-    left_root_ids := root_ids;
-    left_folders := folders;
+    select array_agg(library_root_id), array_agg(scan_physical_parent) into left_root_ids, left_folders
+    from companion_old_files where scan_cache_stale is false
+      and nullif(metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') is null;
   else
     with moved as (
       select o.library_root_id as old_root, o.scan_physical_parent as old_folder, o.private_path as old_path,
-        o.scan_cache_stale as old_stale, n.library_root_id as new_root, n.scan_physical_parent as new_folder,
+        o.scan_cache_stale as old_stale,
+        nullif(o.metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') is null as of_an_album,
+        n.library_root_id as new_root, n.scan_physical_parent as new_folder,
         n.private_path as new_path, n.scan_cache_stale as new_stale
       from companion_old_files o join companion_new_files n using (id)
       where (o.library_root_id, o.private_path, o.scan_cache_stale, o.file_size_bytes = 0)
@@ -142,7 +146,8 @@ begin
         array_agg(changed.folder) filter (where changed.has_left)
       into root_ids, folders, file_paths, left_root_ids, left_folders
     from (select old_root as root_id, old_folder as folder, old_path as path,
-            new_stale is not false or (old_root, old_folder) is distinct from (new_root, new_folder) as has_left
+            of_an_album and (new_stale is not false
+              or (old_root, old_folder) is distinct from (new_root, new_folder)) as has_left
           from moved where old_stale is false
           union select new_root, new_folder, new_path, false from moved where new_stale is false) changed;
   end if;

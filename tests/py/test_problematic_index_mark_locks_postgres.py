@@ -35,6 +35,7 @@ def index(watcher_repair_inventory, monkeypatch):
 
 class _Index:
     def __init__(self, fixture, repository, module):
+        self.fixture = fixture
         self.setup_url, self.runtime_url = fixture.setup_url, fixture.runtime_url
         self.repository, self.module = repository, module
         with psycopg.connect(self.setup_url) as connection:
@@ -142,6 +143,47 @@ def test_backfill_crossing_a_writer_never_deadlocks(index):
             index.module._backfill(index.repository, connection, index.library_id, None)
 
     _clear_crossing_a_writer(index, backfill)
+
+
+def test_two_removals_that_mark_the_same_albums_in_opposite_order_never_deadlock(index):
+    """Each removed file marks its own album, then the one beside it: as the album of a broken file, and as an album
+    still in the folder. Both writers take the inventory publication lock first, so the second holds no mark yet."""
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+
+    fixture = index.fixture
+    good, broken = {}, []
+    for number, folder, title, owner, other in ((1, "One", "Harbor", "D", "E"), (2, "Two", "Lantern", "E", "D")):
+        song = {"title": title, "track_number": number}
+        good[folder] = {**fixture.entry(f"Owner/{folder}/0{number} {title}.flac", album=f"Album {owner}"), **song}
+        broken.append({**fixture.entry(f"Owner/{folder}/0{number} - {title}.flac", album=f"Album {other}"), **song,
+                       "size": 0})
+    entries = [*good.values(), *broken]
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={entry["path"]: entry for entry in entries}, deleted_paths=())
+    with psycopg.connect(index.setup_url) as connection:
+        connection.execute("delete from library.problematic_index_dirty_albums")
+
+    with psycopg.connect(index.setup_url) as writer:
+        writer.execute(inventory_publication_advisory_lock_sql(caller="maintenance"))
+        writer.execute("delete from library.local_track_files where private_path = %s", (good["One"]["path"],))
+        held = {row[0]: row[1] for row in writer.execute(
+            "select album_id, marked_xid::text from library.problematic_index_dirty_albums"
+            " where album_id > 0 and marked_xid = pg_current_xact_id()")}
+        removal = _Clear(lambda: fixture.adapter.persist_targeted_inventory_mutation(
+            root_id="repair-main", active_file_entries={}, deleted_paths=(good["Two"]["path"],)))
+        removal.settle(index, writer)
+        with psycopg.connect(index.setup_url) as reader:
+            waits = reader.execute(
+                "select distinct locktype from pg_locks where not granted and pid in (select pid from pg_stat_activity"
+                " where %s = any(pg_blocking_pids(pid)))", (writer.info.backend_pid,)).fetchall()
+        writer.commit()
+    removal.join(SETTLE_SECONDS)
+
+    assert not removal.is_alive() and removal.error is None, removal.error
+    assert len(held) == 2, "the removed file's album and the one beside it"
+    marked = {row["album_id"]: row["marked_xid"] for row in index.marks() if row["album_id"]}
+    assert set(marked) == set(held) and all(marked[album] != xid for album, xid in held.items()), "both, by the other too"
+    assert waits == [("advisory",)], "it waits for the publication, before it marks anything"
 
 
 def test_a_pass_clears_marks_after_held_ones_and_tries_each_once(index, monkeypatch):

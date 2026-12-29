@@ -18,7 +18,9 @@ try:
 except ImportError:
     EasyID3 = None
 from music_app.services.edit_tag_timings import file_write_step
-from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
+from music_app.services.utils import (
+    safe_int, clamp_rating_10, misread_utf8_reading, repair_display_text, title_case_tag_value,
+)
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
 from music_app.services.artist_credits import track_artist_credit_members
@@ -392,11 +394,8 @@ def repair_artist_text(value: object) -> str | None:
     ).strip()
     if not text:
         return None
-    if all(ord(character) < 0x100 for character in text) and any(ord(character) >= 0x80 for character in text):
-        try:
-            return text.encode("latin-1").decode("utf-8").strip() or None
-        except UnicodeDecodeError:
-            return text
+    if all(ord(character) < 0x100 for character in text):
+        return (misread_utf8_reading(text) or text).strip() or None
     return text
 
 
@@ -1038,8 +1037,10 @@ def _with_cue_album_tags(path: Path, tags: dict[str, object]) -> dict[str, objec
 
 
 def _read_metadata_for_file(path: Path) -> dict[str, object]:
-    tags = _with_cue_album_tags(path, read_tags(path))
+    # The time before the read: a file written meanwhile keeps the older one, so the write's own publication wins
+    # and the next scan reads it again. Taken afterwards, old tags would pass for the written file's (FTC-TAGS-061).
     stat = path.stat()
+    tags = _with_cue_album_tags(path, read_tags(path))
     album_name = first_tag(tags, ["album", "talb"]) or ""
     credits = derive_readable_artist_credits({
         "album_artist": first_tag(tags, ["albumartist", "album artist", "album_artist", "albumartistsort", "wm/albumartist", "tpe2", "tpe1", "artist"]),

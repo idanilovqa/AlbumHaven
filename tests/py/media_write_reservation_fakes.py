@@ -24,7 +24,7 @@ class InProcessReservation:
         self._released = False
 
     @contextmanager
-    def verified_media_write(self, _raw_path, _loaded_entry, **_options):
+    def verified_media_write(self, _raw_path):
         """No stored identities here: every write proceeds (the real check runs against Postgres)."""
         yield
 

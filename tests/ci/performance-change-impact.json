@@ -121,6 +121,7 @@
     "tests/e2e/helpers/musicbrainzCorrectionsFixture.js",
     "music_app/services/scan_state.py",
     "music_app/services/edit_workflows.py",
+    "music_app/services/edited_songs.py",
     "music_app/services/cover_state.py",
     "music_app/services/move_executor.py",
     "music_app/services/save_tasks.py",
@@ -552,6 +553,7 @@
         "tests/e2e/helpers/musicbrainzCorrectionsFixture.js",
         "music_app/services/scan_state.py",
         "music_app/services/edit_workflows.py",
+        "music_app/services/edited_songs.py",
         "music_app/services/cover_state.py",
         "music_app/services/move_executor.py",
         "music_app/services/save_tasks.py",
@@ -660,7 +662,8 @@
       "paths": [
         "music_app/services/save_tasks.py",
         "music_app/services/edit_state.py",
-        "music_app/services/edit_workflows.py"
+        "music_app/services/edit_workflows.py",
+        "music_app/services/edited_songs.py"
       ],
       "targets": [
         "edit-tags-post-edit"
@@ -671,6 +674,7 @@
         "music_app/routes/api_wave_a_asgi_routes.py",
         "music_app/services/save_tasks.py",
         "music_app/services/edit_workflows.py",
+        "music_app/services/edited_songs.py",
         "music_app/services/edit_state.py",
         "music_app/services/edit_tag_timings.py",
         "music_app/services/tag_edit_intents_postgres.py",

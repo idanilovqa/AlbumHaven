@@ -746,7 +746,7 @@ class _EditTagsDatabase:
         self.counts.affected_rows += written
 
     # PostgresLibraryBrowseRepository
-    def build_track_file_entries_by_paths(self, paths):
+    def build_track_file_entries_by_paths(self, paths, *, as_scanned=False):
         found = {path: dict(self.entries[path]) for path in paths if path in self.entries}
         self.statement(read=len(found))
         return found

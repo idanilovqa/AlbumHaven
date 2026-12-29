@@ -331,7 +331,8 @@ fixture_rows as materialized (
     year integer,
     release_date text,
     file_size_bytes bigint,
-    modified_at_epoch double precision
+    modified_at_epoch double precision,
+    duration_seconds numeric
   )
 ),
 fixture_context as materialized (
@@ -502,6 +503,8 @@ updated_tracks as (
     end,
     track_number = selected_rows.track_number,
     disc_number = 1,
+    -- The length of the file lying there, as a scan stores it: a save compares it with the file it writes.
+    duration_seconds = coalesce(selected_rows.duration_seconds, library.local_tracks.duration_seconds),
     metadata = (
       coalesce(library.local_tracks.metadata, '{}'::jsonb)
       - array['year', 'release_date']::text[]

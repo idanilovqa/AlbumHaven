@@ -25,9 +25,9 @@ earlier live overlap, grants it and takes its locks. A contended one waits on on
 renews its claim with one short statement per poll, woken early by a release in this process, and takes its
 grant on that lease, then its locks once on a fresh session lease.
 
-At the write itself (design section 4) the writer compares the identity of the file it opened with the stored
-one. On a mismatch it re-reads that one file: when it is still the same track it writes; otherwise it stops with
-a readable error and never writes the edit onto another track.
+Before its first write a save checks that every file is still the song it was made for (`edited_songs`). At the
+write itself (design section 4) the writer compares the identity of the file it opened with the checked one, or the
+stored one of a file nobody checked, and stops with a readable error when another file lies there by now.
 """
 
 from __future__ import annotations
@@ -37,16 +37,16 @@ import os
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from pathlib import Path
 from threading import Event
 from time import monotonic
 from typing import Any, NamedTuple
 
-from music_app.services.edit_tag_timings import file_write_step, persistence_stage
+from music_app.services.edit_tag_timings import file_write_step
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_watch_suppression import suppress_library_watch_events
 from music_app.services.postgres_connections import session_connection
 from music_app.services.storage_devices import file_identity
+from music_app.services.tag_edit_left_alone import ANOTHER_FILE_IN_ITS_PLACE
 
 FileIdentity = tuple[int, int]
 
@@ -71,7 +71,7 @@ GRANT_STATEMENT_MARK = "/* media-write-grant */"
 # that gives no name is logged as "unnamed", never as another.
 CALLERS = ("unnamed", "tag_edit", "watcher", "duplicate_removal")
 
-REPLACED_ERROR = "This file was replaced on disk; reopen Edit Tags to see its current tags."
+REPLACED_ERROR = "Another file has taken this song's place, so nothing was saved."
 GONE_ERROR = "This file is no longer on disk; reopen Edit Tags to see the album as it is now."
 
 # A row is live while its holder's backend is (pid and start, so a reused pid does not count) or, waiting,
@@ -273,7 +273,7 @@ _STORE_IDENTITIES_SQL = """
 
 
 class MediaFileChanged(RuntimeError):
-    """A file's identity on disk no longer matches the track the editor loaded."""
+    """Another file than the one the save was made for lies at the path."""
 
 
 _WAKE = threading.Condition()
@@ -295,35 +295,6 @@ def _value(row: object, key: str) -> Any:
     return row[key] if isinstance(row, Mapping) else getattr(row, key)
 
 
-def _same_track(loaded: Mapping[str, object], current: Mapping[str, object]) -> bool:
-    """Still the track the editor loaded: same album, disc and track position, duration within one second.
-
-    A field either side does not know (an index row without a duration, a file without a disc tag) is not
-    evidence either way; the track number must be known on both sides."""
-    def text(entry: Mapping[str, object], field: str) -> str:
-        return " ".join(str(entry.get(field) or "").casefold().split())
-
-    def number(entry: Mapping[str, object], field: str) -> int | None:
-        try:
-            return int(float(str(entry.get(field)).partition("/")[0]))
-        except (TypeError, ValueError):
-            return None
-
-    if any(
-        text(loaded, field) and text(current, field) and text(loaded, field) != text(current, field)
-        for field in ("album", "album_artist")
-    ):
-        return False
-    loaded_track, current_track = number(loaded, "track_number"), number(current, "track_number")
-    if loaded_track is None or loaded_track != current_track:
-        return False
-    loaded_disc, current_disc = number(loaded, "disc_number"), number(current, "disc_number")
-    if None not in (loaded_disc, current_disc) and loaded_disc != current_disc:
-        return False
-    loaded_seconds, current_seconds = number(loaded, "duration_seconds"), number(current, "duration_seconds")
-    return None in (loaded_seconds, current_seconds) or abs(loaded_seconds - current_seconds) <= 1
-
-
 class MediaWriteReservation:
     """A granted reservation: its session lease holds the advisory locks until release."""
 
@@ -332,6 +303,7 @@ class MediaWriteReservation:
         self.resource_keys = frozenset(keys)
         self._stored_files = dict(stored_files)
         self._written: dict[str, FileIdentity] = {}
+        self._checked: dict[str, FileIdentity | None] = {}
         self._lock = threading.Lock()
         self._released = False
         self.queue_reconcile: Callable[[str], object] | None = None
@@ -340,43 +312,35 @@ class MediaWriteReservation:
         stored = self._stored_files.get(local_path_key(path))
         return stored.identity if stored is not None else None
 
-    @contextmanager
-    def verified_media_write(
-        self,
-        raw_path: str,
-        loaded_entry: Mapping[str, object],
-        *,
-        read_current: Callable[[Path], Mapping[str, object]] | None = None,
-        queue_reconcile: Callable[[str], object] | None = None,
-    ) -> Iterator[None]:
-        """Open the file, compare its identity with the stored one, and keep it open while the tags are written.
+    def songs_checked(self, identities: Mapping[str, FileIdentity | None]) -> None:
+        """These files were found to be the songs the save was made for: only they are written at their paths."""
+        self._checked = {local_path_key(path): identity for path, identity in identities.items()}
 
-        A mismatch re-reads that one file: the same track is written and its new identity stored at release;
-        anything else stops the file with a readable error and queues a reconcile of it.
+    def read_again(self, raw_path: str) -> None:
+        """Another file lies at the path, or none: the library reads it again."""
+        if self.queue_reconcile is not None:
+            self.queue_reconcile(raw_path)
+
+    @contextmanager
+    def verified_media_write(self, raw_path: str) -> Iterator[None]:
+        """Open the file, compare its identity with the checked or stored one, and keep it open while the tags are
+        written. Another file stops the write with a readable error and queues a reconcile of the path; the new
+        identity of a checked file is stored at release.
         """
-        queue_reconcile = queue_reconcile or self.queue_reconcile
         expected = self.stored_identity(raw_path)
         try:
             with file_write_step("open"):
                 handle = open(raw_path, "rb")  # noqa: SIM115 - held open through the write below
         except FileNotFoundError as error:
-            if queue_reconcile is not None:
-                queue_reconcile(raw_path)
+            self.read_again(raw_path)
             raise MediaFileChanged(GONE_ERROR) from error
         with handle:
             actual = file_identity(raw_path, os.fstat(handle.fileno()))
-            if expected is not None and actual is not None and actual != expected:
-                if read_current is None:
-                    from music_app.services.metadata import read_metadata_for_file as read_current
-                with persistence_stage("identity_reread"):
-                    current = read_current(Path(raw_path))
-                reread = (current.get("file_volume_id"), current.get("file_object_id"))
-                # Replaced again between the open and the re-read: stop rather than guess.
-                replaced_again = None not in reread and (int(reread[0]), int(reread[1])) != actual
-                if replaced_again or not _same_track(loaded_entry, current):
-                    if queue_reconcile is not None:
-                        queue_reconcile(raw_path)
-                    raise MediaFileChanged(REPLACED_ERROR)
+            allowed = self._checked.get(local_path_key(raw_path), expected)
+            if allowed is not None and actual is not None and actual != allowed:
+                self.read_again(raw_path)
+                # Not REPLACED_ERROR: the save may keep its other files.
+                raise MediaFileChanged(ANOTHER_FILE_IN_ITS_PLACE)
             stored = self._stored_files.get(local_path_key(raw_path))
             # The file's other indexed paths change with it: the watcher must not re-read it under those either.
             with suppress_library_watch_events(stored.aliases if stored is not None else ()):

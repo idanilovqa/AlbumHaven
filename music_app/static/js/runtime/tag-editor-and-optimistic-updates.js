@@ -1331,7 +1331,8 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       failedUnfinishedTracks = Array.isArray(data.unfinished_tracks) ? data.unfinished_tracks : [];
       // Owner (2026-11-23), "Name the songs": a refusal for tracks the library no longer holds shows the
       // server's text, which names them by title, never by path.
-      if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
+      // So does a refusal because another file lies where the edited song was.
+      if (['tracks_not_in_library', 'file_replaced'].includes(data.code)) failedRefusalText = String(data.error || '').trim();
       throw new Error(data.error || 'Failed to apply tag edits');
     }
     const movedFiles = (Array.isArray(data.moved_files) ? data.moved_files : []).map(String).filter(Boolean);

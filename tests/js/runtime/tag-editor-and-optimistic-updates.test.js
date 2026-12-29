@@ -4070,9 +4070,10 @@ test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stag
 // server's text (track titles, never paths); any other refusal keeps the generic message.
 for (const [code, expected] of [
   ['tracks_not_in_library', 'These tracks are no longer in the library: Second Song. Reload the album and try again.'],
+  ['file_replaced', 'These tracks are no longer in the library: Second Song. Reload the album and try again.'],
   ['some_other_refusal', 'Failed to edit tags.'],
 ]) {
-test(`a save refused with ${code} shows ${expected === 'Failed to edit tags.' ? 'the generic message' : 'the named songs'}`, async () => {
+test(`a save refused with ${code} shows ${expected === 'Failed to edit tags.' ? 'the generic message' : 'the server\'s text'}`, async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\02 - Second Song.flac';
   const album = {
     key: 'artist::album::2000',

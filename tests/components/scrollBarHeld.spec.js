@@ -117,7 +117,8 @@ test('SCROLL-BAR-HELD: lists of rows of several heights keep their length while 
     released.push([before, await first()]);
   };
   await letGo();
-  await page.mouse.move(x, bar.top + bar.height - 14);
+  // On the bar's thumb, above its arrow.
+  await page.mouse.move(x, bar.top + bar.height - 30);
   await page.mouse.down();
   await page.mouse.move(x, bar.top + bar.height * 0.45, { steps: 8 });
   await page.waitForTimeout(150);
@@ -126,6 +127,7 @@ test('SCROLL-BAR-HELD: lists of rows of several heights keep their length while 
   expect(shown, 'rows fill the area wherever the bar is pulled').toEqual([0, 0, 0, 0, 0, 0]);
   expect(Math.max(...held.lengths) - Math.min(...held.lengths), 'the content keeps its length, but for rounding').toBeLessThanOrEqual(1);
   expect(held.scripts, 'the page scrolls nothing under the hand').toEqual([]);
+  expect(released[1][0].row, 'held again, it was pulled to the middle').not.toBe(released[0][1].row);
   for (const [before, after] of released) {
     expect(after.row, 'let go, the first row stays the first').toBe(before.row);
     expect(Math.abs(after.top - before.top), 'and where it was').toBeLessThanOrEqual(1);

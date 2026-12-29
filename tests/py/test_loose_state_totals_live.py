@@ -23,8 +23,9 @@ def _stored(fixture):
 
 def _counted(fixture):
     return {row["place"]: int(row["changes"]) for row in _run(
-        fixture, f"select stored_state || ' ' || leaves_at::text as place, count(*) as changes from {_CHANGES}"
-                 " where stored_state <> 'state_gone' group by 1")}
+        fixture, f"select section || ' ' || leaves_at::text as place, count(*) as changes from {_CHANGES}"
+                 " cross join lateral library.loose_track_state(state_key) as section"
+                 " where section <> 'state_gone' group by 1")}
 
 
 def _agree(fixture, after):
@@ -123,8 +124,8 @@ def test_live_the_totals_equal_a_count_after_every_statement_that_writes_a_loose
 
 
 def test_live_a_change_that_keeps_its_state_and_hour_tells_the_totals_nothing(watcher_repair_inventory):
-    """The triggers' WHEN is the whole gate: the same match saved again and a change of the sort names add no row to
-    the totals, and each trigger is a row trigger with a condition."""
+    """The WHEN of the updates' trigger is the whole gate: the same match saved again and a change of the sort names add
+    no row to the totals. Each trigger is a row trigger."""
     fixture = watcher_repair_inventory
     (track,) = _seeded(fixture, "certain")
     _found_again(fixture, track, _title(track))
@@ -139,7 +140,7 @@ def test_live_a_change_that_keeps_its_state_and_hour_tells_the_totals_nothing(wa
                              " from pg_trigger where tgrelid = %s::regclass and not tgisinternal order by 1",
                     (_CHANGES,))
     assert [(row["tgname"], row["each_row"], row["gated"]) for row in triggers] == [
-        ("loose_track_correction_states_delete", True, True), ("loose_track_correction_states_insert", True, True),
+        ("loose_track_correction_states_delete", True, False), ("loose_track_correction_states_insert", True, False),
         ("loose_track_correction_states_update", True, True)]
 
 

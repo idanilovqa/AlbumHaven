@@ -52,6 +52,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _transaction,
 )
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
+from music_app.services.loose_track_states import CHANGES as LOOSE_CHANGES, many_changes_sql, write_many
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
@@ -1389,13 +1390,14 @@ def _fill_due_sql(libraries: str, reason: str) -> str:
 _ALL_LIBRARIES_SQL = "(select id as library_id from library.libraries)"
 # The loose tracks' changes whose hour to leave the queue has come: marked (leaves_at '-infinity'), a batch at a time by
 # 0961's index of them, so that their stored state says so and no filtered page reads them again.
-_LEFT_LOOSE_SQL = """select ctid from library.local_track_musicbrainz_corrections
+_LEFT_LOOSE_SQL = f"""select library_id, track_id, field from {LOOSE_CHANGES} changes
                      where leaves_at > '-infinity' and leaves_at <= %(now)s and leaves_at < 'infinity'"""
-_MARK_LEFT_LOOSE_SQL = f"""
-    update library.local_track_musicbrainz_corrections changes set leaves_at = '-infinity'
-    where changes.ctid = any(array({_LEFT_LOOSE_SQL} order by leaves_at limit %(limit)s))
-    returning 1;
-"""
+_MARK_LEFT_LOOSE_SQL = many_changes_sql(
+    f"with left_queue as materialized ({_LEFT_LOOSE_SQL} order by leaves_at limit %(limit)s)",
+    sets="leaves_at = '-infinity'", source="left_queue",
+    # One redone meanwhile is in the queue again.
+    where="""changes.library_id = left_queue.library_id and changes.track_id = left_queue.track_id
+      and changes.field = left_queue.field and changes.leaves_at > '-infinity' and changes.leaves_at <= %(now)s""")
 _UPKEEP_DUE_SQL = _active_library_cte() + f"""
     select exists (select 1 from library.local_album_musicbrainz_correction_groups
                    where leaves_at > '-infinity' and leaves_at <= %(now)s and leaves_at < 'infinity') as left_groups,
@@ -2858,8 +2860,8 @@ class MusicBrainzCorrectionsPostgresRepository:
         while True:
             foreground_requests.step_aside()
             with _transaction(connection):
-                marked = connection.execute(_MARK_LEFT_LOOSE_SQL, {"now": _utc_now(), "limit": LEFT_GROUPS_BATCH}).fetchall()
-            if len(marked) < LEFT_GROUPS_BATCH:
+                marked = write_many(connection, _MARK_LEFT_LOOSE_SQL, {"now": _utc_now(), "limit": LEFT_GROUPS_BATCH})
+            if marked["written"] < LEFT_GROUPS_BATCH:
                 return
 
     def _fill_search_texts(self, connection: Any) -> None:

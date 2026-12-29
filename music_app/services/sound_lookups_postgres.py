@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
+from music_app.services.loose_track_states import HELD_SQL, HOLD_TRACK_SQL
 from music_app.services.musicbrainz_correction_kinds import SOUND_FIELD
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_tracks import LOOSE_TRACK_MATCHER_VERSION
@@ -207,10 +208,10 @@ _FINISH_SQL = f"""
     where id = %(id)s
 """
 # A change the matching by names proposes, or a person decided, is never replaced by one found by sound.
-_DROP_SOUND_CHANGES_SQL = """
+_DROP_SOUND_CHANGES_SQL = f"""{HOLD_TRACK_SQL}
     delete from library.local_track_musicbrainz_corrections
     where library_id = %(library_id)s and track_id = %(track_id)s and field <> all(%(fields)s::text[])
-      and found_by = 'sound' and decision is null and written_at is null
+      and found_by = 'sound' and decision is null and written_at is null and {HELD_SQL}
 """
 _STORE_SOUND_CHANGES_SQL = f"""
     insert into library.local_track_musicbrainz_corrections as kept (
@@ -220,6 +221,7 @@ _STORE_SOUND_CHANGES_SQL = f"""
            {FLAT_NAMES_SQL.format(artist="%(artist)s::text", title="%(album)s::text")}, 'sound'
     from unnest(%(fields)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
       as found(field, current_value, proposed_value)
+    order by found.field
     on conflict (library_id, track_id, field) do update
       set current_value = excluded.current_value, proposed_value = excluded.proposed_value,
           sort_title = excluded.sort_title, flat_title = excluded.flat_title, flat_artist = excluded.flat_artist

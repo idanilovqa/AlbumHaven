@@ -6,6 +6,7 @@ from datetime import datetime
 
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
+from music_app.services.loose_track_states import HELD_SQL, HOLD_TRACK_SQL
 from music_app.services.musicbrainz_corrections_postgres import leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _positive_id
 from music_app.services.musicbrainz_loose_tracks import JOB_KIND, LOOSE_TRACK_MATCHER_VERSION
@@ -116,10 +117,11 @@ _STORE_SQL = """
 """
 # A change no longer found goes, unless it was written or undone: those stay for their Undo and their days in the queue.
 # One found by the song's sound (0955) goes only for a certain match.
-_DROP_CHANGES_SQL = """
+_DROP_CHANGES_SQL = f"""{HOLD_TRACK_SQL}
     delete from library.local_track_musicbrainz_corrections
     where library_id = %(library_id)s and track_id = %(track_id)s and field <> all(%(fields)s::text[])
       and written_at is null and decision is distinct from 'undone' and (found_by = 'names' or %(state)s = 'certain')
+      and {HELD_SQL}
 """
 # A track is one item of the queue, so all its changes sort alike.
 _FLAT_NAMES = FLAT_NAMES_SQL.format(artist="%(artist)s::text", title="%(album)s::text")
@@ -148,6 +150,7 @@ _STORE_CHANGES_SQL = f"""
            {_FLAT_NAMES}
     from unnest(%(fields)s::text[], %(states)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
       as found(field, state, current_value, proposed_value)
+    order by found.field
     on conflict (library_id, track_id, field) do update
       set state = case when {_AFTER_UNDO} then 'review' else excluded.state end, after_undo = {_AFTER_UNDO},
           leaves_at = case when {_AFTER_UNDO} then 'infinity' else excluded.leaves_at end,

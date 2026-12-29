@@ -105,8 +105,9 @@ def hold_folders_sql(decided: str) -> str:
       where folders.id in (
         select matches.untagged_folder_id from {decided} as decided(track_id, field)
         join active_library on true
-        join library.local_track_musicbrainz_matches matches
-          on matches.library_id = active_library.library_id and matches.track_id = decided.track_id
+        cross join lateral (  -- by its key, however many songs the planner expects
+          select stored.untagged_folder_id from library.local_track_musicbrainz_matches stored
+          where stored.library_id = active_library.library_id and stored.track_id = decided.track_id offset 0) matches
         where decided.field in ('album', 'artist'))
       order by folders.id for no key update of folders
     )"""

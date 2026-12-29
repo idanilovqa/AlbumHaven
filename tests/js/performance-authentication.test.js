@@ -50,7 +50,7 @@ test('performance authentication submits the production browser login form', asy
     ['fill', 'Username', null, PERFORMANCE_AUTH_USERNAME],
     ['fill', 'Password', { exact: true }, PERFORMANCE_AUTH_PASSWORD],
     ['waitForURL'],
-    ['click', 'button', { name: 'Sign in' }],
+    ['click', 'button', { name: 'Sign in', exact: true }],
   ]);
   assert.equal(fixture.calls[0][1].includes(PERFORMANCE_AUTH_PASSWORD), false);
 });
@@ -65,7 +65,7 @@ test('production E2E authentication submits the same real login form', async () 
     ['fill', 'Username', null, PERFORMANCE_AUTH_USERNAME],
     ['fill', 'Password', { exact: true }, PERFORMANCE_AUTH_PASSWORD],
     ['waitForURL'],
-    ['click', 'button', { name: 'Sign in' }],
+    ['click', 'button', { name: 'Sign in', exact: true }],
   ]);
 });
 

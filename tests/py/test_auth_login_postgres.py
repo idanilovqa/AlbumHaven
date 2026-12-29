@@ -141,6 +141,8 @@ class RecordingConnection:
         self.operations.append((statement, params))
         if self.fail_with is not None:
             raise self.fail_with
+        if "app.auth_totp_factors" in statement:
+            return Cursor()  # These accounts have no second step.
         if "from app.accounts" in statement:
             return Cursor(self.account_rows)
         if "from app.account_credentials" in statement:

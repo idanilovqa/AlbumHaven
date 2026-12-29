@@ -113,6 +113,12 @@ _PICKED_SQL = _active_library_cte() + """,
                            %(proposed_values)s::text[])
         as named(track_id, field, current_value, proposed_value)
     )"""
+# The picked changes with the untagged folder of each one's song, read by its key, however many the planner expects.
+_PICKED_WITH_FOLDER = """(
+        select picked.field, matches.untagged_folder_id from picked join active_library on true
+        cross join lateral (
+          select stored.untagged_folder_id from library.local_track_musicbrainz_matches stored
+          where stored.library_id = active_library.library_id and stored.track_id = picked.track_id offset 0) matches)"""
 _IS_CHANGE_SQL = f"""changes.library_id = active_library.library_id and changes.track_id = {{track_id}}
       and changes.field = {{field}}
       and changes.current_value = {{current_value}} and changes.proposed_value = {{proposed_value}}
@@ -133,7 +139,7 @@ def _picked_writes(sets: str, *, only: str = "true") -> tuple[str, str, str]:
     )
     select count(*) as written from written
 """, many_changes_sql(_PICKED_SQL, sets=sets, source="active_library, picked", where=f"{_IS_PICKED_SQL} and {only}"),
-            many_changes_sql(_PICKED_SQL + held_folders_sql("picked"), sets=sets, source="active_library, picked",
+            many_changes_sql(_PICKED_SQL + held_folders_sql(_PICKED_WITH_FOLDER), sets=sets, source="active_library, picked",
                              where=f"{FOLDERS_HELD_SQL} and {_IS_PICKED_SQL} and {only}",
                              result="select count(*) as written, (select id from busy) as busy from written"))
 
@@ -166,15 +172,16 @@ _NEXT_TRACKS_SQL = f"""
       order by changes.track_id
       limit %(limit)s
     ), listed as materialized (
-      select own.track_id, own.field, own.current_value, own.proposed_value,
-             own.state = any(%(from_states)s::text[]) and own.on_page as decidable
+      select own.track_id, own.field, own.current_value, own.proposed_value, matches.untagged_folder_id,
+             own.state = any(%(from_states)s::text[]) and own.on_page
+               and coalesce(matches.observed_at <= %(started_at)s, false) as decidable
       from page
+      left join lateral (  -- once for all changes of a track: when it was asked, and its folder
+        select stored.observed_at, stored.untagged_folder_id from library.local_track_musicbrainz_matches stored
+        where stored.library_id = %(library_id)s and stored.track_id = page.track_id offset 0) matches on true
       cross join lateral (
         select changes.track_id, changes.field, changes.current_value, changes.proposed_value,
-               {_STATE_SQL} as state, coalesce((
-                 select matches.observed_at <= %(started_at)s from library.local_track_musicbrainz_matches matches
-                 where matches.library_id = changes.library_id and matches.track_id = changes.track_id), false)
-                 and (%(rests)s::jsonb is null or changes.decided_at is null
+               {_STATE_SQL} as state, (%(rests)s::jsonb is null or changes.decided_at is null
                       or changes.decided_at <= %(started_at)s) as on_page
         from {_CHANGES} changes
         where changes.library_id = %(library_id)s and changes.track_id = page.track_id
@@ -184,7 +191,7 @@ _NEXT_TRACKS_SQL = f"""
     )"""
 # One statement reads the page, takes its folders and decides. A change that meanwhile became another one is left.
 _DECIDE_NEXT_TRACKS_SQL = many_changes_sql(
-    _NEXT_TRACKS_SQL + held_folders_sql("(select track_id, field from listed where decidable)"),
+    _NEXT_TRACKS_SQL + held_folders_sql("(select field, untagged_folder_id from listed where decidable)"),
     sets=_DECIDE, source="listed",
     where=f"""{FOLDERS_HELD_SQL} and listed.decidable
         and changes.library_id = %(library_id)s and changes.track_id = listed.track_id

@@ -98,16 +98,12 @@ def write_many(connection: Any, statement: str, params: Mapping[str, object]) ->
 
 
 def held_folders_sql(decided: str) -> str:
-    """For with_folders_held, further members of a WITH list that has ``active_library``: they lock the untagged folders
-    (0952) of the songs whose album or artist is ``decided`` (a FROM item of track_id and field), as far as no one else
-    has them. ``busy`` is the first of the others, if any."""
+    """For with_folders_held, further members of a WITH list: they lock the untagged folders (0952) of the songs whose
+    album or artist is ``decided`` (a FROM item with each change's field and its song's untagged_folder_id), as far as no
+    one else has them. ``busy`` is the first of the others, if any."""
     return f""", wanted as materialized (
-      select distinct matches.untagged_folder_id as id from {decided} as decided(track_id, field)
-      join active_library on true
-      cross join lateral (  -- by its key, however many songs the planner expects
-        select stored.untagged_folder_id from library.local_track_musicbrainz_matches stored
-        where stored.library_id = active_library.library_id and stored.track_id = decided.track_id offset 0) matches
-      where decided.field in ('album', 'artist') and matches.untagged_folder_id is not null
+      select distinct decided.untagged_folder_id as id from {decided} decided
+      where decided.field in ('album', 'artist') and decided.untagged_folder_id is not null
     ), taken as materialized (
       select folders.id from library.untagged_folder_matches folders where folders.id in (select id from wanted)
       for no key update skip locked

@@ -42,6 +42,7 @@ test('FTC-MBID-036 the Edits Queue search finds an applied change by a part of i
   appBarActions,
   galleryActions,
   managedAppLifecycle,
+  page,
   settingsModalAppBarActions,
   stepLogger,
   utilityEditsQueueActions,
@@ -120,6 +121,15 @@ test('FTC-MBID-036 the Edits Queue search finds an applied change by a part of i
     await utilityEditsQueueActions.waitForUsable('track_order', { timeout: 120000 });
     expect(await utilityEditsQueueActions.readListedRows(), 'one row for both titles').toHaveLength(1);
     await utilityEditsQueueActions.openTrackOrder(crossed.album, [['amber field', 'Quiet Water'], ['quiet water', 'Amber Field']]);
+    // Pictures of the row, this branch only.
+    const size = page.viewportSize();
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(1500);
+      await page.screenshot({ path: test.info().outputPath(`crossed-titles-${width}.png`) });
+    }
+    await page.setViewportSize(size);
+    await page.waitForTimeout(1500);
     await utilityEditsQueueActions.expectApprovalOffered('track_order', crossed.album);
     await utilityEditsQueueActions.approveChange('track_order', crossed.album, '');
     await utilityEditsQueueActions.expectApproved('track_order', crossed.album);

@@ -55,24 +55,27 @@ def test_trial_a_save_of_a_whole_album_with_and_without_the_read(album, monkeypa
 
     paths = list(album.entries)
     _publish(album, *paths)
-    read, reads = edit_workflows.read_held_tags, []
+    read, reads, checks = edit_workflows.read_held_tags, [], []
 
-    def timed_read(jobs, workers):
-        began = time.perf_counter()
-        try:
-            return read(jobs, workers)
-        finally:
-            reads.append((time.perf_counter() - began) * 1000)
+    def timed(held_tags, times):
+        def run(*args):
+            began = time.perf_counter()
+            try:
+                return held_tags(*args)
+            finally:
+                times.append((time.perf_counter() - began) * 1000)
+        return run
 
-    def no_read(jobs, _workers):
+    def no_read(jobs, _workers, meanwhile):
+        meanwhile()
         return edit_workflows.HeldTagsByPath({path: HeldTags({}, dict(repairs)) for path, _entry, repairs in jobs})
 
     read_back = metadata.open_written_tags
 
     def save(number, reading):
         monkeypatch.setattr(
-            metadata, "open_written_tags", read_back if reading else lambda path: metadata.open_tag_file(path, easy=True))
-        monkeypatch.setattr(edit_workflows, "read_held_tags", timed_read if reading else no_read)
+            metadata, "open_written_tags", read_back if reading else lambda path, _as_written: metadata.open_tag_file(path, easy=True))
+        monkeypatch.setattr(edit_workflows, "read_held_tags", timed(read, reads) if reading else timed(no_read, checks))
         began = time.perf_counter()
         status, payload, _elapsed = _post_edit(album, {path: {"genre": f"Genre {number}"} for path in paths})
         assert status == 200 and payload.get("ok") is True, (status, payload)
@@ -96,6 +99,6 @@ def test_trial_a_save_of_a_whole_album_with_and_without_the_read(album, monkeypa
         print(f"[album-save] {name} the read: median {statistics.median(times):.0f} ms, slowest {[round(t) for t in times[-5:]]}, all {[round(t) for t in times]}")
     print(f"[album-save] differences {[round(value) for value in differences]} median {middle:+.1f} ms, "
           f"{slower} of {PAIRS} slower: {verdict}")
-    print(f"[album-save] the read itself: median {statistics.median(reads[2:]):.1f} ms, "
-          f"all {[round(value) for value in reads[2:]]}")
+    for name, times in (("the read beside the checks", reads[2:]), ("the checks alone", checks[2:])):
+        print(f"[album-save] {name}: median {statistics.median(times):.1f} ms, all {[round(value) for value in times]}")
     pytest.fail(f"trial: shows its numbers; {verdict}")

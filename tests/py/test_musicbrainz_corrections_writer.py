@@ -1581,6 +1581,89 @@ def test_an_album_whose_tag_was_changed_elsewhere_says_so_and_its_file_is_read_a
     assert [(event, entry["reason"]) for event, _album, entry in logged] == [("musicbrainz_write_failed", reason)]
 
 
+def _saved_in_part(monkeypatch, *names, moved=()):
+    """Every save leaves the files ``names`` as they were, as Edit Tags answers it, and skips the ``moved`` ones."""
+    from music_app.routes import api_wave_a_asgi_routes
+
+    async def save(request, payload, *, history_scope, **_options):
+        return {"ok": True, **({"moved_files": list(moved)} if moved else {}), "unsaved_tracks": [
+            {"path": path, "title": "", "file_name": path.rpartition("/")[2], "reason": "the file could not be written"}
+            for path in payload["updates"] if path.rpartition("/")[2] in names]}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+
+
+TWO_TITLES = {**ALBUM, "rows": [_row("title", "Copper Bay", 1, 1, "Coper Bay"),
+                                _row("title", "Lantern Song", 1, 2, "Lantern Sng")]}
+
+
+@pytest.mark.parametrize("left_out,why", [
+    ({"names": ["02.flac"]}, "02.flac: the file could not be written."),
+    ({"names": [], "moved": ["02.flac"]}, "02.flac is no longer in this album.")], ids=["read-only", "moved away"])
+def test_a_song_a_save_left_out_stays_to_be_written_and_nothing_says_it_was(monkeypatch, logged, left_out, why):
+    _saved_in_part(monkeypatch, *left_out["names"], moved=left_out.get("moved", ()))
+    marked = []
+    monkeypatch.setattr(writer_module, "read_fields", lambda updates: {path: {"title": "x"} for path in updates})
+    monkeypatch.setattr(writer_module, "record_tag_write", lambda _config, **_kwargs: "tags:5")
+    monkeypatch.setattr(writer_module, "record_write_rows", lambda _config, **kwargs: marked.extend(kwargs["rows"]))
+    writer = _writer(monkeypatch, repository := Repository({"lumor": TWO_TITLES}))
+
+    _run(writer, actor_account_id=7, total_rows=2)
+
+    written, failed = logged
+    assert (written[0], list(written[2]["files"]), written[2]["count"], written[2]["message"]) == (
+        "musicbrainz_correction", ["/fixture/a/01.flac"], 1, "Disc 1 track 1 title: Coper Bay → Copper Bay")
+    assert [row["proposed_value"] for row in marked] == ["Copper Bay"], "an Undo takes back what was written alone"
+    assert (failed[0], failed[2]["reason"]) == ("musicbrainz_write_failed", why)
+    assert repository.outcomes == [("lumor", 1, why)]
+    assert {name: writer.progress()[name] for name in ("written", "failed")} == {"written": 1, "failed": 1}
+
+
+def test_an_albums_change_that_missed_one_file_is_recorded_for_the_others_and_stays(monkeypatch, logged):
+    _saved_in_part(monkeypatch, "02.flac")
+    album = {**ALBUM, "rows": [_row("disc_subtitle", "Night", 1, 0, "Nite")]}
+    writer = _writer(monkeypatch, repository := Repository({"lumor": album}))
+    _run(writer, actor_account_id=7, total_rows=1)
+
+    assert [(event, list(entry.get("files", ()))) for event, _album, entry in logged] == [
+        ("musicbrainz_correction", ["/fixture/a/01.flac"]), ("musicbrainz_write_failed", [])]
+    assert repository.outcomes == [("lumor", 1, "02.flac: the file could not be written.")]
+    assert (writer.progress()["written"], writer.progress()["failed"]) == (0, 1)
+
+
+def test_a_song_that_was_not_saved_keeps_its_file_name_too(monkeypatch, logged):
+    _saved_in_part(monkeypatch, "02 - Lantern Sng.flac")
+    album = {**TWO_TITLES, "tracks": [_track("/fixture/a/01 - Coper Bay.flac", 1, 1),
+                                      _track("/fixture/a/02 - Lantern Sng.flac", 1, 2)]}
+    renamed, steps = [], []
+
+    class Steps(_NoOpenSteps):
+        def record(self, *, moves, **_kwargs):
+            steps.append([move["source"] for move in moves])
+            return len(steps)
+
+        def finish(self, step, state, reason=None):
+            steps.append((step, state))
+
+        def rename(self, step, moves):
+            renamed.extend(move["target"] for move in moves)
+
+    monkeypatch.setattr(writer_module, "_file_steps", lambda _config: Steps())
+    _run(_writer(monkeypatch, Repository({"lumor": album})), actor_account_id=7, total_rows=2)
+
+    assert renamed == ["/fixture/a/01 - Copper Bay.flac"]
+    assert steps[1:] == [(1, "cancelled"), ["/fixture/a/01 - Coper Bay.flac"]], "a crash renames no other either"
+    [names] = [list(entry["files"]) for event, _album, entry in logged if event == "file_rename"]
+    assert names == ["/fixture/a/01 - Copper Bay.flac"]
+
+
+def test_an_undo_that_missed_a_file_is_not_done(monkeypatch):
+    _saved_in_part(monkeypatch, "02.flac")
+    writer = _writer(monkeypatch, Repository())
+    assert asyncio.run(writer.put_back_tags(ALBUM, "lumor", {
+        path: {"title": "Copper Bay"} for path in ("/fixture/a/01.flac", "/fixture/a/02.flac")}, 7)) is False
+
+
 @pytest.mark.parametrize("whole", [True, False])
 def test_an_undo_asked_for_whole_is_saved_whole(monkeypatch, whole):
     from music_app.routes import api_wave_a_asgi_routes

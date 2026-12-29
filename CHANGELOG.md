@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Covers: a cover you chose is no longer lost when its drive or network folder does not answer during a scan. If the file was really gone and comes back unchanged, the album shows it again; if you rename the album's folder, the cover moves along.
+
 ## 0.12.235 - 2026-12-28
 
 - Gallery: when another gallery view is chosen while more albums are loading, the albums that were on their way are asked for again instead of staying away until the next scroll.

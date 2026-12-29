@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from tests.e2e.support import isolatedPostgres
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
@@ -18,7 +20,9 @@ _PUBLISH = "py:services/scan_cache_persistence.py#_publish_album_credits"
 _ABSENT = 2
 
 
-def _publish(fixture, monkeypatch, album_count: int) -> OperationCounts:
+def _publish(fixture, monkeypatch, album_count: int, *, renamed: str | None = None) -> OperationCounts:
+    """Publish ``album_count`` albums with a chosen cover each. ``_ABSENT`` of the covers are gone, or, with
+    ``renamed``, each album's folder (or the one folder above them all) has another name than the stored paths."""
     from music_app.services.scan_cache_persistence import (
         _publish_album_credits, _synchronize_album_cover_file_entries_sql,
     )
@@ -32,6 +36,12 @@ def _publish(fixture, monkeypatch, album_count: int) -> OperationCounts:
         entries.append(entry)
         covers[entry["album"]] = cover
     fixture.seed(*entries)
+    stored = dict(covers)
+    if renamed == "each album":
+        stored = {title: path.parent.with_name(f"Was {path.parent.name}") / path.name for title, path in covers.items()}
+    elif renamed == "their parent":
+        stored = {title: path.parents[1].with_name(f"Was {album_count}") / path.parent.name / path.name
+                  for title, path in covers.items()}
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         album_ids = []
         for title, cover in covers.items():
@@ -45,13 +55,13 @@ def _publish(fixture, monkeypatch, album_count: int) -> OperationCounts:
                 where title = %(title)s
                 returning id, album_key
                 """,
-                {"path": str(cover), "revision": hashlib.sha256(cover.read_bytes()).hexdigest(), "title": title},
+                {"path": str(stored[title]), "revision": hashlib.sha256(cover.read_bytes()).hexdigest(), "title": title},
             ).fetchone()
             album_ids.append((row["id"], row["album_key"]))
         # The tracks' scan entries carry their album's choice, as a cover save leaves them.
         connection.execute(_synchronize_album_cover_file_entries_sql(by_album_ids=True),
                            {"album_ids": [album_id for album_id, _key in album_ids]})
-    absent = list(covers)[:_ABSENT]
+    absent = [] if renamed else list(covers)[:_ABSENT]
     for title in absent:
         covers[title].unlink()  # outside the app
 
@@ -87,3 +97,16 @@ def test_an_album_publication_checks_the_disk_only_for_absent_user_choices(watch
         budgets=entry["budgets"],
         growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
     )
+
+
+@pytest.mark.parametrize("renamed", ["each album", "their parent"])
+def test_renamed_folders_cost_the_same_disk_work_for_each_album(watcher_repair_inventory, monkeypatch, capsys, renamed):
+    """Per album: one look at the old place, one at the new one and one read of the file there. A missing folder is
+    listed once, and so is each folder above it, however many albums it held."""
+    for size in (10, 200):
+        counts = _publish(watcher_repair_inventory, monkeypatch, size, renamed=renamed)
+        with capsys.disabled():
+            print(f"\nCD {renamed} renamed, {size} albums: {counts.stat_calls} stats, {counts.open_calls} reads, "
+                  f"{counts.filesystem_enumerations} folder listings")
+        assert (counts.stat_calls, counts.open_calls) == (2 * size, size)
+        assert counts.filesystem_enumerations <= 3 + (size if renamed == "each album" else 0)

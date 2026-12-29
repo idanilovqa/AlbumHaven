@@ -6,7 +6,6 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import cache
 import hashlib
 import json
 import unicodedata
@@ -31,7 +30,7 @@ from music_app.services.library_reachability import MISSING_DELETED, missing_rea
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted, untouched_deleted
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
-from music_app.services.chosen_cover_files import chosen_cover_is_gone, find_chosen_cover, own_cover_places
+from music_app.services.chosen_cover_files import ChosenCoverDisk, absent_cover_path, own_cover_places
 from music_app.services.cover_mutation import (
     CoverMutationEffect, CoverMutationFinalizationError, CoverMutationCommitUncertainError,
     cover_source_keys, assert_ordered_sources_untouched, PreparedCoverTarget,
@@ -10391,6 +10390,7 @@ def _persist_local_cover_selection_sql(
                 'cover_selection_provenance',
                 'cover_selection_repair_previous',
                 'cover_automatic_write',
+                'absent_cover',
                 'remote_cover_url',
                 'remote_cover_thumbnail_url',
                 'remote_cover_source',
@@ -10407,6 +10407,7 @@ def _persist_local_cover_selection_sql(
                 - array[
                     'selected_local_cover_source_path',
                   'cover_automatic_write',
+                  'absent_cover',
                   'remote_cover_url',
                   'remote_cover_thumbnail_url',
                   'remote_cover_source',
@@ -11313,17 +11314,13 @@ def _load_library_root_paths(connection) -> list[str]:
     """).fetchall()]
 
 
-def _settled_user_cover(row: Mapping[str, object], track_paths: Iterable[str], library_roots) -> dict[str, object] | None:
+def _settled_user_cover(
+    row: Mapping[str, object], track_paths: Iterable[str], disk: ChosenCoverDisk,
+) -> dict[str, object] | None:
     """What must change on a kept local choice after looking at the disk, or None."""
     revision, shown = str(row.get("cover_revision") or ""), str(row.get("cover_path") or "")
     ordered = row["selected_covers"] if isinstance(row.get("selected_covers"), list) else []
-    absent = row["absent_cover"] if isinstance(row.get("absent_cover"), Mapping) else {}
-    if shown:
-        recorded = shown
-    elif ordered:
-        recorded = str(ordered[0].get("path") or "")
-    else:
-        recorded = str(absent.get("path") or "") if absent.get("cover_revision") == revision else ""
+    recorded = shown or (str(ordered[0].get("path") or "") if ordered else absent_cover_path(row))
     if not recorded:
         return None
     settled = {"album_id": int(row["id"]), "shown_path": row.get("cover_path"), "recorded_path": recorded,
@@ -11331,11 +11328,11 @@ def _settled_user_cover(row: Mapping[str, object], track_paths: Iterable[str], l
     if shown:
         own_folders = {folder(path) for path in track_paths for folder in (physical_album_folder, physical_album_root)}
         in_own_folder = physical_album_folder(shown) in own_folders
-        if not chosen_cover_is_gone(Path(shown), "" if in_own_folder else revision, library_roots):
-            return {**settled, "cover_path": shown} if absent else None
+        if not disk.is_gone(Path(shown), "" if in_own_folder else revision):
+            return {**settled, "cover_path": shown} if row.get("absent_cover") else None
     elsewhere = {shown, *(str(cover.get("path") or "") for cover in ordered[1:])}
     places = dict.fromkeys([recorded, *map(str, own_cover_places(Path(recorded).name, track_paths))])
-    found = find_chosen_cover([place for place in places if place not in elsewhere], revision)
+    found = disk.find([place for place in places if place not in elsewhere], revision)
     if found is None and not shown:
         return None  # still absent
     return {**settled, "cover_path": found}
@@ -11350,15 +11347,15 @@ def _settle_user_covers(connection, track_paths_by_album: Mapping[str, Iterable[
     One stat per kept local choice of these albums while it is there. A file outside the album's own folders (or
     those beside its disc folders) must also still hold the recorded bytes (one read), or another album's picture
     would show. An absent one is looked for at its old path and, by its name, in the album's own folders: one stat
-    each, and one read of a file found there."""
+    each, and one read of a file found there. ChosenCoverDisk bounds what a missing folder or a silent root costs."""
     if not track_paths_by_album:
         return
     rows = [_row_mapping(row) for row in connection.execute(
         _load_kept_user_covers_sql(), {"album_keys": sorted(track_paths_by_album)},
     ).fetchall()]
-    library_roots = cache(lambda: _load_library_root_paths(connection))
+    disk = ChosenCoverDisk(lambda: _load_library_root_paths(connection))
     settled = [change for row in rows if (change := _settled_user_cover(
-        row, track_paths_by_album.get(str(row["album_key"])) or (), library_roots,
+        row, track_paths_by_album.get(str(row["album_key"])) or (), disk,
     ))]
     if not settled:
         return

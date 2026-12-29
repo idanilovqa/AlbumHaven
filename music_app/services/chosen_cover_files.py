@@ -1,80 +1,27 @@
-"""What the disk says about a cover the user chose: there, gone, or not known.
+"""What the disk says about covers the user chose: there, gone, or not known.
 
 A missing answer is not a missing file: a drive that is off, a share that does not answer and a folder that
 cannot be read all report "not found" or fail. A chosen cover counts as gone only when its folder answered.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 import os
 from pathlib import Path
 import stat
 
 from music_app.services.album_local_membership import physical_album_folder, physical_album_root
 
-_WINDOWS_FILE_NOT_FOUND = 2  # ERROR_FILE_NOT_FOUND: the folder answered and does not hold the file
+_FILE_NOT_FOUND = 2  # Windows: the folder answered and does not hold the file
+_PATH_NOT_FOUND = 3  # Windows: a folder on the way is missing, or the drive is
 
 
-def _revision(path: Path) -> str:
-    from music_app.services.cover_workflow import cover_revision_for_path  # its image libraries load with the first read
-
-    return cover_revision_for_path(path)
-
-
-def _lists_something(folder: Path) -> bool:
-    with os.scandir(folder) as entries:
-        return next(entries, None) is not None
-
-
-def _its_folder_answered(path: Path, error: FileNotFoundError, library_roots: Callable[[], Iterable[str]]) -> bool:
-    """Whether "not found" is true of the file, and not of its folder, drive or share.
-
-    Windows tells the two apart. Elsewhere, and when the folder is missing too, the library root must list
-    something (a sleeping drive can list empty), and no folder between it and the file may fail to be read."""
-    if getattr(error, "winerror", None) == _WINDOWS_FILE_NOT_FOUND:
-        return True
-    parents = {os.path.normcase(parent): parent for parent in path.parents}
-    roots = [parents[key] for root in library_roots() if (key := os.path.normcase(Path(root))) in parents]
-    if not roots:
-        return False
-    root = max(roots, key=lambda folder: len(folder.parts))
-    try:
-        if not _lists_something(root):
-            return False
-        for folder in path.parents:
-            if folder == root:
-                break
-            try:
-                _lists_something(folder)
-                break
-            except FileNotFoundError:
-                continue  # this folder is gone as well: its own folder decides
-    except OSError:
-        return False
-    return True
-
-
-def chosen_cover_is_gone(path: Path, revision: str, library_roots: Callable[[], Iterable[str]]) -> bool:
-    """The stored file is gone, or, when ``revision`` is given, the file there holds other bytes."""
-    try:
-        if not stat.S_ISREG(os.stat(path).st_mode):
-            return True
-        return bool(revision) and _revision(path) != revision
-    except FileNotFoundError as error:
-        return _its_folder_answered(path, error, library_roots)
-    except OSError:
-        return False  # an unreadable file proves nothing: the choice is left as it is
-
-
-def find_chosen_cover(places: Iterable[str], revision: str) -> str | None:
-    """The first of ``places`` that holds exactly the chosen bytes. Without a recorded revision nothing is proven."""
-    for place in places if revision else ():
-        try:
-            if stat.S_ISREG(os.stat(place).st_mode) and _revision(Path(place)) == revision:
-                return place
-        except OSError:
-            continue
-    return None
+def absent_cover_path(metadata: Mapping[str, object]) -> str:
+    """Where the album's choice was when it was found gone; empty once another cover was chosen."""
+    absent = metadata.get("absent_cover")
+    if not isinstance(absent, Mapping) or absent.get("cover_revision") != str(metadata.get("cover_revision") or ""):
+        return ""
+    return str(absent.get("path") or "")
 
 
 def own_cover_places(name: str, track_paths: Iterable[str]) -> list[Path]:
@@ -86,3 +33,88 @@ def own_cover_places(name: str, track_paths: Iterable[str]) -> list[Path]:
         for own in (folder, folder.parent) if in_disc_folder else (folder,):
             places.setdefault(os.path.normcase(own), own / name)
     return [places[key] for key in sorted(places)]
+
+
+class ChosenCoverDisk:
+    """One publication's questions to the disk. Each folder is listed at most once, and a library root that does
+    not answer is asked once: nothing else in it is touched after that, and every choice there stays as it is."""
+
+    def __init__(self, load_library_roots: Callable[[], Iterable[str]]) -> None:
+        self._load_library_roots = load_library_roots
+        self._library_roots: dict[str, Path] | None = None  # read at the first answer that needs them
+        self._folders: dict[Path, bool | None] = {}  # listed, missing, or None: did not answer
+        self._silent_roots: set[Path] = set()
+
+    def is_gone(self, path: Path, revision: str) -> bool:
+        """The stored file is gone, or, when ``revision`` is given, the file there holds other bytes."""
+        if self._is_silent(path):
+            return False
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                return True
+            return bool(revision) and _revision(path) != revision
+        except OSError as error:
+            return self._proves_missing(path, error)
+
+    def find(self, places: Iterable[str], revision: str) -> str | None:
+        """The first of ``places`` that holds exactly the chosen bytes. Without a recorded revision nothing is proven."""
+        for place in places if revision else ():
+            path = Path(place)
+            if self._is_silent(path):
+                continue
+            try:
+                if stat.S_ISREG(os.stat(path).st_mode) and _revision(path) == revision:
+                    return place
+            except OSError as error:
+                self._proves_missing(path, error)  # a root that does not answer is not asked again
+        return None
+
+    def _proves_missing(self, path: Path, error: OSError) -> bool:
+        """Whether the failure is true of the file, and not of its folder, drive or share."""
+        code = getattr(error, "winerror", None)
+        if code == _FILE_NOT_FOUND:
+            return True
+        root, in_library = self._root(path)
+        if not self._folder_answer(root, root):
+            self._silent_roots.add(root)
+            return False
+        if not in_library or not isinstance(error, FileNotFoundError) or code not in (None, _PATH_NOT_FOUND):
+            return False
+        return self._folder_answer(path.parent, root) is not None
+
+    def _folder_answer(self, folder: Path, root: Path) -> bool | None:
+        if folder not in self._folders:
+            above = True if folder == root else self._folder_answer(folder.parent, root)
+            self._folders[folder] = _lists(folder, must_hold_something=folder == root) if above else above
+        return self._folders[folder]
+
+    def _root(self, path: Path) -> tuple[Path, bool]:
+        """The library root that holds ``path``; outside every library its drive or share, which proves no absence."""
+        if self._library_roots is None:
+            self._library_roots = {os.path.normcase(Path(root)): Path(root) for root in self._load_library_roots()}
+        for parent in path.parents:
+            if os.path.normcase(parent) in self._library_roots:
+                return parent, True
+        return Path(path.anchor), False
+
+    def _is_silent(self, path: Path) -> bool:
+        return bool(self._silent_roots) and self._root(path)[0] in self._silent_roots
+
+
+def _lists(folder: Path, *, must_hold_something: bool) -> bool | None:
+    """True when the folder can be listed, False when it is missing, None when it did not answer.
+
+    A sleeping drive can list empty, so a root that lists nothing, or is missing, did not answer."""
+    try:
+        with os.scandir(folder) as entries:
+            return True if next(entries, None) is not None or not must_hold_something else None
+    except FileNotFoundError:
+        return None if must_hold_something else False
+    except OSError:
+        return None
+
+
+def _revision(path: Path) -> str:
+    from music_app.services.cover_workflow import cover_revision_for_path  # its image libraries load with the first read
+
+    return cover_revision_for_path(path)

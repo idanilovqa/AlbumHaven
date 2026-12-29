@@ -7,6 +7,7 @@ has a second picture beside its songs, so a scan always has another cover to off
 import errno
 import os
 import shutil
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ from tests.py.test_moved_album_cover_path_postgres import (
     _albums, _assert_listed_as_missing_cover_art, _choose_as_an_ordered_save_recorded_it, _ready_problematic_files,
     _reconcile,
 )
+from tests.py.test_cover_delete_selection_postgres import _delete, _Logger
 from tests.py.test_shared_folder_cover_choice_postgres import _jpeg, _sha
 
 EDGE = 600
@@ -155,6 +157,104 @@ def test_live_a_cover_that_comes_back_is_shown_only_with_the_chosen_bytes(chosen
     else:
         _assert_absent(fixture)
         _assert_listed_as_missing_cover_art(fixture, "Chosen Album")
+
+
+def _choose_something_else(fixture, song, choice, cover, other, monkeypatch):
+    """The user's next decision on an album whose chosen cover is absent, as the app stores each."""
+    from music_app.routes.api_cover_helpers import persist_cover_selection_for_tracks
+
+    album = _albums(fixture)["Chosen Album"]
+    if choice == "delete":
+        cover.write_bytes(CHOSEN)  # the file is back, but no publication has shown it yet
+        case = SimpleNamespace(config=fixture.config, album=album, track=song)
+        status, body = _delete(case, monkeypatch, cover, {"file_cache": {}, "albums": []})
+        assert status == 200, body
+        assert not cover.exists()
+        return
+    arguments = {
+        "local": {"cover_path": other, "cover_revision": _sha(other.read_bytes()), "explicit_selection": True},
+        "remote": {"cover_path": None, "remote_cover_url": "https://images.example/cover.jpg", "explicit_selection": True},
+        "none": {"cover_path": None, "cover_selection_origin": None, "clear_selection": True},
+    }[choice]
+    persist_cover_selection_for_tracks({song["path"]}, config=fixture.config, logger=_Logger(), **arguments)
+
+
+@publications
+@pytest.mark.parametrize("choice", ["delete", "local", "remote", "none"])
+def test_live_an_absent_cover_the_user_gave_up_never_comes_back(chosen, monkeypatch, publication, choice):
+    fixture, song = chosen
+    cover, other = Path(song["path"]).parent / "chosen.jpg", Path(song["path"]).parent / "cover.jpg"
+    cover.write_bytes(CHOSEN)
+    _choose(fixture, "older_choice", cover)
+    cover.unlink()
+    _publish(fixture, song, publication)
+    _assert_absent(fixture)
+
+    _choose_something_else(fixture, song, choice, cover, other, monkeypatch)
+    assert "absent_cover" not in _albums(fixture)["Chosen Album"]["metadata"], "the old cover's place was kept"
+
+    cover.write_bytes(CHOSEN)
+    for _pass in range(2):
+        _publish(fixture, song, publication)
+        album = _albums(fixture)["Chosen Album"]
+        assert album["cover_path"] == (None if choice == "remote" else str(other)), "the cover given up came back"
+    if choice == "remote":
+        assert album["metadata"]["remote_cover_url"] == "https://images.example/cover.jpg"
+
+
+@publications
+@pytest.mark.parametrize("primary", ["local", "remote", "none"])
+def test_live_an_absent_ordered_cover_replaced_by_the_user_never_comes_back(chosen, publication, primary):
+    from music_app.services.ordered_cover_selection import primary_projection
+    from music_app.services.scan_cache_persistence import _jsonb, _persist_ordered_cover_selection_sql
+
+    fixture, song = chosen
+    cover, other = Path(song["path"]).parent / "chosen.jpg", Path(song["path"]).parent / "cover.jpg"
+    cover.write_bytes(CHOSEN)
+    _choose(fixture, "ordered_save", cover)
+    cover.unlink()
+    _publish(fixture, song, publication)
+    _assert_absent(fixture)
+
+    selection = {
+        "local": [{"selection_id": str(uuid.uuid4()), "kind": "local", "path": str(other)}],
+        "remote": [{"selection_id": str(uuid.uuid4()), "kind": "remote", "url": "https://images.example/cover.jpg"}],
+        "none": [],
+    }[primary]
+    path, projection = primary_projection(
+        selection, cover_revision=_sha(other.read_bytes()) if primary == "local" else None)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        saved = connection.execute(_persist_ordered_cover_selection_sql(), {
+            "album_id": _albums(fixture)["Chosen Album"]["id"], "expected_revision": 1, "cover_path": path,
+            "metadata": _jsonb({**projection, "selected_covers": selection, "selected_covers_revision": 2}),
+        }).fetchone()
+    assert saved is not None
+
+    cover.write_bytes(CHOSEN)
+    for _pass in range(2):
+        _publish(fixture, song, publication)
+        album = _albums(fixture)["Chosen Album"]
+        assert album["cover_path"] == path, "the cover given up came back"
+        assert album["metadata"]["selected_covers"] == selection
+
+
+@selections
+@publications
+def test_live_an_absent_cover_that_turns_up_in_the_moved_albums_folder_is_shown(chosen, selection, publication):
+    fixture, song = chosen
+    folder = Path(song["path"]).parent
+    cover = folder / "chosen.jpg"
+    cover.write_bytes(CHOSEN)
+    before = _choose(fixture, selection, cover)
+    cover.unlink()
+    _publish(fixture, song, publication)
+    _assert_absent(fixture)
+
+    moved = folder.with_name("Moved")
+    shutil.move(folder, moved)
+    (moved / cover.name).write_bytes(CHOSEN)
+    _publish(fixture, song, publication, folder=moved)
+    _assert_shown(fixture, selection, moved / cover.name, before=before)
 
 
 @selections

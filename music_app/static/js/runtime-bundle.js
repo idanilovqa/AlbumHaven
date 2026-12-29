@@ -3419,7 +3419,7 @@ function showAppFormDialog(options = {}) {
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
-    modal.classList?.remove('app-form-reading', 'app-form-sheet'); submit.hidden = false;
+    modal.classList?.remove('app-form-reading', 'app-form-wide', 'app-form-sheet'); submit.hidden = false;
     submit.classList?.remove('ui-button--tonal'); submit.classList?.add('ui-button--primary'); sizeActions(false);
     const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
@@ -3454,6 +3454,8 @@ function showAppFormDialog(options = {}) {
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
   if (alternate) { alternate.textContent = options.alternateLabel; alternate.hidden = false; }
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
+
+  if (options.width === 'wide') modal.classList?.add('app-form-wide');
   if (typeof cancelBottomSheetExit === 'function') cancelBottomSheetExit(modal);
   modal.classList?.toggle?.('app-form-sheet', sheet);
   modal.hidden = false; modal.style.zIndex = '125';
@@ -23524,6 +23526,7 @@ function buildAlbumDesktopMenuItems(album) {
       : '',
     ...separateItems,
     ...(typeof buildAlbumMenuMusicBrainzItems === 'function' ? buildAlbumMenuMusicBrainzItems() : []),
+    ...(typeof buildAlbumMenuMusicBrainzInfoItems === 'function' ? buildAlbumMenuMusicBrainzInfoItems(album) : []),
   ];
 }
 
@@ -23543,9 +23546,6 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
-  }
-  if (!phone && typeof appendAlbumMenuMusicBrainzInfoItem === 'function') {
-    void appendAlbumMenuMusicBrainzInfoItem(menu, album);
   }
 }
 
@@ -60078,28 +60078,29 @@ function buildAlbumMenuMusicBrainzItems() {
 }
 
 
+function canEditAlbumIdentity(album) {
+  return Boolean(album?.key) && window.AlbumHavenCapabilities?.allows?.('library.album_identity.edit') === true;
+}
 
-async function appendAlbumMenuMusicBrainzInfoItem(menu, album) {
-  const albumKey = String(album?.key || '');
-  if (!mayRequestMusicBrainzLookups() || !albumKey) return;
-  try {
-    const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
-      { headers: { Accept: 'application/json' } });
-    const target = response.ok ? (await response.json())?.target : null;
-    if (!target?.identity_editable || menu.hidden || menu.albumContext !== album) return;
-    menu.insertAdjacentHTML('beforeend', `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
-      target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>`);
-    if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
-  } catch {
 
-  }
+function albumHasMusicBrainzId(album) {
+  return typeof album?.has_musicbrainz_id === 'boolean'
+    ? album.has_musicbrainz_id : Boolean(album?.musicbrainz_release?.release_group_mbid);
+}
+
+
+
+function buildAlbumMenuMusicBrainzInfoItems(album) {
+  if (!canEditAlbumIdentity(album)) return [];
+  return [`<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
+    albumHasMusicBrainzId(album) ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>`];
 }
 
 const ALBUM_MENU_MUSICBRAINZ_ACTIONS = { 'musicbrainz-search-artist': 'artist', 'musicbrainz-search-album': 'album' };
 
 function runAlbumMenuMusicBrainzAction(action, album) {
   if (action === 'musicbrainz-album-info') {
-    if (album?.key) void openMusicBrainzAlbumInfo(album.key);
+    if (album?.key) void openMusicBrainzAlbumInfo(album.key, album);
     return true;
   }
   const targetKind = ALBUM_MENU_MUSICBRAINZ_ACTIONS[action];
@@ -60321,21 +60322,29 @@ function musicBrainzInfoBandName(identity) {
   return identity.disambiguation ? `${identity.name} (${identity.disambiguation})` : identity.name;
 }
 
+
 function musicBrainzInfoReferenceUrl(value) {
-  const text = String(value || '').trim();
-  const mbid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text) ? text.toLowerCase() : '';
-  const link = text.match(/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)?musicbrainz\.org\/(release-group|release)\/([0-9a-f-]{36})(?:[/?#].*)?$/i);
-  if (link) return `https://musicbrainz.org/${link[1].toLowerCase()}/${link[2].toLowerCase()}`;
-  return mbid ? `https://musicbrainz.org/release-group/${mbid}` : '';
+  const link = String(value || '').trim()
+    .match(/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)?musicbrainz\.org\/(release-group|release)\/([0-9a-f-]{36})(?:[/?#].*)?$/i);
+  return link ? `https://musicbrainz.org/${link[1].toLowerCase()}/${link[2].toLowerCase()}` : '';
 }
 
-function musicBrainzInfoFieldActionHtml(value, verified = null) {
 
-  const url = verified ? `https://musicbrainz.org/${verified.release_mbid ? 'release' : 'release-group'}/${
-    verified.release_mbid || verified.release_group_mbid}` : musicBrainzInfoReferenceUrl(value);
+function musicBrainzInfoFieldActionHtml(value, known = null) {
+  const url = known ? `https://musicbrainz.org/${known.release_mbid ? 'release' : 'release-group'}/${
+    known.release_mbid || known.release_group_mbid}` : musicBrainzInfoReferenceUrl(value);
   return buildMusicBrainzExternalLinkHtml(url, 'Open entered release on MusicBrainz', {
     disabled: !url, className: 'search-field-button', title: 'Open release page',
     disabledTitle: 'Enter a valid release group or release URL or MBID first' });
+}
+
+
+function musicBrainzInfoCreditParts(credits) {
+  const credited = (credits || []).filter((credit) => credit.artist_mbid);
+  return credited.flatMap((credit, index) => [
+    ['musicbrainz', 'artist', credit.artist_mbid, credit.artist_name || credit.name],
+    ...(index < credited.length - 1 && String(credit.join_phrase || '').trim() ? [String(credit.join_phrase).trim()] : []),
+  ]);
 }
 
 function musicBrainzInfoStoredHtml(info) {
@@ -60345,21 +60354,20 @@ function musicBrainzInfoStoredHtml(info) {
     const [page, id] = release.release_mbid ? ['release', release.release_mbid] : ['release-group', release.release_group_mbid];
     lines.push(musicBrainzInfoLineHtml(['Release:', ['musicbrainz', page, id, musicBrainzInfoTitle(release.title, release.year)]]));
   }
+
+  const credited = musicBrainzInfoCreditParts(info.credits);
   lines.push(info.identity
     ? musicBrainzInfoLineHtml(['This album belongs to',
       ['musicbrainz', 'artist', info.identity.artist_mbid, musicBrainzInfoBandName(info.identity)]])
-    : musicBrainzInfoLineHtml(['No MusicBrainz artist match was found']));
+    : musicBrainzInfoLineHtml(credited.length ? ['This album belongs to', ...credited]
+      : ['No MusicBrainz artist match was found']));
   return lines.join('');
 }
 
 
 function buildMusicBrainzInfoVerifiedHtml(verified) {
   const [page, id] = verified.release_mbid ? ['release', verified.release_mbid] : ['release-group', verified.release_group_mbid];
-  const credits = (verified.credits || []).filter((credit) => credit.artist_mbid);
-  const bands = credits.flatMap((credit, index) => [
-    ['musicbrainz', 'artist', credit.artist_mbid, credit.artist_name || credit.name],
-    ...(index < credits.length - 1 && String(credit.join_phrase || '').trim() ? [String(credit.join_phrase).trim()] : []),
-  ]);
+  const bands = musicBrainzInfoCreditParts(verified.credits);
   const line = verified.artist_line || {};
   const artistLine = line.case === 'no_artist' || !bands.length ? ['No MusicBrainz artist match was found']
     : line.case === 'will_belong' ? ['This album will now belong to', ...bands]
@@ -60409,7 +60417,7 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     <div class="musicbrainz-manual-field-row"><div class="search-field musicbrainz-manual-field">
       <div class="search-field-control ui-input-action">
         <input id="musicbrainz-info-reference" type="search" autocomplete="off" spellcheck="false" placeholder="Paste release group or release URL or MBID" value="${escapeHtml(shown)}" data-musicbrainz-info-reference="1">
-        <span class="search-field-action" data-musicbrainz-info-action>${musicBrainzInfoFieldActionHtml(shown)}</span>
+        <span class="search-field-action" data-musicbrainz-info-action>${musicBrainzInfoFieldActionHtml(shown, shown === stored ? release : null)}</span>
       </div></div></div>
     <div class="musicbrainz-manual-helper" role="status" aria-live="polite" data-musicbrainz-info-helper></div>
     <div class="musicbrainz-info__result" data-musicbrainz-info-result>${musicBrainzInfoStoredHtml(info)}</div>
@@ -60480,9 +60488,9 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
   };
   const changeValue = (value) => {
     clearTimeout(view.timer);
-    action.innerHTML = musicBrainzInfoFieldActionHtml(value);
     view.verified = null; view.verifying = false;
     const trimmed = value.trim();
+    action.innerHTML = musicBrainzInfoFieldActionHtml(trimmed, trimmed === stored ? info.release : null);
     if (trimmed && trimmed !== stored) view.timer = setTimeout(() => void verify(trimmed), MUSICBRAINZ_INFO_VERIFY_DELAY_MS);
     settle();
   };
@@ -60509,7 +60517,8 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
   };
 }
 
-async function openMusicBrainzAlbumInfo(albumKey) {
+
+async function openMusicBrainzAlbumInfo(albumKey, album = null) {
   let info;
   try {
     const response = await fetch(`/api/musicbrainz/albums/identity?album_key=${encodeURIComponent(albumKey)}`,
@@ -60523,7 +60532,7 @@ async function openMusicBrainzAlbumInfo(albumKey) {
   let readChange = () => null;
   let change = null;
   const saved = await showAppFormDialog({
-    title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true,
+    title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true, width: 'wide',
     contentHtml: buildMusicBrainzAlbumInfoHtml(info),
     onMount: (content, dialog) => { readChange = wireMusicBrainzAlbumInfo(content, dialog, info, albumKey); },
     onSubmit: async () => {
@@ -60533,6 +60542,7 @@ async function openMusicBrainzAlbumInfo(albumKey) {
   });
   if (saved === 'saved') {
     showToast('MusicBrainz Info saved.', 'success', 2400);
+    if (album) album.has_musicbrainz_id = !change?.clear;
 
     if (change?.clear) announceMusicBrainzLookup('album');
     else void refreshMusicBrainzLookupNotifications({ force: true });

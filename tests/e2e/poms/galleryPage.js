@@ -519,6 +519,20 @@ export class GalleryPage extends BasePage {
     });
   }
 
+  /** Whether the album card `key` is drawn, and in the row at the gallery's top edge. */
+  async readGalleryAlbumRow(key) {
+    // parity-check: allow-read-only-measurement-evaluate -- read whether one album card is drawn in the gallery's top row
+    return this.page.evaluate((wanted) => {
+      const scroller = document.getElementById('albums-scroll');
+      const view = scroller.getBoundingClientRect();
+      const boxes = [...scroller.querySelectorAll('.album-card[data-gallery-card-key]')]
+        .map(element => [element.getAttribute('data-gallery-card-key'), element.getBoundingClientRect()]);
+      const first = boxes.find(([, box]) => box.bottom >= view.top + 1)?.[1];
+      const card = boxes.find(([cardKey]) => cardKey === wanted)?.[1];
+      return { drawn: Boolean(card), inTopRow: Boolean(card && first) && Math.abs(card.top - first.top) <= 2 };
+    }, key);
+  }
+
   /** What a painted frame shows of the gallery: its scroll place and the header naming the shown section. */
   get galleryPlacementProbes() {
     return {

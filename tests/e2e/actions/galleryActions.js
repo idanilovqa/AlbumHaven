@@ -426,6 +426,13 @@ export class GalleryActions {
     await this.galleryPage.page.mouse.wheel(0, deltaY);
   }
 
+  // Turns the wheel over the panel's text where the text cannot scroll further, and gives the page the time to
+  // scroll anything else for it; there is no change of the text to wait for.
+  async wheelArtistInfoTextPastItsEnd(deltaY) {
+    if (deltaY) await this.wheelArtistInfoText(deltaY);
+    await this.galleryPage.page.waitForTimeout(300);
+  }
+
   // Turns the wheel over the open artist panel's heading, a part of the panel that does not scroll.
   async wheelOverArtistInfoHeading(deltaY) {
     await this.galleryPage.artistInfoHeading.hover();

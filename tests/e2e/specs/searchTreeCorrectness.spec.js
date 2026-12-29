@@ -1158,11 +1158,14 @@ test('FTC-MBID-069 the open artist panel stays open at its "i", unscrolled and u
     const place = () => galleryActions.readArtistInfoPlace();
     await galleryActions.wheelArtistInfoText(4000);
     await expect.poll(async () => (await place()).read, 'the text is at its end').toBe(opened.readable);
-    await galleryActions.wheelArtistInfoText(400);
+    await galleryActions.wheelArtistInfoTextPastItsEnd(400);
+    expect((await place()).gallery, 'the wheel at the end of the text scrolled the gallery behind the panel').toBe(0);
     await galleryActions.wheelArtistInfoText(-4000);
     await expect.poll(async () => (await place()).read, 'the text is at its start').toBe(0);
-    await galleryActions.wheelArtistInfoText(-400);
+    await galleryActions.wheelArtistInfoTextPastItsEnd(-400);
     await galleryActions.wheelOverArtistInfoHeading(400);
+    await galleryActions.wheelArtistInfoTextPastItsEnd(0);
+    expect((await place()).gallery, 'the wheel over the panel\'s heading scrolled the gallery behind the panel').toBe(0);
     if (opened.read > 0) await galleryActions.wheelArtistInfoText(opened.read);
     await expect.poll(async () => (await place()).read, 'the text is where it was read').toBe(opened.read);
     expect((await place()).gallery, 'the gallery behind the panel has not moved').toBe(0);
@@ -1217,6 +1220,8 @@ test('FTC-MBID-069 the open artist panel stays open at its "i", unscrolled and u
   });
 });
 
+// The fault this case is for is its second step: a menu left hanging over another album after its own album moved
+// away. The first step guards what was right before: a menu whose album is still under it does not move or close.
 // Album cards only. A track's right-click menu opens inside the album window or the loose-songs window; while one of
 // those is open the side bar neither hides its view buttons nor can be folded, so the page does not move under such a
 // menu. That is read from the code and has no case of its own.
@@ -1290,6 +1295,28 @@ test('FTC-MBID-074 the gallery stands at the same album after the window has bee
   await stepLogger.step('Wide again: the same album is at the gallery\'s top, where it was', async () => {
     await page.setViewportSize({ width: 1400, height: 760 });
     await expect(phoneHome).toBeHidden();
+    const after = await galleryActions.readSettledGalleryTopAlbum();
+    expect({ shown: after.shown, key: after.key }, 'the album at the top').toEqual({ shown: true, key: before.key });
+    expect(Math.abs(after.offset - before.offset), `its top, ${after.offset} px from the gallery's against ${before.offset} px before`).toBeLessThanOrEqual(2);
+  });
+
+  // All artists is a view the phone layout shows as the gallery too; the rows hold fewer albums there, so the noted
+  // album is looked for in the top row, not as the row's first.
+  await stepLogger.step('All artists, scrolled down: as narrow as a phone the gallery is shown with the same album in its top row', async () => {
+    await galleryActions.goto('/?surface=albums&all_artists=1');
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.scrollGalleryBy(1500);
+    await expect.poll(async () => (await galleryActions.readSettledGalleryTopAlbum()).scrollTop).toBeGreaterThan(700);
+    before = await galleryActions.readSettledGalleryTopAlbum();
+    expect(before.key, 'an album is at the top').not.toBe('');
+    await page.setViewportSize({ width: 800, height: 760 });
+    await expect(phoneHome).toBeHidden();
+    await galleryActions.readSettledGalleryTopAlbum();
+    expect(await galleryActions.galleryPage.readGalleryAlbumRow(before.key), 'the noted album, in the phone layout').toEqual({ drawn: true, inTopRow: true });
+  });
+
+  await stepLogger.step('Wide again from the phone layout\'s gallery: the same album is at the top, where it was', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
     const after = await galleryActions.readSettledGalleryTopAlbum();
     expect({ shown: after.shown, key: after.key }, 'the album at the top').toEqual({ shown: true, key: before.key });
     expect(Math.abs(after.offset - before.offset), `its top, ${after.offset} px from the gallery's against ${before.offset} px before`).toBeLessThanOrEqual(2);

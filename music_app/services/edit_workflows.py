@@ -20,6 +20,7 @@ from music_app.services.file_write_access import HELD_BY_ANOTHER_PROGRAM, window
 from music_app.services.held_tags import HeldTags, read_file_tags, recorded_tags
 from music_app.services.media_write_reservations import REPLACED_ERROR, MediaFileChanged
 from music_app.services.metadata import TagVerificationError
+from music_app.services.opened_tags import OpenedTagsOfOneSave
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
 from music_app.services.tag_edit_left_alone import (
@@ -92,10 +93,14 @@ def put_back_media_tags(
 
 
 class HeldTagsByPath(dict[str, "HeldTags | Exception"]):
-    """What `read_held_tags` found, and how long a writer may still wait for held files after it: one save waits no
-    longer for reading and writing together than for writing alone."""
+    """What `read_held_tags` found, the opened tags it leaves for the writes, and how long a writer may still wait for
+    held files after it: one save waits no longer for reading and writing together than for writing alone."""
 
     wait_left = _HELD_FILES_WAIT_SECONDS
+
+    def __init__(self, *args) -> None:
+        super().__init__(*args)
+        self.opened = OpenedTagsOfOneSave()
 
 
 def read_held_tags(repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], workers: int) -> HeldTagsByPath:
@@ -108,7 +113,10 @@ def read_held_tags(repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], work
     def read(job: tuple[str, JsonDict, dict[str, str]]) -> tuple[HeldTags | Exception, float]:
         path, _entry, repairs = job
         try:
-            held = write_media_tags_retrying_transient_errors(read_file_tags, path, repairs, patience=patience)
+            held = write_media_tags_retrying_transient_errors(
+                lambda raw_path, wanted: read_file_tags(raw_path, wanted, found.opened), path, repairs,
+                patience=patience,
+            )
         except Exception as exc:
             held = exc
         return held, patience.left
@@ -464,10 +472,11 @@ def _corrected_since_read(
 
 def _write_media_tags(
     apply_repairs_worker, verified_media_write, raw_path, entry, repairs, held, file_stages=None, patience=None,
+    opened=None,
 ):
     """Write one file's tags; under a media-write reservation, only while the checked file lies at the path
     (design 2026-12-08, section 4). A file that could not be read before (``held`` is its error) is not written.
-    ``file_stages`` takes the time of each step, a failed write's too."""
+    ``file_stages`` takes the time of each step, a failed write's too; ``opened`` holds the tags the read opened."""
     def write(path, values):
         # Each try opens the file and compares its identity afresh.
         with nullcontext() if verified_media_write is None else verified_media_write(raw_path):
@@ -478,7 +487,7 @@ def _write_media_tags(
         with nullcontext() if verified_media_write is None else verified_media_write(raw_path):
             raise held
     started_at = perf_counter()
-    with collect_persistence_stages() as stages:
+    with collect_persistence_stages() as stages, nullcontext() if opened is None else opened.handed_over(raw_path):
         try:
             return write_media_tags_retrying_transient_errors(
                 write, raw_path, repairs, patience=patience, before=known_stamp(entry),
@@ -525,7 +534,7 @@ def _run_edit_jobs(
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
             future = executor.submit(
                 _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs,
-                held_tags[raw_path], file_stages, patience,
+                held_tags[raw_path], file_stages, patience, held_tags.opened,
             )
             future_map[future] = (job_index, raw_path, entry, repairs)
 

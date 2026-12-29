@@ -22,6 +22,7 @@ from music_app.services.utils import (
     safe_int, clamp_rating_10, misread_utf8_reading, repair_display_text, title_case_tag_value,
 )
 from music_app.services.file_write_access import clear_read_only_flag
+from music_app.services.opened_tags import take_opened_tags
 from music_app.services.storage_devices import file_identity
 from music_app.services.artist_credits import track_artist_credit_members
 from music_app.services.music_identity_matching import same_artist_credit_spelling
@@ -716,7 +717,9 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
         return False, []
 
     with file_write_step("open_tags"):
-        audio = open_tag_file(path, easy=True)
+        audio = take_opened_tags(path)
+        if audio is None:
+            audio = open_tag_file(path, easy=True)
     if audio is None:
         return False, []
 

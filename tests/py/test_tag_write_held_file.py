@@ -402,7 +402,7 @@ def test_a_finished_write_that_cannot_be_read_back_is_put_back(
 
     def hold_before_the_read_back(target, *, easy):
         opened.append(target)
-        if len(opened) == 2:
+        if len(opened) == 1:  # the write takes the tags its save has opened
             holds.append(hold(path, _NOTHING))
             try:
                 return open_tags(target, easy=easy)

@@ -13,7 +13,8 @@ from mutagen.easyid3 import EasyID3
 
 from music_app.routes import api_wave_a_asgi_routes
 from music_app.services import (
-    cache, edit_workflows, held_tags, library_roots, metadata, scan_cache_persistence, tag_edit_recovery,
+    cache, edit_state, edit_workflows, held_tags, library_roots, metadata, opened_tags, scan_cache_persistence,
+    tag_edit_recovery,
 )
 from music_app.services.media_write_reservations import MediaFileChanged
 from music_app.services.tag_edit_intents_postgres import _validate_changes
@@ -253,9 +254,17 @@ def test_a_repair_the_database_refused_gives_the_file_its_own_tags_back(monkeypa
     assert _held(first) == before
 
 
-def test_a_save_opens_each_file_once_more_than_its_write_does(monkeypatch, tmp_path):
-    """The write opens a file and reads it back; what the file held before costs one open more, however many files."""
-    songs = [_mp3(tmp_path / f"{index:02}.mp3", _FULL) for index in range(1, 7)]
+def _saved(jobs, workers=4, meanwhile=lambda: None):
+    held = edit_workflows.read_held_tags(jobs, workers)
+    meanwhile()
+    for path, entry, repairs in jobs:
+        assert edit_workflows._write_media_tags(
+            edit_state.apply_repairs_worker, None, path, entry, repairs, held[path], opened=held.opened,
+        )[1]
+    return held
+
+
+def _opens(monkeypatch):
     opened, open_file = [], metadata.MutagenFile
 
     def counted(path, *args, **kwargs):
@@ -263,12 +272,59 @@ def test_a_save_opens_each_file_once_more_than_its_write_does(monkeypatch, tmp_p
         return open_file(path, *args, **kwargs)
 
     monkeypatch.setattr(metadata, "MutagenFile", counted)
-    jobs = [(str(song), {"path": str(song)}, {"title": "New", "genre": "Jazz"}) for song in songs]
-    held = edit_workflows.read_held_tags(jobs, 4)
-    assert sorted(opened) == sorted(map(str, songs))
+    return opened
 
-    for path, _entry, repairs in jobs:
-        metadata.apply_text_repairs_to_file(Path(path), repairs)
 
-    assert sorted(opened) == sorted(str(song) for song in songs for _open in range(3))
+def test_a_save_opens_each_file_no_more_often_than_before(monkeypatch, tmp_path):
+    """What the file held is read from the open the write needs anyway; the second open reads the write back."""
+    songs = [str(_mp3(tmp_path / f"{index:02}.mp3", _FULL)) for index in range(1, 7)]
+    opened = _opens(monkeypatch)
+
+    held = _saved([(song, {"path": song}, {"title": "New", "genre": "Jazz"}) for song in songs])
+
+    assert sorted(opened) == sorted(songs * 2)
     assert all(values.tags == {"genre": ["Rock"], "title": ["Song"]} for values in held.values())
+    assert all(_held(Path(song)) == {**_FULL, "title": ["New"], "genre": ["Jazz"]} for song in songs)
+
+
+def test_opened_tags_past_the_memory_limit_are_opened_again_by_the_write(monkeypatch, tmp_path):
+    songs = [str(_mp3(tmp_path / f"{index:02}.mp3", _FULL)) for index in range(1, 4)]
+    monkeypatch.setattr(opened_tags, "_KEPT_BYTES", 2 * EasyID3(songs[0]).size)
+    opened = _opens(monkeypatch)
+
+    _saved([(song, {"path": song}, {"title": "New"}) for song in songs], workers=1)
+
+    assert sorted(opened) == sorted([*songs * 2, songs[2]])
+    assert all(_held(Path(song))["title"] == ["New"] for song in songs)
+
+
+def test_a_tag_another_program_writes_between_the_read_and_the_write_stays(tmp_path):
+    """The write starts from the file as it is then, not from the tags opened before."""
+    path = _mp3(tmp_path / "01.mp3", _FULL)
+
+    def another_program():
+        tags = EasyID3(path)
+        tags["genre"] = ["Folk"]
+        tags.save(path)
+
+    _saved([(str(path), {"path": str(path)}, {"title": "New"})], meanwhile=another_program)
+
+    assert _held(path) == {**_FULL, "title": ["New"], "genre": ["Folk"]}
+
+
+def test_a_second_try_after_a_refused_save_writes_the_values(monkeypatch, tmp_path):
+    """The first try has already put its values into the opened tags; the second starts from the file."""
+    path = str(_mp3(tmp_path / "01.mp3", _FULL))
+    refusals = [PermissionError(13, "Permission denied", path)]
+
+    def refuse_once(_path):
+        if refusals:
+            raise refusals.pop()
+
+    monkeypatch.setattr(metadata, "clear_read_only_flag", refuse_once)
+    monkeypatch.setattr(edit_workflows, "windows_open_error", lambda _path, writing: 32)
+    monkeypatch.setattr(edit_workflows, "_RESTORE_RETRY_SECONDS", 0.01)
+
+    _saved([(path, {"path": path}, {"title": "New"})])
+
+    assert not refusals and _held(Path(path))["title"] == ["New"]

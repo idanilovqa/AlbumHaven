@@ -719,3 +719,46 @@ def test_live_undo_after_the_joined_album_was_renamed_names_the_album_the_songs_
         (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
         assert undone["count"] == 0
         assert "Solenium II" in undone["message"] and "any more" not in undone["message"]
+
+
+@pytest.mark.parametrize("entry", ["the earlier join", "the later join"])
+@pytest.mark.parametrize("ended", [False, True], ids=["before the pass", "after the pass"])
+def test_live_songs_joined_twice_go_back_for_good_from_either_log_history_entry(watcher_repair_inventory, entry, ended):
+    """The same songs were joined before under another album title. Undo of either entry puts them on the album their
+    tags name, and neither the pass nor a scan joins them again."""
+    import asyncio
+
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+    from tests.py.test_album_bonus_join_apply_live import _joined_before
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        earlier = _joined_before(connection, library_id, main, bonus)
+        if ended:
+            connection.execute("insert into library.album_separation_due (library_id, album_id) values (%s, %s)"
+                               " on conflict do nothing", (library_id, main["id"]))
+        else:
+            connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.commit()
+        later_id = _stored(connection, library_id, bonus)["id"]
+    if ended:
+        drain(fixture.config, connect=isolatedPostgres._connect)
+    refs = {"the earlier join": f"bonus_join:{earlier['join_id']}", "the later join": f"bonus_join:{later_id}"}
+    undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
+
+    assert undo.assess(refs[entry])["state"] == "ready"
+    assert asyncio.run(undo.undo(refs[entry], actor_account_id=None)) == {"undone": True}
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    _rescan(fixture)
+    drain(fixture.config, connect=isolatedPostgres._connect)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _stored(connection, library_id, bonus)["reason"] == "user_apart"
+        assert _stored(connection, library_id, earlier)["state"] == "apart"
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert (undone["album"], undone["count"]) == ("Solenium Extras", 2)
+        assert _logged(connection, library_id, "album_bonus_join_ended") == [], "one line for one undo"
+    assert undo.assess(refs[entry])["state"] == "undone"
+    assert undo.assess(next(ref for name, ref in refs.items() if name != entry))["state"] in ("undone", "refused")

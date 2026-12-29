@@ -1,0 +1,219 @@
+"""The one-time look for covers an earlier version emptied although the user had chosen them.
+
+Real database, generated images, made-up albums. The emptied state is written as that version left it: no cover
+path, the user's origin and the bytes' revision kept, no trace of where the file was.
+"""
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from music_app.services import emptied_cover_return
+from music_app.services.emptied_cover_return import RETRY_SECONDS, SCAN_WAIT_SECONDS, EmptiedCoverReturn
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
+from tests.py.test_shared_folder_cover_choice_postgres import _jpeg, _sha
+
+EDGE = 600
+CHOSEN = _jpeg("chosen", EDGE)
+OTHER = _jpeg("newer", 1200)
+
+
+def _album(fixture, title="Emptied Album"):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return connection.execute(
+            "select id, cover_path, metadata from library.local_albums where title = %s", (title,),
+        ).fetchone()
+
+
+def _write(fixture, title, cover_path, fields, *, without=()):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(
+            "update library.local_albums set cover_path = %s, metadata = (metadata - %s::text[]) || %s::jsonb"
+            " where title = %s", (cover_path, list(without), json.dumps(fields), title),
+        )
+
+
+def _empty(fixture, title="Emptied Album", *, ordered_at=None):
+    fields = {"cover_selection_origin": "user", "cover_selection_provenance": "explicit", "cover_revision": _sha(CHOSEN)}
+    if ordered_at is not None:
+        fields.update(selected_covers=[{"selection_id": "first", "kind": "local", "path": str(ordered_at)}],
+                      selected_covers_revision=1)
+    _write(fixture, title, None, fields, without=("local_cover_width", "local_cover_height"))
+
+
+def _look(fixture, *, scanning=False):
+    return EmptiedCoverReturn(fixture.config, scan_running=lambda: scanning).step()
+
+
+@pytest.fixture
+def emptied(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    fixture.config["IMAGE_EXTENSIONS"] = {".jpg"}
+    song = fixture.entry("Owner/Kept/01.flac", album="Emptied Album")
+    folder = Path(song["path"]).parent
+    (folder / "cover.jpg").write_bytes(OTHER)
+    fixture.seed(song)
+    _empty(fixture)
+    return fixture, folder
+
+
+@pytest.mark.parametrize("choice", ["older_choice", "ordered_save"])
+def test_live_the_file_with_the_chosen_bytes_is_shown_again(emptied, monkeypatch, choice):
+    fixture, folder = emptied
+    if choice == "ordered_save":
+        _empty(fixture, ordered_at=folder / "old name.jpg")
+    chosen = folder / "renamed since.jpg"
+    chosen.write_bytes(CHOSEN)
+
+    assert _look(fixture) is None, "the look did not finish"
+
+    album = _album(fixture)
+    assert album["cover_path"] == str(chosen)
+    assert album["metadata"]["cover_selection_origin"] == "user"
+    assert album["metadata"]["cover_revision"] == _sha(CHOSEN)
+    assert (album["metadata"]["local_cover_width"], album["metadata"]["local_cover_height"]) == (EDGE, EDGE)
+    if choice == "ordered_save":
+        assert [cover["path"] for cover in album["metadata"]["selected_covers"]] == [str(chosen)]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        entry = connection.execute(
+            "select metadata #>> '{scan_cache,file_entry,cover_path}' as cover_path from library.local_track_files",
+        ).fetchone()
+    assert entry["cover_path"] == str(chosen), "the songs still show no cover"
+
+    # Done for good: a later start neither lists a folder nor reads an image.
+    monkeypatch.setattr(emptied_cover_return, "find_chosen_file", None)
+    _empty(fixture)
+    assert _look(fixture) is None
+    assert _album(fixture)["cover_path"] is None
+
+
+def test_live_a_disc_folders_album_is_searched_beside_and_in_its_discs(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    fixture.config["IMAGE_EXTENSIONS"] = {".jpg"}
+    beside = fixture.entry("Owner/Beside/CD1/01.flac", album="Beside Album")
+    inside = fixture.entry("Owner/Inside/CD2/01.flac", album="Inside Album")
+    fixture.seed(beside, inside)
+    covers = {"Beside Album": Path(beside["path"]).parents[1] / "front.jpg",
+              "Inside Album": Path(inside["path"]).parent / "front.jpg"}
+    for title, cover in covers.items():
+        cover.write_bytes(CHOSEN)
+        _empty(fixture, title)
+
+    assert _look(fixture) is None
+    assert {title: _album(fixture, title)["cover_path"] for title in covers} == {
+        title: str(cover) for title, cover in covers.items()}
+
+
+def test_live_nothing_found_changes_nothing_and_is_not_looked_for_again(emptied):
+    fixture, folder = emptied
+    (folder / "Scans").mkdir()
+    (folder / "Scans" / "chosen.jpg").write_bytes(CHOSEN)  # not the album's own folder
+    (folder.parent / "chosen.jpg").write_bytes(CHOSEN)
+    before = _album(fixture)
+
+    assert _look(fixture) is None
+
+    after = _album(fixture)
+    assert after["cover_path"] is None
+    assert after["metadata"].pop("emptied_cover_looked_for_at")
+    assert after["metadata"] == before["metadata"]
+    (folder / "chosen.jpg").write_bytes(CHOSEN)
+    assert _look(fixture) is None
+    assert _album(fixture)["cover_path"] is None, "the album was looked at twice"
+
+
+@pytest.mark.parametrize("disk", ["refuses", "lists_empty", "image_unreadable"])
+def test_live_a_folder_that_does_not_answer_is_tried_again(emptied, monkeypatch, disk):
+    fixture, folder = emptied
+    chosen = folder / "chosen.jpg"
+    chosen.write_bytes(CHOSEN)
+    other = fixture.entry("Owner/Second/01.flac", album="Second Album")
+    fixture.seed(fixture.entry("Owner/Kept/01.flac", album="Emptied Album"), other)
+    _empty(fixture)
+    _empty(fixture, "Second Album")
+    second_cover = Path(other["path"]).parent / "chosen.jpg"
+    second_cover.write_bytes(CHOSEN)
+
+    with monkeypatch.context() as patch:
+        if disk == "image_unreadable":
+            from music_app.services import cover_workflow
+            real_revision = cover_workflow.cover_revision_for_path
+
+            def revision(path):
+                if Path(path) == chosen:
+                    raise PermissionError("refused")
+                return real_revision(path)
+
+            patch.setattr(cover_workflow, "cover_revision_for_path", revision)
+        else:
+            real_listdir = os.listdir
+
+            def listdir(path="."):
+                if Path(path) == folder:
+                    if disk == "refuses":
+                        raise PermissionError("refused")
+                    return []
+                return real_listdir(path)
+
+            patch.setattr(os, "listdir", listdir)
+        assert _look(fixture) == RETRY_SECONDS
+        album = _album(fixture)
+        assert album["cover_path"] is None
+        assert "emptied_cover_looked_for_at" not in album["metadata"], "a silent folder counted as looked at"
+        assert _album(fixture, "Second Album")["cover_path"] == str(second_cover), "one silent folder held up the rest"
+
+    assert _look(fixture) is None
+    assert _album(fixture)["cover_path"] == str(chosen)
+
+
+@pytest.mark.parametrize("found", [True, False])
+@pytest.mark.parametrize("decision", ["another_cover", "remote_cover", "given_up"])
+def test_live_a_decision_made_during_the_look_wins(emptied, monkeypatch, decision, found):
+    fixture, folder = emptied
+    chosen, other = folder / "chosen.jpg", folder / "cover.jpg"
+    chosen.write_bytes(CHOSEN)
+    decided = {}
+
+    def decide_meanwhile(*_args, **_kwargs):
+        if decision == "another_cover":
+            _write(fixture, "Emptied Album", str(other), {"cover_revision": _sha(OTHER)})
+        elif decision == "remote_cover":
+            _write(fixture, "Emptied Album", None,
+                   {"cover_revision": None, "remote_cover_url": "https://images.example/cover.jpg"})
+        else:
+            _write(fixture, "Emptied Album", None, {}, without=("cover_revision", "cover_selection_origin"))
+        decided.update(_album(fixture))
+        return (chosen if found else None), True
+
+    monkeypatch.setattr(emptied_cover_return, "find_chosen_file", decide_meanwhile)
+    assert _look(fixture) is None
+    assert decided and _album(fixture) == decided, "the user's newer decision was changed"
+
+
+def test_live_other_albums_are_never_looked_at(emptied, monkeypatch):
+    """An automatic choice, a cover that is shown and one this version found gone each have their own rule."""
+    fixture, folder = emptied
+    states = [
+        (None, {"cover_selection_origin": "automatic"}),
+        (str(folder / "cover.jpg"), {"cover_revision": _sha(OTHER)}),
+        (None, {"absent_cover": {"path": str(folder / "chosen.jpg"), "cover_revision": _sha(CHOSEN)}}),
+    ]
+    monkeypatch.setattr(emptied_cover_return, "find_chosen_file", None)
+    for cover_path, fields in states:
+        _empty(fixture)
+        _write(fixture, "Emptied Album", cover_path, fields)
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute("update library.libraries set metadata = metadata - 'emptied_covers_looked_for_at'")
+        before = _album(fixture)
+        assert _look(fixture) is None
+        assert _album(fixture) == before
+
+
+def test_live_the_look_waits_while_a_scan_runs(emptied):
+    fixture, folder = emptied
+    (folder / "chosen.jpg").write_bytes(CHOSEN)
+    before = _album(fixture)
+    assert _look(fixture, scanning=True) == SCAN_WAIT_SECONDS
+    assert _album(fixture) == before

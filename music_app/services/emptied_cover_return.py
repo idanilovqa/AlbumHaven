@@ -1,0 +1,230 @@
+"""The one-time look for covers that an earlier version emptied although the user had chosen them.
+
+Such an album still records its choice (the user's origin and the bytes' revision) but no longer where the file
+was. This pass looks once in the album's own folder, and in its disc folders, for a file that holds exactly those
+bytes and shows it again. Nothing else counts: no such file leaves the album as it is.
+
+It runs in the background after start-up, never on a request, and waits while a library scan runs. The disk is
+read with no database connection held. An album is marked as looked at only when each of its folders answered; the
+others are tried again every hour. Once no album is left, the library records that and no later start looks.
+A cover chosen or given up in the meantime wins: every write requires the state that was read.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+import logging
+import os
+from pathlib import Path
+import threading
+
+from music_app.services.album_local_membership import physical_album_folder, physical_album_root
+
+_LOGGER = logging.getLogger("music_app")
+
+BATCH_SIZE = 100
+FIRST_WAIT_SECONDS = 60.0
+SCAN_WAIT_SECONDS = 30.0
+RETRY_SECONDS = 3600.0
+
+_LIBRARY_SQL = """
+    select lib.id, lib.metadata ? 'emptied_covers_looked_for_at' as completed
+    from library.libraries lib
+    join app.bootstrap_owners owner on owner.account_id = lib.owner_account_id
+    where owner.owner_key = 'local-bootstrap-owner' and lib.name = 'Local Library' and lib.library_kind = 'local'
+"""
+
+# The emptied choices nobody looked for yet, by primary key from the cursor. The first condition is that of the
+# index of user cover choices (0290). A choice this version found gone keeps its place (absent_cover) and
+# returns by itself; a remote choice and one given up have no local file or no recorded bytes.
+_EMPTIED = """
+    album.metadata ->> 'cover_selection_origin' = 'user'
+    and nullif(album.cover_path, '') is null
+    and nullif(album.metadata ->> 'cover_revision', '') is not null
+    and nullif(album.metadata ->> 'remote_cover_url', '') is null
+    and not album.metadata ?| array['absent_cover', 'emptied_cover_looked_for_at']
+    and coalesce(album.metadata #>> '{selected_covers,0,kind}', 'local') = 'local'
+"""
+
+_ALBUMS_SQL = f"""
+    select album.id, album.cover_path, album.metadata ->> 'cover_revision' as cover_revision,
+           album.metadata -> 'selected_covers' as selected_covers,
+           album.metadata ->> 'selected_local_cover_source_path' as source_path,
+           array(
+             select files.private_path
+             from library.local_tracks tracks
+             join library.local_track_files files on files.track_id = tracks.id
+             where tracks.album_id = album.id and files.scan_cache_stale is false
+           ) as track_paths
+    from library.local_albums album
+    where album.library_id = %(library_id)s and album.id > %(after)s and {_EMPTIED}
+    order by album.id
+    limit %(limit)s
+"""
+
+_LOOKED_SQL = f"""
+    update library.local_albums album
+    set metadata = album.metadata || jsonb_build_object('emptied_cover_looked_for_at', now())
+    where album.id = %(album_id)s and album.metadata ->> 'cover_revision' = %(cover_revision)s and {_EMPTIED}
+"""
+
+_COMPLETE_SQL = f"""
+    update library.libraries lib
+    set metadata = lib.metadata || jsonb_build_object('emptied_covers_looked_for_at', now())
+    where lib.id = %(library_id)s
+      and not exists (select 1 from library.local_albums album where album.library_id = lib.id and {_EMPTIED})
+    returning lib.id
+"""
+
+
+def _own_folders(track_paths: Iterable[str]) -> dict[Path, set[str]]:
+    """The album's folders (its songs' and those above its disc folders), each with names it must hold: a folder
+    that lists none of them did not answer, as a sleeping drive that lists empty."""
+    folders: dict[Path, set[str]] = {}
+    for track_path in track_paths:
+        path = Path(track_path)
+        folders.setdefault(path.parent, set()).add(os.path.normcase(path.name))
+        if physical_album_root(track_path) != physical_album_folder(track_path):
+            folders.setdefault(path.parent.parent, set()).add(os.path.normcase(path.parent.name))
+    return folders
+
+
+def find_chosen_file(
+    track_paths: Iterable[str], revision: str, extensions: Iterable[str], *, not_these: Iterable[str] = (),
+) -> tuple[Path | None, bool]:
+    """The file with exactly the chosen bytes in the album's own folders, and whether all of them answered."""
+    from music_app.services.cover_workflow import cover_revision_for_path
+
+    folders, kinds = _own_folders(track_paths), {str(extension).lower() for extension in extensions}
+    refused, answered = {os.path.normcase(path) for path in not_these}, bool(folders)
+    for folder, expected in sorted(folders.items()):
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            names = []
+        if expected.isdisjoint(map(os.path.normcase, names)):
+            answered = False
+            continue
+        for name in names:
+            path = folder / name
+            if path.suffix.lower() not in kinds or os.path.normcase(path) in refused:
+                continue
+            try:
+                if cover_revision_for_path(path) == revision:
+                    return path, True
+            except OSError:
+                answered = False  # an image that cannot be read may be the one
+    return None, answered
+
+
+class EmptiedCoverReturn:
+    """The background owner of the one-time look."""
+
+    def __init__(
+        self,
+        config: Mapping[str, object],
+        *,
+        scan_running: Callable[[], bool],
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self._config = config
+        self._scan_running = scan_running
+        self._logger = logger or _LOGGER
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _connection(self):
+        from music_app.services.postgres_connections import leased_connection
+
+        return leased_connection(str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""), workload="background")
+
+    def step(self) -> float | None:
+        """One pass over the albums still to look at: seconds until the next one, or None once none is left."""
+        if self._scan_running():
+            return SCAN_WAIT_SECONDS
+        with self._connection() as connection:
+            library = connection.execute(_LIBRARY_SQL).fetchone()
+        if library is None or library["completed"]:
+            return None
+        looked = returned = after = 0
+        while not self._stop.is_set():
+            with self._connection() as connection:
+                albums = connection.execute(
+                    _ALBUMS_SQL, {"library_id": library["id"], "after": after, "limit": BATCH_SIZE},
+                ).fetchall()
+            for album in albums:
+                if self._stop.is_set():
+                    return None
+                found, answered = self._look(album)
+                returned += found
+                looked += answered
+            if len(albums) < BATCH_SIZE:
+                break
+            after = albums[-1]["id"]
+        with self._connection() as connection:
+            complete = connection.execute(_COMPLETE_SQL, {"library_id": library["id"]}).fetchone() is not None
+            connection.commit()
+        self._logger.info(
+            "Covers emptied by an earlier version: %s albums looked at, %s covers shown again%s",
+            looked, returned, " (complete)" if complete else "; folders that did not answer are tried again",
+        )
+        return None if complete else RETRY_SECONDS
+
+    def _look(self, album: Mapping[str, object]) -> tuple[bool, bool]:
+        """Whether the album's cover is shown again, and whether its folders answered."""
+        ordered = album["selected_covers"] if isinstance(album["selected_covers"], list) else []
+        found, answered = find_chosen_file(
+            album["track_paths"], str(album["cover_revision"]), self._config.get("IMAGE_EXTENSIONS") or (),
+            not_these=[str(cover.get("path") or "") for cover in ordered[1:]],
+        )
+        if found is not None:
+            recorded = str(ordered[0].get("path") or "") if ordered else str(album["source_path"] or "")
+            return self._show(album, found, recorded), True
+        if answered:
+            with self._connection() as connection:
+                connection.execute(_LOOKED_SQL, {"album_id": album["id"], "cover_revision": album["cover_revision"]})
+                connection.commit()
+        return False, answered
+
+    def _show(self, album: Mapping[str, object], cover: Path, recorded: str) -> bool:
+        from music_app.services.covers import image_dimensions
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+        from music_app.services.library_browse_postgres import record_cover_change_in_utility_projections
+        from music_app.services.scan_cache_persistence import return_user_cover
+
+        width, height = image_dimensions(cover) or (None, None)
+        with self._connection() as connection:
+            shown = return_user_cover(connection, {
+                "album_id": album["id"], "shown_path": album["cover_path"], "recorded_path": recorded,
+                "cover_path": str(cover), "cover_revision": album["cover_revision"],
+                "local_cover_width": width or None, "local_cover_height": height or None,
+            })
+            connection.commit()
+        if shown:
+            record_cover_change_in_utility_projections(
+                database_url=self._config.get("ALBUM_HAVEN_APP_DATABASE_URL"), track_paths=set(album["track_paths"]),
+            )
+            queue_journaled_relation_drain(self._config)
+        return shown
+
+    def _run(self) -> None:
+        wait: float | None = FIRST_WAIT_SECONDS
+        while wait is not None and not self._stop.wait(wait):
+            try:
+                wait = self.step()
+            except Exception:  # noqa: BLE001 - what was done is committed album by album; the rest is tried again
+                self._logger.exception("The look for emptied covers failed; it is tried again.")
+                wait = RETRY_SECONDS
+
+    def start(self) -> None:
+        if (
+            self._config.get("SHARED_LIBRARY_BROWSE_ONLY") or self._thread is not None
+            or not str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+        ):
+            return
+        self._thread = threading.Thread(target=self._run, name="albumhaven-emptied-covers", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 30.0) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout)

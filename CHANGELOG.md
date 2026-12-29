@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Covers: a cover you chose is no longer lost when its drive or network folder does not answer during a scan. If the file was really gone and comes back unchanged, the album shows it again; if you rename the album's folder, the cover moves along.
+- Covers: albums that already lost a chosen cover this way get it back if the same picture is still in the album's own folder. The app looks for it once, in the background.
 
 ## 0.12.235 - 2026-12-28
 

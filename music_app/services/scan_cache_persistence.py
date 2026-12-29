@@ -11294,13 +11294,30 @@ def _settle_user_covers_sql() -> str:
                         and nullif(album.metadata ->> 'local_cover_width', '') is null
                      then (album.metadata -> 'absent_cover') - array['path', 'cover_revision']::text[]
                      else '{{}}'::jsonb end
+                || jsonb_strip_nulls(jsonb_build_object('local_cover_width', settled.local_cover_width,
+                                                        'local_cover_height', settled.local_cover_height))
               end
         from jsonb_to_recordset(%(albums)s::jsonb) as settled(
-          album_id bigint, shown_path text, recorded_path text, cover_path text, cover_revision text)
+          album_id bigint, shown_path text, recorded_path text, cover_path text, cover_revision text,
+          local_cover_width integer, local_cover_height integer)
         where album.id = settled.album_id and album.cover_path is not distinct from settled.shown_path
           and coalesce(album.metadata ->> 'cover_revision', '') = settled.cover_revision
         returning album.id
     """
+
+
+def return_user_cover(connection, settled: Mapping[str, object]) -> bool:
+    """Outside a publication: show one emptied choice at the file that holds its bytes, as a cover write does.
+    False when the album's cover or choice changed since it was read. The caller commits."""
+    connection.execute(_inventory_publication_advisory_lock_sql(caller="cover_write"))
+    album_ids = [int(_row_mapping(row)["id"]) for row in connection.execute(
+        _settle_user_covers_sql(), {"albums": _jsonb([dict(settled)])},
+    ).fetchall()]
+    if album_ids:
+        connection.execute(_synchronize_album_cover_file_entries_sql(by_album_ids=True), {"album_ids": album_ids})
+        connection.execute(_increment_cover_mutation_revision_sql())
+        record_album_cover_changes(connection, album_ids)
+    return bool(album_ids)
 
 
 def _load_library_root_paths(connection) -> list[str]:

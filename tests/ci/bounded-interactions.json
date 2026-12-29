@@ -18524,6 +18524,22 @@
       "rollback": "Resolving any path per write (for example every suppressed path) makes path_resolves exceed 0 and grow with the saves in flight, and the contract fails."
     },
     {
+      "id": "py:services/emptied_cover_return.py#EmptiedCoverReturn._run",
+      "action": "Look once in the own folders of the albums whose user-chosen cover was emptied for a file with the recorded bytes, in batches by album id, and show it again",
+      "entrypoints": [
+        "py:music_app/services/emptied_cover_return.py#EmptiedCoverReturn._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/emptied_cover_return.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/file_identity_backfill.py#FileIdentityBackfillOwner._run",
       "action": "Stat the next batch of track files without a stored identity from the saved cursor and store their identities (migration 0358 one-time backfill)",
       "entrypoints": [

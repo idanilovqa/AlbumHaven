@@ -838,6 +838,7 @@
         "js/button-component.js",
         "js/runtime/alert-components.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-main-interactions.js",
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/markup-format-helpers.js",

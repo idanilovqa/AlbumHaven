@@ -304,8 +304,9 @@ def test_one_reader_gives_either_tables_discogs_match_in_one_shape(monkeypatch):
 
 
 def test_an_album_musicbrainz_lacks_shows_its_discogs_type_and_genres(monkeypatch):
-    """Discogs stands in for MusicBrainz: the matched release's type in Album Details and its genres,
-    then styles, on the card and in Album Details. An album MusicBrainz has a release for keeps its own."""
+    """Discogs stands in for MusicBrainz: the matched release's type in Album Details, and on the card and in
+    Album Details the names stored for its styles and genres (0966; their order with other sources is
+    test_discogs_genre_pill_names_postgres.py's)."""
     from music_app.services.library_browse_postgres import _album_genre_sql, _album_musicbrainz_release
 
     setup_url, repository, _ids, albums = _seed(monkeypatch)
@@ -313,12 +314,13 @@ def test_an_album_musicbrainz_lacks_shows_its_discogs_type_and_genres(monkeypatc
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
             "update integration.discogs_releases set genres = array['Rock'], styles = array['Folk Rock', 'Rock'],"
+            " genre_pill_names = integration.discogs_genre_pill_names(array['Rock'], array['Folk Rock', 'Rock']),"
             " formats = '[{\"name\": \"CD\", \"descriptions\": [\"Album\", \"Compilation\"]}]'::jsonb where id = 601")
         genres = connection.execute(
             f"select {_album_genre_sql('album.id')} from library.local_albums album where album.id = %s",
             (albums["crows"],)).fetchone()["album_genres"]
         release = _album_musicbrainz_release(connection, albums["crows"], [])
-    assert list(genres) == ["Rock", "Folk Rock"]
+    assert list(genres) == ["folk rock", "rock"]
     # The album key lets Edit Tags ask before a rename of an album matched only on Discogs (Tag Warnings row 11).
     assert release == {"source": "discogs", "album_key": "dg-crows-album", "type_label": "Compilation"}
 

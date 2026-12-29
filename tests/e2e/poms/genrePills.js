@@ -23,6 +23,16 @@ export class GenrePills {
     return this.list(scope).locator(':scope > [data-metadata-pill-more]');
   }
 
+  // A card's label that names its first genre and opens the list of all.
+  counted(scope) {
+    return this.list(scope).locator(':scope > [data-metadata-pill-counted]');
+  }
+
+  // The card's track count, on the same line as its genre label.
+  trackCount(card) {
+    return card.locator('.track-count');
+  }
+
   popover(scope) {
     return this.list(scope).locator(':scope > .ui-metadata-pill-popover');
   }
@@ -85,6 +95,7 @@ export class GenrePills {
         pill: box(element.querySelector('.gallery-card__genre [data-metadata-pill-list] > .ui-metadata-pill:not([hidden])')),
         tracks: box(element.querySelector('.track-count')),
         length: box(element.querySelector('.album-length')),
+        rating: box([...element.querySelectorAll('.rating-text')].find((node) => node.getClientRects().length)),
       };
     });
   }

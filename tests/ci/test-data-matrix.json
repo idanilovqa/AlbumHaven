@@ -77621,14 +77621,149 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "cards in a row line their genre lines up at the bottom, a taller card beside them or not",
+    "case": "a row whose first genres all fit keeps them on the tracks line, a two-line title beside them or not",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "genre-pills-rows-aligned"
+      "genre-row-tracks-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "one card whose tracks line cannot hold its genre and number gives the whole row a genre line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-own-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a tracks line with room for the name but not for its number takes the genre line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-own-line-for-number"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card shorter than its row fills it with further lines of genres and never makes the row higher",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-fills-free-height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a genre wider than its card is shortened before its number, and its pill still lists every genre",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-shortens-only-wider-than-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a row is decided again after a resize and when a card joins or leaves it, and its list still opens",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-refitted"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a fitted row is not written again, and genre names are measured once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-fit-bounded"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone list row fills the room beside its track count with genres and never covers the count",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-list-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card's counted genre lists every genre on hover, focus and a press, inside the card and moving nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-card-list-opens"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card whose genre line cannot hold the number keeps the name, which still lists every genre, and a phone card's label is text",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-card-list-uncounted-and-phone"
     ],
     "ownerApproval": "approved"
   },
@@ -77666,7 +77801,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a 112 px phone card keeps its no-genre height with its genres on its bottom line",
+    "case": "a 112 px phone card with many genres keeps its other lines whole and grows by no more than a genre line",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77681,7 +77816,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a 170 px phone card keeps its no-genre height with its genres on its bottom line",
+    "case": "a 170 px phone card with many genres keeps its other lines whole and grows by no more than a genre line",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77689,6 +77824,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-row-keeps-card-height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 360 px every phone card with genres shows one whole, clear of its other lines, after a wider window too",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-whole-and-clear"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 390 px every phone card with genres shows one whole, clear of its other lines, after a wider window too",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-whole-and-clear"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 412 px every phone card with genres shows one whole, clear of its other lines, after a wider window too",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-whole-and-clear"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a phone card made narrower before its next fit ends its genre in \"…\" and never cuts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-never-cut"
     ],
     "ownerApproval": "approved"
   },
@@ -77779,6 +77974,51 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-rest-anchored-at-more"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a header wide enough shows all six genres and no \"…\"; narrower it shows whole ones and \"…\", and widening brings them back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-genres-follow-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the last genre gives way to \"…\" only when the line is too narrow for it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-genres-exact-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the phone's genre block shows every genre its line holds, and whole ones with \"…\" where it does not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-genres-phone-width"
     ],
     "ownerApproval": "approved"
   },
@@ -77909,7 +78149,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a phone card keeps its no-genre height in Arial at 16 px, as a card and as a list row",
+    "case": "a phone card grows by no more than its genre label needs in Arial at 16 px, as a card and as a list row",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77939,7 +78179,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a phone card keeps its no-genre height in Times New Roman at 16 px, as a card and as a list row",
+    "case": "a phone card grows by no more than its genre label needs in Times New Roman at 16 px, as a card and as a list row",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77969,7 +78209,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a phone card keeps its no-genre height in Segoe UI at 16 px, as a card and as a list row",
+    "case": "a phone card grows by no more than its genre label needs in Segoe UI at 16 px, as a card and as a list row",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77999,7 +78239,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a phone card keeps its no-genre height in Arial at 13 px, as a card and as a list row",
+    "case": "a phone card grows by no more than its genre label needs in Arial at 13 px, as a card and as a list row",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78074,14 +78314,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "at 390 px a card whose line cannot hold the whole label gives up the number, then the name, and never cuts it",
+    "case": "at 390 px a list row whose line cannot hold the whole label gives up the number, then the name, and never cuts it",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "at 390 px a card whose line cannot hold the whole label gives up the number, then the name, and never cuts it"
+      "at 390 px a list row whose line cannot hold the whole label gives up the number, then the name, and never cuts it"
     ],
     "ownerApproval": "approved"
   },
@@ -123119,6 +123359,35 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/damagedAudioFiles.functional.spec.js",
+    "case": "FTC-MBID-057 scanned files without readable sound are listed as damaged or empty with one sentence and no missing-tag labels, until a playable file replaces them",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "scan:files-without-readable-sound"
+    ],
+    "filesystemScenarios": [
+      "media-copy:damaged-audio-files"
+    ],
+    "expectedContracts": [
+      "damaged-and-empty-files-show-only-their-label",
+      "damaged-file-detail-sentence",
+      "damaged-file-label-is-a-filter",
+      "replaced-file-is-judged-again"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:damaged-audio-files",
+      "filesystemCopy": "media/cases/damaged-audio-files"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/problematicCueSheetWithoutAlbum.functional.spec.js",
     "case": "FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library",
     "profile": "functional-core",
@@ -125881,7 +126150,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
-    "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then \"…\" opening the rest over the page",
+    "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then \"…\" opening the rest over the page",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -125894,7 +126163,7 @@
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "genre-pills-card-count-details-four-then-more",
+      "genre-pills-card-count-details-fit-then-more",
       "genre-pills-overlay-moves-nothing",
       "genre-row-keeps-card-height",
       "classed-tags-only-as-genres"
@@ -125996,7 +126265,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
-    "case": "FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover",
+    "case": "FTC-GENRE-PILLS-002 on a phone every card with genres shows one whole and clear of its other lines, also in a narrower window, and Album Details shows genres only under the cover",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -126010,7 +126279,7 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-pills-phone-rows-aligned",
-      "genre-row-keeps-card-height",
+      "genre-pills-phone-whole-and-clear",
       "album-details-genres-under-cover-only"
     ],
     "mutationOwnership": {
@@ -126022,6 +126291,118 @@
       "auditedOn": "2026-12-17",
       "job": "metadata-mutations",
       "currentBoundary": "own invocation (owned-mutation, isolated app process group genre-pills-phone): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 2 release groups, 2 album decisions and 2 reviewed tag classes (tests/e2e/helpers/genrePillsFixture.js seedGenrePillsFixture), removed in finally (removeGenrePillsFixture)"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "Genre Pills Fixture release groups and decisions, and the genre pills fixture tag classes"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeGenrePillsFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/genrePillsFixture.js removeGenrePillsFixture"
+      },
+      "integrity": "the cards and Album Details show the seeded genres as specified; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz release groups, decisions and tag classes the card genres derive from"
+      },
+      "evidence": [
+        "tests/e2e/specs/genrePills.functional.spec.js",
+        "tests/e2e/helpers/genrePillsFixture.js",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the genre read is traced to _album_genre_sql only; the in-process gallery caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Genre Pills Fixture <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_tag_classes",
+            "key": {
+              "tag_normalized": "genre pills fixture <tag>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js; the release-group trigger may classify the third tag",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/genrePills.functional.spec.js",
+    "case": "FTC-GENRE-PILLS-003 on a desktop Album Details shows six short genres whole on its header line, with no \"…\"",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "genre-pills-all-fit",
+    "databaseScenarios": [
+      "gallery:owned-genre-pills-two-albums"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-details-six-fit-no-more"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:genre-pills-all-fit"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-17",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group genre-pills-all-fit): whole-database checkpoint restore, whole-media restore and app cold start before it",
       "writes": {
         "database": [
           "seeds 2 release groups, 2 album decisions and 2 reviewed tag classes (tests/e2e/helpers/genrePillsFixture.js seedGenrePillsFixture), removed in finally (removeGenrePillsFixture)"
@@ -126150,7 +126531,7 @@
         "background": []
       },
       "ownedResources": [
-        "the Corrected Values Fixture release group, release and decision, three correction rows of that album (current_value corrected-values-fixture:<n>) and that album's tracks' corrected_title and corrected_artist"
+        "the Corrected Values Fixture release group, release and decision, that album's correction rows and that album's tracks' corrected_title and corrected_artist"
       ],
       "cleanup": {
         "owner": "case finally block, then harness whole restore",
@@ -126178,7 +126559,7 @@
           {
             "table": "library.local_album_musicbrainz_correction_rows",
             "key": {
-              "current_value": "corrected-values-fixture:<n>"
+              "album_key": "<the seeded album>"
             },
             "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
             "ops": [
@@ -126247,7 +126628,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
-    "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link or text",
+    "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -126287,7 +126668,7 @@
         "background": []
       },
       "ownedResources": [
-        "the Corrected Values Fixture release group, release and decision, three correction rows of that album (current_value corrected-values-fixture:<n>) and that album's tracks' corrected_title and corrected_artist"
+        "the Corrected Values Fixture release group, release and decision, that album's correction rows and that album's tracks' corrected_title and corrected_artist"
       ],
       "cleanup": {
         "owner": "case finally block, then harness whole restore",
@@ -126315,7 +126696,7 @@
           {
             "table": "library.local_album_musicbrainz_correction_rows",
             "key": {
-              "current_value": "corrected-values-fixture:<n>"
+              "album_key": "<the seeded album>"
             },
             "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
             "ops": [
@@ -126369,6 +126750,197 @@
               "release_group_mbid": "<seeded release group>"
             },
             "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+    "case": "FTC-MBID-059 a guest only a correction names opens a gallery of its albums, and Undo leaves nothing of it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "correction-guest-gallery",
+    "databaseScenarios": [
+      "album-details:owned-release-and-track-corrections-one-album"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "corrected-artist-guest-gallery-until-undone"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:correction-guest-gallery"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-26",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group correction-guest-gallery): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 1 release group, 1 release and 1 album decision, 3 correction rows of that album, and sets its tracks' corrected_title and corrected_artist (tests/e2e/helpers/correctedTrackValuesFixture.js seedCorrectedTrackValuesFixture), removed in the case's finally",
+          "stores that album's comparison (signature corrected-values-fixture) and, through the application's recount_albums, its Edits Queue groups and totals; the two Undo presses store two decisions and the application regroups the album; all removed in finally"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "the Corrected Values Fixture release group, release and decision, that album's correction rows and that album's tracks' corrected_title and corrected_artist, and the undo decisions of two of those rows; the application may compare the album again after an Undo and store its rows and comparison anew"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeCorrectedTrackValuesFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/correctedTrackValuesFixture.js removeCorrectedTrackValuesFixture"
+      },
+      "integrity": "Album Details shows the seeded corrected title and credit lines; the case undoes two of the corrections in Settings, Edits Queue; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds a MusicBrainz release decision and applied corrections of three tracks, which Album Details and its search highlight read"
+      },
+      "evidence": [
+        "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+        "tests/e2e/helpers/correctedTrackValuesFixture.js",
+        "music_app/services/musicbrainz_correction_display.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the shown rows are traced to shown_rows_column_sql only; the in-process Album Details caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "library.local_album_musicbrainz_correction_rows",
+            "key": {
+              "album_key": "<the seeded album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "album_id": "<the seeded album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release group>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_corrections",
+            "key": {
+              "album_key": "<the seeded album>"
+            },
+            "keyNote": "stored and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_correction_groups",
+            "key": {
+              "album_key": "<the seeded album>"
+            },
+            "keyNote": "stored and removed by tests/e2e/helpers/correctedTrackValuesFixture.js through the application's recount_albums",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          },
+          {
+            "table": "library.musicbrainz_correction_group_counts",
+            "key": {
+              "grouping": "<the seeded album's groups>"
+            },
+            "keyNote": "stored and removed by tests/e2e/helpers/correctedTrackValuesFixture.js through the application's recount_albums",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          },
+          {
+            "table": "library.local_album_musicbrainz_correction_decisions",
+            "key": {
+              "album_key": "<the seeded album>"
+            },
+            "keyNote": "written by the case's two Undo presses; removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
             "ops": [
               "insert",
               "delete"
@@ -127522,6 +128094,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "pathinput-suffix-sits-on-the-typed-text-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "a damaged and an empty file say what is wrong beside their label on a desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unreadable-file-sentence-beside-its-label"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "a damaged and an empty file say what is wrong beside their label on a phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unreadable-file-sentence-beside-its-label"
     ],
     "ownerApproval": "approved"
   },

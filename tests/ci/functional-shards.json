@@ -2891,6 +2891,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/damagedAudioFiles.functional.spec.js",
+      "case": "FTC-MBID-057 scanned files without readable sound are listed as damaged or empty with one sentence and no missing-tag labels, until a playable file replaces them",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/problematicCueSheetWithoutAlbum.functional.spec.js",
       "case": "FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library",
       "area": "problematic-files",
@@ -3763,7 +3771,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/genrePills.functional.spec.js",
-      "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then \"\u2026\" opening the rest over the page",
+      "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then \"\u2026\" opening the rest over the page",
       "area": "gallery",
       "suite": "metadata-mutations"
     },
@@ -3771,7 +3779,15 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/genrePills.functional.spec.js",
-      "case": "FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover",
+      "case": "FTC-GENRE-PILLS-003 on a desktop Album Details shows six short genres whole on its header line, with no \"\u2026\"",
+      "area": "gallery",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/genrePills.functional.spec.js",
+      "case": "FTC-GENRE-PILLS-002 on a phone every card with genres shows one whole and clear of its other lines, also in a narrower window, and Album Details shows genres only under the cover",
       "area": "gallery",
       "suite": "metadata-mutations"
     },
@@ -3787,7 +3803,15 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
-      "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link or text",
+      "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+      "case": "FTC-MBID-059 a guest only a correction names opens a gallery of its albums, and Undo leaves nothing of it",
       "area": "album-details",
       "suite": "metadata-mutations"
     },

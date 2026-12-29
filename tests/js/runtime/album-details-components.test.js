@@ -231,13 +231,13 @@ test('Album Details headers never render library source markers', () => {
   assert.match(html, /album-details-header__actions/);
 });
 
-test('the web header shows the album genres beside its type on one line: at most four compact pills, then "…"', () => {
+test('the web header shows the album genres beside its type on one line: every pill to be measured, then "…"', () => {
   const context = loadComponents();
   const genres = ['experimental', 'electronic', 'art pop', 'beatboxing', 'ambient', 'indie <rock>'];
   for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
     const header = context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Sandy Alex G', album: 'Rocket', year: '2017', releaseType: 'Album', genres });
     assert.match(header, /album-details-header__release-type">Album<\/span><div class="ui-metadata-pill-list album-details-header__genres" data-metadata-pill-list data-metadata-pill-tone="gold"/, layout);
-    assert.equal((header.match(/ui-metadata-pill--genre"/g) || []).length, 4, layout);
+    assert.equal((header.match(/ui-metadata-pill--genre"/g) || []).length, 6, layout);
     assert.match(header, /aria-label="Show all 6 genres">…<\/button>/, layout);
     assert.match(header, /indie &lt;rock&gt;/, 'the popover values are escaped');
     assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ layout, album: 'Rocket', releaseType: 'Album', genres: ['  '] }), /ui-metadata-pill/, layout);
@@ -261,7 +261,7 @@ test('the phone shows the genres under the cover, in Centered cover under its te
   const context = loadComponents();
   const html = context.buildAlbumDetailsGenresHtml({ musicbrainz_genres: ['experimental', 'electronic', 'art pop', 'idm', 'pop'] });
   assert.match(html, /^<div class="album-details-genres" data-album-details-genres><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-tone="gold"/);
-  assert.equal((html.match(/ui-metadata-pill--genre"/g) || []).length, 4);
+  assert.equal((html.match(/ui-metadata-pill--genre"/g) || []).length, 5);
   assert.equal(context.buildAlbumDetailsGenresHtml({}), '');
   const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-details-components.js'), 'utf8');
   assert.match(source, /syncAlbumDetailsGenres\(album, \{ host: inline && layout === 'editorial_canvas' \? overview : cover, mobile \}\);/);

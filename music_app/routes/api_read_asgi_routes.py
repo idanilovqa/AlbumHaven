@@ -616,13 +616,16 @@ def _one_time_passes(config: dict[str, object], repository: object | None) -> di
     loop: each comes from this process's memory, or in worker mode from the pass's row, and a hop to another
     thread for each would make a poll beside a save wait for the interpreter that many times more."""
     from music_app.services import (
-        empty_album_retirement_backfill, folder_file_counts, musicbrainz_cover_credits, one_time_grouping_passes)
+        audio_read_check_backfill, empty_album_retirement_backfill, folder_file_counts, musicbrainz_cover_credits,
+        one_time_grouping_passes)
 
     return {
         # The count of each library folder's files (migration 0362).
         "folder_file_counts_backfill": folder_file_counts.backfill_progress(config),
         # The retirement of empty album and artist rows (migration 0431), from this process's memory only.
         "empty_album_retirement_backfill": empty_album_retirement_backfill.backfill_progress(config),
+        # The read of the stored files without a length (migration 0954), from this process's memory only.
+        "audio_read_check_backfill": audio_read_check_backfill.backfill_progress(config),
         # The grouping passes (0464): their last progress line.
         "grouping_passes": one_time_grouping_passes.progress(config),
         # The first pass that names each decided album's track recordings (0762): one keyed read until it ends.

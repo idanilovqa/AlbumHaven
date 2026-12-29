@@ -15,6 +15,8 @@ export const GENRE_TAG = `${TAG_PREFIX} neo-prog`;
 export const MOOD_TAG = `${TAG_PREFIX} wistful`;
 export const UNCLASSIFIED_TAG = `${TAG_PREFIX} seen live`;
 export const ONE_GENRE = ['art rock'];
+// Short enough to stand together on the line of a desktop's Album Details header.
+export const SIX_SHORT_GENRES = ['art rock', 'folk', 'pop rock', 'ambient', 'soul', 'indie pop'];
 
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;
 
@@ -28,11 +30,12 @@ export async function removeGenrePillsFixture() {
 }
 
 // Decides the artist's first two albums (by title) on release groups: the first with every genre and tag above, the
-// second with one genre. Returns their titles, many-genre album first.
-export async function seedGenrePillsFixture() {
+// second with one genre. With firstGenres the first album has these and no tag. Returns their titles, the first album's
+// as "many".
+export async function seedGenrePillsFixture({ firstGenres } = {}) {
   await removeGenrePillsFixture();
   const genres = (names) => JSON.stringify(names.map((name, index) => ({ name, count: 20 - index })));
-  const tags = JSON.stringify([{ name: GENRE_TAG, count: 2 }, { name: MOOD_TAG, count: 9 }, { name: UNCLASSIFIED_TAG, count: 8 }]);
+  const tags = firstGenres ? '[]' : JSON.stringify([{ name: GENRE_TAG, count: 2 }, { name: MOOD_TAG, count: 9 }, { name: UNCLASSIFIED_TAG, count: 8 }]);
   const titles = await executeFixtureSql(`
     with picked as (
       select albums.album_key, albums.title, row_number() over (order by albums.title, albums.album_key) as n
@@ -44,7 +47,7 @@ export async function seedGenrePillsFixture() {
     ), groups as (
       insert into integration.musicbrainz_release_groups (mbid, title, genres, tags, refreshed_at)
       select md5('genre-pills-rg-' || album_key)::uuid, '${PREFIX} ' || n,
-             case when n = 1 then ${sql(genres(MANY_GENRES))} else ${sql(genres(ONE_GENRE))} end::jsonb,
+             case when n = 1 then ${sql(genres(firstGenres || MANY_GENRES))} else ${sql(genres(ONE_GENRE))} end::jsonb,
              case when n = 1 then ${sql(tags)} else '[]' end::jsonb, now()
       from picked returning mbid
     ), decisions as (

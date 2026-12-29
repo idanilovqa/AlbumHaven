@@ -4400,6 +4400,37 @@
       }
     },
     {
+      "id": "js:runtime/gallery-main-components.js#watchMetadataPillLine",
+      "action": "An Album Details header, or a phone's genre block, that becomes wider or narrower fits its own genre list again",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-main-components.js#watchMetadataPillLine:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-main-components.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 1000
+      },
+      "budgets": {
+        "itemsVisited": 14,
+        "observers": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-card-component.test.js",
+      "testIdentity": "bounded interaction: a header whose width changes fits its own genre list again, whatever else the page holds",
+      "performanceTargets": [],
+      "rollback": "Remove watchMetadataPillLine; a header made wider or narrower then keeps the genres it was opened with, with no data or API change."
+    },
+    {
       "id": "js:runtime/gallery-main-interactions.js#closeGalleryMainSurface",
       "action": "transitionend listeners, setTimeout timers installed by closeGalleryMainSurface",
       "entrypoints": [
@@ -19719,6 +19750,40 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "py:services/audio_read_check_backfill.py#AudioReadCheckBackfill.run",
+      "action": "Read, once, the stored files without a length to record those no sound can be read from (migration 0954): the tracks are walked by primary key, 2000 at a time, and only the few without a length have their entry and file opened, with no connection held during a file read; progress on /status; it begins after the start-up delay and once no request is in flight, and each batch steps aside for a request; a completed pass reads its marker row and stops",
+      "entrypoints": [
+        "py:music_app/services/audio_read_check_backfill.py#AudioReadCheckBackfill._run_when_quiet:background:thread"
+      ],
+      "owners": [
+        "music_app/services/audio_read_check_backfill.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 5000
+      },
+      "budgets": {
+        "sql_statements": 13,
+        "returned_rows": 8,
+        "stat_calls": 2,
+        "media_parses": 2,
+        "leases_held_across_io": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_audio_read_check_backfill_postgres.py::test_audio_read_check_contract_opens_only_the_files_without_a_length_at_production_song_count",
+      "testIdentity": "test_audio_read_check_contract_opens_only_the_files_without_a_length_at_production_song_count",
+      "rollback": "Revert the audio read check contract; the entry returns to its static proof, which fails on the reachable file check."
     },
     {
       "id": "py:services/auth_bootstrap_postgres.py#PostgresAuthBootstrapService.reconcile_owner",

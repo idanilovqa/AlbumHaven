@@ -85,6 +85,11 @@ def _extract_terminal_featured_credit(
     return text, None
 
 
+def title_guest_name(title: object) -> str | None:
+    """The guest a song's title names after a "feat." marker, as its credit line would show it."""
+    return _extract_terminal_featured_credit(title, allow_plain_full_words=True)[1]
+
+
 def _stable_artist_credit_members(value: object) -> list[str]:
     text = " ".join(str(value or "").strip().split())
     if not text:

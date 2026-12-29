@@ -388,12 +388,13 @@ color: var(--ui-metadata-pill-gold-ink);
 /* Label: a pill beside the Album Details header's own labels ("Album", the edition), in their box and type size
    (.album-details-header__release-type), its tone unchanged. */
 .ui-metadata-pill.ui-metadata-pill--label { box-sizing: border-box; min-height: 24px; padding: 2px 8px; font-size: .74rem; font-weight: 750; line-height: 18px; }
-/* Pill list: pills on one line (fitMetadataPillLists hides what does not fit). Album Details shows at most four whole
-   ones, then a "…" pill (a lone first pill ellipsizes) that opens the rest below in a popover anchored to that pill
-   in the surface's own colour, over its neighbours, so the header never changes size. A card's list shows one pill,
-   its first genre and the number of the others, with no "…". */
+/* Pill list: pills on one line (fitMetadataPillLists hides what does not fit). Album Details shows every one where
+   they all fit, else as many whole ones as fit, then a "…" pill (a lone first pill ellipsizes) that opens the rest
+   below in a popover anchored to that pill in the surface's own colour, over its neighbours, so the header never
+   changes size. A card's list shows whole pills with no "…" pill, the last with the number of the others; that pill
+   opens the list of all. */
 .ui-metadata-pill-list { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
-/* A card's list takes its line's free width and fits its pill into it; a header list sits among other header
+/* A card's list takes its line's free width and fits its pills into it; a header list sits among other header
    items at its own width. */
 .ui-metadata-pill-list[data-metadata-pill-fit="count"] { flex: 1 1 0; }
 .ui-metadata-pill-list > .ui-metadata-pill { flex: none; }
@@ -402,11 +403,20 @@ color: var(--ui-metadata-pill-gold-ink);
 /* An ellipsis draws only in a block container; a flex pill would clip the name at its border with no "…". */
 .ui-metadata-pill-list[data-metadata-pill-truncated] > .ui-metadata-pill:first-child { display: block; }
 .ui-metadata-pill-list > .ui-metadata-pill[hidden] { display: none; }
+/* A card's genre wider than the card, or a card made narrower before its next fit: the name ends in "…", its number
+   stays whole. */
+.ui-metadata-pill--shortened { max-width: 100%; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"][data-metadata-pill-shown] > .ui-metadata-pill { flex-shrink: 1; min-width: 0; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill > .ui-metadata-pill__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill > .ui-metadata-pill__count { flex: none; }
 /* "…" is a pill like its neighbours: their box, with three drawn dots centred in it. A typed ellipsis sat on the
    text baseline, low in the pill, spaced by the button's own font; its text stays for assistive technology. */
 button.ui-metadata-pill.ui-metadata-pill--more { margin: 0; justify-content: center; font-family: inherit; font-size: 0; cursor: pointer; }
 button.ui-metadata-pill--more::before { content: ''; flex: none; width: 3px; height: 3px; margin: 0 5px; border-radius: 50%; background: currentColor; box-shadow: -5px 0 currentColor, 5px 0 currentColor; }
 button.ui-metadata-pill--more:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+/* A card's counted pill is a button that looks like the label it was. */
+button.ui-metadata-pill[data-metadata-pill-counted] { margin: 0; font-family: inherit; cursor: pointer; }
+button.ui-metadata-pill[data-metadata-pill-counted]:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 .ui-metadata-pill-popover {
 position: absolute;
 top: calc(100% + 4px);
@@ -429,6 +439,9 @@ box-shadow: 0 10px 24px rgb(0 0 0 / .45);
 }
 /* The gap under an open list belongs to it, so the pointer crossing to the rest has not left the list. */
 .ui-metadata-pill-list[data-metadata-pill-open]::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 5px; }
+/* A card's list opens above its pill: nothing of the card is below it, and the card clips. */
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill-popover { top: auto; bottom: calc(100% + 4px); }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"][data-metadata-pill-open]::after { top: auto; bottom: 100%; }
 /* Removable: a neutral pill with an x that removes the value it names (Settings excluded languages). */
 .ui-metadata-pill--removable {
 gap: 4px;

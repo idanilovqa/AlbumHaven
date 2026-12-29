@@ -31,6 +31,7 @@ from music_app.routes.api_rules_helpers import (
 from music_app.services.album_bonus_joins import joined_disc_titles_sql
 from music_app.services.album_local_extras import BONUS_FROM_ANOTHER_EDITION_SECTION, LOCAL_EXTRAS_SECTION
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
+from music_app.services.credited_guests import GUEST_CREDITS_CTE, GUEST_TARGET_ARTISTS_SQL, credited_guest_albums
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
@@ -2337,6 +2338,7 @@ class PostgresLibraryBrowseRepository:
                 else _with_alias_names(relation_alias_maps, self._load_selected_artist_preview_rows(
                     selected_artist_scope,
                     view_state,
+                    credited_guests=True,
                     connection=_connection,
                 ))
             )
@@ -2344,6 +2346,7 @@ class PostgresLibraryBrowseRepository:
             rows = _with_alias_names(relation_alias_maps, self._load_selected_artist_rows(
                 selected_artist_scope,
                 view_state,
+                credited_guests=True,
                 connection=_connection,
             ))
         rows = _canonicalize_artist_rows(
@@ -4688,19 +4691,26 @@ class PostgresLibraryBrowseRepository:
         selected_artists: list[str],
         view_state: Mapping[str, object],
         *,
+        credited_guests: bool = False,
         connection: Any | None = None,
     ) -> list[object]:
         artist_keys, requested_keys, added_keys = _selected_artist_query_keys(selected_artists)
         params = {"artist_keys": artist_keys, **_root_sidebar_params(view_state)}
-        rows = self._artist_facts_rows(connection, _selected_artist_sql, params, artist_keys)
+        rows = self._artist_facts_rows(connection, _selected_artist_sql, params, artist_keys,
+                                       guests_of=selected_artists if credited_guests else ())
         return _selected_split_group_rows(rows, requested_keys, added_keys)
 
-    def _artist_facts_rows(self, connection: Any | None, sql, params, artist_keys) -> list[object]:
-        """The statement's rows with their artists' facts, on the caller's connection or one leased for it."""
-        if connection is not None:
-            return _rows_with_artist_facts(connection, sql, params, artist_keys=artist_keys)
-        with self._connect_to_database() as owned_connection:
-            return _rows_with_artist_facts(owned_connection, sql, params, artist_keys=artist_keys)
+    def _artist_facts_rows(self, connection: Any | None, sql, params, artist_keys, *,
+                           guests_of: Iterable[str] = ()) -> list[object]:
+        """The statement's rows with their artists' facts, on the caller's connection or one leased for it. With
+        ``guests_of``, also the albums whose corrected track credits alone name one of those artists: one read finds
+        them, and the statement is the plain one when there are none."""
+        if connection is None:
+            with self._connect_to_database() as owned_connection:
+                return self._artist_facts_rows(owned_connection, sql, params, artist_keys, guests_of=guests_of)
+        if guests_of and (guests := credited_guest_albums(connection, guests_of)):
+            sql, params = partial(sql, guests=True), {**params, **guests}
+        return _rows_with_artist_facts(connection, sql, params, artist_keys=artist_keys)
 
     def _load_selected_artist_preview_rows(
         self,
@@ -4708,11 +4718,13 @@ class PostgresLibraryBrowseRepository:
         view_state: Mapping[str, object],
         *,
         keep_split_groups: bool = False,
+        credited_guests: bool = False,
         connection: Any | None = None,
     ) -> list[object]:
         artist_keys, requested_keys, added_keys = _selected_artist_query_keys(selected_artists)
         params = {"artist_keys": artist_keys, **_root_sidebar_params(view_state)}
-        rows = self._artist_facts_rows(connection, _selected_artist_preview_sql, params, artist_keys)
+        rows = self._artist_facts_rows(connection, _selected_artist_preview_sql, params, artist_keys,
+                                       guests_of=selected_artists if credited_guests else ())
         # Local names from the tree's start (not its labels) keep every group of a split name.
         return rows if keep_split_groups else _selected_split_group_rows(rows, requested_keys, added_keys)
 
@@ -8119,6 +8131,8 @@ def _problematic_file_entry_from_row(row_payload: Mapping[str, object]) -> dict[
         "exception_type": _effective_row_exception_type(row_payload),
         "_text_mojibake_candidate": row_payload.get("file_text_mojibake_candidate"),
         "text_corrections": _row_json_mapping(row_payload.get("file_text_corrections")) or file_entry.get("text_corrections"),
+        "audio_read_problem": (_row_json_mapping(row_payload.get("file_audio_read_problem"))
+                               or file_entry.get("audio_read_problem")),
         "local_album_membership_problem": current_membership_label(
             row_payload["local_album_membership_problem"]
             if "local_album_membership_problem" in row_payload
@@ -8179,9 +8193,40 @@ def _album_artist_differs_from_track_artist(album: Mapping[str, object]) -> bool
     return not any(same_artist_credit_spelling(left, right) for left in album_members for right in track_members)
 
 
+# The labels of a file nothing can be played from, and the sentence an open entry says about each.
+EMPTY_AUDIO_FILE_REASON = "Empty audio file"
+DAMAGED_AUDIO_FILE_REASON = "Damaged audio file"
+_UNREADABLE_FILE_SENTENCES = {
+    EMPTY_AUDIO_FILE_REASON: "The file is empty.",
+    DAMAGED_AUDIO_FILE_REASON: "No sound could be read from this file.",
+}
+
+
+def _unreadable_file_reason(entry: Mapping[str, object]) -> str | None:
+    # Cached scan entries can synthesize size=0 when the canonical size is unknown.
+    size = entry.get("_physical_file_size")
+    if type(size) is int and size == 0:
+        return EMPTY_AUDIO_FILE_REASON
+    return DAMAGED_AUDIO_FILE_REASON if entry.get("audio_read_problem") else None
+
+
+def _file_tags_unreadable(entry: Mapping[str, object]) -> bool:
+    """Whether the file's blank tags say nothing: it is empty, or neither its audio nor a tag could be read."""
+    reason = _unreadable_file_reason(entry)
+    return reason == EMPTY_AUDIO_FILE_REASON or (
+        reason is not None and _row_json_mapping(entry.get("audio_read_problem")).get("tags_read") is not True)
+
+
+def _album_tags_unreadable(album: Mapping[str, object]) -> bool:
+    """Whether no file of the album has a tag to judge, so what the album lacks is not a problem of its own."""
+    entries = [entry for entry in album.get("_file_entries") or () if isinstance(entry, Mapping)]
+    return bool(entries) and all(map(_file_tags_unreadable, entries))
+
+
 _PROBLEM_REASON_IDENTITY_CODES = {
     TRACK_ARTIST_UNREADABLE_REASON: "track-artist-unreadable",
-    "Empty audio file": "empty-audio-file",
+    EMPTY_AUDIO_FILE_REASON: "empty-audio-file",
+    DAMAGED_AUDIO_FILE_REASON: "damaged-audio-file",
     FILE_IDENTITY_ALIAS_REASON: "file-indexed-twice",
     "Mixed album metadata in one folder": "mixed-album-folder",
     "Missing artist": "missing-artist",
@@ -8413,15 +8458,18 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
         ):
             reasons.append(reason)
 
-    add(_cached_problematic_text_reason(album, "Artist", str(album.get("album_artist") or "")))
-    add(_cached_problematic_text_reason(album, "Album", str(album.get("name") or "")))
-    add(year_problem_reason(album.get("year")))
+    tags_unreadable = _album_tags_unreadable(album)
+    if not tags_unreadable:
+        add(_cached_problematic_text_reason(album, "Artist", str(album.get("album_artist") or "")))
+        add(_cached_problematic_text_reason(album, "Album", str(album.get("name") or "")))
+        add(year_problem_reason(album.get("year")))
 
     if album.get("spotify_cover_quota_exceeded"):
         add("Spotify cover search quota exceeded")
 
     if not album.get("cover_path"):
-        add("Missing cover art")
+        if not tags_unreadable:
+            add("Missing cover art")
     else:
         width = _coerce_int(album.get("local_cover_width"))
         height = _coerce_int(album.get("local_cover_height"))
@@ -8467,6 +8515,8 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
                 ignored_repair_keys, path, reason, scope="file",
             ):
                 add(reason)
+        if _file_tags_unreadable(entry):
+            continue
         for field_name, label in (
             ("album", "Album"),
             ("title", "Track title"),
@@ -8521,9 +8571,11 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
         ):
             reasons.append(reason)
 
-    add(_cached_problematic_text_reason(album, "Artist", str(album.get("album_artist") or "")))
-    add(_cached_problematic_text_reason(album, "Album", str(album.get("name") or "")))
-    add(year_problem_reason(album.get("year")))
+    tags_unreadable = _album_tags_unreadable(album)
+    if not tags_unreadable:
+        add(_cached_problematic_text_reason(album, "Artist", str(album.get("album_artist") or "")))
+        add(_cached_problematic_text_reason(album, "Album", str(album.get("name") or "")))
+        add(year_problem_reason(album.get("year")))
     if album.get("_cue_source_problem"):
         add("Invalid CUE")
 
@@ -8531,7 +8583,8 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
         add("Spotify cover search quota exceeded")
 
     if not album.get("cover_path"):
-        add("Missing cover art")
+        if not tags_unreadable:
+            add("Missing cover art")
     else:
         width = _coerce_int(album.get("local_cover_width"))
         height = _coerce_int(album.get("local_cover_height"))
@@ -8829,16 +8882,16 @@ def _problematic_encoding_repair_preview(
 
 
 def _physical_file_problem_reasons(entry: Mapping[str, object]) -> Iterable[str]:
-    # Cached scan entries can synthesize size=0 when the canonical size is unknown.
-    size = entry.get("_physical_file_size")
-    if type(size) is int and size == 0:
-        yield "Empty audio file"
+    if unreadable := _unreadable_file_reason(entry):
+        yield unreadable
     # A proven copy is a duplicate, whatever its folder holds (owner, 2026-11-24).
     proven_copy = entry.get("local_album_membership_problem") == _OUTSIDE_COPY_REASON
     if entry.get("_mixed_album_folder") is True and not proven_copy:
         yield "Mixed album metadata in one folder"
     if entry.get("_file_identity_alias") is True:
         yield FILE_IDENTITY_ALIAS_REASON
+    if _file_tags_unreadable(entry):
+        return  # the rest judges tags; this file's could not be read
     label = current_membership_label(entry.get("local_album_membership_problem"))
     if label and label != KEPT_LOOSE_LABEL:
         yield label
@@ -8993,6 +9046,10 @@ def _iter_problematic_track_reasons(
 
         for reason in _physical_file_problem_reasons(entry):
             add(reason, "problem-file")
+        if _file_tags_unreadable(entry):
+            if reasons:
+                yield path, basename(path) or Path(path).name, reasons, reason_fields
+            continue
         if path in mixed_paths and duplicate_problem_by_path.get(path) == "Duplicate track outside album folder":
             add("Duplicate track outside album folder", "problem-file")
         for reason, field in album_problem_tracks.get(path, ()):
@@ -9200,8 +9257,9 @@ def _mixed_folder_neighbor_rows(album: Mapping[str, object]) -> list[dict[str, o
             rows.append({**row, "album_key": album_key, "album_title": neighbor["name"],
                          "track_title": str(file.get("track_title") or ""), "track_number": file.get("track_number"),
                          # Shown beside the row; they are applied from that album's own entry.
-                         "suggested_edits": build_problem_suggestions(path, entries_by_path.get(path) or {},
-                                                                      alias_to_canonical=aliases)})
+                         "suggested_edits": [] if _file_tags_unreadable(entries_by_path.get(path) or {})
+                         else build_problem_suggestions(path, entries_by_path.get(path) or {},
+                                                        alias_to_canonical=aliases)})
     return rows
 
 
@@ -9225,6 +9283,9 @@ def _problematic_track_problem_rows(
             row.update({
                 "current_values": _problem_row_current_values(
                     entries_by_path.get(path) or {}, reasons, reason_fields, mixed_fields),
+                **({"problem_sentence": sentence} if (sentence := next(
+                    (_UNREADABLE_FILE_SENTENCES[reason] for reason in reasons if reason in _UNREADABLE_FILE_SENTENCES),
+                    None)) else {}),
                 "file_type": file_path.suffix.lstrip(".").upper(),
                 "ignorable_reasons": [
                     {
@@ -9724,7 +9785,7 @@ def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, 
         "suggested_edits": [
             proposal
             for entry in album.get("_file_entries", [])
-            if isinstance(entry, dict)
+            if isinstance(entry, dict) and not _file_tags_unreadable(entry)
             for proposal in build_problem_suggestions(str(entry.get("path") or ""), entry, alias_to_canonical=album.get("_suggestion_aliases"))
             if not _problem_reason_is_ignored(set(album.get("_ignored_repair_keys") or ()), proposal['path'], proposal['reason'], scope="file", legacy_field=proposal['field'])
             and not _problem_reason_is_ignored(set(album.get("_ignored_repair_keys") or ()), album_problem_identity, proposal['reason'], scope="album")
@@ -11780,12 +11841,14 @@ _ALBUM_RELEASE_COLUMN = """(
         on release_group.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
       where decision.state <> 'unresolved' and not decision.out_of_scope)"""
-# The library artists with a gallery that the album's track credits name: the names the tags credit, by key, the
+# The library artists with a gallery (credited on an album, their own or another's) that the album's track credits
+# name, by artist key, and by MusicBrainz artist where a corrected track's release credit names one matched to a
+# library artist under another spelling. The names: those the tags credit, by key, the
 # matched release's one-artist track credits, and each name of a track's shown corrected artist (the album's own
 # tracks, by its key; whole between guest markers, "/" and ";", and split at "&" and "," as well), keyed as
 # local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
-      select jsonb_object_agg(artists.artist_key, artists.name)
+      select jsonb_object_agg(galleries.key, galleries.name order by galleries.name)
       from (select array(
               select unnest(%(credit_keys)s::text[])
               union
@@ -11802,14 +11865,38 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
                                              '\s+(?:feat\.?|featuring|with)\s+|\s*[/;,]\s*|\s+&\s+']) split(pattern)
               cross join lateral regexp_split_to_table(corrected.corrected_artist, split.pattern, 'i') name
               where corrected.album_id = album.id and corrected.corrected_artist is not null
-            ) as keys offset 0) credited
+            ) as keys, array(
+              select distinct (part ->> 'artist_mbid')::uuid
+              from album_decision decision
+              join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
+              cross join lateral jsonb_array_elements(
+                case when jsonb_typeof(release.media) = 'array' then release.media else '[]' end) medium
+              cross join lateral jsonb_array_elements(
+                case when jsonb_typeof(medium -> 'tracks') = 'array' then medium -> 'tracks' else '[]' end) track
+              cross join lateral (values (track -> 'recording_artist_credit'), (track -> 'artist_credit')) found(credit)
+              cross join lateral jsonb_array_elements(
+                case when jsonb_typeof(found.credit) = 'array' then found.credit else '[]' end) part
+              where part ->> 'artist_mbid' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                and exists (select 1 from library.local_tracks corrected
+                            where corrected.album_id = album.id and corrected.corrected_artist is not null)
+            ) as mbids offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
       cross join lateral (
-        select keyed.artist_key, keyed.name from library.local_artists keyed
-        where cardinality(credited.keys) > 0
-          and keyed.library_id = album.library_id and keyed.artist_key = any(credited.keys)
-          and exists (select 1 from library.local_albums owned where owned.artist_id = keyed.id offset 0)
-        offset 0) artists)"""
+        select named.key, named.name from (
+          select keyed.id, keyed.artist_key as key, keyed.name from library.local_artists keyed
+          where cardinality(credited.keys) > 0
+            and keyed.library_id = album.library_id and keyed.artist_key = any(credited.keys)
+          union all
+          select keyed.id, matches.artist_mbid::text, keyed.name
+          from library.local_artist_musicbrainz_matches matches
+          join library.local_artists keyed on keyed.id = matches.local_artist_id
+          where cardinality(credited.mbids) > 0 and matches.library_id = album.library_id
+            and matches.artist_mbid = any(credited.mbids) and matches.state = 'matched'
+          offset 0
+        ) named
+        where exists (
+          select 1 from library.local_album_featured_artists credits where credits.artist_id = named.id offset 0)
+        offset 0) galleries)"""
 _ALBUM_PAGES_COLUMN = f"""(
       select case when decision.state in ('release', 'release_group') or discogs.discogs_release_id is not null
                        or leftovers.rows <> '[]'::jsonb
@@ -11922,8 +12009,8 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
     {"artist", "release", "pages", "series", "shown", "credit_galleries"}, each None when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
-    release's one-artist track credits), by artist key. Kept on one plan by the setting ``_load_album_detail_rows``
-    makes for the page's transaction."""
+    release's one-artist track credits), by artist key, or by MusicBrainz artist for a corrected track's.
+    Kept on one plan by the setting ``_load_album_detail_rows`` makes for the page's transaction."""
     from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
 
     if not album_id:
@@ -12358,14 +12445,27 @@ def _release_credit_parts(credit: list[dict[str, object]], album: Mapping[str, o
     from music_app.services.musicbrainz_release_identity import collapsed_credit
 
     owner = local_inventory_identity_key(album.get("album_artist") or album.get("artist") or "")
-    names = [(str(part.get("name") or part.get("artist_name") or "").strip(), str(part.get("join_phrase") or ""))
-             for part in collapsed_credit(credit)]
-    names = [(name, join) for name, join in names if name]
+    names = [(str(part.get("name") or part.get("artist_name") or "").strip(), str(part.get("join_phrase") or ""),
+              str(part.get("artist_mbid") or "")) for part in collapsed_credit(credit)]
+    names = [part for part in names if part[0]]
     lead = ""
     while len(names) > 1 and owner and local_inventory_identity_key(names[0][0]) == owner:
         lead = "feat. " if _GUEST_JOIN.search(names.pop(0)[1]) else ""
     return [{**({"lead": lead} if index == 0 and lead else {}), "name": name,
-             "join": join if index + 1 < len(names) else ""} for index, (name, join) in enumerate(names)]
+             "join": join if index + 1 < len(names) else "", **({"artist_mbid": mbid} if mbid else {})}
+            for index, (name, join, mbid) in enumerate(names)]
+
+
+def corrected_credit_parts(corrected: str, credits: Iterable[list[dict[str, object]]], album: Mapping[str, object],
+                           track: Mapping[str, object] | None = None) -> list[dict[str, str]]:
+    """The names of a track's corrected artist, each a part of its own: those of the release's credit that reads so
+    (``credits``), else as a tag of the same text would be split."""
+    from music_app.services.musicbrainz_release_identity import credit_text
+    from music_app.services.track_rows import _track_row_display_values
+
+    credit = next((credit for credit in credits if credit_text(credit) == corrected), None)
+    return _release_credit_parts(credit, album) if credit else _track_row_display_values(
+        {**(track or {}), "artist": corrected, "secondary_credit": ""}, album=album)[1]
 
 
 def _apply_corrected_track_credits(album: dict[str, object] | None,
@@ -12377,7 +12477,7 @@ def _apply_corrected_track_credits(album: dict[str, object] | None,
     or "," are two names; a corrected artist neither credits is split as a tag of the same text would be. Track rows
     only; the tags stay."""
     from music_app.services.musicbrainz_release_identity import credit_text
-    from music_app.services.track_rows import _track_row_display_values, secondary_credit_text
+    from music_app.services.track_rows import secondary_credit_text
 
     corrected = {str(track.get("path") or ""): track for track in (album or {}).get("tracks") or []
                  if isinstance(track, Mapping) and track.get("display_artist")}
@@ -12391,11 +12491,12 @@ def _apply_corrected_track_credits(album: dict[str, object] | None,
         track = corrected.get(str(row.get("path") or ""))
         if track is None:
             continue
-        credit = credits.get(str(track["display_artist"]))
-        parts = _release_credit_parts(credit, album) if credit else _track_row_display_values(
-            {**track, "artist": track["display_artist"], "secondary_credit": ""}, album=album)[1]
+        text = str(track["display_artist"])
+        parts = corrected_credit_parts(text, [credits[text]] if text in credits else [], album, track)
         row["secondary_artist"] = secondary_credit_text(parts)
-        row["secondary_credit"] = parts or None
+        row["secondary_credit"] = [{key: value for key, value in part.items() if key != "artist_mbid"}
+                                   for part in parts] or None
+        row["corrected_credit_mbids"] = [part.get("artist_mbid", "") for part in parts]
     return album
 
 
@@ -12434,12 +12535,23 @@ def _album_track_credit_keys(album: Mapping[str, object]) -> list[str]:
 
 def _link_track_credits(album: dict[str, object] | None,
                         galleries: Mapping[str, object] | None) -> dict[str, object] | None:
-    """Each name on a track's credit line that has a gallery in the library opens it; the
-    galleries come with the album's MusicBrainz detail statement, so this reads nothing."""
+    """Each name on a track's credit line that has a gallery in the library opens it: the library artist matched to
+    the credited MusicBrainz artist, else the one of that name, else, for a name a correction or the song's title
+    shows, the gallery of that name. The galleries come with the album's MusicBrainz detail statement, so this reads
+    nothing."""
+    from music_app.services.track_rows import title_guest_name
+
     galleries = galleries or {}
-    parts = [part for row in (album or {}).get("track_rows") or [] for part in row.get("secondary_credit") or []]
-    for part in parts:
-        part["artist"] = galleries.get(local_inventory_identity_key(part["name"]))
+    titles = {str(track.get("path") or ""): track.get("title") for track in (album or {}).get("tracks") or []
+              if isinstance(track, Mapping)}
+    for row in (album or {}).get("track_rows") or []:
+        parts, mbids = row.get("secondary_credit") or [], row.pop("corrected_credit_mbids", None)
+        title_guest = local_inventory_identity_key(title_guest_name(titles.get(str(row.get("path") or ""))) or "")
+        for part, mbid in zip(parts, mbids or [""] * len(parts)):
+            key = local_inventory_identity_key(part["name"])
+            # A name a corrected line or a title shows always has a gallery: this album is in it (credited_guests).
+            part["artist"] = (galleries.get(mbid) or galleries.get(key)
+                              or (part["name"] if mbids is not None or key == title_guest else None))
     return album
 
 
@@ -13824,13 +13936,26 @@ def _artist_musicbrainz_projection_joins_sql(
     """.strip()
 
 
+def _album_source_genre_sql(album: str) -> str:
+    """The genres ``album`` (an alias with library_id and album_key) has of its own outside its MusicBrainz release
+    group, as the card shows them, or null: its matched Discogs release's stored names (0966: which names and how
+    spelled is that migration's function), whether or not MusicBrainz knows the album. Three primary-key reads. A
+    further per-album source is added here, after this one, and nowhere else."""
+    return f"""(
+              select nullif(discogs_release.genre_pill_names, '{{}}'::text[])
+              from integration.discogs_releases discogs_release
+              where discogs_release.id = {discogs_release_id_sql(album)}
+            )"""
+
+
 def _album_genre_sql(album_id: str, *, album: str = "") -> str:
     """The gallery card's genre pills (A2): the matched MusicBrainz release group's genres,
     most-voted first (as stored), then its other tags that a stored class (0412) calls a genre, by votes, under
     the genre they name (moods, junk and unclassified tags never show, nor a name voted below zero); each name once,
-    at most 20. Else the album artist's first MusicBrainz genre. Keyed lookups per album (the classes by primary key); the
-    artist lookup runs only when the release group has none. ``album`` names the caller's own local_albums row,
-    which is then not read again."""
+    at most 20. Else the album's own genres from another source (``_album_source_genre_sql``). Else the album
+    artist's first MusicBrainz genre: an album's own genres, wherever from, say more than its artist's one. Keyed
+    lookups per album (the classes by primary key); each later source is read only when the one before has none.
+    ``album`` names the caller's own local_albums row, which is then not read again."""
     genre_album = (f"(select {album}.library_id, {album}.album_key, {album}.artist_id) genre_album" if album
                    else f"library.local_albums genre_album where genre_album.id = {album_id}")
     return f"""(
@@ -13867,17 +13992,7 @@ def _album_genre_sql(album_id: str, *, album: str = "") -> str:
               where genre_decision.library_id = genre_album.library_id
                 and genre_decision.album_key = genre_album.album_key
             ),
-            -- An album MusicBrainz has no release for: its matched Discogs release's genres, then styles.
-            (
-              select nullif(array(
-                select shown.name from unnest(discogs_release.genres || discogs_release.styles)
-                  with ordinality as shown(name, position)
-                where btrim(shown.name) <> ''
-                group by shown.name order by min(shown.position) limit 20
-              ), '{{}}'::text[])
-              from integration.discogs_releases discogs_release
-              where discogs_release.id = {_album_discogs_release_id_sql("genre_album")}
-            ),
+            {_album_source_genre_sql("genre_album")},
             (
               select array[artist_genre.tag_name]
               from library.local_artist_musicbrainz_matches genre_match
@@ -14077,7 +14192,10 @@ def _root_gallery_page_rows_sql(*, named_artists: bool = False, facts: frozenset
     """
 
 
-def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
+def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS, *, guests: bool = False) -> str:
+    """The selected artists' visible albums with their tracks; with ``guests``, also those ``credited_guest_albums``
+    found (its parameters)."""
+    credits = "guest_credits" if guests else "library.local_album_featured_artists"
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -14094,12 +14212,12 @@ def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             library.local_artists.id,
             library.local_artists.library_id,
             library.local_artists.name,
-            library.local_artists.sort_name
+            library.local_artists.sort_name{", library.local_artists.artist_key" if guests else ""}
           from library.local_artists
           join bootstrap_context
             on bootstrap_context.library_id = library.local_artists.library_id
-          where library.local_artists.artist_key = any(%(artist_keys)s::text[])
-        ),
+          where library.local_artists.artist_key = any(%(artist_keys)s::text[]){GUEST_TARGET_ARTISTS_SQL if guests else ""}
+        ),{GUEST_CREDITS_CTE if guests else ""}
         {_split_groups_cte_for(facts, artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)}
         {_target_artist_facts_cte_for(facts)}
         selected_artist_albums as (
@@ -14107,7 +14225,7 @@ def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             target_artists.id as artist_id,
             target_artists.name as artist_name,
             target_artists.sort_name as artist_sort_name,
-            library.local_album_featured_artists.featured_kind,
+            {credits}.featured_kind,
             library.local_albums.library_id,
             library.local_albums.id as album_id,
             library.local_albums.album_key,
@@ -14118,11 +14236,11 @@ def _selected_artist_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             library.local_albums.metadata as album_metadata,
             {_album_genre_sql("library.local_albums.id", album="library.local_albums")}
           from target_artists
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.library_id = target_artists.library_id
-           and library.local_album_featured_artists.artist_id = target_artists.id
+          join {credits}
+            on {credits}.library_id = target_artists.library_id
+           and {credits}.artist_id = target_artists.id
           join library.local_albums
-            on library.local_albums.id = library.local_album_featured_artists.album_id
+            on library.local_albums.id = {credits}.album_id
            and ({_visible_album_clause("library.local_albums")})
         )
         select
@@ -14692,8 +14810,10 @@ def _exact_artist_match_sql() -> str:
     """
 
 
-def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
-    """Every visible album of the selected artists with its eligible track count and duration."""
+def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS, *, guests: bool = False) -> str:
+    """Every visible album of the selected artists with its eligible track count and duration;
+    with ``guests``, also those ``credited_guest_albums`` found (its parameters)."""
+    credits = "guest_credits" if guests else "library.local_album_featured_artists"
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -14710,12 +14830,12 @@ def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             library.local_artists.id,
             library.local_artists.library_id,
             library.local_artists.name,
-            library.local_artists.sort_name
+            library.local_artists.sort_name{", library.local_artists.artist_key" if guests else ""}
           from library.local_artists
           join bootstrap_context
             on bootstrap_context.library_id = library.local_artists.library_id
-          where library.local_artists.artist_key = any(%(artist_keys)s::text[])
-        ),
+          where library.local_artists.artist_key = any(%(artist_keys)s::text[]){GUEST_TARGET_ARTISTS_SQL if guests else ""}
+        ),{GUEST_CREDITS_CTE if guests else ""}
         {_split_groups_cte_for(facts, artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)}
         {_target_artist_facts_cte_for(facts)}
         search_candidate_album_ids as materialized (
@@ -14727,7 +14847,7 @@ def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
           -- library and hash them to the few artists.
           cross join lateral (
             select featured.album_id
-            from library.local_album_featured_artists featured
+            from {credits} featured
             where featured.library_id = target_artists.library_id
               and featured.artist_id = target_artists.id
             offset 0
@@ -14742,7 +14862,7 @@ def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
             target_artists.id as artist_id,
             target_artists.name as artist_name,
             target_artists.sort_name as artist_sort_name,
-            library.local_album_featured_artists.featured_kind,
+            {credits}.featured_kind,
             library.local_albums.library_id,
             library.local_albums.id as album_id,
             library.local_albums.album_key,
@@ -14757,12 +14877,12 @@ def _selected_artist_preview_sql(facts: frozenset[str] = _ARTIST_FACTS) -> str:
           join library.local_albums
             on library.local_albums.id = search_candidate_album_ids.album_id
            and ({_visible_album_clause("library.local_albums")})
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.album_id = library.local_albums.id
-           and library.local_album_featured_artists.library_id = library.local_albums.library_id
+          join {credits}
+            on {credits}.album_id = library.local_albums.id
+           and {credits}.library_id = library.local_albums.library_id
           join target_artists
-            on target_artists.id = library.local_album_featured_artists.artist_id
-           and target_artists.library_id = library.local_album_featured_artists.library_id
+            on target_artists.id = {credits}.artist_id
+           and target_artists.library_id = {credits}.library_id
           -- An album with an eligible track, joined once per album rather than once per track.
           where exists (
             select 1 from eligible_album_tracks
@@ -16831,6 +16951,13 @@ def _problematic_files_sql(
             "select album_id from active_candidate_ids",
             "select album_id from cue_problem_album_ids",
             "select album_id from active_problem_rows where file_size = 0",
+            # "Damaged audio file": only a track without a length or of length 0 can have one, so few stored
+            # entries are opened.
+            """select problem.album_id from library.local_tracks tracks
+               join active_problem_rows problem on problem.track_id = tracks.id
+               join library.local_track_files files on files.id = problem.file_id
+               where (tracks.duration_seconds is null or tracks.duration_seconds <= 0)
+                 and jsonb_typeof(files.metadata #> '{scan_cache,file_entry,audio_read_problem}') = 'object'""",
             "select album_id from physical_file_context where file_identity_alias",
             """select problem.album_id from active_problem_rows problem
                join strict_mixed_folders mixed
@@ -17248,6 +17375,10 @@ def _problematic_files_sql(
             library.local_track_files.scan_file_text_mojibake_candidate as file_text_mojibake_candidate,
             (select text_corrections.text_corrections from library.local_track_file_text_corrections text_corrections
               where text_corrections.track_file_id = library.local_track_files.id) as file_text_corrections,
+            -- Only a track without a length or of length 0 can have one, so no other file's stored entry is opened for it.
+            case when selected_tracks.duration_seconds is null or selected_tracks.duration_seconds <= 0
+              then library.local_track_files.metadata #> '{scan_cache,file_entry,audio_read_problem}'
+            end as file_audio_read_problem,
             exception_override.override_payload ->> 'exception_type' as exception_type,
             exception_override.override_payload ->> 'custom_collection_name' as custom_collection_name,
             coalesce(
@@ -17301,6 +17432,7 @@ def _problematic_files_sql(
           active_track_files.file_track_number,
           active_track_files.file_text_mojibake_candidate,
           active_track_files.file_text_corrections,
+          active_track_files.file_audio_read_problem,
           active_track_files.exception_type,
           active_track_files.exception_override_present,
         """

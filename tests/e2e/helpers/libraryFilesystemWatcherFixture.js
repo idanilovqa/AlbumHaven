@@ -35,6 +35,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'cue-sheet-without-album',
   'lossless-formats-playback',
   'lossy-formats-playback',
+  'damaged-audio-files',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {
@@ -421,6 +422,31 @@ export async function createWatchedCueAlbumFixture({
       },
     });
     return { mediaRoot, albumDirectory, imageName, cleanup };
+  } catch (originalFailure) {
+    return cleanup({ context, managedAppLifecycle, originalFailure });
+  }
+}
+
+// One folder holding `files` (name to bytes) as they are: no tags, and no sound a reader finds.
+export async function createDamagedFilesFixture({ folder, files, ownedDirectoryName, context, managedAppLifecycle }) {
+  const mediaRoot = resolveWatcherFixtureMediaRoot();
+  const owned = normalizeOwnedDirectoryName(ownedDirectoryName);
+  const ownedRoot = assertOwnedPath(mediaRoot, path.join(mediaRoot, 'cases', owned), owned);
+  const cleanup = (options) => cleanupWatchedAlbumFixture({ mediaRoot, ownedRoot, ownedDirectoryName: owned, ...options });
+  try {
+    if (fs.existsSync(ownedRoot)) fs.rmSync(ownedRoot, { recursive: true });
+    const directory = assertOwnedPath(mediaRoot, path.join(ownedRoot, folder), owned);
+    await materializeTaggedAlbum({
+      stagingParent: path.dirname(mediaRoot),
+      destination: directory,
+      async buildAlbum(staged) {
+        for (const [name, bytes] of Object.entries(files)) {
+          fs.mkdirSync(path.dirname(path.join(staged, name)), { recursive: true });
+          fs.writeFileSync(path.join(staged, name), bytes);
+        }
+      },
+    });
+    return { directory, pathOf: (name) => path.join(directory, name), cleanup };
   } catch (originalFailure) {
     return cleanup({ context, managedAppLifecycle, originalFailure });
   }

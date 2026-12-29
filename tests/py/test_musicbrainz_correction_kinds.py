@@ -1520,6 +1520,30 @@ def test_a_promo_split_between_two_artists_takes_each_tracks_artist_and_the_rele
                             ("artist", 4, "Casey Sample", "track_artist_renamed", "auto")]
 
 
+@pytest.mark.parametrize(("tagged", "released", "expected"), [
+    # Two titles on each other's songs, of one length or not: one change of the order, never two renames.
+    (["Night Tide", "Copper Bay", "Last Light"], ["Copper Bay", "Night Tide", "Last Light"],
+     [(1, "Copper Bay", "track_order", "review"), (2, "Night Tide", "track_order", "review")]),
+    # Titles near enough to pass for a spelling change nothing by themselves either.
+    (["Song 2", "Song 1", "Last Light"], ["Song 1", "Song 2", "Last Light"],
+     [(1, "Song 1", "track_order", "review"), (2, "Song 2", "track_order", "review")]),
+    # A reworded title among them belongs to the same change.
+    (["Night Tide", "The Bay of Copper", "Last Light"], ["Copper Bay", "Night Tide", "Last Light"],
+     [(1, "Copper Bay", "track_order", "review"), (2, "Night Tide", "track_order", "review")]),
+    # Three in a round, and a spelling elsewhere that is no part of it.
+    (["Night Tide", "Low Water", "Copper Bay", "last light"], ["Copper Bay", "Night Tide", "Low Water", "Last Light"],
+     [(1, "Copper Bay", "track_order", "review"), (2, "Night Tide", "track_order", "review"),
+      (3, "Low Water", "track_order", "review"), (4, "Last Light", "case", "auto")]),
+    # One song's title given to two: that rename waits, and nothing else changes its place.
+    (["Night Tide", "Night Tide", "Last Light"], ["Copper Bay", "Night Tide", "Last Light"],
+     [(1, "Copper Bay", "track_title", "review")]),
+])
+def test_titles_on_each_others_songs_are_one_waiting_track_order_change(tagged, released, expected):
+    album = _perfect(_album(tagged, released, pairing=ORDER_EXACT))
+    assert [(row["track_number"], row["proposed_value"], row["kind"], row["mode"])
+            for row in compare_album(album)["rows"] if row["field"] == "title"] == expected
+
+
 def _with_lengths(lengths, pairing=ORDER_EXACT):
     """Seven release songs held in order, then the album's own extra; each track's length in seconds."""
     songs = [f"Song {index}" for index in range(1, 8)]

@@ -160,6 +160,35 @@ def test_another_artists_release_shows_its_album_artist_and_writes_it_only_once_
         assert written() == {("album_artist", "Robin Example"), ("artist", "Robin Example")}, "approved, it is written on both settings"
 
 
+def test_titles_on_each_others_songs_wait_and_are_approved_as_one_track_order_change(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        # The album's files are "Song 1", "Song 2".
+        _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
+                       [_medium(1, ("Song 2", "Amberline"), ("Song 1", "Amberline"))])
+        _decide(connection, "rel-cedar")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    library_writes_tags(setup_url, True)
+    repository.refresh(observed_at=NOW)
+
+    def titles():
+        return [(row["track_number"], row["proposed_value"], row["kind"], row["state"])
+                for row in repository.album_rows(album_key="rel-cedar") if row["field"] == "title"]
+
+    assert titles() == [(1, "Song 2", "track_order", "pending"), (2, "Song 1", "track_order", "pending")]
+    assert repository.album_write(album_key="rel-cedar")["rows"] == [], "no title is written before approval"
+    one = {"album_key": "rel-cedar", "field": "title", "disc_number": 1, "track_number": 1,
+           "current_value": "Song 1", "proposed_value": "Song 2"}
+    assert service.decide_rows(action="approve", section="review", rows=[one], actor_account_id=None) == 2
+    assert {(row["track_number"], row["proposed_value"]) for row in repository.album_write(album_key="rel-cedar")["rows"]} == {
+        (1, "Song 2"), (2, "Song 1")}
+
+
 def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_change_is_undone(monkeypatch):
     # Rule: scrobbles and listen history carry the names the app shows. On a match that is not certain a waiting
     # "artist renamed" change is not shown; approved it is, written or not, and undone it goes back to the tags.

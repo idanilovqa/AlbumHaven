@@ -864,6 +864,35 @@ def _doubtful_extras(album: Mapping[str, object], pairs) -> set[int]:
     return found
 
 
+def _hold_crossed_titles(rows: list[dict[str, object]], pairs) -> None:
+    """A title that is another song's of the release is never replaced without approval, whatever its kind. Where the
+    file paired with that other song changes its title too, the titles stand on each other's songs: all of them are
+    the album's one track order change, a reworded title among them included, not renames of their own."""
+    def letters(title: object) -> str:
+        return plain_letters(comparable(title))
+
+    songs: dict[str, set[int]] = {}
+    paired: dict[tuple[int, int, str], set[int]] = {}
+    for disc, number, local, remote in pairs:
+        songs.setdefault(letters(remote.get("title")), set()).add(id(remote))
+        paired.setdefault((disc, number, str(local.get("title") or "")), set()).add(id(remote))
+    changed: dict[int, list[dict[str, object]]] = {}
+    for row in rows:
+        if row["field"] == "title" and row["kind"] not in ("suite_part", "part_number"):
+            for song in paired.get((row["disc_number"], row["track_number"], row["current_value"]), ()):
+                changed.setdefault(song, []).append(row)
+    for song, found in changed.items():
+        for row in found:
+            title = letters(row["current_value"])
+            named = songs.get(title, set()) if title else set()
+            if not named or song in named:
+                continue
+            row["mode"] = "review"
+            others = [other for name in named for other in changed.get(name, ())]
+            for member in [row, *others] if others else ():
+                member.update(kind="track_order", mode="review")
+
+
 def _hold_taken_numbers(rows: list[dict[str, object]], album: Mapping[str, object], pairs) -> None:
     """An automatic track number that another file of the album keeps on that disc waits for approval: two files
     would hold one number. A copy of the same release song may share it. So does the number of an own song that may
@@ -1462,6 +1491,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         for row in rows:
             if row["field"] == "artist" and all(map(_same_name, (row["current_value"], row["proposed_value"]), replaced_by)):
                 row["mode"] = "review"
+    _hold_crossed_titles(rows, pairs)
     _hold_taken_numbers(rows, album, pairs)
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
     # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.

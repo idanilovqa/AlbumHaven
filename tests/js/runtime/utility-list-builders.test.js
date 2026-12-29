@@ -359,6 +359,24 @@ test('the player art of a loose track reopens the Loose Tracks it was played fro
   assert.deepEqual(context.opened, []);
 });
 
+test('the player art returns to the playlist or the collection its song was played from', async () => {
+  const context = loadPlayerAlbumOpener(new Error('no request expected'));
+  const opened = [];
+  Object.assign(context, {
+    playlistPageRef: name => (name.startsWith('@playlist:') ? name.slice(10) : ''),
+    showPlaylistSong: (ref, path) => opened.push([ref, path]),
+    openLooseTracksPage: options => opened.push(options.collectionName),
+    openNonAlbumModal: () => opened.push('Loose Tracks'),
+  });
+  const song = { path: 'C:\\Music\\Strays\\01 Stray.mp3', album: 'Strays' };
+  const press = collectionName => context.openPlayerTrackAlbum({ ...song, looseTracksOrigin: { libraryWide: true, collectionName } });
+  assert.equal(await press('@playlist:p1'), true);
+  assert.equal(await press('Tapes'), true);
+  assert.equal(await press(''), true);
+  assert.deepEqual(opened, [['p1', song.path], 'Tapes', 'Loose Tracks']);
+  assert.deepEqual(context.requests, []);
+});
+
 test('player queue retains the canonical album ref for a hydrated path-bearing snapshot', () => {
   const context = loadPlayerAlbumResolutionHelpers();
   const identityHelperStart = albumIdentityHelperSource.indexOf('function getAlbumRequestKey(album)');

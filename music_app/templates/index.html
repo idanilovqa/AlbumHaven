@@ -144,6 +144,7 @@
           {% endcall %}
           {% call action_button('Close library navigation', class_name='mobile-bar-action', attributes={'data-close-artists-drawer': '1'}, presentation='bare') %}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5-7 7 7 7M3 12h18"/></svg>{% endcall %}
           <h2 id="library-navigation-heading">Artists</h2>
+          <span class="library-navigation-header-action" id="library-navigation-header-action"></span>
         </div>
         <div class="library-navigation-body navigation-tree-shell">
           {% call action_button('Show library views', class_name='mobile-tree-edge-anchor', id='mobile-tree-edge-anchor', attributes={'data-reveal-library-mode-rail': '1', 'hidden': 'hidden'}, presentation='bare') %}<span class="mobile-tree-edge-anchor__chevron" aria-hidden="true">&rsaquo;</span>{% endcall %}

@@ -4381,11 +4381,11 @@ test('a track started from Loose Tracks remembers that collection as its player 
   const f = loadCapabilityTrackRow(undefined);
   const looseTracksModal = {};
   f.button.closest = selector => (selector === '#non-album-modal' ? looseTracksModal : null);
-  f.context.state.ui = { ...(f.context.state.ui || {}), nonAlbumLibraryWide: true };
+  f.context.state.ui = { ...(f.context.state.ui || {}), nonAlbumLibraryWide: true, nonAlbumCollectionName: 'Tapes' };
   f.context.state.player.current = null;
   f.context.activateSharedTrackButton(f.button, { restart: true });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(JSON.parse(JSON.stringify(f.context.state.player.current.looseTracksOrigin)), { libraryWide: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(f.context.state.player.current.looseTracksOrigin)), { libraryWide: true, collectionName: 'Tapes' });
 });
 
 for (const actions of [{ 'library.media.read': true }, undefined]) {

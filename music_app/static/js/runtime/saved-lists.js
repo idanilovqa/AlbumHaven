@@ -59,6 +59,11 @@ function savedListCount(mode, count) {
   return `${Number(count || 0).toLocaleString('en-US')} ${unit}${Number(count) === 1 ? '' : 's'}`;
 }
 
+// What the header says under a list's name: its size and how long it plays.
+function savedListSummary(mode, count, seconds) {
+  return [savedListCount(mode, count), Number(seconds) > 0 && formatCanonicalAlbumDuration(seconds)].filter(Boolean).join(' • ');
+}
+
 // ---- The side bar
 
 function openSavedListRef(mode) {
@@ -66,23 +71,25 @@ function openSavedListRef(mode) {
   return libraryLooseTracksPageOpen() ? '' : resolveViewAlbumTop(state.view);
 }
 
+function newSavedListButtonHtml(mode) {
+  if (!savedListAllowed(mode, 'create')) return '';
+  const label = `New ${SAVED_LIST_KINDS[mode].name}`;
+  return ButtonComponent.renderActionButton({
+    icon: 'add', presentation: 'bare', ariaLabel: label, title: label, attributes: { 'data-new-saved-list': mode },
+  });
+}
+
 function renderSavedListNavigation(mode, failure = '') {
   const list = document.getElementById('sidebar-list');
   if (!list) return;
-  const { name } = SAVED_LIST_KINDS[mode];
   const tree = window.NavigationTree;
   const lists = savedLists.lists[mode];
   const open = openSavedListRef(mode);
-  const add = savedListAllowed(mode, 'create') ? tree.renderItem({
-    action: true, variant: 'panel', key: 'new-saved-list', label: `New ${name}`, icon: '+',
-    attributes: { 'data-new-saved-list': mode },
-  }) + tree.renderSeparator({ label: SAVED_LIST_KINDS[mode].heading }) : '';
-  const rows = failure ? tree.renderEmpty({ text: failure })
-    : lists ? lists.map(({ ref, title, count }) => tree.renderItem({
+  const html = failure ? tree.renderEmpty({ text: failure })
+    : lists ? (lists.map(({ ref, title, count }) => tree.renderItem({
       action: true, variant: 'panel', key: ref, label: title, count, selected: ref === open,
       attributes: { 'data-open-saved-list': ref, 'data-saved-list-mode': mode },
-    })).join('') : tree.renderSkeleton({ count: 3 });
-  const html = add + rows;
+    })).join('') || tree.renderEmpty({ text: `No ${SAVED_LIST_KINDS[mode].heading} yet` })) : tree.renderSkeleton({ count: 3 });
   if (list.dataset.sidebarStructureSignature === html) return;
   list.dataset.sidebarVirtualized = 'false';
   list.innerHTML = html;
@@ -122,6 +129,16 @@ function openSavedList(mode, ref) {
   const page = getNonAlbumModalElements().overlay;
   if (page && !page.hidden) closeNonAlbumModal();
   void showAlbumTopGallery({ selected_album_top: ref });
+}
+
+// Opens the playlist a song was played from; on that playlist already, brings the song into view.
+function showPlaylistSong(ref, path) {
+  if (openSavedListRef('playlists') !== ref) {
+    openSavedList('playlists', ref);
+    return;
+  }
+  [...getNonAlbumModalElements().table.querySelectorAll('[data-track-row-path]')]
+    .find((row) => row.getAttribute('data-track-row-path') === path)?.scrollIntoView({ block: 'center' });
 }
 
 // The gallery of one Album Top, or All artists once it is gone.
@@ -544,7 +561,18 @@ function playlistImportSummary(item, kind) {
   ].filter(Boolean).join(' · ');
 }
 
-function playlistImportRowHtml(entry, index) {
+// What will be imported, in the file's order: its songs, or its albums for an Album Top.
+function playlistImportEntriesHtml({ preview, kind }) {
+  const listed = preview.listed?.[kind] || [];
+  if (!listed.length) return '';
+  const count = kind === 'album_top' ? preview.albums : preview.songs;
+  const rows = listed.map(({ title, artist, year }) => (
+    `<li>${escapeHtml(title)}<small>${escapeHtml([artist, year].filter(Boolean).join(' · '))}</small></li>`)).join('');
+  const rest = count > listed.length ? `<p>and ${(count - listed.length).toLocaleString('en-US')} more</p>` : '';
+  return `<summary>${kind === 'album_top' ? 'Albums' : 'Songs'} (${count.toLocaleString('en-US')})</summary><div><ol>${rows}</ol>${rest}</div>`;
+}
+
+function playlistImportRowHtml(entry, index, open) {
   if (entry.error) return `<li class="saved-list-import"><strong>${escapeHtml(entry.file)}</strong><small role="alert">${escapeHtml(entry.error)}</small></li>`;
   const { preview } = entry;
   const missing = preview.missing_names?.length
@@ -555,7 +583,7 @@ function playlistImportRowHtml(entry, index) {
   return `<li class="saved-list-import" data-playlist-import="${index}">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
     ${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}
-    ${suggestion}<small data-playlist-import-summary></small>${missing}</li>`;
+    ${suggestion}<small data-playlist-import-summary></small><details${open ? ' open' : ''} data-playlist-import-entries></details>${missing}</li>`;
 }
 
 // What the import is doing. The bar shows only for work that says how far it is; without a text nothing shows.
@@ -595,6 +623,9 @@ async function openPlaylistImport(files) {
         if (!row) return;
         ButtonComponent.syncTextSwitch(row.querySelector('.ui-text-switch'), entry.kind === 'album_top');
         row.querySelector('[data-playlist-import-summary]').textContent = playlistImportSummary(entry.preview, entry.kind);
+        const listed = row.querySelector('[data-playlist-import-entries]');
+        listed.innerHTML = playlistImportEntriesHtml(entry);
+        listed.hidden = !listed.innerHTML;
       };
       list.addEventListener('click', (event) => {
         const choice = event.target.closest('[data-playlist-import-kind]');
@@ -617,7 +648,7 @@ async function openPlaylistImport(files) {
           if (reading.signal.aborted) return;
           read += file.size;
           entries.push(entry);
-          list.insertAdjacentHTML('beforeend', playlistImportRowHtml(entry, index));
+          list.insertAdjacentHTML('beforeend', playlistImportRowHtml(entry, index, files.length === 1));
           show(index);
         }
         showPlaylistImportProgress(content, '');

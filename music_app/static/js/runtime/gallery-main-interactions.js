@@ -1207,7 +1207,7 @@ function renderGalleryMainContext(bar, context) {
     oldInfo?.remove();
   } else if (albumTop) {
     name.textContent = albumTop.title;
-    summary.textContent = savedListCount('album-tops', state.view.album_count);
+    summary.textContent = savedListSummary('album-tops', state.view.album_count, albumTop.seconds);
     oldInfo?.remove();
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;

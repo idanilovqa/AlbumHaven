@@ -293,10 +293,13 @@ def search_library(connection: Any, library_id: int, query: object, kind: str) -
 
 
 def _change_items(connection: Any, saved: Mapping[str, Any], change: str, sign: str, track_ids: Sequence[int]) -> int:
-    """Adds or removes entries, and with them the list's own count and length: neither is ever counted anew."""
+    """Adds or removes entries, and with them the list's own count and length: neither is ever counted anew. An
+    Album Top is as long as its whole albums."""
+    seconds = "tracks.duration_seconds" if saved["kind"] == PLAYLIST else """(select sum(songs.duration_seconds)
+                             from library.local_tracks songs where songs.album_id = tracks.album_id)"""
     changed = connection.execute(
         f"""with changed as ({change} returning items.track_id),
-                 total as (select count(*) as entries, coalesce(sum(tracks.duration_seconds), 0) as seconds
+                 total as (select count(*) as entries, coalesce(sum({seconds}), 0) as seconds
                            from changed join library.local_tracks tracks on tracks.id = changed.track_id)
             update app.saved_lists lists set updated_at = now(), entry_count = entry_count {sign} total.entries,
               playing_seconds = greatest(playing_seconds {sign} total.seconds, 0)

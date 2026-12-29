@@ -846,6 +846,26 @@ function preferenceSyncNotice(detail) {
     : 'Settings have not synced yet. They will retry shortly.';
 }
 
+// Closed by hand, a notice stays away while the settings retry; it may show again once they were saved.
+let closedPreferenceSyncNotice = '';
+function showPreferenceSyncNotice(text) {
+  if (!text) closedPreferenceSyncNotice = '';
+  let status = document.getElementById('mobile-preference-status');
+  if (!status) {
+    status = document.createElement('div');
+    status.id = 'mobile-preference-status';
+    status.className = 'mobile-preference-status';
+    status.innerHTML = `<span role="status"></span>${ButtonComponent.renderActionButton({ icon: 'close', presentation: 'bare', ariaLabel: 'Close', title: 'Close' })}`;
+    status.querySelector('button').addEventListener('click', () => {
+      closedPreferenceSyncNotice = status.firstElementChild.textContent;
+      status.hidden = true;
+    });
+    document.body.appendChild(status);
+  }
+  status.firstElementChild.textContent = text;
+  status.hidden = !text || text === closedPreferenceSyncNotice;
+}
+
 function initMobileNavigation() {
   if (mobilePageState.initialized || !document.getElementById('mobile-navigation')) return;
   mobilePageState.initialized = true;
@@ -972,12 +992,7 @@ function initMobileNavigation() {
       else if (!event.shiftKey && (document.activeElement === last || !rail.contains(document.activeElement))) { event.preventDefault(); first?.focus(); }
     }
   });
-  document.addEventListener('album-haven:preferences-sync', (event) => {
-    let status = document.getElementById('mobile-preference-status');
-    if (!status) { status = document.createElement('p'); status.id = 'mobile-preference-status'; status.className = 'mobile-preference-status'; status.setAttribute('role', 'status'); document.body.appendChild(status); }
-    status.textContent = preferenceSyncNotice(event.detail);
-    status.hidden = !status.textContent;
-  });
+  document.addEventListener('album-haven:preferences-sync', (event) => showPreferenceSyncNotice(preferenceSyncNotice(event.detail)));
   forgetPathLikeAlbumKeys(new URL(window.location.href));
   restoreMobilePageFromUrl();
 }

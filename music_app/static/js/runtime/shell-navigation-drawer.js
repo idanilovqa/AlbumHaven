@@ -3,9 +3,19 @@ const ARTIST_TREE_SETTLED_EVENT = 'album-haven:artist-tree-settled';
 const ARTIST_TREE_TOGGLE_STARTING_EVENT = 'album-haven:artist-tree-toggle-starting';
 const ARTIST_TREE_FOLDED_WIDTH = 64;
 const ARTIST_TREE_EXPANDED_WIDTH = 320;
+// Expanded, with the view buttons hidden.
+const ARTIST_TREE_WITHOUT_MODE_RAIL_WIDTH = 261;
 const DESKTOP_LIBRARY_MODE_RAIL_HIDE_DELAY_MS = 30000;
 let cancelPendingArtistTreeResize = null;
 let desktopLibraryModeRailHideTimer = null;
+
+function syncSideBarWidth(folded) {
+  const modeRailHidden = !isArtistsDrawerMobileViewport()
+    && document.getElementById('shell-navigation-rail')?.classList?.contains?.('is-library-mode-rail-hidden');
+  const width = folded ? ARTIST_TREE_FOLDED_WIDTH
+    : modeRailHidden ? ARTIST_TREE_WITHOUT_MODE_RAIL_WIDTH : ARTIST_TREE_EXPANDED_WIDTH;
+  document.documentElement?.style?.setProperty('--compact-rail-width', `${width}px`);
+}
 
 function setDesktopLibraryModeRailVisible(visible) {
   const rail = document.getElementById('shell-navigation-rail');
@@ -14,10 +24,7 @@ function setDesktopLibraryModeRailVisible(visible) {
   const show = !canHide || visible;
   rail?.classList?.toggle('is-library-mode-rail-hidden', !show);
   if (anchor && !isArtistsDrawerMobileViewport()) anchor.hidden = show;
-  if (!isArtistsDrawerMobileViewport()) {
-    const width = state.ui.artistTreeFolded ? '64px' : show ? '320px' : '261px';
-    document.documentElement?.style?.setProperty('--compact-rail-width', width);
-  }
+  if (!isArtistsDrawerMobileViewport()) syncSideBarWidth(state.ui.artistTreeFolded);
   if (desktopLibraryModeRailHideTimer !== null) clearTimeout(desktopLibraryModeRailHideTimer);
   desktopLibraryModeRailHideTimer = null;
   desktopLibraryModeRailHideHeld = false;
@@ -148,10 +155,12 @@ const LIBRARY_NAVIGATION_MODES = {
   },
   playlists: {
     heading: 'Playlists',
+    headerAction: () => newSavedListButtonHtml('playlists'),
     onScreen: (_view, pageOpen) => pageOpen && Boolean(playlistPageRef(state.ui?.nonAlbumCollectionName)),
   },
   'album-tops': {
     heading: 'Album Tops',
+    headerAction: () => newSavedListButtonHtml('album-tops'),
     onScreen: (view, pageOpen) => !pageOpen && Boolean(resolveViewAlbumTop(view)),
   },
 };
@@ -164,6 +173,12 @@ function syncLibraryNavigationModePresentation(mode) {
   const normalized = normalizeLibraryNavigationMode(mode);
   const heading = document.getElementById('library-navigation-heading');
   if (heading) heading.textContent = LIBRARY_NAVIGATION_MODES[normalized].heading;
+  // The section's own button, on the right of its heading. A redraw of the same section leaves it alone.
+  const action = document.getElementById('library-navigation-header-action');
+  if (action && action.dataset.section !== normalized) {
+    action.dataset.section = normalized;
+    action.innerHTML = LIBRARY_NAVIGATION_MODES[normalized].headerAction?.() || '';
+  }
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
     const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -761,7 +776,7 @@ function syncArtistTreeFoldVisibility(options = {}) {
   if (expandedTree) expandedTree.hidden = isFolded && !isCollapsing;
   if (compactNavigation) compactNavigation.hidden = !(isFolded || isExpanding);
   if (list) list.hidden = isFolded && !isCollapsing;
-  document.documentElement?.style?.setProperty('--compact-rail-width', `${isFolded ? ARTIST_TREE_FOLDED_WIDTH : ARTIST_TREE_EXPANDED_WIDTH}px`);
+  syncSideBarWidth(isFolded);
   if (!isArtistsDrawerMobileViewport() && lastSyncedArtistTreeFolded !== isFolded) setDesktopLibraryModeRailVisible(true);
   lastSyncedArtistTreeFolded = isFolded;
   if (typeof syncDockedCompactPresentation === 'function') syncDockedCompactPresentation();

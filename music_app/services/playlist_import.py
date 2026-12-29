@@ -20,6 +20,8 @@ from music_app.services.playlist_files import PlaylistEntry, PlaylistFileError, 
 
 # A list whose albums are in it whole, most of them, is a list of albums. A one-song album says nothing.
 ALBUM_TOP_PART = 0.7
+# How many of a file's songs, and of its albums, the import window lists.
+ENTRIES_SHOWN = 200
 # Audio files foobar2000 plays and this app's library does not read.
 _UNREAD_AUDIO = {".opus", ".ape", ".mpc", ".wma", ".aiff", ".aif", ".dsf", ".dff", ".mka", ".tak"} - set(LIBRARY_AUDIO_EXTENSIONS)
 # The preview names at most this many of the entries that were not found.
@@ -71,7 +73,29 @@ def preview(connection: Any, account_id: int, library_id: int, filename: str, da
     progress(0.97)
     title = saved_lists.clean_title(PurePath(filename).stem) or "Playlist"
     ref = saved_lists.keep_import(connection, account_id, library_id, title, counts, songs) if songs else None
-    return {**counts, "ref": ref, "title": title, "missing_names": missing[:MISSING_SHOWN]}
+    return {**counts, "ref": ref, "title": title, "missing_names": missing[:MISSING_SHOWN],
+            "listed": _listed(connection, songs)}
+
+
+def _listed(connection: Any, songs: Sequence[int]) -> dict[str, list[dict[str, object]]]:
+    """The first songs and the first albums in the file's order, by name: what the window shows of a long list."""
+    return {kind: [dict(row) for row in connection.execute(names, (list(ids), ENTRIES_SHOWN))] for kind, ids, names in (
+        (saved_lists.PLAYLIST, songs[:ENTRIES_SHOWN], """
+            select tracks.title, coalesce(tracks.metadata ->> 'artist', artists.name, '') as artist
+            from unnest(%s::bigint[]) with ordinality as sent(track_id, number)
+            join library.local_tracks tracks on tracks.id = sent.track_id
+            left join library.local_artists artists on artists.id = tracks.artist_id
+            order by sent.number limit %s"""),
+        (saved_lists.ALBUM_TOP, songs, """
+            with listed as (
+              select tracks.album_id, min(sent.number) as first
+              from unnest(%s::bigint[]) with ordinality as sent(track_id, number)
+              join library.local_tracks tracks on tracks.id = sent.track_id
+              where tracks.album_id is not null group by tracks.album_id order by first limit %s)
+            select albums.title, coalesce(artists.name, '') as artist, albums.release_year as year
+            from listed join library.local_albums albums on albums.id = listed.album_id
+            left join library.local_artists artists on artists.id = albums.artist_id
+            order by listed.first"""))}
 
 
 def find_songs(connection: Any, library_id: int, entries: Sequence[PlaylistEntry],

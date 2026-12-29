@@ -11522,7 +11522,7 @@ function renderGalleryMainContext(bar, context) {
     oldInfo?.remove();
   } else if (albumTop) {
     name.textContent = albumTop.title;
-    summary.textContent = savedListCount('album-tops', state.view.album_count);
+    summary.textContent = savedListSummary('album-tops', state.view.album_count, albumTop.seconds);
     oldInfo?.remove();
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
@@ -18058,9 +18058,19 @@ const ARTIST_TREE_SETTLED_EVENT = 'album-haven:artist-tree-settled';
 const ARTIST_TREE_TOGGLE_STARTING_EVENT = 'album-haven:artist-tree-toggle-starting';
 const ARTIST_TREE_FOLDED_WIDTH = 64;
 const ARTIST_TREE_EXPANDED_WIDTH = 320;
+// Expanded, with the view buttons hidden.
+const ARTIST_TREE_WITHOUT_MODE_RAIL_WIDTH = 261;
 const DESKTOP_LIBRARY_MODE_RAIL_HIDE_DELAY_MS = 30000;
 let cancelPendingArtistTreeResize = null;
 let desktopLibraryModeRailHideTimer = null;
+
+function syncSideBarWidth(folded) {
+  const modeRailHidden = !isArtistsDrawerMobileViewport()
+    && document.getElementById('shell-navigation-rail')?.classList?.contains?.('is-library-mode-rail-hidden');
+  const width = folded ? ARTIST_TREE_FOLDED_WIDTH
+    : modeRailHidden ? ARTIST_TREE_WITHOUT_MODE_RAIL_WIDTH : ARTIST_TREE_EXPANDED_WIDTH;
+  document.documentElement?.style?.setProperty('--compact-rail-width', `${width}px`);
+}
 
 function setDesktopLibraryModeRailVisible(visible) {
   const rail = document.getElementById('shell-navigation-rail');
@@ -18069,10 +18079,7 @@ function setDesktopLibraryModeRailVisible(visible) {
   const show = !canHide || visible;
   rail?.classList?.toggle('is-library-mode-rail-hidden', !show);
   if (anchor && !isArtistsDrawerMobileViewport()) anchor.hidden = show;
-  if (!isArtistsDrawerMobileViewport()) {
-    const width = state.ui.artistTreeFolded ? '64px' : show ? '320px' : '261px';
-    document.documentElement?.style?.setProperty('--compact-rail-width', width);
-  }
+  if (!isArtistsDrawerMobileViewport()) syncSideBarWidth(state.ui.artistTreeFolded);
   if (desktopLibraryModeRailHideTimer !== null) clearTimeout(desktopLibraryModeRailHideTimer);
   desktopLibraryModeRailHideTimer = null;
   desktopLibraryModeRailHideHeld = false;
@@ -18203,10 +18210,12 @@ const LIBRARY_NAVIGATION_MODES = {
   },
   playlists: {
     heading: 'Playlists',
+    headerAction: () => newSavedListButtonHtml('playlists'),
     onScreen: (_view, pageOpen) => pageOpen && Boolean(playlistPageRef(state.ui?.nonAlbumCollectionName)),
   },
   'album-tops': {
     heading: 'Album Tops',
+    headerAction: () => newSavedListButtonHtml('album-tops'),
     onScreen: (view, pageOpen) => !pageOpen && Boolean(resolveViewAlbumTop(view)),
   },
 };
@@ -18219,6 +18228,12 @@ function syncLibraryNavigationModePresentation(mode) {
   const normalized = normalizeLibraryNavigationMode(mode);
   const heading = document.getElementById('library-navigation-heading');
   if (heading) heading.textContent = LIBRARY_NAVIGATION_MODES[normalized].heading;
+  // The section's own button, on the right of its heading. A redraw of the same section leaves it alone.
+  const action = document.getElementById('library-navigation-header-action');
+  if (action && action.dataset.section !== normalized) {
+    action.dataset.section = normalized;
+    action.innerHTML = LIBRARY_NAVIGATION_MODES[normalized].headerAction?.() || '';
+  }
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
     const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -18816,7 +18831,7 @@ function syncArtistTreeFoldVisibility(options = {}) {
   if (expandedTree) expandedTree.hidden = isFolded && !isCollapsing;
   if (compactNavigation) compactNavigation.hidden = !(isFolded || isExpanding);
   if (list) list.hidden = isFolded && !isCollapsing;
-  document.documentElement?.style?.setProperty('--compact-rail-width', `${isFolded ? ARTIST_TREE_FOLDED_WIDTH : ARTIST_TREE_EXPANDED_WIDTH}px`);
+  syncSideBarWidth(isFolded);
   if (!isArtistsDrawerMobileViewport() && lastSyncedArtistTreeFolded !== isFolded) setDesktopLibraryModeRailVisible(true);
   lastSyncedArtistTreeFolded = isFolded;
   if (typeof syncDockedCompactPresentation === 'function') syncDockedCompactPresentation();
@@ -19171,6 +19186,11 @@ function savedListCount(mode, count) {
   return `${Number(count || 0).toLocaleString('en-US')} ${unit}${Number(count) === 1 ? '' : 's'}`;
 }
 
+// What the header says under a list's name: its size and how long it plays.
+function savedListSummary(mode, count, seconds) {
+  return [savedListCount(mode, count), Number(seconds) > 0 && formatCanonicalAlbumDuration(seconds)].filter(Boolean).join(' • ');
+}
+
 // ---- The side bar
 
 function openSavedListRef(mode) {
@@ -19178,23 +19198,25 @@ function openSavedListRef(mode) {
   return libraryLooseTracksPageOpen() ? '' : resolveViewAlbumTop(state.view);
 }
 
+function newSavedListButtonHtml(mode) {
+  if (!savedListAllowed(mode, 'create')) return '';
+  const label = `New ${SAVED_LIST_KINDS[mode].name}`;
+  return ButtonComponent.renderActionButton({
+    icon: 'add', presentation: 'bare', ariaLabel: label, title: label, attributes: { 'data-new-saved-list': mode },
+  });
+}
+
 function renderSavedListNavigation(mode, failure = '') {
   const list = document.getElementById('sidebar-list');
   if (!list) return;
-  const { name } = SAVED_LIST_KINDS[mode];
   const tree = window.NavigationTree;
   const lists = savedLists.lists[mode];
   const open = openSavedListRef(mode);
-  const add = savedListAllowed(mode, 'create') ? tree.renderItem({
-    action: true, variant: 'panel', key: 'new-saved-list', label: `New ${name}`, icon: '+',
-    attributes: { 'data-new-saved-list': mode },
-  }) + tree.renderSeparator({ label: SAVED_LIST_KINDS[mode].heading }) : '';
-  const rows = failure ? tree.renderEmpty({ text: failure })
-    : lists ? lists.map(({ ref, title, count }) => tree.renderItem({
+  const html = failure ? tree.renderEmpty({ text: failure })
+    : lists ? (lists.map(({ ref, title, count }) => tree.renderItem({
       action: true, variant: 'panel', key: ref, label: title, count, selected: ref === open,
       attributes: { 'data-open-saved-list': ref, 'data-saved-list-mode': mode },
-    })).join('') : tree.renderSkeleton({ count: 3 });
-  const html = add + rows;
+    })).join('') || tree.renderEmpty({ text: `No ${SAVED_LIST_KINDS[mode].heading} yet` })) : tree.renderSkeleton({ count: 3 });
   if (list.dataset.sidebarStructureSignature === html) return;
   list.dataset.sidebarVirtualized = 'false';
   list.innerHTML = html;
@@ -19234,6 +19256,16 @@ function openSavedList(mode, ref) {
   const page = getNonAlbumModalElements().overlay;
   if (page && !page.hidden) closeNonAlbumModal();
   void showAlbumTopGallery({ selected_album_top: ref });
+}
+
+// Opens the playlist a song was played from; on that playlist already, brings the song into view.
+function showPlaylistSong(ref, path) {
+  if (openSavedListRef('playlists') !== ref) {
+    openSavedList('playlists', ref);
+    return;
+  }
+  [...getNonAlbumModalElements().table.querySelectorAll('[data-track-row-path]')]
+    .find((row) => row.getAttribute('data-track-row-path') === path)?.scrollIntoView({ block: 'center' });
 }
 
 // The gallery of one Album Top, or All artists once it is gone.
@@ -19656,7 +19688,18 @@ function playlistImportSummary(item, kind) {
   ].filter(Boolean).join(' · ');
 }
 
-function playlistImportRowHtml(entry, index) {
+// What will be imported, in the file's order: its songs, or its albums for an Album Top.
+function playlistImportEntriesHtml({ preview, kind }) {
+  const listed = preview.listed?.[kind] || [];
+  if (!listed.length) return '';
+  const count = kind === 'album_top' ? preview.albums : preview.songs;
+  const rows = listed.map(({ title, artist, year }) => (
+    `<li>${escapeHtml(title)}<small>${escapeHtml([artist, year].filter(Boolean).join(' · '))}</small></li>`)).join('');
+  const rest = count > listed.length ? `<p>and ${(count - listed.length).toLocaleString('en-US')} more</p>` : '';
+  return `<summary>${kind === 'album_top' ? 'Albums' : 'Songs'} (${count.toLocaleString('en-US')})</summary><div><ol>${rows}</ol>${rest}</div>`;
+}
+
+function playlistImportRowHtml(entry, index, open) {
   if (entry.error) return `<li class="saved-list-import"><strong>${escapeHtml(entry.file)}</strong><small role="alert">${escapeHtml(entry.error)}</small></li>`;
   const { preview } = entry;
   const missing = preview.missing_names?.length
@@ -19667,7 +19710,7 @@ function playlistImportRowHtml(entry, index) {
   return `<li class="saved-list-import" data-playlist-import="${index}">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
     ${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}
-    ${suggestion}<small data-playlist-import-summary></small>${missing}</li>`;
+    ${suggestion}<small data-playlist-import-summary></small><details${open ? ' open' : ''} data-playlist-import-entries></details>${missing}</li>`;
 }
 
 // What the import is doing. The bar shows only for work that says how far it is; without a text nothing shows.
@@ -19707,6 +19750,9 @@ async function openPlaylistImport(files) {
         if (!row) return;
         ButtonComponent.syncTextSwitch(row.querySelector('.ui-text-switch'), entry.kind === 'album_top');
         row.querySelector('[data-playlist-import-summary]').textContent = playlistImportSummary(entry.preview, entry.kind);
+        const listed = row.querySelector('[data-playlist-import-entries]');
+        listed.innerHTML = playlistImportEntriesHtml(entry);
+        listed.hidden = !listed.innerHTML;
       };
       list.addEventListener('click', (event) => {
         const choice = event.target.closest('[data-playlist-import-kind]');
@@ -19729,7 +19775,7 @@ async function openPlaylistImport(files) {
           if (reading.signal.aborted) return;
           read += file.size;
           entries.push(entry);
-          list.insertAdjacentHTML('beforeend', playlistImportRowHtml(entry, index));
+          list.insertAdjacentHTML('beforeend', playlistImportRowHtml(entry, index, files.length === 1));
           show(index);
         }
         showPlaylistImportProgress(content, '');
@@ -25384,7 +25430,7 @@ function openNonAlbumModal(options = {}) {
   const pendingTotal = libraryWide && hydrationPending && typeof customCollectionCatalogTrackCount === 'function'
     ? customCollectionCatalogTrackCount(collectionName)
     : undefined;
-  const subtitle = playlistPage ? (playlist ? savedListCount('playlists', playlist.count) : '') : !hydrationPending
+  const subtitle = playlistPage ? (playlist ? savedListSummary('playlists', playlist.count, playlist.seconds) : '') : !hydrationPending
     ? `${formatLooseTrackCount(listTotals ? Number(listTotals.track_count) || 0 : looseTracks.length)}${scope}`
     : Number.isInteger(pendingTotal)
     ? formatLooseTrackCount(pendingTotal)
@@ -36853,15 +36899,22 @@ function resolveAlbumForPlayerTrack(track) {
 // The player's album opens on the first tap: from the albums this page already holds, else from
 // the server by the playing file. A miss says why instead of doing nothing.
 // The player's art and album link return to where the current track lives: its album, or the Loose Tracks it
-// was played from (owner SMALL-18).
+// was played from (owner SMALL-18). A song played from a playlist returns to that playlist (owner 2026-12-29).
 async function openPlayerTrackAlbum(track, modalOptions = {}) {
+  const collectionName = track?.looseTracksOrigin?.collectionName || '';
+  const playlist = collectionName && playlistPageRef(collectionName);
+  if (playlist) {
+    showPlaylistSong(playlist, track.path);
+    return true;
+  }
   const local = resolveAlbumForPlayerTrack(track);
   if (local) {
     openTrackModal(local, modalOptions);
     return true;
   }
   if (track?.looseTracksOrigin && typeof openNonAlbumModal === 'function') {
-    openNonAlbumModal({ libraryWide: track.looseTracksOrigin.libraryWide === true });
+    if (collectionName) openLooseTracksPage({ collectionName });
+    else openNonAlbumModal({ libraryWide: track.looseTracksOrigin.libraryWide === true });
     return true;
   }
   const path = String(track?.path || '');
@@ -70491,7 +70544,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
     coverRef: btn.getAttribute('data-track-cover') || '',
     durationSeconds: Number(btn.getAttribute('data-track-duration-seconds')) || 0,
     ...(btn.closest?.('#non-album-modal')
-      ? { looseTracksOrigin: { libraryWide: state.ui?.nonAlbumLibraryWide === true } }
+      ? { looseTracksOrigin: { libraryWide: state.ui?.nonAlbumLibraryWide === true, collectionName: state.ui?.nonAlbumCollectionName || '' } }
       : {}),
   });
   if (currentAlbum) {
@@ -77311,6 +77364,26 @@ function preferenceSyncNotice(detail) {
     : 'Settings have not synced yet. They will retry shortly.';
 }
 
+// Closed by hand, a notice stays away while the settings retry; it may show again once they were saved.
+let closedPreferenceSyncNotice = '';
+function showPreferenceSyncNotice(text) {
+  if (!text) closedPreferenceSyncNotice = '';
+  let status = document.getElementById('mobile-preference-status');
+  if (!status) {
+    status = document.createElement('div');
+    status.id = 'mobile-preference-status';
+    status.className = 'mobile-preference-status';
+    status.innerHTML = `<span role="status"></span>${ButtonComponent.renderActionButton({ icon: 'close', presentation: 'bare', ariaLabel: 'Close', title: 'Close' })}`;
+    status.querySelector('button').addEventListener('click', () => {
+      closedPreferenceSyncNotice = status.firstElementChild.textContent;
+      status.hidden = true;
+    });
+    document.body.appendChild(status);
+  }
+  status.firstElementChild.textContent = text;
+  status.hidden = !text || text === closedPreferenceSyncNotice;
+}
+
 function initMobileNavigation() {
   if (mobilePageState.initialized || !document.getElementById('mobile-navigation')) return;
   mobilePageState.initialized = true;
@@ -77437,12 +77510,7 @@ function initMobileNavigation() {
       else if (!event.shiftKey && (document.activeElement === last || !rail.contains(document.activeElement))) { event.preventDefault(); first?.focus(); }
     }
   });
-  document.addEventListener('album-haven:preferences-sync', (event) => {
-    let status = document.getElementById('mobile-preference-status');
-    if (!status) { status = document.createElement('p'); status.id = 'mobile-preference-status'; status.className = 'mobile-preference-status'; status.setAttribute('role', 'status'); document.body.appendChild(status); }
-    status.textContent = preferenceSyncNotice(event.detail);
-    status.hidden = !status.textContent;
-  });
+  document.addEventListener('album-haven:preferences-sync', (event) => showPreferenceSyncNotice(preferenceSyncNotice(event.detail)));
   forgetPathLikeAlbumKeys(new URL(window.location.href));
   restoreMobilePageFromUrl();
 }

@@ -1495,7 +1495,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
     coverRef: btn.getAttribute('data-track-cover') || '',
     durationSeconds: Number(btn.getAttribute('data-track-duration-seconds')) || 0,
     ...(btn.closest?.('#non-album-modal')
-      ? { looseTracksOrigin: { libraryWide: state.ui?.nonAlbumLibraryWide === true } }
+      ? { looseTracksOrigin: { libraryWide: state.ui?.nonAlbumLibraryWide === true, collectionName: state.ui?.nonAlbumCollectionName || '' } }
       : {}),
   });
   if (currentAlbum) {

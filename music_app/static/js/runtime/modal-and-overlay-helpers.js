@@ -2138,7 +2138,7 @@ function openNonAlbumModal(options = {}) {
   const pendingTotal = libraryWide && hydrationPending && typeof customCollectionCatalogTrackCount === 'function'
     ? customCollectionCatalogTrackCount(collectionName)
     : undefined;
-  const subtitle = playlistPage ? (playlist ? savedListCount('playlists', playlist.count) : '') : !hydrationPending
+  const subtitle = playlistPage ? (playlist ? savedListSummary('playlists', playlist.count, playlist.seconds) : '') : !hydrationPending
     ? `${formatLooseTrackCount(listTotals ? Number(listTotals.track_count) || 0 : looseTracks.length)}${scope}`
     : Number.isInteger(pendingTotal)
     ? formatLooseTrackCount(pendingTotal)

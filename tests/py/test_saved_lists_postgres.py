@@ -1,8 +1,9 @@
-"""Playlists and Album Tops against real Postgres (migration 0790): a playlist file's songs are found wherever the
+"""Playlists and Album Tops against real Postgres (migrations 0790 to 0792): a playlist file's songs are found wherever the
 library keeps them, each is saved once in the file's order, and an account sees only its own lists. Each test owns
 its account and library. All songs are made up."""
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -83,6 +84,12 @@ def test_songs_are_found_by_path_by_folder_and_by_names_and_kept_once_in_order(d
         entry("X:\\gone\\nothing.mp3", "Nobody", "None", "Unknown"))
     assert (preview["songs"], preview["repeated"], preview["missing"]) == (3, 1, 1)
     assert preview["missing_names"] == ["Nobody - Unknown"]
+    assert len(preview["listed"][PLAYLIST]) == preview["songs"]
+    assert len(preview["listed"][ALBUM_TOP]) == preview["albums"]
+    named = db.execute("""select tracks.title from app.playlist_imports kept, unnest(kept.track_ids) with ordinality as sent(id, number)
+                          join library.local_tracks tracks on tracks.id = sent.id
+                          where kept.ref::text = %s order by sent.number""", (preview["ref"],)).fetchall()
+    assert [song["title"] for song in preview["listed"][PLAYLIST]] == [row["title"] for row in named]
     assert (preview["kind"], preview["title"]) == (PLAYLIST, "Mine")
     saved = imported(db, music, preview, PLAYLIST)
     assert songs(db, saved) == [bloom[1], dawn[0], letters[1]]
@@ -158,6 +165,22 @@ def test_adding_again_changes_nothing_and_removing_a_song_takes_its_album_off_a_
     assert renamed["title"] == "Best yet"
     saved_lists.add_songs(db, top, dawn)
     assert saved_lists.read_lists(db, music.account, music.id, ALBUM_TOP)[0]["changed"] != renamed["changed"]
+
+
+def test_an_album_top_plays_as_long_as_its_albums(db, music):
+    dawn, letters, _bloom = music.albums.values()
+    db.execute("update library.local_tracks set duration_seconds = 100 where id = any(%s)", (dawn,))
+    db.execute("update library.local_tracks set duration_seconds = 10 where id = any(%s)", (letters,))
+    top = saved_lists.create_list(db, music.account, music.id, ALBUM_TOP, "Best of")
+    saved_lists.add_songs(db, top, [dawn[0], letters[0]])
+    whole = 100 * len(dawn) + 10 * len(letters)
+    assert stored(db, music, top) == (2, whole)
+    # A list made before the length counted whole albums.
+    db.execute("update app.saved_lists set playing_seconds = 1 where id = %s", (top["id"],))
+    db.execute((Path(__file__).parents[2] / "migrations/postgres/0792_album_top_playing_time.sql").read_text("utf-8"))
+    assert stored(db, music, top) == (2, whole)
+    saved_lists.remove_songs(db, top, [dawn[1]])
+    assert stored(db, music, top) == (1, 10 * len(letters))
 
 
 def test_a_playlist_is_read_in_pages(db, music):

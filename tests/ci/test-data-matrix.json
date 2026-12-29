@@ -119653,6 +119653,51 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/savedLists.spec.js",
+    "case": "the notice that settings have not synced can be closed and stays closed until they are saved",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-notice-that-settings-have-not-synced-can-be-closed-and-stays-closed-until-they-are-saved"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "the player art returns to the playlist its song was played from, at that song",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-player-art-returns-to-the-playlist-its-song-was-played-from-at-that-song"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "the songs of a single imported file are open at once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-songs-of-a-single-imported-file-are-open-at-once"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
     "case": "a rename redraws the name in the header and the side bar, and reads no songs or albums again",
     "profile": null,
     "setupScope": "suite",

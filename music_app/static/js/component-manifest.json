@@ -1029,6 +1029,7 @@
         "js/runtime/player-loop-playback.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/utility-list-builders.js",
         "js/runtime/utility-loaders-and-cover-lookup.js",
         "js/runtime/view-state-helpers.js"
       ],
@@ -1366,6 +1367,7 @@
         "js/runtime/player-and-waveform.js",
         "js/runtime/problematic-album-helpers.js",
         "js/runtime/response-state-helpers.js",
+        "js/runtime/saved-lists.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
@@ -1878,6 +1880,7 @@
     },
     "js/runtime/mobile-navigation.js": {
       "requires": [
+        "js/button-component.js",
         "js/navigation-tree.js",
         "js/runtime/album-artbox.js",
         "js/runtime/album-details-components.js",

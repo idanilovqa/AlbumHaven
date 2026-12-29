@@ -78,7 +78,7 @@ test('request capture: the side bar reads the lists once, however often it is re
     async act({ capture, context, elements, redraws }) {
       const from = capture.requests.length;
       await Promise.all(Array.from({ length: redraws }, () => context.showSavedListNavigation('playlists')));
-      assert.equal(elements['sidebar-list'].innerHTML, '[New Playlist][Late night 3 open]');
+      assert.equal(elements['sidebar-list'].innerHTML, '[Late night 3 open]');
       return { requests: since(capture, from) };
     },
   });

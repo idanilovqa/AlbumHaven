@@ -436,6 +436,17 @@ test('desktop library mode rail hides after 30 seconds idle, then reveals at the
   );
 });
 
+test('a redraw while the view buttons are hidden keeps the side bar at its narrow width', () => {
+  // Owner 2026-12-29: scrolling loaded more albums, the side bar grew back to 320px and the albums shrank.
+  const { context, drawerRail, pendingTimers, rootStyles } = loadHelper({ isMobile: false });
+  context.syncArtistsDrawerVisibility();
+  [...pendingTimers.values()].find(callback => callback.delay === 30000)();
+  context.syncArtistsDrawerVisibility();
+  context.syncArtistTreeFoldVisibility();
+  assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), true);
+  assert.equal(rootStyles.get('--compact-rail-width'), '261px');
+});
+
 test('a modal over the gallery keeps the left edge from expanding the side panel', () => {
   // Owner 2026-11-16: "when some kind of modal opened ... moving a mouse/cursor to the left side of the
   // screen SHOULD NOT trigger side bar expanding".

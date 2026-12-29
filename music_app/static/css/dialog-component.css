@@ -59,6 +59,10 @@
 .saved-list-import { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: end; padding: 6px 4px; }
 .saved-list-import > :is(small, details, strong) { grid-column: 1 / -1; }
 .saved-list-import summary { width: fit-content; cursor: pointer; }
+.saved-list-import [data-playlist-import-entries] > div { max-height: min(260px, 32vh); margin-top: 8px; overflow-y: auto; }
+.saved-list-import ol { display: grid; gap: 6px; margin: 0; padding: 0 8px 0 3.4em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.saved-list-import ol small { display: block; }
+.saved-list-import [data-playlist-import-entries] p { margin: 6px 0 0; }
 .saved-list-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; margin-top: 10px; }
 .saved-list-progress[hidden], .saved-list-progress [hidden] { display: none; }
 .saved-list-progress p { margin: 0; overflow-wrap: anywhere; }

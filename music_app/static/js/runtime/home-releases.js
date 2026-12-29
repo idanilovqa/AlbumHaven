@@ -120,6 +120,17 @@ async function loadHomeRecent() {
   renderHomeRecent();
 }
 
+// What was played in another player since the last look: the list shows at once, and is read again only when Last.fm
+// has something new for it (owner, 2026-12-29).
+async function refreshHomeRecentFromLastfm() {
+  try {
+    const { new_plays: newPlays } = await fetchHomeJson('/home/recent-albums/lastfm', { method: 'POST' });
+    if (newPlays > 0) await loadHomeRecent();
+  } catch (error) {
+    console.warn('[AlbumHaven][Home] Last.fm was not read; Recent shows the plays already known.', error);
+  }
+}
+
 // A Recent card opens the gallery card's own menu. Its row holds only what the card shows, and the menu's actions
 // need the album's files and permissions, so the full album is read first.
 async function showHomeRecentMenu(x, y, card) {
@@ -252,7 +263,7 @@ function homeReleaseDetailsAlbum(release) {
 }
 // Album Details' own loader (track-modal-lightbox-helpers.js) reads a release here: it shares one request between
 // clicks and keeps what it loaded.
-const HOME_RELEASE_KEY = /^home-release:(\d+)$/;
+const HOME_RELEASE_KEY = /^(?:home-release:|added-release::)(\d+)$/;
 async function loadHomeReleaseDetails(id) {
   const { release } = await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}`);
   if (!release) throw new Error('No release');
@@ -263,8 +274,10 @@ function openHomeReleaseDetails(id, { card = null } = {}) {
   const release = findHomeRelease(id)?.release;
   const added = card ? getIndexedAlbum(card.dataset.galleryCardKey) : null;
   const album = release ? homeReleaseDetailsAlbum(release) : {
-    name: '', ...added, key: `home-release:${Number(id)}`, remote_release_cover_url: String(added?.cover_preview_url || ''),
-    remote_release: true, allowed_actions: {},
+    // Only what the card shows: the gallery's album also carries its own library address, which has no track list.
+    key: `home-release:${Number(id)}`, name: String(added?.name || ''), album_artist: String(added?.album_artist || ''),
+    year: added?.year || '', release_type: added?.release_type || '', cover_preview_url: String(added?.cover_preview_url || ''),
+    remote_release_cover_url: String(added?.cover_preview_url || ''), remote_release: true, allowed_actions: {},
   };
   openTrackModal({ ...album, tracks: [], preview_only: true }, { originCardKey: card?.dataset.galleryCardKey || album.key });
 }
@@ -586,7 +599,13 @@ function handleHomeReleasesClick(event) {
   const tab = target.closest('#mobile-recents-navigation [data-in-page-tab]');
   if (tab && !tab.disabled) { showHomeSection(tab.dataset.inPageTab); return; }
   const dropdown = target.closest('[data-home-dropdown]');
-  if (dropdown) { event.preventDefault(); openHomeDropdown(dropdown); return; }
+  if (dropdown) {
+    event.preventDefault();
+    // The shared field (button-component.js) opens on the press, by a click of its own; this window listener also sees
+    // the release's click, which would close the menu again.
+    if (event.detail === 0) openHomeDropdown(dropdown);
+    return;
+  }
   const genre = target.closest('[data-home-release-genre]');
   if (genre) {
     const section = genre.closest('[data-home-section]')?.dataset.homeSection;
@@ -705,6 +724,7 @@ function syncHomeReleases(host, show) {
   bindHomeReleases();
   stopReleaseCountdownTimer();
   showHomeSection(homeReleasesState.section);
+  void refreshHomeRecentFromLastfm();
 }
 
 /* Added albums in the gallery: a card whose album is `added-release::<id>` (added_release_gallery.py). It has no

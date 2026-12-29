@@ -82,6 +82,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/problematic-files/duplicate-copy-remove"): "library.inventory.manage",
     ("GET", "/home-data"): "library.browse.read",
     ("GET", "/home/recent-albums"): "library.browse.read",
+    ("POST", "/home/recent-albums/lastfm"): "library.browse.read",
     ("GET", "/home/releases"): "library.releases.read",
     ("GET", "/home/releases/{release_id:int}"): "library.releases.read",
     ("GET", "/home/releases/{release_id:int}/cover"): "library.releases.read",

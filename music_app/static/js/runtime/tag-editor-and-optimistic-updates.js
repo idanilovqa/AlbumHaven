@@ -1876,7 +1876,9 @@ function getAlbumReleaseRules(album) {
 }
 
 function getAlbumReleaseSet(album) {
-  const visibleAlbums = flattenVisibleAlbums();
+  // A release that is not in the library has no editions, and is never an edition of a library album (owner, 2026-12-29).
+  if (album.remote_release === true) return { releases: [{ ...album, tabLabel: album.name || 'Album' }], selectedIndex: 0 };
+  const visibleAlbums = flattenVisibleAlbums().filter(item => item?.inventory_status !== 'added');
   const candidates = Array.isArray(album.release_candidates) ? album.release_candidates : visibleAlbums;
   const sameArtistAlbums = candidates.filter((item) => String(item.album_artist || '') === String(album.album_artist || ''));
   const rules = getAlbumReleaseRules(album);

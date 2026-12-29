@@ -298,7 +298,7 @@
 :root .in-page-tabs > [role="tab"]:not(:disabled):not([aria-selected="true"]):is(:hover, :active) { color: var(--text, currentColor); border-color: transparent transparent color-mix(in srgb, var(--text, currentColor) 45%, transparent) !important; }
 :root .in-page-tabs > [aria-selected="true"]:is(:hover, :active) { border-color: transparent transparent var(--appearance-selected-accent, currentColor) !important; }
 .mobile-album-identity, .gallery-bar__home-tabs { display: none; }
-/* Owner (2026-12-26): Home is the root page on web too. Its section tabs take a row of their own under the name. */
+/* Home's section tabs: a row under the name on a phone, on the name's own line on web (owner, 2026-12-29). */
 .gallery-bar__home-tabs:not([hidden]) { display: block; grid-column: 1 / -1; flex: 0 0 100%; min-width: 0; }
 /* Home's tabs end with "Add a site" (release-sites.js). */
 .gallery-bar__home-tabs:not([hidden]):has(.home-add-site) { display: flex; align-items: center; gap: 12px; }
@@ -316,7 +316,9 @@
 .home-shop-controls { display: none; }
 .gallery-bar__home-tabs:has([data-in-page-tab="shops"][aria-selected="true"]) > .home-shop-controls { display: flex; flex: 0 0 auto; align-items: center; gap: 18px; }
 @media (min-width: 901px) {
-  .mobile-home > .gallery-bar > .gallery-bar__context { flex-basis: 100%; }
+  .mobile-home > .gallery-bar { align-items: center; column-gap: 28px; min-height: 0; padding-block: 4px; }
+  .mobile-home > .gallery-bar > .gallery-bar__context { flex: 0 1 auto; max-width: 22%; }
+  .mobile-home > .gallery-bar .gallery-bar__summary:empty { display: none; }
   .mobile-home > .gallery-bar > .gallery-bar__home-tabs:not([hidden]) { flex: 1 1 0; }
   .mobile-home > .gallery-bar > .gallery-bar__home-period { order: 1; }
 }
@@ -328,7 +330,7 @@
 }
 @media (max-width: 900px) {
   /* As the Gallery's buttons: on the title line, without making it taller. */
-  .mobile-home .gallery-bar__home-period { grid-column: actions; grid-row: 1; align-self: start; block-size: var(--gallery-bar-title-line); margin-block: 4px -4px; }
+  .mobile-home .gallery-bar__home-period { grid-column: actions; grid-row: 1; align-self: start; block-size: var(--gallery-bar-title-line); margin-block: 8px -8px; }
 }
 .mobile-home .in-page-tabs > [role="tab"] { flex: 0 0 auto; white-space: nowrap; }
 .mobile-home [hidden] { display: none !important; }

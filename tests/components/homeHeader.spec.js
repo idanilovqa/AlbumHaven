@@ -43,8 +43,9 @@ async function openHome(page, { width, name = 'Listener' }) {
     function showMobileGalleryPinchHint() {}
     function buildAddReleaseSiteButtonHtml(id) { return '<button type="button" class="home-add-site" id="' + id + '">+</button>'; }
     window.AlbumHavenCapabilities = { allows: () => true };` });
+  await page.addScriptTag({ content: read('static/js/button-component.js') });
   for (const file of RUNTIME) await page.addScriptTag({ content: read(`static/js/runtime/${file}`) });
-  await page.evaluate(() => { document.addEventListener('click', event => handleHomeReleasesClick(event)); syncMobileHome(); });
+  await page.evaluate(() => syncMobileHome());
   await expect(page.locator('#mobile-home .album-card')).toHaveCount(3);
 }
 
@@ -61,14 +62,17 @@ for (const width of [1660, 390, 320]) {
     expect(box.width).toBeCloseTo(142, 0);
     expect(box.x + box.width).toBeCloseTo(bar.x + bar.width, 0);
     expect(box.y, 'inside the header').toBeGreaterThanOrEqual(bar.y - 0.5);
-    // To the right of the tabs; on a phone, where the tabs fill their row, on the name line.
+    // One line on web: the name, the tabs, the period. On a phone the tabs fill a row of their own, under the name line.
+    if (width > 900) expect(Math.abs((title.y + title.height / 2) - (tabs.y + tabs.height / 2)), 'the tabs on the name line').toBeLessThanOrEqual(6);
     const [beside, line] = width > 900 ? [tabs, 'the tabs'] : [title, 'the name'];
     expect(beside.x + beside.width, `beside ${line}`).toBeLessThanOrEqual(box.x);
     expect(Math.abs((beside.y + beside.height / 2) - (box.y + box.height / 2)), `on the line of ${line}`).toBeLessThanOrEqual(6);
     await expect(page.locator('#mobile-home').getByText(/Top (tracks|albums|artists)|Nothing to show yet/i)).toHaveCount(0);
 
+    // A real press and release: the menu opens on the press, and the release must not close it.
     await field.click();
     const menu = page.locator('#home-recent-period-menu');
+    await page.waitForTimeout(300);
     await expect(menu).toBeVisible();
     await expect(menu.getByRole('button')).toHaveText(['Last 7 days', 'Last month', 'Last 6 months', 'Last year']);
     const panel = await menu.boundingBox();

@@ -13,10 +13,11 @@ RECENT_ALBUM_LIMIT = 200
 
 # A play imported from Last.fm is the same listen as one kept here when it names the same track at the same time
 # (within the track's length and two minutes: one source stamps the start, the other may stamp the end).
+# {plays}: the Last.fm history's plays, or those Recent reads itself while that feature is absent (recent_lastfm.py).
 _LASTFM_PLAYS_SQL = """
     union all
     select t.album_id, to_timestamp(p.played_at)
-    from integration.lastfm_plays p
+    from integration.{plays} p
     join library.local_tracks t on t.id = p.track_id and t.library_id = %(library_id)s
     where p.account_id = %(account_id)s and t.album_id is not null
       and p.played_at >= extract(epoch from now() - make_interval(days => %(days)s))::bigint
@@ -76,9 +77,9 @@ class PostgresRecentAlbums:
         if not self._database_url:
             raise RuntimeError("An application database is required.")
         with self._connect(self._database_url) as connection:
-            # The Last.fm history is its own feature: without its table, Recent counts the plays kept here.
             imported = connection.execute("select to_regclass('integration.lastfm_plays') is not null as present").fetchone()
-            sql = _RECENT_ALBUMS_SQL.format(lastfm_plays=_LASTFM_PLAYS_SQL if imported["present"] else "")
+            sql = _RECENT_ALBUMS_SQL.format(lastfm_plays=_LASTFM_PLAYS_SQL.format(
+                plays="lastfm_plays" if imported["present"] else "recent_lastfm_plays"))
             rows = connection.execute(sql, {
                 "account_id": account_id, "library_id": library_id, "days": RECENT_PERIOD_DAYS[period], "limit": limit,
             }).fetchall()

@@ -8942,7 +8942,8 @@ function renderSidebar() {
   const selectionSuppressed = Boolean(
     state.ui.scanPageReturnContext
     || state.ui.looseTracksNavigationActive
-    || (typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen()),
+    || (typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen())
+    || (typeof shouldShowMobileHome === 'function' && shouldShowMobileHome()),
   );
   const effectiveView = selectionSuppressed
     ? {
@@ -58712,7 +58713,9 @@ function getAlbumReleaseRules(album) {
 }
 
 function getAlbumReleaseSet(album) {
-  const visibleAlbums = flattenVisibleAlbums();
+
+  if (album.remote_release === true) return { releases: [{ ...album, tabLabel: album.name || 'Album' }], selectedIndex: 0 };
+  const visibleAlbums = flattenVisibleAlbums().filter(item => item?.inventory_status !== 'added');
   const candidates = Array.isArray(album.release_candidates) ? album.release_candidates : visibleAlbums;
   const sameArtistAlbums = candidates.filter((item) => String(item.album_artist || '') === String(album.album_artist || ''));
   const rules = getAlbumReleaseRules(album);
@@ -77850,6 +77853,17 @@ async function loadHomeRecent() {
 
 
 
+async function refreshHomeRecentFromLastfm() {
+  try {
+    const { new_plays: newPlays } = await fetchHomeJson('/home/recent-albums/lastfm', { method: 'POST' });
+    if (newPlays > 0) await loadHomeRecent();
+  } catch (error) {
+    console.warn('[AlbumHaven][Home] Last.fm was not read; Recent shows the plays already known.', error);
+  }
+}
+
+
+
 async function showHomeRecentMenu(x, y, card) {
   const key = card.querySelector('[data-album-key]')?.getAttribute('data-album-key') || '';
   const request = ++homeReleasesState.recentMenuRequest;
@@ -77980,7 +77994,7 @@ function homeReleaseDetailsAlbum(release) {
 }
 
 
-const HOME_RELEASE_KEY = /^home-release:(\d+)$/;
+const HOME_RELEASE_KEY = /^(?:home-release:|added-release::)(\d+)$/;
 async function loadHomeReleaseDetails(id) {
   const { release } = await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}`);
   if (!release) throw new Error('No release');
@@ -77991,8 +78005,10 @@ function openHomeReleaseDetails(id, { card = null } = {}) {
   const release = findHomeRelease(id)?.release;
   const added = card ? getIndexedAlbum(card.dataset.galleryCardKey) : null;
   const album = release ? homeReleaseDetailsAlbum(release) : {
-    name: '', ...added, key: `home-release:${Number(id)}`, remote_release_cover_url: String(added?.cover_preview_url || ''),
-    remote_release: true, allowed_actions: {},
+
+    key: `home-release:${Number(id)}`, name: String(added?.name || ''), album_artist: String(added?.album_artist || ''),
+    year: added?.year || '', release_type: added?.release_type || '', cover_preview_url: String(added?.cover_preview_url || ''),
+    remote_release_cover_url: String(added?.cover_preview_url || ''), remote_release: true, allowed_actions: {},
   };
   openTrackModal({ ...album, tracks: [], preview_only: true }, { originCardKey: card?.dataset.galleryCardKey || album.key });
 }
@@ -78314,7 +78330,13 @@ function handleHomeReleasesClick(event) {
   const tab = target.closest('#mobile-recents-navigation [data-in-page-tab]');
   if (tab && !tab.disabled) { showHomeSection(tab.dataset.inPageTab); return; }
   const dropdown = target.closest('[data-home-dropdown]');
-  if (dropdown) { event.preventDefault(); openHomeDropdown(dropdown); return; }
+  if (dropdown) {
+    event.preventDefault();
+
+
+    if (event.detail === 0) openHomeDropdown(dropdown);
+    return;
+  }
   const genre = target.closest('[data-home-release-genre]');
   if (genre) {
     const section = genre.closest('[data-home-section]')?.dataset.homeSection;
@@ -78433,6 +78455,7 @@ function syncHomeReleases(host, show) {
   bindHomeReleases();
   stopReleaseCountdownTimer();
   showHomeSection(homeReleasesState.section);
+  void refreshHomeRecentFromLastfm();
 }
 
 
@@ -78758,6 +78781,7 @@ function syncMobileHome() {
   if (!host) return;
   const show = shouldShowMobileHome();
   if (show) renderMobileHome();
+  const changed = host.hidden === show;
   host.hidden = !show;
   if (typeof syncHomeReleases === 'function') syncHomeReleases(host, show);
   document.getElementById('shell-main-surface')?.classList.toggle('has-mobile-home', show);
@@ -78802,6 +78826,8 @@ function syncMobileHome() {
     }
   }
   if (!show) showMobileGalleryPinchHint();
+
+  if (changed && typeof renderSidebar === 'function') renderSidebar();
 }
 
 // END js/runtime/mobile-home.js

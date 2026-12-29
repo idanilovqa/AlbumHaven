@@ -208,9 +208,9 @@ test('request capture: Home asks once for each section, release and library chan
       context.syncHomeReleases(host, false);
       const requests = capture.requests.slice(before).map(({ url, options }) => ({ url, method: options.method }));
       assert.deepEqual(requests.map(({ url }) => url), pass === 1 ? [
-        '/home/recent-albums?period=week', '/home/releases?tab=new', '/home/releases?tab=upcoming', '/home/shop-editions',
-        '/home/releases/7', '/home/releases/7/library',
-      ] : ['/home/releases/7/library']);
+        '/home/recent-albums?period=week', '/home/recent-albums/lastfm', '/home/releases?tab=new', '/home/releases?tab=upcoming',
+        '/home/shop-editions', '/home/releases/7', '/home/releases/7/library',
+      ] : ['/home/recent-albums/lastfm', '/home/releases/7/library']);
       return { requests };
     },
   });
@@ -313,4 +313,36 @@ test('bounded interaction: a minute tick redraws the countdowns on the page on o
   // One re-armed timer and one page query, then eleven queries and six changed digits for each countdown.
   assert.deepEqual([results.small.timers, results.small.domQueries, results.small.domMutations, results.small.nodesCreated], [19, 34, 63, 18]);
   assert.deepEqual([results.large.timers, results.large.domQueries, results.large.domMutations, results.large.nodesCreated], [3601, 6601, 12600, 3600]);
+});
+
+test('Recent is read again only when Last.fm had new plays, and keeps its list when Last.fm fails', async () => {
+  for (const [answer, reads] of [[{ new_plays: 2 }, 1], [{ new_plays: 0 }, 0], [null, 0]]) {
+    const asked = [];
+    const context = load({
+      window: { addEventListener() {} }, document: { getElementById: () => null }, console: { warn() {} },
+      fetch: async (url, options) => {
+        asked.push(`${options.method || 'GET'} ${url}`);
+        const found = url.endsWith('/lastfm') ? answer : { albums: [] };
+        return { ok: Boolean(found), status: found ? 200 : 502, json: async () => found };
+      },
+    }, 'home-releases.js');
+    await context.refreshHomeRecentFromLastfm();
+    assert.equal(asked[0], 'POST /home/recent-albums/lastfm');
+    assert.equal(asked.length - 1, reads);
+  }
+});
+
+test('an added album opens as its catalogue release, without the library address its gallery card carries', () => {
+  const opened = [];
+  const added = { key: 'added-release::988', album_ref: 'added-release::988', name: 'The Deep End', album_artist: 'Pain of Salvation', year: 2027, inventory_status: 'added', allowed_actions: { 'library.files.edit_tags': true } };
+  const context = load({
+    window: { addEventListener() {} }, document: { getElementById: () => null },
+    getIndexedAlbum: () => added, openTrackModal: album => opened.push(album),
+  }, 'home-releases.js');
+  context.openHomeReleaseDetails(988, { card: { dataset: { galleryCardKey: added.key } } });
+  assert.equal(opened[0].key, 'home-release:988');
+  assert.equal(opened[0].album_ref, undefined);
+  assert.equal(opened[0].remote_release, true);
+  assert.deepEqual({ ...opened[0].allowed_actions }, {});
+  assert.equal(opened[0].name, 'The Deep End');
 });

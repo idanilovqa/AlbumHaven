@@ -1,18 +1,22 @@
 """Authenticated, CSRF-protected account presentation preferences."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.auth_asgi import _policy_config
 from music_app.services.recent_albums import RECENT_ALBUM_LIMIT, PostgresRecentAlbums
+from music_app.services.recent_lastfm import RecentLastfmPlays
 from music_app.services.policy_asgi import _library_scope, allowed_actions_for_request
 from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_json_object
 from music_app.services.client_layout_preferences import (
     PROFILES, PostgresClientLayoutPreferences, default_preferences, normalize_changes, normalize_profile,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 _NO_STORE = {"Cache-Control": "no-store, max-age=0"}
 
@@ -93,3 +97,19 @@ async def recent_albums(request: Request) -> JSONResponse:
     for album in albums:
         album["allowed_actions"] = actions
     return JSONResponse({"albums": albums}, headers=_NO_STORE)
+
+
+@router.post("/home/recent-albums/lastfm")
+def refresh_recent_from_lastfm(request: Request) -> JSONResponse:
+    """Reads the account's new Last.fm plays; Recent is asked for again only when there are any."""
+    actor = request.state.current_actor
+    library_id = _library_scope(actor, "library.browse.read", None)
+    if library_id is None or actor.account_id is None:
+        return JSONResponse({"new_plays": 0}, headers=_NO_STORE)
+    reader = getattr(request.app.state, "recent_lastfm_plays", None) or RecentLastfmPlays(_policy_config(request))
+    try:
+        new_plays = reader.refresh(account_id=actor.account_id, library_id=library_id)
+    except Exception as error:
+        logger.warning("[Home] Last.fm plays could not be read (%s).", type(error).__name__)
+        return JSONResponse({"error": "lastfm_unavailable"}, status_code=502, headers=_NO_STORE)
+    return JSONResponse({"new_plays": new_plays}, headers=_NO_STORE)

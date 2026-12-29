@@ -5725,6 +5725,7 @@
       "requestOwnership": {
         "allowed": [
           "/home/recent-albums",
+          "/home/recent-albums/lastfm",
           "/home/release-sites",
           "/home/release-sites/*",
           "/home/release-sources",
@@ -5745,7 +5746,7 @@
         "production": 600
       },
       "budgets": {
-        "requests": 6
+        "requests": 7
       },
       "growth": {
         "metric": "requests",
@@ -5818,6 +5819,28 @@
       "requestOwnership": {
         "allowed": [
           "/home/recent-albums"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/home-releases.js#refreshHomeRecentFromLastfm",
+      "action": "Ask for the account's new Last.fm plays once each time Home is shown, and read Recent again only when there are any",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/home-releases.js#refreshHomeRecentFromLastfm:request:fetchHomeJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/home-releases.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home/recent-albums/lastfm"
         ],
         "forbidden": []
       }
@@ -16155,6 +16178,38 @@
       "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
       "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm",
+      "action": "Serve POST /home/recent-albums/lastfm: read at most 5 pages of the account's new scrobbles and keep the ones whose song is in the library",
+      "entrypoints": [
+        "py:music_app/routes/client_layout_asgi.py#refresh_recent_from_lastfm:route:POST /home/recent-albums/lastfm"
+      ],
+      "owners": [
+        "music_app/routes/client_layout_asgi.py",
+        "music_app/services/recent_lastfm.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 40
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Remove the route and its page call; Recent then shows only the plays recorded here."
     },
     {
       "id": "py:routes/download_links_asgi.py#download_by_link",

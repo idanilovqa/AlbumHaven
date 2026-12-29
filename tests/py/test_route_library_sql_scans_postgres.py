@@ -8,6 +8,7 @@ the reference stores are real.
 """
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -205,6 +206,8 @@ REQUESTS = {
         "GET", "/playback/waveform", query={"path": library.track_paths[0], "cachedOnly": "1"}, expect=(200, 202, 204)),
     "py:routes/api_read_asgi_routes.py#status": lambda library: library.request("GET", "/status"),
     "py:routes/client_layout_asgi.py#recent_albums": lambda library: library.request("GET", "/home/recent-albums"),
+    "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm": lambda library: library.request(
+        "POST", "/home/recent-albums/lastfm"),
     "py:routes/admin_asgi.py#get_preview_storage": lambda library: library.request("GET", "/admin/server/preview-storage"),
     "py:routes/admin_asgi.py#update_preview_storage": lambda library: library.request(
         "PUT", "/admin/server/preview-storage", expect=(200, 202), json_body={
@@ -406,8 +409,32 @@ def _repaired_artist_persisted(library) -> None:
 
 REQUESTS["py:routes/api_wave_a_asgi_routes.py#utilities_repair_album"] = _repair_artist
 
+
+def _new_scrobbles(library) -> None:
+    """Last.fm answers with one play of the selected song, spelled its own way, and one of a song not here."""
+    from music_app.services import recent_lastfm
+    from music_app.services.lastfm import LastfmScrobble
+
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute("delete from integration.recent_lastfm_plays")
+        connection.execute("delete from integration.recent_lastfm_reads")
+        title = connection.execute("select title from library.local_tracks where id = %s", (library.track_id,)).fetchone()["title"]
+    now = int(time.time())
+    plays = [LastfmScrobble(now - 60, "SELECTED ARTIST", title.upper(), "Selected Album"),
+             LastfmScrobble(now - 400, "Nobody Here", "No Song", "")]
+    library.monkeypatch.setattr(recent_lastfm, "lastfm_api_enabled", lambda _config: True)
+    library.monkeypatch.setattr(recent_lastfm, "get_saved_lastfm_session", lambda _config, **_scope: object())
+    library.monkeypatch.setattr(recent_lastfm, "get_lastfm_scrobbles_between", lambda *_args, **_kwargs: (plays, 1))
+
+
+def _scrobble_is_recent(library) -> None:
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        rows = connection.execute("select track_id from integration.recent_lastfm_plays").fetchall()
+    assert [row["track_id"] for row in rows] == [library.track_id], "the library's own song is kept, the other play is not"
+
 # Uncounted setup before each measured request.
 SETUPS = {
+    "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm": _new_scrobbles,
     "py:routes/api_wave_a_asgi_routes.py#utilities_repair_album": _mis_decoded_first_track,
     "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_save_remote": lambda library: library.state.update(
         task_id=_add_remote(library)),
@@ -418,6 +445,7 @@ SETUPS = {
 
 # Uncounted checks after each measured request.
 CHECKS = {
+    "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm": _scrobble_is_recent,
     "py:routes/api_wave_a_asgi_routes.py#utilities_repair_album": _repaired_artist_persisted,
 }
 

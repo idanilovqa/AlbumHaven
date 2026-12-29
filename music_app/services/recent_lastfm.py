@@ -1,0 +1,109 @@
+"""The plays Home's Recent takes from Last.fm: read when Recent is opened, only what is new since the last read.
+
+Album Haven records its own plays (`integration.listen_history`); songs played in another player reach it through
+the account's Last.fm. Each scrobble is matched to the library's own song by artist and title and kept by key.
+"""
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from music_app.services.client_layout_preferences import _owner
+from music_app.services.lastfm import (
+    LastfmScrobble, get_lastfm_scrobbles_between, get_saved_lastfm_session, lastfm_api_enabled,
+)
+from music_app.services.postgres_connections import pooled_connection as _connect
+
+_DAY = 24 * 60 * 60
+FIRST_READ_DAYS = 30
+KEEP_DAYS = 366
+# A player that was offline sends its plays late, with the time they were heard: each read looks back this far again.
+LATE_SCROBBLE_SECONDS = 2 * _DAY
+MAX_PAGES = 5
+MIN_SECONDS_BETWEEN_READS = 15
+
+# Takes the turn to read, or returns nothing when another page load just did.
+_CLAIM_SQL = """
+insert into integration.recent_lastfm_reads (account_id, library_id) values (%(account_id)s, %(library_id)s)
+on conflict (account_id, library_id) do update set checked_at = now()
+  where integration.recent_lastfm_reads.checked_at < now() - make_interval(secs => %(wait)s)
+returning read_to
+"""
+
+# Songs are compared by the library's own key for names (no case, accents or punctuation). Of several albums with
+# the song, the one the scrobble names wins.
+_STORE_SQL = """
+with heard as materialized (
+    select played_at, library.release_artist_key(artist) as artist_key,
+           library.release_artist_key(title) as title_key, library.release_artist_key(album) as album_key
+    from unnest(%(times)s::bigint[], %(artists)s::text[], %(titles)s::text[], %(albums)s::text[])
+      as scrobble(played_at, artist, title, album)
+), artists as materialized (
+    select wanted.artist_key, artist.id
+    from (select distinct artist_key from heard where artist_key <> '') wanted
+    join library.local_artists artist
+      on library.release_artist_key(artist.name) = wanted.artist_key and artist.library_id = %(library_id)s
+), songs as materialized (
+    select artists.artist_key, track.id, track.title, track.album_id
+    from artists join library.local_tracks track on track.artist_id = artists.id
+    where track.library_id = %(library_id)s and track.album_id is not null
+    union
+    select artists.artist_key, track.id, track.title, track.album_id
+    from artists join library.local_albums album on album.artist_id = artists.id
+    join library.local_tracks track on track.album_id = album.id
+    where track.library_id = %(library_id)s
+), keyed as materialized (
+    select songs.artist_key, songs.id, library.release_artist_key(songs.title) as title_key,
+           library.release_artist_key(album.title) as album_key
+    from songs join library.local_albums album on album.id = songs.album_id
+)
+insert into integration.recent_lastfm_plays (account_id, library_id, played_at, track_id)
+select distinct on (heard.played_at, heard.artist_key, heard.title_key)
+       %(account_id)s, %(library_id)s, heard.played_at, keyed.id
+from heard join keyed on keyed.artist_key = heard.artist_key and keyed.title_key = heard.title_key
+where heard.title_key <> ''
+order by heard.played_at, heard.artist_key, heard.title_key, (keyed.album_key = heard.album_key) desc, keyed.id
+on conflict do nothing
+"""
+
+
+class RecentLastfmPlays:
+    def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None):
+        self._config = dict(config)
+        self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+        self._connect = connect or _connect
+
+    def refresh(self, *, account_id: int, library_id: int) -> int:
+        """Reads the account's new scrobbles and returns how many new plays Recent now has."""
+        account_id, library_id = _owner(account_id), _owner(library_id)
+        session = get_saved_lastfm_session(self._config, account_id=account_id) if lastfm_api_enabled(self._config) else None
+        if session is None:
+            return 0
+        scope = {"account_id": account_id, "library_id": library_id}
+        with self._connect(self._database_url) as connection:
+            turn = connection.execute(_CLAIM_SQL, {**scope, "wait": MIN_SECONDS_BETWEEN_READS}).fetchone()
+        if turn is None:
+            return 0
+        now = int(time.time())
+        after = turn["read_to"] - LATE_SCROBBLE_SECONDS if turn["read_to"] else now - FIRST_READ_DAYS * _DAY
+        scrobbles: list[LastfmScrobble] = []
+        # No connection is held while Last.fm answers.
+        for page in range(1, MAX_PAGES + 1):
+            listed, pages = get_lastfm_scrobbles_between(
+                self._config, session=session, after=after, before=now + 1, page=page)
+            scrobbles.extend(listed)
+            if page >= pages:
+                break
+        with self._connect(self._database_url) as connection:
+            added = connection.execute(_STORE_SQL, {
+                **scope, "times": [play.timestamp for play in scrobbles], "artists": [play.artist for play in scrobbles],
+                "titles": [play.track for play in scrobbles], "albums": [play.album for play in scrobbles],
+            }).rowcount if scrobbles else 0
+            connection.execute(
+                "update integration.recent_lastfm_reads set read_to = %(now)s"
+                " where account_id = %(account_id)s and library_id = %(library_id)s", {**scope, "now": now})
+            connection.execute(
+                "delete from integration.recent_lastfm_plays where account_id = %(account_id)s"
+                " and library_id = %(library_id)s and played_at < %(before)s", {**scope, "before": now - KEEP_DAYS * _DAY})
+        return max(0, added)

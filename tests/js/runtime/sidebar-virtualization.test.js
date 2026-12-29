@@ -109,7 +109,7 @@ test('a library page on screen overrides the default All Artists fallback', () =
   // Derived from the page on screen, never stored (owner 2026-11-18).
   assert.match(
     coreSource,
-    /const selectionSuppressed = Boolean\([^;]*\|\| \(typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen\(\)\),\s*\);/s,
+    /const selectionSuppressed = Boolean\([^;]*\|\| \(typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen\(\)\)\s*\|\| \(typeof shouldShowMobileHome === 'function' && shouldShowMobileHome\(\)\),\s*\);/s,
   );
   assert.match(coreSource, /effectiveAllArtistsActive = Boolean\(\s*!selectionSuppressed/s);
   assert.match(coreSource, /selectedArtistOverride:\s*selectionSuppressed\s*\?\s*''/s);

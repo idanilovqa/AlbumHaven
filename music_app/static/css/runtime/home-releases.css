@@ -7,9 +7,8 @@
 /* The shared dropdown fills its row (button-component.css, loaded later); Home's have a size of their own. */
 .mobile-home .home-section-dropdown { flex: 0 0 auto; width: 168px; }
 .home-recent-plays { display: grid; gap: 8px; margin: auto 0 0; padding-top: 4px; color: var(--muted, currentColor); font-size: 12px; font-variant-numeric: tabular-nums; }
-/* A hairline that fades at both ends, with a small diamond in its middle. */
-.home-card-separator { position: relative; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--muted, currentColor) 55%, transparent) 50%, transparent); }
-.home-card-separator::after { content: ''; position: absolute; top: 50%; left: 50%; width: 5px; height: 5px; background: var(--muted, currentColor); transform: translate(-50%, -50%) rotate(45deg); }
+/* A short bar in the accent colour (owner, 2026-12-29: colour, but simple). */
+.home-card-separator { width: 28px; height: 3px; border-radius: 2px; background: var(--appearance-selected-accent, var(--accent)); }
 
 /* The shared pill leaves its size and colours to the page it stands on. */
 .mobile-home .home-filter-pill { width: auto; min-height: 32px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--muted, currentColor); font-size: 13px; }
@@ -63,7 +62,7 @@
 /* Reviews: the card's own lines under the album. */
 .home-review-card { cursor: pointer; }
 .home-review-foot { display: grid; justify-items: start; gap: 5px; min-width: 0; margin-top: auto; padding-top: 4px; }
-.home-review-foot > .home-card-separator { justify-self: stretch; margin-bottom: 3px; }
+.home-review-foot > .home-card-separator { margin-bottom: 3px; }
 .home-review-verdict { margin: 0; color: var(--star-on); font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
 .home-review-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--muted, currentColor); font-size: 12px; text-decoration: none; }
 .home-review-link:is(:hover, :focus-visible) { color: var(--text, currentColor); text-decoration: underline; text-underline-offset: 3px; }

@@ -631,12 +631,13 @@ function renderSidebar() {
     pendingSidebarSelectedArtist
     || Boolean(state.ui.pendingSidebarAllArtistsActive)
   );
-  // A scan page, library-wide Loose Tracks or a collection page is the page: no Artists tree row is the current
+  // Home, a scan page, library-wide Loose Tracks or a collection page is the page: no Artists tree row is the current
   // selection. Derived from the page, never stored (audit 2026-11-18).
   const selectionSuppressed = Boolean(
     state.ui.scanPageReturnContext
     || state.ui.looseTracksNavigationActive
-    || (typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen()),
+    || (typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen())
+    || (typeof shouldShowMobileHome === 'function' && shouldShowMobileHome()),
   );
   const effectiveView = selectionSuppressed
     ? {

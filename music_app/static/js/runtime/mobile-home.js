@@ -24,6 +24,7 @@ function syncMobileHome() {
   if (!host) return;
   const show = shouldShowMobileHome();
   if (show) renderMobileHome();
+  const changed = host.hidden === show;
   host.hidden = !show;
   if (typeof syncHomeReleases === 'function') syncHomeReleases(host, show);
   document.getElementById('shell-main-surface')?.classList.toggle('has-mobile-home', show);
@@ -68,4 +69,6 @@ function syncMobileHome() {
     }
   }
   if (!show) showMobileGalleryPinchHint();
+  // The Artists tree marks no row while Home is the page (owner, 2026-12-29).
+  if (changed && typeof renderSidebar === 'function') renderSidebar();
 }

@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
+from music_app.services.loose_track_states import HELD_SQL, HOLD_TRACK_SQL
 from music_app.services.musicbrainz_correction_kinds import SOUND_FIELD
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_tracks import LOOSE_TRACK_MATCHER_VERSION
@@ -207,10 +208,10 @@ _FINISH_SQL = f"""
     where id = %(id)s
 """
 # A change the matching by names proposes, or a person decided, is never replaced by one found by sound.
-_DROP_SOUND_CHANGES_SQL = """
+_DROP_SOUND_CHANGES_SQL = f"""{HOLD_TRACK_SQL}
     delete from library.local_track_musicbrainz_corrections
     where library_id = %(library_id)s and track_id = %(track_id)s and field <> all(%(fields)s::text[])
-      and found_by = 'sound' and decision is null and written_at is null
+      and found_by = 'sound' and decision is null and written_at is null and {HELD_SQL}
 """
 _STORE_SOUND_CHANGES_SQL = f"""
     insert into library.local_track_musicbrainz_corrections as kept (
@@ -220,6 +221,7 @@ _STORE_SOUND_CHANGES_SQL = f"""
            {FLAT_NAMES_SQL.format(artist="%(artist)s::text", title="%(album)s::text")}, 'sound'
     from unnest(%(fields)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
       as found(field, current_value, proposed_value)
+    order by found.field
     on conflict (library_id, track_id, field) do update
       set current_value = excluded.current_value, proposed_value = excluded.proposed_value,
           sort_title = excluded.sort_title, flat_title = excluded.flat_title, flat_artist = excluded.flat_artist
@@ -231,6 +233,12 @@ _STORE_SOUND_CHANGES_SQL = f"""
 def approval_stands(connection: Any, approval: Mapping[str, object]) -> bool:
     """Read in the save's own transaction, before it locks the album: ``approval`` names the library, album and group."""
     return connection.execute(_APPROVAL_STANDS_SQL, approval).fetchone() is not None
+
+
+def _tell(connection, lookup: Mapping[str, object], became: str) -> None:
+    """Tell open pages, with the transaction (0189), that the album's approved release is being saved or is not after all."""
+    connection.execute("select library.note_change(%s, null, 'sound_releases', %s, %s)", (
+        lookup["library_id"], f"sound_release_{became}_album_keys", [lookup["album_key"]]))
 
 
 class SoundLookups:
@@ -251,7 +259,12 @@ class SoundLookups:
 
     def claim_approved(self, *, now: datetime, lease: timedelta) -> dict[str, object] | None:
         """The look-up whose release group was approved first and is not saved yet, held for ``lease``."""
-        return next(iter(self._rows(_CLAIM_APPROVED_SQL, {"now": now, "leased_until": now + lease})), None)
+        with self._connect(self._database_url) as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                approved = cursor.execute(_CLAIM_APPROVED_SQL, {"now": now, "leased_until": now + lease}).fetchone()
+            if approved:
+                _tell(connection, approved, "saving")  # An open Edits Queue says so on its row.
+        return dict(approved) if approved else None
 
     def load(self, lookup: Mapping[str, object]) -> dict[str, object] | None:
         """The look-up's ``songs`` and what names them; None where it is no longer open."""
@@ -280,9 +293,10 @@ class SoundLookups:
                                (due_at, lookup["id"]))
 
     def hold(self, lookup: Mapping[str, object], until: datetime) -> None:
-        """Leave the look-up as it is until then."""
+        """Leave the look-up as it is until then: an approved release is not saved for now."""
         with self._connect(self._database_url) as connection:
             connection.execute("update library.sound_lookups set leased_until = %s where id = %s", (until, lookup["id"]))
+            _tell(connection, lookup, "held")
 
     def finish(self, lookup: Mapping[str, object], found: Mapping[str, object], *, due_at: datetime, now: datetime,
                track: Mapping[str, object] | None = None, changes: list[Mapping[str, object]] = ()) -> None:

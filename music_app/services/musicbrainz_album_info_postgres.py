@@ -38,6 +38,7 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     _UPSERT_RELEASE,
     _group_params,
     _release_params,
+    new_recordings,
 )
 from music_app.services.postgres_connections import pooled_connection
 
@@ -134,7 +135,8 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
     quality = (edition.get("match_quality") if verified["tracklist"]["agrees"] else "ambiguous") \
         if decision["state"] == "release" else None
     original_year, edition_year, edition_kind = album_years(
-        group_row, release, album_title=album["title"])
+        group_row, {**release, **new_recordings(connection, [group_mbid]).get(str(decision["release_mbid"]), {})}
+        if release else None, album_title=album["title"])
     placement, own_tracks = None, []
     if quality and quality != "ambiguous":
         # From the group's stored releases, by key; what they do not settle stays unknown.
@@ -195,6 +197,12 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
         "identity": {"artist_mbid": text(row["artist_mbid"]), "name": row["artist_name"],
                      "disambiguation": row["artist_disambiguation"], "decision_source": row["identity_source"]}
         if row.get("artist_mbid") else None,
+        # Whom the album's release credits, for an album the application knows no artist of: every credited
+        # MusicBrainz artist in credit order, as a verified reference's credits read.
+        "credits": [] if row.get("artist_mbid") else [
+            {"name": part.get("name"), "artist_mbid": part["artist_mbid"], "artist_name": part.get("artist_name"),
+             "join_phrase": part.get("join_phrase") or ""}
+            for part in row.get("release_credit") or [] if isinstance(part, dict) and part.get("artist_mbid")],
         "release": {"state": row["release_state"], "release_group_mbid": text(row["release_group_mbid"]),
                     "release_mbid": text(row["release_mbid"]), "title": row["release_title"] or row["group_title"],
                     "year": row["group_year"], "decision_source": row["release_source"]}
@@ -239,10 +247,13 @@ _RELEASE_FACTS = ("row(releases.state, releases.release_group_mbid, releases.rel
 
 _READ_SQL = _active_library_cte(owner=True) + """
     select albums.library_id, albums.album_key, albums.title, artists.name as local_artist_name,
-           identities.artist_mbid, identities.decision_source as identity_source,
+           -- The artist the album belongs to: its own identity, else its artist's match, else its release's.
+           coalesce(identities.artist_mbid, matched.artist_mbid, releases.artist_mbid) as artist_mbid,
+           identities.decision_source as identity_source,
            remote.canonical_name as artist_name, remote.disambiguation as artist_disambiguation,
            releases.state as release_state, releases.release_group_mbid, releases.release_mbid,
            releases.decision_source as release_source, groups.title as group_title,
+           editions.artist_credit as release_credit,
            left(groups.first_release_date, 4)::integer as group_year, editions.title as release_title,
            exists (select 1 from library.local_album_release_unlinks unlinks
                    where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key) as unlinked,
@@ -257,10 +268,14 @@ _READ_SQL = _active_library_cte(owner=True) + """
     left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
     left join library.local_album_artist_identities identities
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
-    left join integration.musicbrainz_artists remote on remote.mbid = identities.artist_mbid
+    left join library.local_artist_musicbrainz_matches matched
+      on matched.library_id = albums.library_id and matched.local_artist_id = albums.artist_id
+     and matched.state = 'matched'
     left join library.local_album_musicbrainz_releases releases
       on releases.library_id = albums.library_id and releases.album_key = albums.album_key
      and not """ + out_of_scope_decision_sql("releases", "albums") + """
+    left join integration.musicbrainz_artists remote
+      on remote.mbid = coalesce(identities.artist_mbid, matched.artist_mbid, releases.artist_mbid)
     left join integration.musicbrainz_release_groups groups on groups.mbid = releases.release_group_mbid
     left join integration.musicbrainz_releases editions on editions.mbid = releases.release_mbid
     -- The release whichever Discogs job found it, as Album Details shows it.

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from music_app.services.edits_queue_states import choices
 from music_app.services.musicbrainz_corrections import (
     MusicBrainzCorrectionService,
     label_rows,
@@ -160,6 +161,7 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
         {"kind": "case", "albums": 1, "rows": 2}], "write_count": 4,
         "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}, "refreshing": None,
         "flat_ready": False,
+        "states_ready": False, "choices": choices(automatic=False),
         "measuring": None, "deciding": None, "seen": (31, NOW),
         "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
     assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \
@@ -491,6 +493,8 @@ def _marked_store(monkeypatch, fails, count=5, run_id=None, counted=None):
                     marks.pop(key, None)
             elif sql is store._CHECK_RUNS_SQL and counted is not None:
                 counted.append(params["run_ids"])
+            elif sql is store._UPKEEP_DUE_SQL:
+                rows = [dict.fromkeys(("left_groups", "left_loose", "search_texts", "flat_order", "states", "state_counts"), False)]
             return type("Result", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: next(iter(rows), None)})()
 
     repository = store.MusicBrainzCorrectionsPostgresRepository(
@@ -623,12 +627,23 @@ def test_an_undo_from_log_history_compares_its_albums_after_the_decision_and_sur
     monkeypatch.setattr(repository, "_store_derived", lambda _connection, _keys: ())
     monkeypatch.setattr(repository, "_refresh_albums", compare)
     monkeypatch.setattr(repository, "_changed", told.append)
+    folds = []
+    monkeypatch.setattr(store, "schedule_correction_refresh", lambda url, **options: folds.append((url, options)))
     for fails in (False, True):
         steps.clear()
         assert repository.undo_written(library_id=7, rows=[{"album_key": "harbor"}], actor_account_id=3,
                                        observed_at=datetime(2026, 1, 2, tzinfo=timezone.utc)) == 1
         assert steps[:5] == ["begin", "decide", "commit", "begin", ("compare", [41])]
     assert told == [("harbor",), ()]
+    # Each decision asks the background for one pass: it folds the states' totals the decision moved.
+    assert folds == [("unused", {"after_seconds": store.AFTER_SAVE_SECONDS, "between_requests": True})] * 2
+
+
+def test_a_page_of_the_corrections_list_after_the_first_reads_no_totals():
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    assert "musicbrainz_correction_group_counts" in store._summary_page_sql()
+    assert "musicbrainz_correction_group_counts" not in store._summary_page_sql(counted=False)
 
 
 def test_a_refresh_steps_aside_outside_its_transaction_and_never_waits_for_long(monkeypatch):
@@ -1043,3 +1058,35 @@ def test_the_edits_queue_opens_with_the_pages_of_its_first_screen_only_and_every
         collapsed=frozenset({"accents", "case"}))
     assert repository.read == [("applied", ["spacing"])], "a closed kind is not read; the first open one is"
     assert list(closed["sections"]["review"]["pages"]) == []
+
+
+@pytest.mark.parametrize("mode", ["inprocess", "worker"])
+def test_albums_marked_in_a_workers_process_are_compared_by_web(monkeypatch, mode):
+    """Only web compares: a worker's process asks it, so two processes never compare at once."""
+    from contextlib import nullcontext
+
+    from music_app import worker
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://s4"}
+    scheduled, sent = [], []
+    monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", mode)
+    monkeypatch.setattr(store, "schedule_correction_refresh", lambda url, **_options: scheduled.append(url))
+    monkeypatch.setattr(worker, "connection_factory", lambda _config: lambda: nullcontext("lease"))
+    monkeypatch.setattr(worker, "announce_to_web", lambda connection, kind: sent.append((connection, kind)))
+
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", set())
+    store.request_correction_refresh(config)
+    if mode == "inprocess":
+        assert (scheduled, sent) == (["postgresql://s4"], [])
+        return
+    assert (scheduled, sent) == ([], [("lease", store.COMPARE_ANNOUNCEMENT)])
+    store.web_announcements(config)[sent[0][1]]({"kind": sent[0][1]})
+    assert scheduled == ["postgresql://s4"]
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", {"postgresql://s4"})
+    store.request_correction_refresh(config)  # web itself compares and sends nothing
+    assert len(scheduled) == 2 and len(sent) == 1
+
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", set())
+    monkeypatch.setattr(worker, "announce_to_web", lambda *_arguments: (_ for _ in ()).throw(OSError("gone")))
+    store.request_correction_refresh(config)  # the work that marked the albums is done: it never fails for this

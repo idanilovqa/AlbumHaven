@@ -90,7 +90,23 @@ def test_edit_tags_compares_each_field_against_the_matched_release():
     values = editor_values(_release_row(), tracks)
 
     assert values == {"album_key": "signal-atlas", "release": "Brackenfold Choir – Signal Atlas (2003)", "album": "Signal Atlas",
-                      "album_artist": "Brackenfold Choir", "tracks": {"Signal Atlas/01.flac": "First Light", "Signal Atlas/02.flac": "Harbor Song"}}
+                      "album_artist": "Brackenfold Choir", "tracks": {"Signal Atlas/01.flac": "First Light", "Signal Atlas/02.flac": "Harbor Song"},
+                      "track_artists": dict.fromkeys(("Signal Atlas/01.flac", "Signal Atlas/02.flac"), "Brackenfold Choir")}
+
+
+def test_edit_tags_compares_a_song_s_artist_with_the_song_s_own_credit():
+    from music_app.services.musicbrainz_tag_warnings import editor_values
+
+    row = _release_row()
+    media = json.loads(json.dumps(row["media"]))
+    media[0]["tracks"][1]["artist_credit"] = [{"name": "Oru Sund", "artist_name": "Oru Sund"}]
+    tracks = [{"path": f"{number}.flac", "disc_number": 1, "track_number": number, "title": title}
+              for number, title in ((1, "First Light"), (2, "Harbor Song"))]
+
+    assert editor_values({**row, "media": media}, tracks)["track_artists"] == {
+        "1.flac": "Brackenfold Choir", "2.flac": "Oru Sund"}
+    nobody = [{"name": "Various Artists", "artist_name": "Various Artists"}]
+    assert editor_values({**row, "artist_credit": nobody, "media": media}, tracks)["track_artists"] == {"2.flac": "Oru Sund"}
 
 
 def test_a_release_group_match_compares_only_the_album_title():
@@ -99,7 +115,8 @@ def test_a_release_group_match_compares_only_the_album_title():
     values = editor_values(_release_row(state="release_group", release_title=None, artist_credit=None, media=None),
                            [{"path": "Signal Atlas/01.flac", "disc_number": 1, "track_number": 1, "title": "First Light"}])
 
-    assert values == {"album_key": "signal-atlas", "release": "Signal Atlas (2003)", "album": "Signal Atlas", "album_artist": "", "tracks": {}}
+    assert values == {"album_key": "signal-atlas", "release": "Signal Atlas (2003)", "album": "Signal Atlas", "album_artist": "", "tracks": {},
+                      "track_artists": {}}
 
 
 def test_an_album_without_a_match_has_nothing_to_compare():

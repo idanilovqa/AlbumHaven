@@ -349,7 +349,7 @@ def test_live_the_counted_filter_reason_is_the_lists_filter_reason(monkeypatch):
 
     reasons = ["Inconsistent year", " Inconsistent year ", "Year mismatch (2001, 2002)", "Year mismatch",
                "Incomplete track order: 1, 3", "Incomplete track order:", "Missing cover art", "  ", "",
-               "Album not found", "Year mismatched?", "year mismatch"]
+               "Files missing", "Year mismatched?", "year mismatch"]
     _setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     with psycopg.connect(runtime_url) as connection:
         counted = [row[0] for row in connection.execute(

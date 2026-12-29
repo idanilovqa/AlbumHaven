@@ -18,7 +18,35 @@ let fixture = null;
 // Album Details names the album as its header does: artist, album and year.
 const detailsTitle = (fixture) => `${fixture.artist} • ${fixture.album} • ${YEAR}`;
 
-async function setUp({ appBarActions, galleryActions, managedAppLifecycle }, options) {
+const SHEET_WAIT_MS = 150_000;
+
+// The state the product settles in for an album in one file while file writing is on: its CUE sheet written by the
+// app itself. The fixture compares the album in its own process, so the running app never hands it to its sheet
+// writer; a start of the app does, by the writer's catch-up of the albums it missed. Waited for by the sheet's file
+// and its Log History entry, so no case's first look depends on when the writer happens to run.
+async function waitForAutomaticSheet({ settingsModalAppBarActions, utilityLogHistoryActions, utilityTabBarActions }) {
+  const sheet = `${fixture.album}.cue`;
+  const started = Date.now();
+  let folder = [];
+  while (!(folder = await listOneFileSplitFolder(fixture)).includes(sheet)) {
+    if (Date.now() - started > SHEET_WAIT_MS) {
+      throw new Error(`The app wrote no CUE sheet for the album in ${SHEET_WAIT_MS / 1000} s: "${sheet}" is missing; `
+        + `its folder holds ${folder.join(', ')}.`);
+    }
+    await new Promise((resolve) => { setTimeout(resolve, 1000); });
+  }
+  console.log(`[one-file-sheet-wait] {"ms": ${Date.now() - started}}`);
+  await settingsModalAppBarActions.openSettings();
+  try {
+    await readHistoryEntry({ utilityLogHistoryActions, utilityTabBarActions }, 'MusicBrainz CUE sheet written');
+  } catch (error) {
+    throw new Error(`The CUE sheet "${sheet}" is in the album's folder, but Log History has no "MusicBrainz CUE `
+      + `sheet written" entry for it: ${String(error?.message || error).split('\n')[0]}`);
+  }
+  await settingsModalAppBarActions.closeSettings();
+}
+
+async function setUp({ appBarActions, galleryActions, managedAppLifecycle, ...history }, options) {
   await managedAppLifecycle.stop();
   try {
     fixture = await createOneFileSplitFixture(options);
@@ -30,6 +58,11 @@ async function setUp({ appBarActions, galleryActions, managedAppLifecycle }, opt
   await appBarActions.triggerFullRescanAndWait();
   await appBarActions.waitForScanAndCoverRefreshIdle();
   fixture.albumKey = await matchOneFileSplitFixture(fixture);
+  await managedAppLifecycle.stop();
+  await managedAppLifecycle.restart();
+  await galleryActions.goto();
+  await galleryActions.waitForGalleryReady();
+  await waitForAutomaticSheet(history);
 }
 
 test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) => {
@@ -84,17 +117,20 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
   utilityTabBarActions,
 }) => {
   test.setTimeout(420_000);
-  await setUp({ appBarActions, galleryActions, managedAppLifecycle });
+  await setUp({ appBarActions, galleryActions, managedAppLifecycle, settingsModalAppBarActions, utilityLogHistoryActions,
+    utilityTabBarActions });
   const original = await readOneFileAudio(fixture);
   let rating;
 
-  await stepLogger.step('The album is one file, and a listener rates it in Edit Tags', async () => {
+  await stepLogger.step('The album is one file that its sheet plays as its songs, and a listener rates it in Edit Tags', async () => {
+    expect(await listOneFileSplitFolder(fixture), 'one file of audio, and the sheet the app wrote for it')
+      .toEqual([`${fixture.album}.cue`, `${fixture.album}.mp3`]);
     await openArtist(galleryActions);
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: YEAR });
-    await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: [fixture.album] });
+    await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: ONE_FILE_SONGS });
     await trackModalActions.close();
-    await tagEditorActions.openForAlbum({ artist: fixture.artist, album: fixture.album, year: YEAR, expectedTrackCount: 1,
-      galleryActions, trackModalActions });
+    await tagEditorActions.openForAlbum({ artist: fixture.artist, album: fixture.album, year: YEAR,
+      expectedTrackCount: ONE_FILE_SONGS.length, galleryActions, trackModalActions });
     await tagEditorActions.setAlbumRating(4);
     await tagEditorActions.applyAndWaitForSavedFiles();
     expect((await readOneFileAudio(fixture)).equals(original), 'the rating is the listener\'s own, never a file tag').toBe(true);
@@ -155,7 +191,8 @@ test('FTC-MB-SPLIT-002 a split Write to files cannot make says why in Log Histor
   utilityTabBarActions,
 }) => {
   test.setTimeout(420_000);
-  await setUp({ appBarActions, galleryActions, managedAppLifecycle }, { clash: true });
+  await setUp({ appBarActions, galleryActions, managedAppLifecycle, settingsModalAppBarActions, utilityLogHistoryActions,
+    utilityTabBarActions }, { clash: true });
   const original = await readOneFileAudio(fixture);
   const clash = `01 - ${ONE_FILE_SONGS[0]}.mp3`;
 

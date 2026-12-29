@@ -537,7 +537,7 @@ def test_a_job_retries_a_mirror_outage_up_to_its_limit_and_still_fails_on_a_bad_
             raise urllib.error.URLError(ConnectionRefusedError("refused"))
         return BytesIO(b"not json")
 
-    monkeypatch.setattr(http.urllib.request, "urlopen", mirror)
+    monkeypatch.setattr(http, "open_url", mirror)
     client = client_module.MusicBrainzClient(base_url="http://127.0.0.1:5050", user_agent="AlbumHaven/Test")
     client.lookup_artist(ARTIST_MBID)
     repository = Repository()

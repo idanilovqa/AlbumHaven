@@ -216,6 +216,20 @@ def test_an_album_in_one_file_records_its_split_or_cue_sheet(monkeypatch, saves,
     assert entry["undo_ref"] == (None if kind == "one_file_split" else "cue_sheet:4")
 
 
+def test_a_sheet_that_waits_for_its_files_levels_is_no_failure_and_no_entry(monkeypatch, saves, logged):
+    from music_app.services.musicbrainz_one_file_steps import SheetWaits
+
+    row = {**_row("cue", "3", current="Harbor Lights.flac"), "kind": "one_file_cue"}
+    repository = Repository({"lumor": {**ALBUM, "rows": [row]}})
+    outcomes = []
+    repository.record_write_outcome = lambda **kwargs: outcomes.append(kwargs)
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(writer, "_write_one_file",
+                        lambda album, album_key, rows, recorded, _finished: SheetWaits("Harbor Lights.flac waits."))
+    _run(writer, actor_account_id=7, total_rows=1)
+    assert logged == [] and outcomes == []
+
+
 def _convert_row():
     return {**_row("convert", "2", current="WavPack"), "kind": "files_convert"}
 
@@ -274,6 +288,8 @@ class Repository:
         self.total = total
         self.refreshed = []
         self.picked = []  # Whether each album's read took every row the user may pick.
+        self.outcomes = []  # Of each write told of: the album, how many rows it tried and why it failed.
+        self.failed_steps = []
 
     def write_albums(self, *, after, limit):
         keys = sorted(self.albums)
@@ -286,6 +302,12 @@ class Repository:
 
     def refresh(self, *, album_ids):
         self.refreshed.append(list(album_ids))
+
+    def record_write_outcome(self, *, library_id, album_key, rows, reason, observed_at):
+        self.outcomes.append((album_key, len(rows), reason))
+
+    def keep_step_failures(self, step_ids):
+        self.failed_steps.extend(step_ids)
 
     def auto_submit(self):
         return self.settings
@@ -329,6 +351,9 @@ class LooseEdits:
 
     def keep_loose(self, due):
         self.steps.append(("keep loose", due["track_id"]))
+
+    def failed(self, due, *, now):
+        self.steps.append(("failed", due["track_id"]))
 
     def written(self, due, *, now):
         self.steps.append(("written", due["track_id"]))
@@ -1189,6 +1214,7 @@ def test_an_approved_row_of_copies_a_disc_or_a_taken_place_moves_nothing_and_say
     assert steps.events and [event for event in steps.events if event[0] in ("relocate", "keep")] == [("keep", 4, reason)]
     assert writer.progress()["failed"] == 1 and repository.refreshed == [], "its row stays, with the reason"
     assert [entry["reason"] for event, _album, entry in logged if event == "musicbrainz_write_failed"] == [reason]
+    assert repository.outcomes == [("lumor", len(repository.albums["lumor"]["rows"]), reason)], "and its rows say so"
 
 
 def test_an_approved_row_of_two_discs_side_by_side_moves_nothing():
@@ -1405,15 +1431,85 @@ MOVED = _row("edition", "Deluxe Edition", current="")
 
 
 def test_a_title_and_its_edition_are_written_in_one_save_whichever_was_picked():
-    from music_app.services.musicbrainz_corrections_write import with_edition_rows
+    from music_app.services.musicbrainz_corrections_write import with_joined_rows
 
     album = _edition_album(DROPPED, MOVED, _row("album_artist", "Fixture Band"))
     for picked in ([DROPPED], [MOVED]):
-        updates, count = album_updates(album, with_edition_rows(album, picked))
+        updates, count = album_updates(album, with_joined_rows(album, picked))
         assert count == 2
         assert list(updates.values()) == [{"album": "Quiet Harbour", "edition": "Deluxe Edition"}] * 2
     other = [_row("album_artist", "Fixture Band")]
-    assert with_edition_rows(album, other) == other and with_edition_rows(album, None) is None
+    assert with_joined_rows(album, other) == other and with_joined_rows(album, None) is None
+
+
+def _swapped_album():
+    return {**ALBUM, "rows": [{**_row("title", "Night Tide", 1, 1, "Copper Bay"), "kind": "track_order"},
+                              {**_row("title", "Copper Bay", 1, 2, "Night Tide"), "kind": "track_order"}]}
+
+
+@pytest.mark.parametrize("picked", [None, 0, 1])
+def test_titles_that_change_places_are_written_whole_or_not_at_all_whichever_was_picked(monkeypatch, picked):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    asked = []
+
+    async def save(request, payload, *, history_scope, **options):
+        asked.append((payload["updates"], options["all_or_nothing"]))
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    album = _swapped_album()
+    rows = {} if picked is None else {"rows": [{**album["rows"][picked], "album_key": "lumor"}]}
+    _run(_writer(monkeypatch, Repository({"lumor": album})), actor_account_id=7, total_rows=2, **rows)
+
+    assert asked == [({"/fixture/a/01.flac": {"title": "Night Tide"}, "/fixture/a/02.flac": {"title": "Copper Bay"}}, True)]
+
+
+def test_a_swap_that_one_moved_file_stops_is_a_failed_album_that_says_so(monkeypatch, logged):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    moved = ("These files are no longer in this album, so nothing was changed: 02.flac. Reopen the album to edit them.")
+
+    async def save(request, payload, *, history_scope, **options):
+        return {"ok": False, "error_code": "tag_edit_files_moved", "moved_files": ["02.flac"], "error": moved}, 409
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    writer = _writer(monkeypatch, Repository({"lumor": _swapped_album()}))
+    _run(writer, actor_account_id=7, total_rows=2)
+
+    assert writer.progress()["failed"] == 1 and writer.progress()["written"] == 0
+    assert [(event, entry["reason"]) for event, _album, entry in logged] == [("musicbrainz_write_failed", moved)]
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_an_undo_asked_for_whole_is_saved_whole(monkeypatch, whole):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    asked = []
+
+    async def save(request, payload, *, history_scope, **options):
+        asked.append(options["all_or_nothing"])
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    writer = _writer(monkeypatch, Repository())
+    assert asyncio.run(writer.put_back_tags(ALBUM, "lumor", {"/fixture/a/01.flac": {"title": "Copper Bay"}}, 7,
+                                            all_or_nothing=whole)) is True
+    assert asked == [whole]
+
+
+def test_an_album_whose_order_stays_is_still_saved_as_far_as_its_files_allow(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    asked = []
+
+    async def save(request, payload, *, history_scope, **options):
+        asked.append(options["all_or_nothing"])
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    _run(_writer(monkeypatch, Repository({"lumor": ALBUM})), actor_account_id=7, total_rows=3)
+    assert asked == [False]
 
 
 def test_a_title_never_loses_an_edition_its_tag_does_not_say():
@@ -1448,11 +1544,17 @@ def test_an_album_that_would_take_another_editions_place_is_not_written(monkeypa
     assert saves == [] and writer.progress()["failed"] == 1
     assert asked == [{"album_key": "lumor", "title": "Quiet Harbour", "edition": "Deluxe Edition", "year": 1994}]
     assert [event for event, _album, _entry in logged] == ["musicbrainz_write_failed"]
+    [(album_key, tried, reason)] = repository.outcomes
+    assert (album_key, tried, reason) == ("lumor", 2, logged[0][2]["reason"])
 
+    # Saved by the next run: only an album with a change marked as not written is told of.
     repository.taken = False
+    for row in repository.albums["lumor"]["rows"]:
+        row["failed"] = True
     _run(writer, actor_account_id=7, total_rows=2)
     assert [set(map(tuple, map(dict.items, payload["updates"].values()))) for payload, _scope in saves] == [
         {(("album", "Quiet Harbour"), ("edition", "Deluxe Edition"))}]
+    assert repository.outcomes[1:] == [("lumor", 2, None)]
 
 
 def _loose_due(track_id=7, *, put_back=False, path="/fixture/loose/Harbuor Glass.mp3"):

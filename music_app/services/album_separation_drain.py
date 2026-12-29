@@ -368,6 +368,11 @@ def drain(config: Mapping[str, object], *, connect=None, report: Callable[[dict[
             step_aside()
             time.sleep(min(worked, REST_MAX_SECONDS))
             started = time.perf_counter()
+    if totals["changed"]:
+        # A part takes over its album's release: the Edits Queue compares it with that.
+        from music_app.services.musicbrainz_corrections_postgres import request_correction_refresh
+
+        request_correction_refresh(config)
     return totals
 
 

@@ -42,7 +42,7 @@ async function mountDetail(page, { width, modalAttributes }) {
     document.getElementById('utility-problematic-detail').innerHTML = buildMusicBrainzAlbumProblemDetail({
       key: 'musicbrainz-album:lanterns', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'lanterns',
       name: 'The Lanterns Followed Us', album_artist: 'Larkspur Profundo', year: 1995,
-      problem_reasons: ['MusicBrainz has no info'], detail_loaded: false,
+      problem_reasons: ['MBID: Album not found'], detail_loaded: false,
     });
   });
 }
@@ -55,7 +55,7 @@ for (const variant of [
   test(`album labels start at the info block's left edge in ${variant.name}`, async ({ page }) => {
     await mountDetail(page, variant);
     const detail = page.locator('#utility-problematic-detail');
-    await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MusicBrainz has no info');
+    await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MBID: Album not found');
     const edges = await page.evaluate(() => {
       const left = (selector) => document.querySelector(selector).getBoundingClientRect().left;
       return {
@@ -86,15 +86,15 @@ for (const variant of [
         key: 'loose', name: 'Loose Tracks', problem_reasons: [], album_problem_rows: [], allowed_actions: {},
         tracks: [{ path: 'zeros', title: 'zeros' }, { path: 'empty', title: 'empty' }],
         track_problem_rows: [
-          row('zeros', 'Damaged audio file', 'No sound could be read from this file.'),
-          row('empty', 'Empty audio file', 'The file is empty.'),
+          row('zeros', 'Broken Files', 'The file is damaged.'),
+          row('empty', 'Broken Files', 'The file is empty.'),
         ],
       });
     });
     const rows = page.locator('#utility-problematic-detail [data-problematic-track-path][data-cdt-row-key]');
     await expect(rows).toHaveCount(2);
     for (const [index, reason, sentence] of [
-      [0, 'Damaged audio file', 'No sound could be read from this file.'], [1, 'Empty audio file', 'The file is empty.'],
+      [0, 'Broken Files', 'The file is damaged.'], [1, 'Broken Files', 'The file is empty.'],
     ]) {
       await expect(rows.nth(index).locator('.alert-label')).toHaveText([reason]);
       const text = rows.nth(index).locator('[data-problem-sentence]');

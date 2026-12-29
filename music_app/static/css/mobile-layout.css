@@ -177,7 +177,7 @@
      A list row's cover is its first grid column, centred in the row: the markers take that grid area as their box. */
   .album-card .gallery-card__source-actions { top: 0; left: 0; flex-direction: row; gap: 0; max-width: 100%; }
   .album-card .gallery-source-action--duplicate { right: 0; bottom: 0; }
-  /* A missing album's triangle sits right above its "Album not found" alert (10px inset, 30px tall). */
+  /* A missing album's triangle sits right above its "Files missing" alert (10px inset, 30px tall). */
   .album-card:has(.album-artbox--missing) .gallery-source-action--duplicate { bottom: 40px; }
   .album-card[data-gallery-display="list"] :is(.gallery-card__source-overlay, .gallery-card__source-actions) { grid-area: 1 / 1; inset: calc(50% - 36px) auto auto 8px; }
   .album-card[data-gallery-display="list"] .gallery-card__source-overlay { width: 72px; height: 72px; aspect-ratio: auto; }

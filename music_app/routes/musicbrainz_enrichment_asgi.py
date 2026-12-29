@@ -14,7 +14,6 @@ from music_app.services import musicbrainz_problem_labels
 from music_app.services.current_actor_asgi import current_actor_from_request
 from music_app.services.musicbrainz_enrichment_postgres import (
     APP_PROBLEM_LABELS,
-    MUSICBRAINZ_HAS_NO_INFO_LABEL,
     MusicBrainzEnrichmentPostgresRepository,
 )
 from music_app.services.musicbrainz_lookup_queue_postgres import MusicBrainzLookupQueuePostgresRepository
@@ -350,7 +349,7 @@ def project_artist_problems_into_problematic_files(
 
 
 def load_problematic_album_items(request: Request, *, album_key: str | None = None) -> list[dict[str, object]]:
-    """The primary owner's albums MusicBrainz has no info on (S5) or whose artist is
+    """The primary owner's albums MusicBrainz has no release of (S5) or whose artist is
     undecided, as Problematic Files rows, owner-only like the artist rows. A failure yields no rows."""
     actor = getattr(request.state, "current_actor", None)
     if not _is_current_library_owner(actor):
@@ -429,8 +428,7 @@ def _problematic_artist_item(row: Mapping[str, object]) -> dict[str, object]:
         "musicbrainz_occurrence_id": str(row["problem_occurrence_id"]),
         "name": name,
         "album_artist": name,
-        "problem_reasons": [str(row["unresolved_reason"]),
-                            *([MUSICBRAINZ_HAS_NO_INFO_LABEL] if row.get("musicbrainz_has_no_info") else [])],
+        "problem_reasons": [str(row["unresolved_reason"])],
         "local_album_count": row.get("local_album_count"),
         # A summary row like every other; its detail comes from the MusicBrainz API.
         "detail_loaded": False,

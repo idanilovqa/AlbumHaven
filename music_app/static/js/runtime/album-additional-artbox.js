@@ -188,10 +188,14 @@ function showAlbumArtboxContextMenu(x, y, slot) {
   ) {
     items.push('<button type="button" class="album-card-context-menu-item" data-album-card-action="add-artbox">Add another artbox</button>');
   }
+  // The album's own artbox also edits its MusicBrainz ID, as the album's card does (not on a phone).
+  if (slot !== ALBUM_ADDITIONAL_ARTBOX_SLOT && typeof buildAlbumMenuMusicBrainzInfoItems === 'function'
+      && !isMobileClient() && !usesMobilePageLayout()) items.push(...buildAlbumMenuMusicBrainzInfoItems(album));
   if (!items.length) return false;
   const menu = ensureAlbumCardContextMenu();
   menu.dataset.albumKey = String(album.key || '');
   menu.dataset.menuKind = 'artbox';
+  menu.albumContext = album;
   menu.innerHTML = items.join('');
   menu.hidden = false;
   placePointerMenu(menu, x, y);

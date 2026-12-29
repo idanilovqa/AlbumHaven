@@ -166,3 +166,18 @@ def test_without_permission_nothing_is_read_or_written(actor):
                                ("PUT", PATH, {"album_key": "ark", "revision": "r1", "reference": RELEASE})):
         assert request(_app(repository, actor=actor), method, path, json_body=body)[0] == 403
     assert repository.calls == []
+
+
+@pytest.mark.parametrize("body", [{"reference": RELEASE}, {"clear": True}], ids=["a release", "cleared"])
+def test_a_save_starts_the_edits_queues_comparison_and_a_save_that_wrote_nothing_does_not(monkeypatch, body):
+    """Without it, the release's changes are listed only after the next tag save, scan or restart."""
+    from music_app.services import library_browse_postgres
+
+    started = []
+    monkeypatch.setattr(library_browse_postgres, "schedule_musicbrainz_correction_refresh", started.append)
+    for saved in ("changed", "not_found", "fail", "unchanged", "saved"):
+        app = _app(Repository(saved=saved))
+        app.state.config = {**app.state.config, "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/save"}
+        monkeypatch.setattr("music_app.services.gallery_projection_postgres.queue_journaled_relation_drain", lambda _config: None)
+        request(app, "PUT", PATH, json_body={"album_key": "ark", "revision": "r1", **body})
+        assert started == (["postgresql://album_haven_app@localhost/save"] if saved == "saved" else [])

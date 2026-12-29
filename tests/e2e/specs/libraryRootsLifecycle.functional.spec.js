@@ -14,8 +14,8 @@ const HOARD_ARTIST = 'Roots Cleanup Hoard Artist';
 const HOARD_ALBUM = 'Roots Cleanup Hoard Album';
 
 // Owner rule (2026-11-08, corrected 2026-11-18; REC-006, REC-014): an untouched New Arrivals album whose
-// files are deleted leaves the library by itself, with no "Album not found" card, while a deleted Hoard
-// album (like a Main Library one) keeps its card with "Album not found" until the owner confirms removal.
+// files are deleted leaves the library by itself, with no "Files missing" card, while a deleted Hoard
+// album (like a Main Library one) keeps its card with "Files missing" until the owner confirms removal.
 test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal', {
   tag: '@area:album-details',
 }, async ({
@@ -84,7 +84,7 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
       await expect(albumCard.cardByAlbumName(ARRIVAL_ALBUM)).toHaveCount(0);
     });
 
-    await stepLogger.step('Deleting the Hoard folder keeps its card with Album not found', async () => {
+    await stepLogger.step('Deleting the Hoard folder keeps its card with Files missing', async () => {
       await openSearch(HOARD_ARTIST);
       await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(1, { timeout: 60000 });
       const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
@@ -93,7 +93,7 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
       await expect(albumCard.artboxByAlbumName(HOARD_ALBUM)).toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
       const alert = albumCard.missingAlertByAlbumName(HOARD_ALBUM);
       await alert.root.hover();
-      await expect(alert.text).toHaveText('Album not found');
+      await expect(alert.text).toHaveText('Files missing');
       await openSearch(HOARD_ARTIST);
       await expect(albumCard.artboxByAlbumName(HOARD_ALBUM)).toHaveAttribute('data-album-artbox-state', 'missing');
     });

@@ -86,6 +86,7 @@
       "js/runtime/musicbrainz-lookups.js",
       "js/runtime/musicbrainz-album-info.js",
       "js/runtime/musicbrainz-corrections.js",
+      "js/runtime/edits-queue-filter.js",
       "js/runtime/musicbrainz-tag-warnings.js",
       "js/runtime/tag-editor-musicbrainz-hints.js",
       "js/runtime/tag-editor-and-optimistic-updates.js",
@@ -823,7 +824,9 @@
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
@@ -1136,6 +1139,7 @@
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/edits-queue-filter.js",
         "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-cover-load-scheduler.js",
         "js/runtime/gallery-cover-preview-cache.js",
@@ -1247,6 +1251,7 @@
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/library-settings.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-corrections.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-loaders-and-cover-lookup.js"
       ],
@@ -1668,6 +1673,7 @@
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/cover-lookup-notification-helpers.js",
+        "js/runtime/edits-queue-filter.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
@@ -1680,6 +1686,18 @@
         "js/runtime/utility-loaders-and-cover-lookup.js",
         "js/runtime/utility-loop-playback.js",
         "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/edits-queue-filter.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/musicbrainz-corrections.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js"
       ],
       "hostReads": []
     },
@@ -1911,6 +1929,7 @@
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/edits-queue-filter.js",
         "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",

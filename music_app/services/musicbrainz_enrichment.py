@@ -6,7 +6,7 @@ import random
 import re
 import statistics
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -1185,9 +1185,29 @@ def _translated(album: dict[str, object], trial: dict[str, object]) -> bool:
         and not _alternate(trial, album)
 
 
+# From this many songs, every title at its place names a release titled otherwise.
+_SONGS_NAME_A_RELEASE = 4
+
+
+def _songs_in_place(album: dict[str, object], trial: dict[str, object]) -> int:
+    """How many lengths fit (within a title pair's tolerance) of an artist's release that lists every one of the
+    album's songs at its own place, no more and no fewer; 0 when fewer than half do, or a title is another, is
+    repeated or names no song ("Track 1")."""
+    local, remote = album.get("tracks") or [], trial["remote"].get("tracks") or []
+    titles = {fold(track.get("title")) for track in local if not is_placeholder("title", track.get("title"))}
+    if len(local) != len(remote) or len(titles) != len(local) or len(local) < _SONGS_NAME_A_RELEASE \
+            or _alternate(trial, album) \
+            or not all(same_track_title(track.get("title"), listed.get("title")) for track, listed in zip(local, remote)):
+        return 0
+    apart = [(_seconds_apart(track, listed), float(listed.get("length") or 0) / 1000) for track, listed in zip(local, remote)]
+    near = sum(seconds is not None and seconds <= max(3, 0.03 * length) for seconds, length in apart)
+    return near if 2 * near >= len(local) else 0
+
+
 def _match_tracks_alone(candidate, albums, mirror) -> None:
     """For the artist named like the tag, albums still without evidence against its
-    releases of the same length, by their tracks alone (Тампль's "finrod-song")."""
+    releases of the same length, by their tracks alone (Тампль's "finrod-song"). A release titled otherwise that
+    lists every song at its place, but not every length, is only the closest one: it waits for approval."""
     releases = _artist_releases(candidate, mirror)
     if not releases:
         return
@@ -1205,6 +1225,7 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
                               and _audio_track_count_may_be(release, count)),
                              key=lambda release: abs((year_of(release.get("date")) or 0) - year) if year else 0)
         seen: set[str] = set()
+        closest, fitting = None, 0
         for release in same_length:
             if release["release_group_id"] in seen or len(seen) >= _MAX_TRACK_ONLY_PER_ALBUM:
                 continue
@@ -1222,7 +1243,13 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
             if trial["level"] and _better_than(trial, evidence):
                 candidate["albums"][index] = trial
                 break
+            if not trial["level"] and "tracks_differ" not in trial["signals"] and (near := _songs_in_place(album, trial)) > fitting:
+                closest, fitting = trial, near
         evidence = candidate["albums"][index]
+        if closest and _open_to_other_releases(evidence):
+            closest.update(level="strong", signals=closest["signals"] | {"closest_edition"})
+            candidate["albums"][index] = closest
+            continue
         if not _open_to_other_releases(evidence):
             continue
         # One disc of a larger release (a bonus disc, a second CD) with as many tracks, compared
@@ -1433,7 +1460,7 @@ def _certain_editions(album: dict[str, object], trial: dict[str, object], mirror
                  "release_id": edition["id"]}
         if _CERTAIN_SIGNALS <= signals and "tracks_differ" not in signals and not _alternate(found, album):
             pairing = pair_tracks(album.get("tracks") or [], edition)["pairing"]
-            fits.append((len(pairing), *_length_fit(pairing), found))
+            fits.append((len(pairing), *_length_fit(pairing), {**found, "edition_date": edition.get("date")}))
     return fits
 
 
@@ -1441,12 +1468,40 @@ def _certain_editions(album: dict[str, object], trial: dict[str, object], mirror
 _MAX_RIVAL_GROUPS = 3
 
 
-def _better_fitting_group(album: dict[str, object], best: dict[str, object], others: list[tuple], mirror
-                          ) -> dict[str, object] | None:
+_NAMED_YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+
+
+def named_years(album: Mapping[str, object]) -> set[int]:
+    """The years an album says it is from: its year tag's and those in its files' own folder names, but for the
+    years its title holds ("1984" in the folder "1984" is no year; "1998 - 1984" is from 1998)."""
+    titled = Counter(_NAMED_YEAR.findall(str(album.get("title") or "")))
+    folders = {str(track.get("folder") or "").rpartition("/")[2] for track in album.get("tracks") or ()}
+    return {int(year) for folder in folders for year in Counter(_NAMED_YEAR.findall(folder)) - titled} | (
+        {year_of(album.get("year"))} - {None})
+
+
+def other_recordings(album: Mapping[str, object], other: Mapping[str, object]) -> bool:
+    """Whether two local albums are clearly different recordings: no year in common, and the songs they hold at the
+    same places under the same titles (three or more) mostly more than 3 s apart."""
+    years = named_years(album), named_years(other)
+    if not all(years) or years[0] & years[1]:
+        return False
+    at = {(int(track.get("disc_number") or 1), int(track.get("track_number") or 0)): track for track in other.get("tracks") or ()}
+    gaps = [abs(float(track["duration_seconds"]) - float(song["duration_seconds"])) for track in album.get("tracks") or ()
+            if (song := at.get((int(track.get("disc_number") or 1), int(track.get("track_number") or 0))))
+            and track.get("duration_seconds") and song.get("duration_seconds")
+            and same_track_title(track.get("title"), song.get("title"))]
+    return len(gaps) >= 3 and statistics.median(gaps) > 3
+
+
+def _better_fitting_group(album: dict[str, object], best: dict[str, object], others: list[tuple], mirror, *,
+                          contested: bool = False) -> dict[str, object] | None:
     """Another of the artist's release groups titled as near the album whose lengths fit the files better: more
-    of them within 3 s, or as many and a median more than ``_MEDIAN_ALIKE`` closer. The tag's year decides only
-    between equal fits, and a release lacking a file ``best`` holds never wins. Each group speaks by its best
-    edition, the chosen one's by a disc of a larger edition too; None when every length of ``best`` fits already."""
+    of them within 3 s, or as many and a median more than ``_MEDIAN_ALIKE`` closer. Between equal fits the
+    album's year decides (``named_years``): a group first released in it wins over one that neither began nor has a
+    certain edition then. A release lacking a file ``best`` holds never wins. Each group speaks by its best edition,
+    the chosen one's by a disc of a larger edition too. Nothing is asked when every length of ``best`` fits already,
+    unless a rival is of the album's year or another recording of the album holds the same group (``contested``)."""
     tracks = album.get("tracks") or []
     release = {"media": [{"position": 1, "tracks": [{**track, "position": n} for n, track in enumerate(
         best["remote"].get("tracks") or [], start=1)]}]}
@@ -1454,18 +1509,30 @@ def _better_fitting_group(album: dict[str, object], best: dict[str, object], oth
     held, (near, median) = len(pairing), _length_fit(pairing)
     rivals = list({group["id"]: (group, title) for group, title in others
                    if title == best["title"] and group.get("id") and group["id"] != best["group"].get("id")}.values())
-    if near == len(tracks) or not rivals or mirror.remaining <= _RETRY_RESERVE:
+    years = named_years(album)
+
+    def of_its_year(date: object) -> bool:
+        return year_of(date) in years
+
+    by_year = [group["id"] for group, _title in rivals if of_its_year(group.get("first_release_date"))] \
+        if not of_its_year(best["group"].get("first_release_date")) else []
+    if near == len(tracks) and not by_year and not contested or not rivals or mirror.remaining <= _RETRY_RESERVE:
         return None
-    for _held, own_near, own_median, _trial in _certain_editions(album, best, mirror, discs=True):
+    for _held, own_near, own_median, trial in _certain_editions(album, best, mirror, discs=True):
+        if of_its_year(trial["edition_date"]):
+            by_year = []  # A reissue of the chosen group's in the album's year.
         if (own_near, -own_median) > (near, -median):
             near, median = own_near, own_median
-    chosen = None
-    for group, title in rivals[:_MAX_RIVAL_GROUPS]:
+    chosen, alike = None, None
+    for group, title in sorted(rivals, key=lambda rival: rival[0]["id"] not in by_year)[:_MAX_RIVAL_GROUPS]:
         trial = {**best, "title": title, "group": group, "remote": {"first_release_date": group.get("first_release_date")}}
         for its_held, its_near, its_median, found in _certain_editions(album, trial, mirror):
             if its_held >= held and (its_near > near or (its_near == near and its_median < median - _MEDIAN_ALIKE)):
                 near, median, chosen = its_near, its_median, found
-    return chosen
+            elif alike is None and group["id"] in by_year and its_held >= held and its_near == near \
+                    and its_median <= median + _MEDIAN_ALIKE:
+                alike = found
+    return chosen or alike
 
 
 def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror) -> bool | None:

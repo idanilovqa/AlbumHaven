@@ -152,7 +152,7 @@ _PAYLOAD_SQL = _active_library_cte() + """
                 then coalesce(albums.corrected_edition, nullif(btrim(albums.metadata ->> 'edition'), '')) end as card_edition,
            latin.latin as title_latin, latin.reading_evidence as title_latin_evidence,
            case when not """ + artist_not_shown_sql("albums") + """ then releases.artist_credit end as artist_credit,
-           decision.original_year, decision.edition_year,
+           decision.original_year, decision.edition_year, decision.release_group_mbid is not null as has_release_group,
            """ + credit_artists_sql("releases.artist_credit", "albums.library_id") + """ as credit_artists,
            coalesce(identity.artist_mbid, artist_match.artist_mbid)::text as artist_mbid
     from library.local_albums albums
@@ -179,7 +179,8 @@ _PAYLOAD_SQL = _active_library_cte() + """
            or albums.corrected_release_year is not null or albums.corrected_edition is not null
            or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null
            or albums.other_local_edition or placed.edition_placement = 'after'
-           or identity.artist_mbid is not null or artist_match.artist_mbid is not null);
+           or identity.artist_mbid is not null or artist_match.artist_mbid is not null
+           or decision.release_group_mbid is not null);
 """
 
 
@@ -209,7 +210,8 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     shows and has a stored Latin form, ``display_edition``, the edition its title loses, ``card_edition``, the edition a card names (only
     while the library holds another edition of the album), ``edition_on_tracks`` where Album Details heads the edition's own
     songs with its name, and ``album_artist_mbid``, the MusicBrainz artist the album resolves to
-    (its own identity, else its artist's match), by which a gallery header joins only one artist's spellings.
+    (its own identity, else its artist's match), by which a gallery header joins only one artist's spellings, and
+    ``has_musicbrainz_id`` where the album is matched, by which its menu words MusicBrainz Info.
     One indexed read per response, on the connections requests use, so background work never delays it; a
     failure changes nothing."""
     albums = list(_album_cards(payload))
@@ -228,6 +230,8 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
             continue
         if row.get("artist_mbid"):
             album["album_artist_mbid"] = row["artist_mbid"]
+        if row.get("has_release_group"):
+            album["has_musicbrainz_id"] = True
         if row.get("corrected_title") and row["corrected_title"] != album.get("name"):
             album["display_title"] = row["corrected_title"]
         elif row.get("title_latin"):

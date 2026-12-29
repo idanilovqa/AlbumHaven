@@ -189,7 +189,8 @@ class _Jobs:
 
 class _Client:
     def __init__(self, **answers):
-        self.answers = {"lookup_release_group": {"classification": "complete", "release_group": {}}, **answers}
+        self.answers = {"lookup_release_group": {"classification": "complete", "release_group": {}},
+                        "search_artists": {"classification": "not_found", "candidates": []}, **answers}
         self.asked = []
 
     def __getattr__(self, method):
@@ -284,6 +285,65 @@ def test_a_named_album_that_is_not_found_goes_on_to_the_artists_recordings(group
 def test_a_track_that_is_not_asked_about_keeps_its_reason_and_costs_no_request(changes, reason):
     stored, finished, asked = _process(_stored_track(**changes))
     assert stored == [("none", None, None, reason)] and finished == [("succeeded", reason)] and asked == []
+
+
+def _named_by_its_file(name, *recordings, title=None, **changes):
+    """What is stored for a file without an artist tag: its state and the changes of its tags."""
+    track = _stored_track(**{"artist": "Unknown Artist", "artist_mbid": None, "file_name": name,
+                             "title": title or name.rsplit(".", 1)[0], **changes})
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_loose_tracks import LooseTrackProcessor
+
+    jobs, client = _Jobs(track), _Client(search_recordings={"classification": "complete", "recordings": [
+        {**_recording(), "artist_mbids": [mbid], "artist_names": [artist], **more}
+        for mbid, artist, more in recordings]})
+    LooseTrackProcessor(jobs=jobs, client=client, now=lambda: datetime(2026, 12, 28, tzinfo=timezone.utc)
+                        ).process_next(worker_id="w")
+    [(state, _title, _album, reason)] = jobs.stored
+    return state, reason, jobs.changes, client.asked
+
+
+OTHER = "44444444-4444-4444-8444-444444444444"
+
+
+@pytest.mark.parametrize("name", ["Copper Tide - Harbour Glass.flac", "07 - Copper Tide - Harbour Glass.flac",
+                                  "Copper Tide - 07 - Harbour Glass.flac", "copper tide - Harbour glass.flac"])
+def test_a_file_without_an_artist_tag_is_the_song_its_name_gives(name):
+    assert _named_by_its_file(name, (ARTIST, "Copper Tide", {}))[:3] == (
+        "certain", "matched", {"title": "Harbour Glass", "album": "Salt Roads", "artist": "Copper Tide"})
+
+
+def test_a_file_names_artist_counts_beside_a_title_tag_of_its_own_that_agrees():
+    song = (ARTIST, "Copper Tide", {})
+    assert _named_by_its_file("Copper Tide - Harbour Glass.flac", song, title="Harbour glass")[2]["artist"] == (
+        "Copper Tide")
+    assert _named_by_its_file("Copper Tide - Harbour Glass.flac", song, title="Low Water") == (
+        "none", "artist_not_matched", {}, [])
+
+
+@pytest.mark.parametrize("songs", [
+    [(ARTIST, "Copper Tide", {}), (OTHER, "Copper Tide", {})], [(ARTIST, "Copper Tide Trio", {})],
+    [(ARTIST, "Copper Tide", {"length": 260000})], [(ARTIST, "Copper Tide", {"title": "Low Water"})], []])
+def test_a_file_name_that_fits_several_artists_or_no_song_of_that_length_changes_nothing(songs):
+    assert _named_by_its_file("Copper Tide - Harbour Glass.flac", *songs)[:3] == ("none", "no_certain_song", {})
+
+
+def test_a_misspelt_title_in_a_file_name_waits_for_a_person():
+    state, _reason, changes, _asked = _named_by_its_file(
+        "Copper Tide - Harbour Glas.flac", (ARTIST, "Copper Tide", {}))
+    assert state == "review" and changes["title"] == "Harbour Glass"
+
+
+def test_a_file_name_a_few_seconds_off_waits_for_a_person():
+    state, _reason, changes, _asked = _named_by_its_file(
+        "Copper Tide - Harbour Glass.flac", (ARTIST, "Copper Tide", {"length": 210000}))
+    assert state == "review" and changes["artist"] == "Copper Tide"
+
+
+@pytest.mark.parametrize("name", ["Track 05.flac", "Copper Tide - Track 05.flac", "05.flac"])
+def test_a_file_name_that_gives_no_title_asks_nothing(name):
+    assert _named_by_its_file(name)[3] == []
 
 
 def _original(**changes):

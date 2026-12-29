@@ -42,6 +42,8 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
   }
   const tab = utilityEditsQueueActions.utilityEditsQueueTab;
   const measured = [];
+  const holds = [];
+  const letGo = [];
   const headings = [];
   const reads = [];
   page.on('requestfinished', (request) => {
@@ -54,19 +56,36 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
   const pullThrough = async (view, scroller, row, controls = null) => {
     const watch = await watchList(page, { scroller, row, controls });
     const bar = await holdBar(page, scroller);
+    // How long the content was in every frame of the whole hold, between the pulls too.
+    const lengths = [];
+    const seen = async () => {
+      const taken = await watch.take();
+      lengths.push(...taken.frames.map(({ content }) => content));
+      return taken;
+    };
     try {
+      await watch.take();
       const pull = async (name, shares, hold) => {
         reads.length = 0;
-        await watch.take();
+        await seen();
         for (const share of shares) await bar.pullTo(share);
-        const { now, frames, tasks } = await watch.take();
+        const { now, frames, tasks } = await seen();
         await page.waitForTimeout(hold);
-        const rest = await watch.take();
+        const rest = await seen();
         measured.push({ view, pull: name, ...readPull({ frames: [...frames, ...rest.frames], tasks: [...tasks, ...rest.tasks] }, now),
           reads: reads.length, slowestReadMs: Math.max(0, ...reads.map(({ ms }) => ms)) });
       };
       for (const [name, share] of PULLS) await pull(name, [share], HELD_STILL_MS);
       await pull('several at once', [1, 0.3, 1, 0, 0.6], HELD_STILL_MS);
+      holds.push({ view, frames: lengths.length, shortestPx: Math.min(...lengths), longestPx: Math.max(...lengths) });
+      // Let go, the rows that waited are listed, and what is on screen stays where it is.
+      await seen();
+      await bar.release();
+      const { now, frames, tasks } = await watch.take();
+      await page.waitForTimeout(2000);
+      const rest = await watch.take();
+      const { firstRows, firstRowMovedPx, emptyAtEnd } = readPull({ frames: [...frames, ...rest.frames], tasks: [...tasks, ...rest.tasks] }, now);
+      letGo.push({ view, firstRows, firstRowMovedPx, emptyAtEnd });
     } finally {
       await bar.release();
       await watch.stop();
@@ -131,6 +150,7 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
     testArtifacts.queueJsonAttachment('scroll-bar-pulls.json', measured);
     testArtifacts.queueJsonAttachment('heading-clicks.json', headings);
     console.log(`[heading-clicks] ${JSON.stringify(headings)}`);
+    console.log(`[scroll-bar-holds] ${JSON.stringify({ holds, letGo })}`);
     console.log(`[scroll-bar-pulls] ${JSON.stringify(measured)}`);
   }
 
@@ -146,6 +166,17 @@ test('FTC-MBID-061 the scroll bar of a large Edits Queue held and pulled to the 
     expect.soft(seen.scrollMovedPx, `${place}: the list does not scroll while the bar is held still`).toBeLessThanOrEqual(1);
     expect.soft(seen.firstRowMovedPx, `${place}: the rows do not move while the bar is held still`).toBeLessThanOrEqual(1);
     expect.soft(seen.firstRows, `${place}: the first row stays the first`).toBe(1);
+  }
+  // From the press to the release a list keeps its length, but for a pixel of rounding.
+  expect(holds.map(({ view }) => view)).toEqual(['Problematic Files', 'Grouped', 'Flat']);
+  for (const { view, shortestPx, longestPx } of holds) {
+    expect.soft(longestPx - shortestPx, `${view}: the list keeps its length while its bar is held`).toBeLessThanOrEqual(1);
+  }
+  expect(letGo.map(({ view }) => view)).toEqual(['Problematic Files', 'Grouped', 'Flat']);
+  for (const { view, ...seen } of letGo) {
+    expect.soft(seen.firstRows, `${view}, let go: the first row stays the first`).toBe(1);
+    expect.soft(seen.firstRowMovedPx, `${view}, let go: the rows do not move`).toBeLessThanOrEqual(1);
+    expect.soft(seen.emptyAtEnd, `${view}, let go: no empty area stays`).toBe(0);
   }
   expect(headings.map(({ place, opened }) => `${place} ${opened ? 'opened' : 'closed'}`)).toEqual(
     ['deep', 'top'].flatMap((place) => [`${place} closed`, `${place} opened`, `${place} closed`, `${place} opened`]));

@@ -2550,13 +2550,14 @@ async def utilities_edit_tags(request: Request) -> JSONResponse:
 async def run_edit_tags_payload(
     request: Request, payload, *, history_scope, started: float | None = None,
     text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
-    request_phases_ms: Mapping[str, float] | None = None,
+    request_phases_ms: Mapping[str, float] | None = None, all_or_nothing: bool = False,
 ) -> ResponseValue:
     """The whole Edit Tags pipeline for one payload: reservation, intent,
     media write, save task, History. The route and Library Data Corrections
     (with a request bound only to the app) both run it. ``text_correction_writes``
     is never taken from the payload: the intent carries it to the commit that
-    completes the save, recovery included.
+    completes the save, recovery included. ``all_or_nothing``, the caller's too: a file that has left the album or
+    cannot be written leaves every file as it was.
 
     Its connections come from the save workload, so a request pool held by
     publications or reads never makes the save wait (6.5, row B3)."""
@@ -2564,13 +2565,14 @@ async def run_edit_tags_payload(
         return await _run_edit_tags_payload(
             request, payload, history_scope=history_scope, started=started,
             text_correction_writes=text_correction_writes, request_phases_ms=request_phases_ms,
+            all_or_nothing=all_or_nothing,
         )
 
 
 async def _run_edit_tags_payload(
     request: Request, payload, *, history_scope, started: float | None = None,
     text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
-    request_phases_ms: Mapping[str, float] | None = None,
+    request_phases_ms: Mapping[str, float] | None = None, all_or_nothing: bool = False,
 ) -> ResponseValue:
     preparation_started = perf_counter()
     request_started = preparation_started if started is None else started
@@ -2692,7 +2694,7 @@ async def _run_edit_tags_payload(
         if moved_paths:
             skipped = set(moved_paths)
             updates = {path: edits for path, edits in updates.items() if str(path or "").strip() not in skipped}
-            if not updates:
+            if not updates or all_or_nothing:
                 return ({
                     "ok": False, "error_code": "tag_edit_files_moved", "moved_files": moved_file_names,
                     # The approved wording.
@@ -2732,6 +2734,7 @@ async def _run_edit_tags_payload(
         "log_app_event": lambda config, logger, message, **extra: log_app_event(config, logger, message, history_scope=history_scope, **extra),
         "structural_edit_fields": set(_STRUCTURAL_EDIT_FIELDS),
         "edit_write_workers": _EDIT_WRITE_WORKERS,
+        "all_or_nothing": all_or_nothing,
         "save_track_exception_override": set_track_exception_override,
         "save_track_exception_overrides": (
             set_track_exception_overrides

@@ -20,6 +20,7 @@ from music_app.services.musicbrainz_correction_kinds import (
     edit_distance,
     paired_tracks,
     plain_letters,
+    released_track_artist,
 )
 from music_app.services.musicbrainz_release_identity_postgres import parse_track_pairing
 
@@ -39,10 +40,10 @@ def warning_level(field: str, value: object, musicbrainz: object) -> str:
 
 
 def asks_first(field: str, value: object, musicbrainz: object) -> bool:
-    """Whether saving this change for the whole album opens the confirm dialog: a big difference
+    """Whether saving this change, the album's or a song's artist, opens the confirm dialog: a big difference
     (an edition suffix excepted), or an artist name two or three letters away."""
     level = warning_level(field, value, musicbrainz)
-    if field not in ("album", "album_artist") or level == "same":
+    if field not in ("album", "album_artist", "artist") or level == "same":
         return False
     if field == "album":
         return level == "panel" and classify(field, value, musicbrainz) != "edition_suffix"
@@ -51,7 +52,7 @@ def asks_first(field: str, value: object, musicbrainz: object) -> bool:
 
 def editor_values(release: Mapping[str, object], tracks: Iterable[Mapping[str, object]]) -> dict[str, object] | None:
     """What Edit Tags compares each tag against, from album details' release row: the release (as the
-    confirm dialog names it), its title, its album artist as credited, and each local track's title on the
+    confirm dialog names it), its title, its album artist as credited, and each local track's title and artist on the
     release, as Edit Tags knows the track, paired as Data Correction pairs them. A release group match has no tracklist or
     credit: only its title. None without a match."""
     state = release.get("state")
@@ -69,7 +70,10 @@ def editor_values(release: Mapping[str, object], tracks: Iterable[Mapping[str, o
     return {"album_key": release.get("album_key"), "release": f"{named} ({year})" if year else named,
             "album": title, "album_artist": artist,
             "tracks": {_editor_identity(local): str(remote.get("title") or "")
-                       for _disc, _number, local, remote in pairs if _editor_identity(local) and remote.get("title")}}
+                       for _disc, _number, local, remote in pairs if _editor_identity(local) and remote.get("title")},
+            "track_artists": {_editor_identity(local): named_artist for _disc, _number, local, remote in pairs
+                              if _editor_identity(local)
+                              and (named_artist := released_track_artist(remote, collapsed["release_credit_parts"]))}}
 
 
 def _editor_identity(track: Mapping[str, object]) -> str:

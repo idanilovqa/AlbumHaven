@@ -714,7 +714,7 @@ def create_asgi_app():
 
         _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(runtime.config, logger=runtime.logger)
         _app.state.empty_album_retirement_backfill.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
-        # Migration 0954: the one-time read of the stored files without a length ("Damaged audio file").
+        # Migration 0954: the one-time read of the stored files without a length ("Broken Files").
         from music_app.services.audio_read_check_backfill import AudioReadCheckBackfill
 
         _app.state.audio_read_check_backfill = AudioReadCheckBackfill(runtime.config, logger=runtime.logger)
@@ -1139,7 +1139,8 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT,
                 apply_inventory_revision_announcement,
             )
-            from music_app.services import library_scan_job, ordered_cover_sources, problematic_index, worker_library
+            from music_app.services import (
+                library_scan_job, musicbrainz_corrections_postgres, ordered_cover_sources, problematic_index, worker_library)
             from music_app.services.library_watch_worker import web_watch_announcements
             from music_app.services.state import _CACHE_LOCK as state_cache_lock
             from music_app.worker import ROLES, build_runner
@@ -1150,6 +1151,7 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT: apply_inventory_revision_announcement(
                     runtime.library_state, runtime.config),
                 **problematic_index.web_announcements(runtime.config),
+                **musicbrainz_corrections_postgres.web_announcements(runtime.config),
                 **library_scan_job.web_announcements(runtime.library_state, runtime.config, state_cache_lock,
                                                      runtime.logger),
                 **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths,

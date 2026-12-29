@@ -1,6 +1,6 @@
 """The persisted Problematic Files index holds the library owner's MusicBrainz album labels (migration 0393, real Postgres).
 
-"MusicBrainz has no info", "MBID: Extra local tracks" and "Data Correction Needed" used to be laid over every page
+"MBID: Album not found", "MBID: Extra local tracks" and "Data Correction Needed" used to be laid over every page
 by three more statements, one of them reading every flagged album in the library. The index now stores them in
 each album's item: a change to a flag, a leftover set or an album's correction marks the album through the
 database journal (0393's triggers, in the writer's own transaction), and a page reads them with its items. A
@@ -16,7 +16,7 @@ from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 from tests.py.test_problematic_albums import _ready_problematic_index
 
-NO_INFO = "MusicBrainz has no info"
+NO_INFO = "MBID: Album not found"
 EXTRA = "MBID: Extra local tracks"
 CORRECTION = "Data Correction Needed"
 RELEASE = "00000000-0000-4000-8000-000000000393"
@@ -236,7 +236,7 @@ def test_live_only_the_owner_sees_the_musicbrainz_labels(labelled_library):
     assert _page(fixture, owner=False, query="album", reasons=(NO_INFO,))["items"] == []
 
 
-UNDECIDED = "MusicBrainz: artist undecided"
+UNDECIDED = "MBID: Artist undecided"
 BAND = "00000000-0000-4000-8000-0000000a0001"
 PRODUCER = "00000000-0000-4000-8000-0000000a0002"
 

@@ -1293,6 +1293,17 @@ def test_an_edit_that_moves_tracks_between_albums_fails_whole_when_a_present_fil
     assert media[paths[0]][field] == old_value
 
 
+@pytest.mark.parametrize("failing_error", [_missing_file_error, _read_only_error], ids=["missing", "read_only"])
+def test_a_save_asked_for_whole_puts_every_file_back_when_one_fails(config, failing_error):
+    result, paths, media, touched = _three_track_edit(
+        config, edits={"title": "Night Tide"}, failing_error=failing_error, all_or_nothing=True)
+
+    payload, status = result
+    assert status == 500 and payload["edit_outcome"] == "failed_rolled_back" and "unsaved_tracks" not in payload
+    assert [media[path]["title"] for path in paths] == ["Song 1", "Song 2", "Song 3"]
+    assert touched["queued"] == [] and touched["verified"] == []
+
+
 def test_an_exception_edit_saves_partly_and_drops_the_unsaved_tracks_exception(config):
     """Owner (2026-12-08): an exception edit with a missing file saves the other tracks; the missing track's
     exception is not saved, and the intent keeps only the saved tracks."""

@@ -4395,26 +4395,39 @@ test('a republished gallery reloads an open tree once, with no inventory change'
   assert.deepEqual(calls.fetchRequests.map(request => request.url), [
     '/status', '/view-data?surface=albums', '/status',
   ]);
+  assert.equal(calls.fetchRequests[1].options.headers['X-Album-Haven-View-Purpose'], 'artist-tree');
   assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
 });
 
-test('a republication waits for the gallery page in flight, then reloads once', async () => {
+test('a republished gallery asks for the tree alone, so the covers a run names can still be read', async () => {
+  const { context, calls, pendingRequests } = galleryPublicationFixture(4);
+  context.hasPendingTagEditViewMutations = () => false;
+  assert.equal(context.galleryAcceptsNamedCovers(), true, 'the page is at rest');
+  const statusRequest = context.pollStatus();
+  pendingRequests[0].resolveWith({
+    scan_in_progress: false, relations_in_progress: false, covers_in_progress: false,
+    inventory_mutation_revision: 12, gallery_process_revision: 5,
+  });
+  for (let attempt = 0; attempt < 5 && pendingRequests.length === 1; attempt += 1) await flushMicrotasks();
+
+  assert.equal(pendingRequests.length, 2, 'the republication reads once');
+  assert.equal(calls.fetchRequests[1].options.headers['X-Album-Haven-View-Purpose'], 'artist-tree');
+  assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false, 'no view reload is asked for');
+  assert.equal(context.galleryAcceptsNamedCovers(), true);
+
+  pendingRequests[1].resolveWith({ artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 }] });
+  await statusRequest;
+  assert.deepEqual(Array.from(context.state.view.artist_groups, group => group.artist), ['Avelok'], 'the gallery is left alone');
+  assert.equal(context.state.view.artists_sidebar[0].artist_display, 'Avelok (Poland)');
+});
+
+test('a republication never cancels the gallery page in flight', async () => {
   const { context, calls, poll } = galleryPublicationFixture(4);
   vm.runInContext('rootGalleryPageRequest = { controller: { abort() { globalThis.continuationAborted = true; } } };', context);
-  await poll(5);
-  assert.equal(context.continuationAborted, undefined, 'the continuation is never cancelled by the reload');
-  assert.deepEqual(calls.fetchRequests.map(request => request.url), ['/status']);
-  assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, true);
-
-  vm.runInContext('rootGalleryPageRequest = null;', context); // The page settled.
-  await poll(5, {
-    artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 }],
-    artist_groups: [{ artist: 'Avelok', albums: [{ key: 'avelok::neo' }] }],
-    album_count: 4,
-    payload_tier: 'full',
-    inventory_mutation_revision: 12,
-  });
-  assert.deepEqual(calls.fetchRequests.map(request => request.url), ['/status', '/status', '/view-data?surface=albums']);
+  await poll(5, { artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 }] });
+  assert.equal(context.continuationAborted, undefined);
+  assert.deepEqual(calls.fetchRequests.map(request => request.url), ['/status', '/view-data?surface=albums']);
+  assert.equal(calls.fetchRequests[1].options.headers['X-Album-Haven-View-Purpose'], 'artist-tree');
   assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
 });
 

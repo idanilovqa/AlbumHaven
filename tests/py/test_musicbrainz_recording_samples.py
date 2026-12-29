@@ -266,3 +266,16 @@ def test_an_undecided_album_of_remixes_keeps_why_it_is_undecided():
     for diagnostic in ("budget_exhausted", "no_title_match"):
         outcome = identity._complete([remixes], [identity._unresolved(remixes, diagnostic)], _Mirror(Client(), 40), {})
         assert [result["diagnostic"] for result in outcome["albums"]] == [diagnostic]
+
+
+def test_few_songs_alone_under_another_title_and_credit_wait_unless_the_year_agrees():
+    from music_app.services.musicbrainz_release_identity import _sample_unresolved, certainty_marker
+
+    def decided(songs, year):
+        results = [{"local_album_id": 7, "state": "unresolved", "diagnostic": "no_title_match", "signals": []}]
+        _sample_unresolved([{**_album(songs, title="Evening Works"), "year": year}], results, {},
+                           _Mirror(Client(songs), 40), credited=lambda release: False)
+        return results[0]["state"], certainty_marker(results[0]["state"], results[0]["signals"])
+    assert decided(SONGS[1:5], 1990) == ("release", ("owner_check", ["artist_differs"]))
+    assert decided(SONGS[1:5], 2004) == ("release", (None, None))
+    assert decided(SONGS, 1990) == ("release", (None, None))

@@ -41,12 +41,16 @@ async function rowStrayed(page, { id, top }, act) {
 // The shared search field as the page's template holds it for the Edits Queue: the macro's own markup with the
 // template's arguments, so the field under test is the shared one.
 function editsQueueSearchTemplate() {
-  const call = read('music_app/templates/partials/primary-modals.html')
-    .match(/<template id="edits-queue-search-template">\{\{ search_input\('([^']+)', placeholder='([^']+)', label='([^']+)', button_type='([^']+)'\) \}\}<\/template>/);
-  const macro = read('music_app/templates/partials/search-input.html').match(/\{% macro search_input\([^)]*\) -%\}([\s\S]*?)\{%- endmacro %\}/)[1];
+  const held = read('music_app/templates/partials/primary-modals.html').match(/<template id="edits-queue-search-template">([\s\S]*?)<\/template>/)[1];
+  const call = held.match(/\{% call\(action_class\) search_input\('([^']+)', placeholder='([^']+)', label='([^']+)', button_type='([^']+)'\) %\}([\s\S]*?)\{% endcall %\}/);
+  const shared = read('music_app/templates/partials/search-input.html');
+  const macro = shared.match(/\{% macro search_input\([^)]*\) -%\}([\s\S]*?)\{%- endmacro %\}/)[1];
+  const icon = shared.match(/\{% macro search_filter_icon\(\) -%\}([\s\S]*?)\{%- endmacro %\}/)[1];
+  const actions = call[5].replace('{{ action_class }}', 'search-field-button').replace('{{ search_filter_icon() }}', icon);
   const values = { input_id: call[1], placeholder: call[2], label: call[3], button_type: call[4], name: 'q', value: '', button_label: 'Search' };
-  return `<template id="edits-queue-search-template">${macro.replace(/\{% if [^%]*%\}[\s\S]*?\{% endif %\}/g, '')
-    .replace(/\{\{ (\w+) \}\}/g, (_match, name) => values[name])}</template>`;
+  const field = macro.replace(/\{% if caller is defined %\}[\s\S]*?\{% endif %\}/, () => actions)
+    .replace(/\{% if [^%]*%\}[\s\S]*?\{% endif %\}/g, '').replace(/\{\{ (\w+) \}\}/g, (_match, name) => values[name]);
+  return `<template id="edits-queue-search-template">${held.replace(call[0], () => field)}</template>`;
 }
 
 async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
@@ -96,6 +100,8 @@ async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
     'music_app/static/js/runtime/gallery-main-components.js',
     'music_app/static/js/runtime/album-details-components.js',
     'music_app/static/js/runtime/musicbrainz-corrections.js',
+    'music_app/static/js/runtime/edits-queue-filter.js',
+    'music_app/static/js/runtime/trigger-anchor.js',
   ]) {
     await page.addScriptTag({ path: path.join(root, file) });
   }
@@ -323,7 +329,6 @@ async function dragAcrossText(page, locator, text) {
 test('D2-08: a row\'s text highlights with the mouse and copies without selecting the row, and a hold or a drag off the text still selects rows', async ({ page }) => {
   await mount(page);
   // The library document confines a highlight to the table it started in (gallery-main-interactions.js installs it).
-  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/trigger-anchor.js') });
   await page.evaluate(() => installPanelSelectionBoundary());
   await showQueue(page, { sections: ['review'] });
   const detail = page.locator('#utility-problematic-detail');
@@ -524,6 +529,39 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect.poll(() => page.evaluate(() => window.sentChanges.map(([url, body]) =>
       [url, body.section, body.rows.map((row) => [row.album_key, row.track_number])])))
       .toEqual([['/api/musicbrainz/corrections/rows/undo', 'applied', [['volume two', 1], ['volume two', 2], ['volume two', 3]]]]);
+  });
+}
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`P1-02: on ${name} an album title and its edition are one row in Solid Black, the edition on its own line, and one Undo takes back both`, async ({ page }) => {
+    await mount(page, viewport);
+    await require('./appearanceFixture').applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
+    const own = { disc_number: 0, track_number: 0, mode: 'auto', state: 'applied' };
+    const edition = (current, proposed) => ({ ...own, field: 'edition', current_value: current, proposed_value: proposed });
+    await readQueueFrom(page, { applied: [['edition_suffix', [
+      { album_key: 'night ferry', album_title: 'Night Ferry (Live)', artist_name: 'Harbor Lights', track_count: 9,
+        rows: [{ ...own, field: 'album', current_value: 'Night Ferry (Live)', proposed_value: 'Night Ferry' }, edition('', 'Live')] },
+      { album_key: 'amber field', album_title: 'Amber Field', artist_name: 'Glass Orchard', track_count: 9,
+        rows: [edition('', 'Remastered')] }]]] });
+    await expect(page.locator('html')).toHaveAttribute('data-appearance-palette', 'black');
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.locator('[data-edits-queue-row]')).toHaveCount(2);
+    const both = queueRow(detail, 'Night Ferry');
+    await expect(both).toContainText('Album title and edition');
+    const [title, below] = [0, 1].map((at) => both.locator('.edits-queue-change').filter({ visible: true }).nth(at));
+    await expect(title).toHaveText(/Night Ferry \(Live\)\s*→?\s*Night Ferry/);
+    await expect(below).toHaveText(/Edition: none\s*→?\s*Live/);
+    const [first, second, row] = await Promise.all([title.boundingBox(), below.boundingBox(), both.boundingBox()]);
+    expect(second.y).toBeGreaterThanOrEqual(first.y + first.height - 1);
+    expect(second.y + second.height).toBeLessThanOrEqual(row.y + row.height + 1);
+    const alone = queueRow(detail, 'Amber Field');
+    await expect(alone).toContainText(/none\s*→?\s*Remastered/);
+    await expect(alone).not.toContainText('Album title and edition');
+    if (viewport.phone) await insideScreen(page, detail);
+
+    await both.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.sentChanges.map(([url, body]) => [url, body.rows.map((entry) => [entry.album_key, entry.field])])))
+      .toEqual([['/api/musicbrainz/corrections/rows/undo', [['night ferry', 'album'], ['night ferry', 'edition']]]]);
   });
 }
 
@@ -1092,13 +1130,23 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
-  // Write to files at the left edge, the Auto submit switch at the right, on one line below the top pair.
+  // Write to files at the left edge with its filter beside it, the Auto submit switch at the right, on one line below the
+  // top pair.
+  const written = await box(detail.locator('[data-edits-queue-to-be-written]'));
   const [controls, write, auto, top, view] = await Promise.all([detail.locator('.edits-queue-controls'),
     detail.getByRole('button', { name: /^Write to files/ }), detail.locator('#edits-queue-auto-submit'),
     detail.getByRole('button', { name: 'Approve all' }), detail.locator('.edits-queue-controls .ui-text-switch')].map(box));
   const search = await box(detail.getByRole('searchbox', { name: 'Search changes' }));
   expect(Math.abs(write.left - controls.left), 'Write to files flush left').toBeLessThanOrEqual(1);
   expect(Math.abs(controls.right - auto.right), 'Auto submit flush right').toBeLessThanOrEqual(1);
+  expect(await detail.locator('#edits-queue-auto-submit').evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node.querySelector('span:not([class])'));
+    return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+  }), 'its text on one line').toBe(1);
+  expect(written.left - write.right, 'what it would write, right beside it').toBeGreaterThanOrEqual(0);
+  expect(written.left - write.right, 'what it would write, right beside it').toBeLessThanOrEqual(24);
+  expect(Math.abs((written.top + written.bottom) / 2 - (write.top + write.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(Math.abs((write.top + write.bottom) / 2 - (auto.top + auto.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(write.top).toBeGreaterThanOrEqual(top.bottom);
   // No dead space above the controls: no margin over the queue on a phone, and the first line (the search box with the
@@ -1308,6 +1356,187 @@ for (const phone of [false, true]) {
       const now = await page.evaluate((id) => document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)?.getBoundingClientRect().top, place.id);
       expect(now, `the kind below ${step}, the row stays`).toBeCloseTo(place.y, 0);
     }
+  });
+}
+
+// A release found by sound is saved in the background: its row leaves the open queue by itself.
+for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, height: 900 } },
+  { name: 'a phone', viewport: { width: 390, height: 844, phone: true } }]) {
+  test(`EQ-SOUND: on ${name} a saved release leaves the open queue by itself: an open dialog, the loaded pages, the selection and what is on screen stay`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((markup) => document.body.insertAdjacentHTML('beforeend', markup),
+      read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, ''));
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/browser-dialog-helpers.js') });
+    await page.evaluate((onPhone) => {
+      if (onPhone) window.usesMobilePageLayout = () => true;
+      else {
+        document.querySelector('.utility-modal-dialog').style.height = '800px';
+        document.querySelector('.utility-modal-body').style.height = '100%';
+      }
+      window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move'].includes(action) };
+      const album = (key, row) => ({ album_key: key, album_title: key, artist_name: 'Glass Orchard', track_count: 5, rows: [row] });
+      const waiting = { disc_number: 0, track_number: 0, mode: 'review' };
+      const sound = (key) => album(key, { ...waiting, field: 'release', current_value: '', state: 'approved', kind: 'sound_release',
+        proposed_value: '33333333-3333-4333-8333-333333333333', sound: { title: 'Harbour Glass', agreeing: 4, songs: 5 } });
+      const song = (index) => album(`case ${index}`, { field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
+        current_value: `song ${index}`, proposed_value: `Song ${index}`, kind: 'case', mode: 'auto', state: 'applied' });
+      const songs = (from) => Array.from({ length: 50 }, (_, index) => song(from + index));
+      const convert = album('tide', { ...waiting, field: 'convert', current_value: 'WavPack', proposed_value: '1',
+        kind: 'files_convert', state: 'pending' });
+      window.sounds = ['sound one', 'sound two', 'sound three'];
+      window.pageReads = [];
+      window.fetch = async (url) => {
+        const address = String(url);
+        const collapsed = decodeURIComponent(address.match(/collapsed=([^&]*)/)?.[1] || '').split(',');
+        const shown = (pages) => Object.fromEntries(Object.entries(pages).filter(([kind]) => !collapsed.includes(kind)));
+        let body;
+        if (address.includes('/convert-plan')) {
+          body = { formats: 'WavPack', format: 'flac', dsd: false, files: [{ name: 'a.wv', new_name: 'a.flac', length_seconds: 60 }] };
+        } else if (address.includes('/edits/case?')) {
+          window.pageReads.push(address);
+          body = { albums: songs(50), next_after: null };
+        } else {
+          const count = window.sounds.length;
+          body = { write_count: 0, settings: { rare_lossless_format: 'flac' }, sections: {
+            review: { kinds: [...(count ? [{ kind: 'sound_release', albums: count, rows: count }] : []), { kind: 'files_convert', albums: 1, rows: 1 }],
+              pages: shown({ ...(count ? { sound_release: { albums: window.sounds.map(sound), next_after: null } } : {}),
+                files_convert: { albums: [convert], next_after: null } }) },
+            applied: { kinds: [{ kind: 'case', albums: 100, rows: 100 }], pages: shown({ case: { albums: songs(0), next_after: '["x","49"]' } }) } } };
+        }
+        return { ok: true, status: 200, json: async () => body };
+      };
+      window.save = (key) => {
+        window.sounds = window.sounds.filter((other) => other !== key);
+        return followEditsQueueSoundReleases(new Map([[key, 'left']]));
+      };
+      Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+    }, Boolean(viewport.phone));
+    await page.evaluate(() => loadUtilityEditsQueue(true));
+    const soundRows = page.locator('#edits-queue-sound_release [data-edits-queue-row]');
+    await expect(soundRows).toHaveCount(3);
+
+    // The one being saved says "Saving" over its row: no cell or button changes its size or place, no other row says
+    // it, and nothing is read for it.
+    const boxes = () => page.evaluate(() => [...document.querySelectorAll('#utility-problematic-detail [data-edits-queue-row], #utility-problematic-detail [data-edits-queue-row] [role="cell"], #utility-problematic-detail [data-edits-queue-row] button')]
+      .map((node) => JSON.stringify(node.getBoundingClientRect())));
+    const plain = await boxes();
+    const requests = await page.evaluate(() => { window.requests = 0; const read = window.fetch; window.fetch = (...given) => { window.requests += 1; return read(...given); }; });
+    await page.evaluate(() => followEditsQueueSoundReleases(new Map([['sound two', 'saving']])));
+    const saving = page.locator('[data-edits-queue-row][data-cdt-busy-label]');
+    await expect(saving).toHaveCount(1);
+    await expect(saving).toContainText('sound two');
+    await expect(saving).toHaveAttribute('aria-busy', 'true');
+    expect(await saving.evaluate((row) => {
+      const over = getComputedStyle(row, '::after');
+      // Inside the row's own border: its dividing line to the next row stays in sight.
+      return [over.content, over.position, Math.abs(parseFloat(over.width) - row.clientWidth) < 1, Math.abs(parseFloat(over.height) - row.clientHeight) < 1];
+    }), 'the word covers its row up to the dividing line').toEqual(['"Saving"', 'absolute', true, true]);
+    expect(await boxes()).toEqual(plain);
+    // A click on it neither decides nor selects it, and the wheel over it still scrolls the queue.
+    const box = await saving.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await saving.getByRole('button', { name: 'Undo', exact: true }).click({ force: true });
+    // Nor does the keyboard: its buttons are off, and Space on the row neither selects it nor scrolls the list away.
+    for (const button of await saving.getByRole('button').all()) await expect(button).toBeDisabled();
+    await saving.focus();
+    await expect(saving).toBeFocused();
+    const places = await boxes();
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(await boxes(), 'the keys moved the list').toEqual(places);
+    expect(await page.evaluate(() => [editsQueue.selected.size, window.requests])).toEqual([0, 0]);
+    await page.screenshot({ path: test.info().outputPath(`saving-${viewport.width}.png`) });
+    // It moves on to the next row, and a row not saved after all is as before.
+    await page.evaluate(() => followEditsQueueSoundReleases(new Map([['sound two', 'held'], ['sound three', 'saving']])));
+    await expect(saving).toHaveCount(1);
+    await expect(saving).toContainText('sound three');
+    await page.evaluate(() => followEditsQueueSoundReleases(new Map([['sound three', 'held']])));
+    await expect(saving).toHaveCount(0);
+    expect(await boxes()).toEqual(plain);
+    expect(await page.evaluate(() => window.requests), 'nothing is read for it').toBe(0);
+
+    await page.getByRole('button', { name: 'Convert', exact: true }).click();
+    const dialog = page.locator('#app-form-modal');
+    await expect(dialog).toBeVisible();
+    await page.evaluate(() => window.save('sound one'));
+    await expect(soundRows).toHaveCount(2);
+    await expect(dialog.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    await page.evaluate(() => loadEditsQueueKindMore('case'));
+    await expect.poll(() => page.evaluate(() => editsQueue.pages['applied:case'].rows.length)).toBe(100);
+    await page.evaluate(async () => {
+      let scroller = document.querySelector('.edits-queue-controls').parentElement;
+      while (!/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+      const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      // The first page's 50 rows and, above them, the headings and the other kinds, up to 13 rows' height.
+      scroller.scrollTop = document.querySelector('#edits-queue-case [data-edits-queue-row]').getBoundingClientRect().height * 70;
+      await frames();
+      editsQueue.selected = new Set([editsQueue.pages['applied:case'].rows[70].id]);
+      renderUtilityEditsQueue();
+      await frames();
+    });
+    const seen = () => page.evaluate(() => {
+      const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((node) => node.getBoundingClientRect().bottom > editsQueueVisibleTop());
+      return { id: row.dataset.editsQueueRow, top: row.getBoundingClientRect().top };
+    });
+    const before = await seen();
+    expect(before.id, 'scrolled into the second loaded page').toMatch(/case [5-9]\d/);
+    const reads = await page.evaluate(() => window.pageReads.length);
+    for (const saved of ['sound two', 'sound three']) {
+      const strayed = await rowStrayed(page, before, () => page.evaluate((key) => window.save(key), saved));
+      expect(strayed, `${saved} left: the first row on screen never moves`).toBeLessThanOrEqual(1);
+    }
+    await expect(page.locator('[data-edits-queue-kind-group="sound_release"]')).toHaveCount(0);
+    expect((await seen()).id).toBe(before.id);
+    expect(await page.evaluate(() => [editsQueue.pages['applied:case'].rows.length, editsQueue.selected.size, window.pageReads.length]))
+      .toEqual([100, 1, reads]);
+  });
+
+  test(`EQ-SOUND: on ${name} the last kind closed at the page's end stays where it is when a release above it is saved`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((onPhone) => {
+      if (onPhone) window.usesMobilePageLayout = () => true;
+      else {
+        document.querySelector('.utility-modal-dialog').style.height = '800px';
+        document.querySelector('.utility-modal-body').style.height = '100%';
+      }
+      const row = (section, key, kind, field, proposed) => {
+        const listed = { section, album_key: key, album_title: key, artist_name: 'Glass Orchard', track_count: 5, field, kind,
+          disc_number: 0, track_number: 0, current_value: key, proposed_value: proposed, state: section === 'review' ? 'pending' : 'applied',
+          sound: { title: 'Harbour Glass', agreeing: 4, songs: 5 } };
+        return { ...listed, id: editsQueueRowId(listed) };
+      };
+      const many = (kind) => Array.from({ length: 30 }, (_, index) => row('applied', `${kind} ${index}`, kind, 'album', `Album ${index}`));
+      const review = [{ kind: 'sound_release', albums: 1, rows: 1 }];
+      const applied = [{ kind: 'accents', albums: 30, rows: 30 }, { kind: 'case', albums: 30, rows: 30 }];
+      window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ write_count: 0, settings: {},
+        sections: { review: { kinds: [], pages: {} }, applied: { kinds: applied, pages: {} } } }) });
+      Object.assign(editsQueue, { settings: {}, writeCount: 0, selected: new Set(), collapsed: new Set(),
+        sections: { review, applied }, kinds: [...review, ...applied].map((group) => ({ ...group, sections: [group === review[0] ? 'review' : 'applied'] })),
+        pages: { 'review:sound_release': { rows: [row('review', 'sound one', 'sound_release', 'release', '33333333-3333-4333-8333-333333333333')], nextAfter: null },
+          'applied:accents': { rows: many('accents'), nextAfter: null }, 'applied:case': { rows: many('case'), nextAfter: null } } });
+      renderUtilityEditsQueue();
+    }, Boolean(viewport.phone));
+    const frames = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const heading = page.locator('[data-edits-queue-kind-group="case"] > summary');
+    // The last kind's heading near the top of the screen: closed, the page is too short to keep it there by itself.
+    await heading.evaluate((node) => {
+      let scroller = node.parentElement;
+      while (!/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+      scroller.scrollTop += node.getBoundingClientRect().top - editsQueueVisibleTop() - 120;
+    });
+    await frames();
+    await heading.evaluate((node) => node.click());
+    await frames();
+    const place = () => heading.evaluate((node) => node.getBoundingClientRect().top);
+    const before = await place();
+    await page.evaluate(() => followEditsQueueSoundReleases(new Map([['sound one', 'left']])));
+    await frames();
+    await expect(page.locator('[data-edits-queue-kind-group="sound_release"]')).toHaveCount(0);
+    expect(Math.abs(await place() - before)).toBeLessThanOrEqual(1);
   });
 }
 
@@ -1571,31 +1800,34 @@ test('a Shift-click across kinds selects the unread changes between its rows, co
   await page.evaluate(() => editsQueue.lists.get('case').reveal(editsQueueListRows('case')[0].id));
   await expect(row('case', 1), 'a row above the first click is not').not.toHaveClass(/album-track-table__row--selected/);
 
-  // Undo: the read ones by name, the rest by the place they start at; the queue shows the run.
+  // Undo: the read ones by name, the rest by the place they start at and the two read before it that stay; the queue shows the run.
   await undoPair(page).click();
   await expect(page.locator('[data-edits-queue-deciding]')).toBeVisible();
   const sent = await page.evaluate(() => window.sent);
   expect(sent.map((body) => [body.rows?.length, body.rests, body.seen])).toEqual([[102, undefined, undefined],
-    [undefined, [{ section: 'applied', kind: 'case', after: '["x","99"]', before: 100, changes: 84900 }], '[31, "2026-12-27T10:00:00+00:00"]']]);
+    [undefined, [{ section: 'applied', kind: 'case', after: '["x","99"]', before: 2, changes: 84900 }], '[31, "2026-12-27T10:00:00+00:00"]']]);
 });
 
 // A queue of 150 albums with one change each, in the order Flat stores them: its pages of 50, and the first page of
 // their one kind, which holds every third. Album 10 comes again with the second page, renamed.
 // Every kind open in both sections, on a server that answers slowly: `refuse` says how often the reads of a section's
 // kind get a 503 first. `window.reads` counts what is on its way; the messages shown are in `window.toasts`.
-async function mountSlowQueue(page, viewport, { refuse = {}, closed = [] } = {}) {
+// `long` names a kind of 2,000 applied albums with six changes each, of which a page brings nine.
+async function mountSlowQueue(page, viewport, { refuse = {}, closed = [], long = '' } = {}) {
   await mount(page, viewport);
-  await page.evaluate(async ({ phone, refused, collapsed }) => {
+  await page.evaluate(async ({ phone, refused, collapsed, longKind }) => {
     if (!phone) {
       document.querySelector('.utility-modal-dialog').style.height = '800px';
       document.querySelector('.utility-modal-body').style.height = '100%';
     }
     const kinds = Object.keys(MUSICBRAINZ_CORRECTION_KINDS).filter((kind) => kind !== 'loose_track').slice(0, 16);
-    const albums = (kind, section) => Array.from({ length: 3 }, (_, index) => ({ album_key: `${section} ${kind} ${index}`,
-      album_title: `${section} ${kind} ${index}`, artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1,
-        track_title: `song ${index}`, current_value: `song ${index}`, proposed_value: `Song ${index}`, kind,
-        state: section === 'review' ? 'pending' : 'applied' }] }));
-    const listed = kinds.map((kind) => ({ kind, albums: 3, rows: 3 }));
+    const isLong = (kind, section) => kind === longKind && section === 'applied';
+    const albums = (kind, section) => Array.from({ length: isLong(kind, section) ? 9 : 3 }, (_, index) => ({ album_key: `${section} ${kind} ${index}`,
+      album_title: `${section} ${kind} ${index}`, artist_name: 'Glass Orchard',
+      rows: Array.from({ length: isLong(kind, section) ? 6 : 1 }, (__, track) => ({ field: 'title', disc_number: 1, track_number: track + 1,
+        track_title: `song ${index} ${track}`, current_value: `song ${index} ${track}`, proposed_value: `Song ${index} ${track}`, kind,
+        state: section === 'review' ? 'pending' : 'applied' })) }));
+    const listed = (section) => kinds.map((kind) => ({ kind, ...(isLong(kind, section) ? { albums: 2000, rows: 12000 } : { albums: 3, rows: 3 }) }));
     window.toasts = [];
     window.showToast = (message) => window.toasts.push(message);
     window.reads = { flying: 0, most: 0, asked: [], refused: { ...refused } };
@@ -1613,13 +1845,13 @@ async function mountSlowQueue(page, viewport, { refuse = {}, closed = [] } = {})
         window.reads.refused[name] -= 1;
         return { ok: false, status: 503, json: async () => ({ detail: 'MusicBrainz corrections are unavailable.' }) };
       }
-      const body = kind ? { albums: albums(kind, section), next_after: null } : { write_count: 0, settings: {},
-        sections: { review: { kinds: listed, pages: {} }, applied: { kinds: listed, pages: {} } } };
+      const body = kind ? { albums: albums(kind, section), next_after: isLong(kind, section) ? '["x","y"]' : null } : { write_count: 0, settings: {},
+        sections: { review: { kinds: listed('review'), pages: {} }, applied: { kinds: listed('applied'), pages: {} } } };
       return { ok: true, status: 200, json: async () => body };
     };
     Object.assign(editsQueue, { selected: new Set(), collapsed: new Set(collapsed) });
     await loadUtilityEditsQueue(true);
-  }, { phone: Boolean(viewport.phone), refused: refuse, collapsed: closed });
+  }, { phone: Boolean(viewport.phone), refused: refuse, collapsed: closed, longKind: long });
 }
 const queueReads = (page) => page.evaluate(() => window.reads);
 const kindGroup = (page, kind) => page.locator(`[data-edits-queue-kind-group="${kind}"]`);
@@ -1835,8 +2067,6 @@ test('while the scroll bar is held Flat keeps its length through the rows that a
     window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
     while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
     const box = queueScroller.getBoundingClientRect();
-    // The page is scrolled by script here, which ends at once; a hand that holds the bar ends no scroll.
-    window.addEventListener('scrollend', (event) => event.stopImmediatePropagation(), true);
     queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
   });
   expect(await barHeld()).toBe(true);
@@ -1852,6 +2082,134 @@ test('while the scroll bar is held Flat keeps its length through the rows that a
 
   await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0 })));
   await expect.poll(height, 'let go, the rows are listed').toBeGreaterThan(held + 1000);
+});
+
+test('EQ-READS: a kind whose rows came while the scroll bar was held is listed when the held bar is pulled to it', async ({ page }) => {
+  await mountSlowQueue(page, { width: 1440, height: 900 });
+  const last = await page.evaluate(() => editsQueue.kinds.at(-1).kind);
+  // The bar is taken while the kinds below the screen are still being read.
+  await page.evaluate(() => {
+    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+    const box = queueScroller.getBoundingClientRect();
+    queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
+  });
+  const barHeld = () => page.evaluate(() => ProblematicFilesVirtualList.barHeld(editsQueue.drawn.tables));
+  expect(await barHeld()).toBe(true);
+  expect(await page.evaluate((kind) => editsQueueKindPages(editsQueueGroup(kind)).length, last), 'the last kind is not read yet').toBe(0);
+  await expect.poll(() => page.evaluate((kind) => editsQueueKindPages(editsQueueGroup(kind)).length, last),
+    { message: 'its rows came', timeout: 15_000 }).toBe(2);
+  await settleFrames(page);
+  await expect(kindGroup(page, last).locator('[data-edits-queue-row]'), 'outside the screen it waits for the bar').toHaveCount(0);
+
+  // Pulled to the end, still held.
+  const length = () => page.evaluate(() => queueScroller.scrollHeight);
+  const before = await length();
+  await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; });
+  await expect(kindGroup(page, last).locator('[data-edits-queue-row]'), 'reached, it lists its rows').toHaveCount(6);
+  await expect(kindGroup(page, last).getByText('Loading…')).toHaveCount(0);
+  expect(await barHeld(), 'still held').toBe(true);
+  await settleFrames(page);
+  expect(await length(), 'the queue keeps its length under the held bar, so the bar does not move').toBe(before);
+  const shown = await page.evaluate((kind) => {
+    const body = document.querySelector(`[data-edits-queue-kind-body="${kind}"]`);
+    const row = body.querySelector('[data-edits-queue-row]').getBoundingClientRect();
+    const room = body.getBoundingClientRect();
+    return { inside: row.top >= room.top && row.bottom <= room.bottom, kept: body.style.height !== '' };
+  }, last);
+  expect(shown, 'its first row is inside the room the kind kept').toEqual({ inside: true, kept: true });
+
+  // Let go: the kind takes its own height.
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })));
+  await settleFrames(page);
+  expect(await barHeld()).toBe(false);
+  expect(await page.evaluate((kind) => document.querySelector(`[data-edits-queue-kind-body="${kind}"]`).style.height, last)).toBe('');
+});
+
+test('EQ-READS: a long kind keeps the room of the page the server brings, so the held bar pulled anywhere over it shows rows', async ({ page }) => {
+  // Its first page is nine albums of 2,000, as the server ends a page at about 50 changes.
+  const kind = 'album_title';
+  await mountSlowQueue(page, { width: 1440, height: 900 }, { long: kind });
+  await page.evaluate(async () => {
+    // The bar is taken once a row was measured, in the same frame: before that no kind knows its room.
+    while (!editsQueueRowStride) await new Promise(requestAnimationFrame);
+    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+    const box = queueScroller.getBoundingClientRect();
+    queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
+  });
+  expect(await page.evaluate((name) => editsQueueKindPages(editsQueueGroup(name)).length, kind), 'held before it is read').toBe(0);
+  await expect(kindGroup(page, kind).locator('[data-edits-queue-kind-loading]')).toHaveAttribute('style', /min-height/);
+  await expect.poll(() => page.evaluate((name) => editsQueueKindPages(editsQueueGroup(name)).length, kind), { timeout: 15_000 }).toBe(2);
+  const length = () => page.evaluate(() => queueScroller.scrollHeight);
+  const before = await length();
+  const shown = [];
+  for (const share of [0.2, 0.5, 0.8, 1, 0.5]) {
+    shown.push(await page.evaluate(async ({ name, at }) => {
+      const body = () => document.querySelector(`[data-edits-queue-kind-body="${name}"]`).getBoundingClientRect();
+      const middle = () => (editsQueueVisibleTop() + queueScroller.getBoundingClientRect().bottom) / 2;
+      // The place of the kind at this share of its height comes to the middle of the area, its ends a row's height inside.
+      const place = () => body().top + Math.min(Math.max(at * body().height, 90), body().height - 90);
+      queueScroller.scrollTop += place() - middle();
+      for (let frame = 0; frame < 4; frame += 1) await new Promise(requestAnimationFrame);
+      return Boolean(document.elementFromPoint(body().left + body().width / 2, place())?.closest('[data-edits-queue-row]'));
+    }, { name: kind, at: share }));
+  }
+  expect(shown, 'a row wherever the kind is looked at').toEqual([true, true, true, true, true]);
+  expect(await page.evaluate(() => ProblematicFilesVirtualList.barHeld(editsQueue.drawn.tables)), 'still held').toBe(true);
+  expect(Math.abs(await length() - before), 'the queue keeps its length under the held bar').toBeLessThanOrEqual(1);
+});
+
+test('EQ-READS: the last kind listed under a bar held at the end of the queue leaves the queue at its end', async ({ page }) => {
+  await mountSlowQueue(page, { width: 1440, height: 900 }, { long: 'sequence_title' });
+  expect(await page.evaluate(() => editsQueue.kinds.at(-1).kind), 'the long kind is the last').toBe('sequence_title');
+  await page.evaluate(() => {
+    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+    const box = queueScroller.getBoundingClientRect();
+    queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
+  });
+  await expect.poll(() => page.evaluate(() => editsQueueKindPages(editsQueueGroup('sequence_title')).length), { timeout: 15_000 }).toBe(2);
+  await settleFrames(page);
+  const rows = kindGroup(page, 'sequence_title').locator('[data-edits-queue-row]');
+  await expect(rows, 'read, and not reached yet').toHaveCount(0);
+
+  // Its rows take the place of "Loading…" with the queue at its end: the browser must find no moment to scroll it back.
+  const at = await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; return Math.round(queueScroller.scrollTop); });
+  await expect(rows.first()).toBeAttached();
+  await settleFrames(page);
+  expect(await page.evaluate(() => Math.round(queueScroller.scrollTop)), 'the queue stays at its end').toBe(at);
+  await expect(rows.last()).toBeInViewport();
+});
+
+test('EQ-READS: a kind listed at another width measures its row and its column names anew, and the kinds still loading take that room', async ({ page }) => {
+  await mountSlowQueue(page, { width: 1440, height: 900 }, { closed: ['spacing', 'sequence_title'] });
+  await expect(kindGroup(page, 'case').locator('[data-edits-queue-row]')).toHaveCount(6);
+  const measured = () => page.evaluate(() => ({ row: editsQueueRowStride, names: editsQueueTableRoom, width: editsQueueMeasuredWidth }));
+  const wide = await measured();
+  expect(wide.names, 'the wide table has its line of column names').toBeGreaterThan(20);
+  await expect.poll(() => page.evaluate(() => editsQueue.pageReads.size), { timeout: 15_000 }).toBe(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  // One kind waits for its rows meanwhile.
+  await page.evaluate(() => {
+    const group = editsQueueGroup('sequence_title');
+    const slot = document.querySelector('[data-edits-queue-kind-body="sequence_title"]');
+    slot.outerHTML = buildEditsQueueKindTableHtml({ ...group });
+  });
+  const spacing = kindGroup(page, 'spacing');
+  await spacing.locator('summary').click();
+  await expect(spacing.locator('[data-edits-queue-row]')).toHaveCount(6);
+  const narrow = await measured();
+  expect(narrow.width).toBeLessThan(wide.width);
+  const real = await spacing.evaluate((node) => {
+    const [table, body] = ['.compact-data-table', '.compact-data-table-body'].map((name) => node.querySelector(name).getBoundingClientRect());
+    return { names: table.height - body.height, row: node.querySelectorAll('[data-edits-queue-row]')[1].getBoundingClientRect().height };
+  });
+  expect(Math.abs(narrow.names - real.names), 'the column names as they are now').toBeLessThanOrEqual(1);
+  expect(Math.abs(narrow.row - real.row), 'the row as it is now').toBeLessThanOrEqual(1);
+  const waiting = await kindGroup(page, 'sequence_title').locator('[data-edits-queue-kind-loading]').evaluate((node) => parseFloat(node.style.minHeight));
+  expect(Math.abs(waiting - (6 * narrow.row + narrow.names)), 'and the kind still loading keeps that room').toBeLessThanOrEqual(1);
 });
 
 test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {
@@ -2043,7 +2401,7 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
     expect(selected, `${name} selected`).toBe(primary);
   }
   // Auto submit bulks: its switch sits right after its text, and the pair sits at the right of the controls,
-  // just before Write to files.
+  // just before Write to files, which its filter button follows as the controls' last part.
   const auto = await page.evaluate(() => {
     const button = document.getElementById('edits-queue-auto-submit');
     const text = button.querySelector('span:not([class])').getBoundingClientRect();
@@ -2052,9 +2410,10 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
     const controls = document.querySelector('.edits-queue-controls').getBoundingClientRect();
     const write = [...document.querySelectorAll('.edits-queue-controls button')]
       .find((node) => /^Write to files/.test(node.textContent.trim())).getBoundingClientRect();
+    const written = document.querySelector('.edits-queue-controls [data-edits-queue-to-be-written]').getBoundingClientRect();
     const top = document.querySelector('[data-edits-queue-top]').getBoundingClientRect();
     return { gap: track.left - text.right, slack: box.width - (track.right - text.left), sameLine: Math.abs((text.top + text.bottom) - (track.top + track.bottom)) / 2,
-      toWrite: write.left - box.right, writeEnd: controls.right - write.right, afterTop: box.left - top.right };
+      toWrite: write.left - box.right, toWritten: written.left - write.right, writeEnd: controls.right - written.right, afterTop: box.left - top.right };
   });
   expect(auto.gap, 'the switch follows its text closely').toBeGreaterThanOrEqual(4);
   expect(auto.gap, 'the switch follows its text closely').toBeLessThanOrEqual(12);
@@ -2062,8 +2421,11 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
   expect(auto.sameLine, 'text and switch share a line').toBeLessThanOrEqual(2);
   expect(auto.toWrite, 'the pair sits just before Write to files').toBeGreaterThanOrEqual(0);
   expect(auto.toWrite, 'the pair sits just before Write to files').toBeLessThanOrEqual(24);
-  expect(Math.abs(auto.writeEnd), 'Write to files ends the controls on the right').toBeLessThanOrEqual(1);
-  expect(auto.afterTop, 'the selection actions stay on the left').toBeGreaterThan(20);
+  expect(auto.toWritten, 'what it would write, right beside it').toBeGreaterThanOrEqual(0);
+  expect(auto.toWritten, 'what it would write, right beside it').toBeLessThanOrEqual(24);
+  expect(Math.abs(auto.writeEnd), 'the two end the controls on the right').toBeLessThanOrEqual(1);
+  // With both filter buttons the line is full: the controls' own gap is what is left between the two halves.
+  expect(auto.afterTop, 'the selection actions stay on the left').toBeGreaterThanOrEqual(15);
   await page.evaluate(() => {
     const host = document.createElement('div');
     host.id = 'on-off-switch';
@@ -2768,4 +3130,133 @@ test('D2-SEARCH: at a 1180 px window the controls stay one line with several cha
   expect(narrow, 'the search box keeps a usable width').toBeGreaterThanOrEqual(120);
   await expect(undoPair(page)).toHaveText('Undo selected (3)');
   await expect(page.getByRole('button', { name: 'Clear selection' })).toBeVisible();
+});
+
+// The filter's queue: the server's part of it answered here from the rows by the states and kinds a read names.
+async function readFilteredQueue(page, { ready = true } = {}) {
+  await page.evaluate(async (statesReady) => {
+    const row = (state, kind, n, title) => ({ stored: state, section: /pending|approved/.test(state) ? 'review' : 'applied', kind, field: 'title',
+      disc_number: 1, track_number: n, track_title: title, current_value: title.toLowerCase(), proposed_value: title,
+      mode: /pending|approved/.test(state) ? 'review' : 'auto', state: state.replace('state_', '') });
+    const rows = [row('state_pending', 'track_title', 1, 'Low Tide'), row('state_pending', 'track_title', 2, 'Grey Heron'),
+      row('state_approved', 'track_title', 3, 'Ferry Bell'), row('state_pending', 'spacing', 4, 'Harbour Wall'),
+      row('state_applied', 'case', 5, 'Lantern Song'), row('state_undone', 'case', 6, 'Copper Hills')];
+    const choices = [['pending', ['state_pending']], ['to_write', ['state_approved']], ['applied', ['state_applied']], ['written', ['state_written']],
+      ['undone', ['state_undone']], ['failed', ['state_failed_approved']]].map(([key, states]) => ({ key, states, left: key === 'to_write' ? states : [] }));
+    window.filterRequests = [];
+    window.fetch = async (url, options = {}) => {
+      const asked = new URL(String(url), 'http://queue.test');
+      window.filterRequests.push([options.method || 'GET', asked.pathname + decodeURIComponent(asked.search), options.body ? JSON.parse(options.body) : null]);
+      const answer = (body) => ({ ok: true, status: 200, json: async () => body });
+      if (asked.pathname.endsWith('/edits/filter')) {
+        const counts = Object.values(rows.reduce((held, item) => {
+          const key = `${item.stored}:${item.kind}`;
+          held[key] = held[key] || { state: item.stored, kind: item.kind, rows: 0, left_rows: 0 };
+          held[key].rows += 1;
+          return held;
+        }, {}));
+        return answer({ ready: statesReady, choices, counts: statesReady ? counts : [] });
+      }
+      if (options.method === 'POST') return answer({ run: null });
+      if (!asked.pathname.endsWith('/corrections/edits')) return answer({ batches: [] });
+      const named = (name) => (asked.searchParams.get(name) || '').split(',').filter(Boolean);
+      const [states, kinds] = [named('states'), named('kinds')];
+      const filtered = states.length + kinds.length > 0;
+      const shown = rows.filter((item) => (!states.length || states.includes(item.stored)) && (!kinds.length || kinds.includes(item.kind)));
+      const section = (name) => {
+        const own = [...new Set(shown.filter((item) => item.section === name).map((item) => item.kind))].sort();
+        const of = (kind) => shown.filter((item) => item.section === name && item.kind === kind);
+        return { kinds: own.map((kind) => ({ kind, albums: filtered ? null : 1, rows: of(kind).length })),
+          pages: Object.fromEntries(own.map((kind) => [kind, { next_after: null, albums: [{ album_key: 'ferry', album_title: 'Night Ferry',
+            artist_name: 'Harbor Lights', track_count: 9, source: 'musicbrainz', rows: of(kind).map(({ stored, section: _own, ...item }) => item) }] }])) };
+      };
+      return answer({ section: 'all', write_count: 1, writes_enabled: true, states_ready: statesReady, choices,
+        settings: { auto_submit_bulks: false }, sections: { review: section('review'), applied: section('applied') } });
+    };
+    // As the app hands them over (bootstrap-utility-event-handlers.js).
+    document.addEventListener('click', (event) => { if (!event.target.closest('.utility-problem-filter-button, .utility-problem-filter-menu')) closeEditsQueueFilter(); });
+    document.addEventListener('keydown', handleEditsQueueFilterKeydown);
+    await loadUtilityEditsQueue(true);
+  }, ready);
+}
+const queueRows = (page) => page.locator('#utility-problematic-detail [data-edits-queue-row]');
+const filterMenu = (page) => page.getByRole('listbox', { name: 'Filters' });
+const filterOption = (page, name) => filterMenu(page).getByRole('option', { name });
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`EQ-FILTER: on ${name} the filter shows only the chosen states and sections, with their numbers, and its buttons decide only those`, async ({ page }) => {
+    await mount(page, viewport);
+    await readFilteredQueue(page);
+    await expect(queueRows(page)).toHaveCount(6);
+    const controls = page.locator('.edits-queue-controls');
+    const height = (await controls.boundingBox()).height;
+
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await expect(filterOption(page, /^Approval needed/)).toContainText('3');
+    await expect(filterOption(page, /^Undone/)).toContainText('1');
+    await expect(filterOption(page, /^Track title: substantial change/)).toContainText('3');
+    // The whole menu is on the screen and over the list.
+    const menu = await filterMenu(page).boundingBox();
+    expect(menu.x).toBeGreaterThanOrEqual(0);
+    expect(menu.x + menu.width).toBeLessThanOrEqual(viewport.width);
+    const last = filterOption(page, /^Undone/);
+    expect(await last.evaluate((node) => { const box = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(box.left + 40, box.top + box.height / 2)); })).toBe(true);
+
+    await filterOption(page, /^Approval needed/).click();
+    await expect(queueRows(page)).toHaveCount(3);
+    await expect(filterMenu(page), 'a pick leaves the menu open for the next one').toBeVisible();
+    await expect(filterOption(page, /^Track title: substantial change/)).toContainText('2');
+    await filterOption(page, /^Track title: substantial change/).click();
+    await expect(queueRows(page)).toHaveCount(2);
+    await page.keyboard.press('Escape');
+    await expect(filterMenu(page)).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Filters' })).toBeFocused();
+
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.locator('[data-edits-queue-filtered]')).toContainText('Approval needed · Track title: substantial change');
+    await expect(detail.locator('[data-edits-queue-filtered]')).toContainText('2 changes.');
+    await expect(detail).toContainText('Low Tide');
+    await expect(detail).not.toContainText('Harbour Wall');
+    expect((await controls.boundingBox()).height, 'the controls keep their lines').toBe(height);
+    await page.getByRole('button', { name: 'Approve all shown' }).click();
+    const sent = await page.evaluate(() => window.filterRequests.filter(([method]) => method === 'POST'));
+    expect(sent).toEqual([['POST', '/api/musicbrainz/corrections/rows/approve',
+      { all: true, filter: { states: ['state_pending'], left: [], kinds: ['track_title'] } }]]);
+
+    await page.getByRole('button', { name: 'Clear filter' }).click();
+    await expect(queueRows(page)).toHaveCount(6);
+    await expect(page.getByRole('button', { name: 'Approve all', exact: true })).toBeVisible();
+  });
+
+  test(`EQ-FILTER: on ${name} the short cut beside Write to files shows only what it writes, and all of it again`, async ({ page }) => {
+    await mount(page, viewport);
+    await readFilteredQueue(page);
+    await page.getByRole('button', { name: 'Show only the changes to be written' }).click();
+    await expect(queueRows(page)).toHaveCount(1);
+    await expect(page.locator('#utility-problematic-detail')).toContainText('Ferry Bell');
+    await expect(page.getByRole('button', { name: /^Write to files \(1\)/ })).toBeEnabled();
+    await page.getByRole('button', { name: 'Show all changes' }).click();
+    await expect(queueRows(page)).toHaveCount(6);
+  });
+
+  test(`EQ-FILTER: on ${name} "Selected" shows the selection alone, and a change no longer selected leaves it`, async ({ page }) => {
+    await mount(page, viewport);
+    await readFilteredQueue(page);
+    await selectRows(page, 2);
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await filterOption(page, /^Selected/).click();
+    await expect(queueRows(page)).toHaveCount(2);
+    await page.keyboard.press('Escape');
+    await page.locator('[data-edits-queue-clear-selection]').click();
+    await expect(queueRows(page)).toHaveCount(6);
+  });
+}
+
+test('EQ-FILTER: while the changes are still being counted the menu says so and shows no number', async ({ page }) => {
+  await mount(page);
+  await readFilteredQueue(page, { ready: false });
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await expect(filterMenu(page)).toHaveText('The changes are still being counted. The filter is ready in a moment.');
+  await expect(filterMenu(page).getByRole('option')).toHaveCount(0);
+  await expect(queueRows(page)).toHaveCount(6);
 });

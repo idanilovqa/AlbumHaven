@@ -174,13 +174,13 @@ def test_the_transport_closes_the_stream_at_the_cutoff_and_a_reset_is_a_connecti
     member = b'{"target-type":"release_group"},'
     pattern = re.compile(rb'"target-type"\s*:\s*"release(?:_group)?"')
     response = _Response([member * 10] * 1000)
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", lambda *_args, **_kwargs: response)
+    monkeypatch.setattr(musicbrainz_http, "open_url", lambda *_args, **_kwargs: response)
     count, transport = musicbrainz_http.count_json_matches("http://127.0.0.1:5050/ws/2/series/x", "Test",
                                                            pattern=pattern, stop_at=50)
     assert (count, transport["stopped_early"], response.reads, response.closed) == (50, True, 5, True)
 
     broken = _Response([member] * 3, fail_after=2)
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", lambda *_args, **_kwargs: broken)
+    monkeypatch.setattr(musicbrainz_http, "open_url", lambda *_args, **_kwargs: broken)
     assert musicbrainz_http.count_json_matches("http://127.0.0.1:5050/ws/2/series/x", "Test",
                                                pattern=pattern, stop_at=50) == (None, {"status": "connection_error"})
 

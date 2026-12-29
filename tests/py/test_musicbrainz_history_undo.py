@@ -96,7 +96,7 @@ def _undo(database, **options):
     saved = []
     options.setdefault("repository", _Repository())
 
-    async def write_tags(album, album_key, updates, actor_account_id):
+    async def write_tags(album, album_key, updates, actor_account_id, *, all_or_nothing=False):
         saved.append({"album_key": album_key, "updates": updates, "actor": actor_account_id})
         return True
 
@@ -171,6 +171,33 @@ def test_a_field_that_still_holds_the_written_value_goes_back_and_the_files_othe
     assert mark["undo_ref"] == "tags:12" and mark["entry"]["event_type"] == "musicbrainz_correction_undo"
     assert mark["entry"]["message"] == "Title: Lantern Song → Lantern Sng"
     assert mark["entry"]["file_names"] == ["01.flac"], "Log History names files, never folders"
+
+
+@pytest.mark.parametrize(("field", "first", "second", "whole"), [
+    # Titles, or numbers, that changed places: put back in part, two files would hold one.
+    ("title", ("Copper Bay", "Night Tide"), ("Night Tide", "Copper Bay"), True),
+    ("title", ("night tide", "Copper Bay"), ("copper bay", "Night Tide"), True),
+    ("title", ("Old Name", "Night Tide"), ("Night Tide", "Copper Bay"), True),
+    ("track_number", ("2", "3"), ("3", "2"), True),
+    # Two songs of one title, each spelled right; two titles new to the album; another field.
+    ("title", ("intro", "Intro"), ("intro", "Intro"), False),
+    ("title", ("Old Name", "Copper Bay"), ("Older Name", "Night Tide"), False),
+    ("genre", ("Rock", "Folk"), ("Folk", "Rock"), False),
+])
+def test_an_order_goes_back_whole_or_not_at_all_and_other_tags_as_far_as_the_files_allow(
+        tmp_path, field, first, second, whole):
+    asked = []
+
+    async def write_tags(album, album_key, updates, actor_account_id, *, all_or_nothing=False):
+        asked.append((len(updates), all_or_nothing))
+        return False  # A file could not be written.
+
+    database = _Database("tags", [_field(tmp_path, "01.flac", field, *first), _field(tmp_path, "02.flac", field, *second, 2)])
+    undo, _saved = _undo(database, write_tags=write_tags, read=_tags(tmp_path, {
+        "01.flac": {field: first[1]}, "02.flac": {field: second[1]}}))
+
+    assert _run(undo, "tags:5") == {"refused": "The tags could not be put back."}
+    assert asked == [(2, whole)] and database.undone == [], "not recorded undone: it can be tried again"
 
 
 def test_a_field_changed_again_asks_first_naming_its_value_now_and_the_old_one(tmp_path):
@@ -288,6 +315,26 @@ def test_files_that_swapped_names_swap_back(tmp_path):
     undo, _saved = _undo(database, file_steps=_Steps())
     assert _run(undo, "steps:4") == {"undone": True}
     assert (tmp_path / "01.flac").read_bytes() == b"was one" and (tmp_path / "02.flac").read_bytes() == b"was two"
+
+
+def test_another_song_that_took_a_renamed_files_place_is_not_moved_back(tmp_path):
+    from music_app.services.musicbrainz_file_steps import _identity
+
+    renamed, other = tmp_path / "02 - Lantern Song.flac", tmp_path / "03 - Harbour Song.flac"
+    renamed.write_bytes(b"lantern")
+    other.write_bytes(b"harbour")
+    volume, number = _identity(str(renamed))
+    database = _Database("steps", [_step("rename", [{"source": str(tmp_path / "01 - Lantern Song.flac"),
+                                                     "target": str(renamed), "volume_id": volume,
+                                                     "object_id": number}])])
+    renamed.rename(tmp_path / "parked")
+    other.rename(renamed)
+    undo, _saved = _undo(database, file_steps=_Steps())
+
+    answer = _run(undo, "steps:4")
+
+    assert "02 - Lantern Song.flac can no longer be found" in str(answer)
+    assert renamed.read_bytes() == b"harbour" and not (tmp_path / "01 - Lantern Song.flac").exists()
 
 
 def test_a_file_moved_again_since_asks_first_and_goes_back_from_where_it_is_now(tmp_path):

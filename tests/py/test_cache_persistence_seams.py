@@ -1173,6 +1173,64 @@ def test_queued_cache_update_contract_publishes_only_the_edited_album_and_coales
     assert small.builder_calls == production.builder_calls == 0
 
 
+def test_publishing_an_untagged_folder_again_costs_the_same_in_a_library_of_any_size(tmp_path, monkeypatch):
+    """A folder of songs without tags is grouped by its names: its own songs are read and written, no other file, at 20
+    and at 160,000 library tracks."""
+    from music_app.services import (
+        gallery_projection_postgres,
+        musicbrainz_untagged_folders_postgres,
+        relation_projection_builder,
+        scan_cache_persistence,
+        scoped_relation_projection,
+    )
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+    from tests.py.test_library_route_bounded_contracts import _registered
+
+    monkeypatch.setattr(scan_cache_persistence, "Jsonb", None)
+    current: dict[str, OperationCounts] = {}
+    for module, name in (
+        (scan_cache_persistence, "load_relation_source_rows_sql"),
+        (scan_cache_persistence, "build_relation_views_from_postgres_rows"),
+        (relation_projection_builder, "build_postgres_relation_views"),
+    ):
+        original = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda *args, original=original, **kwargs: (
+            current["counts"].count("builder_calls"), original(*args, **kwargs))[1])
+    monkeypatch.setattr(gallery_projection_postgres, "_schedule_gallery_projection_refresh",
+                        lambda _config, **_kwargs: None)
+    monkeypatch.setattr(scoped_relation_projection, "publish_affected_relation_projection",
+                        lambda _connection, **_kwargs: None)
+    folder = (tmp_path / "Copper Tide - Lantern Street").resolve()
+    songs = {str(path): {**_cache_entry(path), "album": "", "album_artist": "Unknown Artist", "artist": "Unknown Artist",
+                         "title": path.stem, "track_number": None, "duration_seconds": 200,
+                         "library_root_id": "main", "library_root_category": "main"}
+             for path in (folder / f"{number:02d} - Song of Port {number}.mp3" for number in range(1, 13))}
+    config = {**_POSTGRES_CONFIG, "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated.invalid/folder"}
+
+    class Database(_OneAlbumLibraryDatabase):
+        def execute(self, sql, params=None):
+            if str(sql).startswith("select root_path"):
+                return _Rows([{"root_path": str(tmp_path.resolve())}])
+            return super().execute(sql, params)
+
+    def run(track_count: int) -> OperationCounts:
+        database, counts = Database(track_count=track_count, entries=songs), OperationCounts()
+        current["counts"] = counts
+        adapter = scan_cache_persistence.PostgresScanCacheAdapter(
+            config, connect=lambda _url: CountingConnection(database, counts))
+        monkeypatch.setattr(cache_module, "_select_runtime_scan_cache_adapter", lambda _config: adapter)
+        with count_filesystem_and_media(monkeypatch, counts):
+            musicbrainz_untagged_folders_postgres._publish(config, set(songs))
+        assert {(entry.get("album_from_names") or {}).get("album") for entry in database.entries.values()} == {
+            "Lantern Street"}
+        return counts
+
+    small, production = measure_scale_pair(
+        run=run, **_registered("py:services/musicbrainz_untagged_folders_postgres.py#_publish"))
+    assert small.sql_statements == production.sql_statements
+
+
 @pytest.mark.parametrize("total", [12, None])
 def test_file_entry_round_trip_preserves_the_track_total(tmp_path, total):
     """The album completeness check reads the stored track total (owner, 2026-11-24)."""

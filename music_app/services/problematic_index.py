@@ -61,15 +61,18 @@ _LOGGER = logging.getLogger(__name__)
 # filled at 11 or 14 names each item's reasons in the filter once it is filled again.
 # 16: "MBID: No matching edition" is "MBID: Edition missing on MusicBrainz", listed once for either reason or both.
 # 17: no "File rating mismatch": the app rating wins over a file's rating tag.
-BUILDER_VERSION = "17"
+# 18: sibling disc folders are discs, not copies (duplicate results 7): their albums lose "Duplicate files".
+# Also 18: an empty or damaged file lists "Broken Files", one label for both.
+BUILDER_VERSION = "18"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
 # stored Artist Family. 5: copies at their disc and track number, and incomplete copies linked
 # to their fuller album (copy_folder_links); its backfill first classifies every folder and link.
 # 6: a copy linked to its album (a stray or incomplete copy) keeps its own duplicate mark; results stored by
-# version 5 could lack it.
-DUPLICATE_RESULTS_VERSION = "6"
+# version 5 could lack it. 7: a file in a disc folder ("CD3 - Instrumental Tracks") is at that folder's disc, so a
+# disc of other versions of the first disc's songs is no copy of it.
+DUPLICATE_RESULTS_VERSION = "7"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"
@@ -1914,7 +1917,8 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
         rows = connection.execute(
             _READ_PAGE_SQL,
             {"after": list(after) if after is not None else None, "needle": needle,
-             "reasons": asked, "with_reason_types": with_reason_types, "musicbrainz_owner": musicbrainz_owner,
+             "reasons": musicbrainz_problem_labels.stored_names(asked),
+             "with_reason_types": with_reason_types, "musicbrainz_owner": musicbrainz_owner,
              "limit": None if limit is None else limit + 1},
         ).fetchall()
         # A loose group's per-track reasons serve Loose Tracks alone; the list never sends them.
@@ -1923,9 +1927,9 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
         for row in rows:
             if (item := _value(row, "item")) is None:
                 continue
-            items.append(musicbrainz_problem_labels.owner_view({
+            items.append(musicbrainz_problem_labels.owner_view(musicbrainz_problem_labels.current_names({
                 key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
-                if key != "track_problem_reasons"}, musicbrainz_owner))
+                if key != "track_problem_reasons"}), musicbrainz_owner))
             if (album_id := _value(row, "marked_album_id")) is not None:
                 marked[str(items[-1].get("key") or "")] = int(album_id)
         # The client keeps a settled save's own answer in place of a pending item (FTC-UTIL-PROBLEMS-017).
@@ -1936,7 +1940,7 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
             # offers its filter once the list is complete) and the background pass counts them.
             queue_maintenance(repository)
         reason_types = musicbrainz_problem_labels.owner_reasons(
-            sorted(str(reason) for reason in counted or [] if reason), musicbrainz_owner)
+            _browse()._problematic_filter_reason_types([{"problem_reasons": counted or []}]), musicbrainz_owner)
         if answer is not None and rows and (count := _value(rows[0], "musicbrainz_correction_album_count")) is not None:
             answer["musicbrainz_correction_album_count"] = int(count)
         read_at = _value(rows[0], "index_revision") if rows else None
@@ -2107,7 +2111,7 @@ def listed_as_missing(repository: Any, item_key: str, connection: Any,
         return None
     try:
         row = connection.execute(
-            f"""select item -> 'problem_reasons' ? 'Album not found' as missing,
+            f"""select item -> 'problem_reasons' ?| %(missing_reasons)s::text[] as missing,
                   album_id is not null and not {musicbrainz_problem_labels.ITEM_LABELLED_SQL}
                   and exists (select 1 from library.problematic_index_state state
                               where state.library_id = items.library_id
@@ -2118,6 +2122,8 @@ def listed_as_missing(repository: Any, item_key: str, connection: Any,
                 from library.problematic_index_items items
                 where library_id = ({_LIBRARY_SQL}) and item_key = %(item_key)s""",
             {"item_key": item_key, "builder_version": BUILDER_VERSION,
+             "missing_reasons": musicbrainz_problem_labels.stored_names(
+                 [musicbrainz_problem_labels.FILES_MISSING_REASON]),
              **musicbrainz_problem_labels.ITEM_LABELLED_PARAMETERS},
         ).fetchone()
     except Exception as error:
@@ -2162,7 +2168,8 @@ def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, di
             {"paths": sorted(wanted)},
         ).fetchall())
         items = _with_pending_ignores(repository, connection, [
-            json.loads(item) if isinstance(item, str) else dict(item) for row in rows if (item := _value(row, "item"))
+            musicbrainz_problem_labels.current_names(json.loads(item) if isinstance(item, str) else dict(item))
+            for row in rows if (item := _value(row, "item"))
         ])
     listed: dict[str, dict[str, object]] = {}
     for item in items:

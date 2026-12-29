@@ -31,10 +31,10 @@ test('FTC-MBID-006 Album Details shows a Discogs-only album\'s release type and 
 }) => {
   const { genres, release, styles } = DISCOGS_STAND_IN.details;
   await openAlbumDetails({ galleryActions, searchToolbarActions, trackModalActions }, DISCOGS_STAND_IN.details);
-  await stepLogger.step('The header shows the Discogs format\'s type and its genres, then styles', async () => {
+  await stepLogger.step('The header shows the Discogs format\'s type and its styles, then genres, in lower case', async () => {
     const shown = await trackModalActions.readReleaseTypeAndGenres();
     expect(shown.releaseType.toLowerCase()).toBe('compilation');
-    expect(shown.genres).toEqual([...genres, ...styles]);
+    expect(shown.genres).toEqual([...styles, ...genres].map((name) => name.toLowerCase()));
   });
   await stepLogger.step('Its Discogs release is linked under the art', async () => {
     expect(await trackModalActions.readReleasePages()).toEqual([

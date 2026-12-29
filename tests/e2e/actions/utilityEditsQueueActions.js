@@ -120,6 +120,30 @@ export class UtilityEditsQueueActions {
     await row.getByRole('button', { name: 'Approve', exact: true }).click();
   }
 
+  // The album's one track order row, opened: each of `changes` (from, to) is a line of its list.
+  async openTrackOrder(album, changes) {
+    const row = this.changeRow('track_order', album, '');
+    await expect(row).toHaveCount(1);
+    await row.locator('.edits-queue-order > summary').filter({ visible: true }).click();
+    const moves = row.locator('.edits-queue-order__moves > li').filter({ visible: true });
+    await expect(moves).toHaveCount(changes.length);
+    for (const [index, [from, to]] of changes.entries()) {
+      await expect(moves.nth(index)).toContainText(from);
+      await expect(moves.nth(index)).toContainText(to);
+    }
+  }
+
+  async expectApprovalOffered(kind, album) {
+    const approve = this.changeRow(kind, album, '').getByRole('button', { name: 'Approve', exact: true });
+    await expect(approve).toHaveAttribute('aria-pressed', 'false');
+  }
+
+  async expectApproved(kind, album) {
+    const row = this.changeRow(kind, album, '');
+    await expect(row).toHaveCount(1);
+    await expect(row.getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 30000 });
+  }
+
   // Undo on that row: it stays listed, as Undone.
   async undoChange(kind, album, value) {
     const row = this.changeRow(kind, album, value);
@@ -185,6 +209,34 @@ export class UtilityEditsQueueActions {
     await tab.searchInput.press('Enter');
     await expect(tab.searchInput).toHaveValue(text);
     await expect(tab.tables).not.toHaveAttribute('inert', '', { timeout: 30000 });
+  }
+
+  // Open the filter's menu once it offers its choices: while the changes are still being counted it says so instead.
+  async openFilter({ timeout = 120000 } = {}) {
+    const tab = this.utilityEditsQueueTab;
+    await expect(async () => {
+      if (await tab.filterMenu.isVisible()) await tab.filterButton.click();
+      await tab.filterButton.click();
+      await expect(tab.filterMenu.getByRole('option').first()).toBeVisible({ timeout: 3000 });
+    }).toPass({ timeout });
+  }
+
+  // Pick (or take away) a choice of the open menu; resolves once the list it leaves is drawn.
+  async pickFilter(name) {
+    const tab = this.utilityEditsQueueTab;
+    await tab.filterOption(name).click();
+    await expect(tab.tables).not.toHaveAttribute('inert', '', { timeout: 30000 });
+  }
+
+  // The number the open menu shows beside a choice.
+  async readFilterNumber(name) {
+    const shown = (await this.utilityEditsQueueTab.filterNumber(name).innerText()).replace(/\D/gu, '');
+    return shown ? Number(shown) : null;
+  }
+
+  async closeFilter() {
+    await this.utilityEditsQueueTab.page.keyboard.press('Escape');
+    await expect(this.utilityEditsQueueTab.filterMenu).toBeHidden();
   }
 
   // The search box's own clear button: the box is empty and the whole queue is listed again.

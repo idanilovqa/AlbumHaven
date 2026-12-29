@@ -526,6 +526,52 @@ function buildTagEditCompletionAlert(tagEditAlert, data) {
   };
 }
 
+// Another writer may change the album an open editor shows: a CUE sheet written for its one file makes that file
+// the sheet's songs. The editor's tracks then name what the album no longer holds, so it says so, offers Reload,
+// and keeps Apply off until then.
+const TAG_EDITOR_ALBUM_CHANGED_MESSAGE = 'This album changed while it was open. Reload to see its songs.';
+
+function tagEditorTrackIdentities(tracks) {
+  return tracks.map(getTagEditorTrackIdentity).sort().join('\n');
+}
+
+// After a library change: one read of the open editor's album, compared by its tracks' identities. A change that
+// comes while that read is under way is checked once it ends.
+async function checkOpenTagEditorAlbumAfterLibraryChange() {
+  const tagEditor = state.tagEditor;
+  const els = getTagEditorElements();
+  if (!tagEditor?.album || !els.overlay || els.overlay.hidden || tagEditor.changedAlbum) return;
+  if (tagEditor.changeCheck) { tagEditor.changeCheck = 'again'; return; }
+  const albumKey = String(getAlbumRequestKey(tagEditor.album) || '').trim();
+  if (!albumKey) return;
+  tagEditor.changeCheck = 'once';
+  let current = null;
+  try {
+    current = await loadTrackModalAlbumDetails(albumKey, {
+      albumId: tagEditor.album.album_id || tagEditor.album.id,
+      canonicalRefresh: true,
+    });
+  } catch (error) {
+    current = null;  // An album that cannot be read proves no change; the next library change asks again.
+  }
+  const again = tagEditor.changeCheck === 'again';
+  tagEditor.changeCheck = '';
+  if (state.tagEditor !== tagEditor || els.overlay.hidden) return;
+  const shown = current ? orderAlbumTracks(getTagEditorTracks(current, tagEditor.tracksMode)) : null;
+  if (shown && tagEditorTrackIdentities(shown) !== tagEditorTrackIdentities(tagEditor.tracks)) {
+    tagEditor.changedAlbum = current;
+    if (typeof renderTagEditor === 'function') renderTagEditor({ preserveTrackList: true });
+  } else if (again) {
+    await checkOpenTagEditorAlbumAfterLibraryChange();
+  }
+}
+
+function reloadChangedTagEditorAlbum() {
+  const tagEditor = state.tagEditor;
+  if (!tagEditor?.changedAlbum) return;
+  openTagEditor(tagEditor.changedAlbum, { tracksMode: tagEditor.tracksMode, originCardKey: tagEditor.originCardKey });
+}
+
 function openTagEditor(album, options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !album) return;
@@ -564,6 +610,8 @@ function openTagEditor(album, options = {}) {
   const tagEditor = {
     album,
     tracks,
+    tracksMode,
+    originCardKey: options.originCardKey,
     selectedPaths: [getTagEditorTrackIdentity(tracks[0])].filter(Boolean),
     anchorPath: getTagEditorTrackIdentity(tracks[0]),
     dragSelecting: false,
@@ -697,6 +745,7 @@ function closeTagEditor() {
 
 // The editor's own checks before any confirm: a custom Collection needs its name.
 function tagEditorReadyToSave() {
+  if (state.tagEditor?.changedAlbum) return false;  // The editor says so itself, with Reload.
   if (typeof syncTagEditorCollectionFields === 'function' && !syncTagEditorCollectionFields()) {
     showRepairAlert('Custom Collection name is required.', 'error');
     return false;

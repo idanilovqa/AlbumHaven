@@ -37,6 +37,12 @@ def _row(*, compact=False):
     return row
 
 
+# How a stored exclusion of the two labels before "Broken Files" can name them: by code, or by the label's text.
+FORMER_BROKEN_FILE_CODES = ["empty-audio-file", "damaged-audio-file",
+                            browse._encoded_problem_reason_identity("Empty audio file"),
+                            browse._encoded_problem_reason_identity("Damaged audio file")]
+
+
 def _payloads(row):
     album = browse._problematic_album_projection_payloads([row])[0]
     return (browse._problematic_album_summary_payload(album),
@@ -54,10 +60,10 @@ def test_empty_audio_requires_known_zero_size_in_summary_and_detail(compact, siz
     if not compact:
         row["file_entry"]["size"] = size
     summary, detail = _payloads(row)
-    assert ("Empty audio file" in (summary or {}).get("problem_reasons", [])) is expected
-    assert ("Empty audio file" in (detail or {}).get("problem_reasons", [])) is expected
+    assert ("Broken Files" in (summary or {}).get("problem_reasons", [])) is expected
+    assert ("Broken Files" in (detail or {}).get("problem_reasons", [])) is expected
     affected = [item for item in (detail or {}).get("track_problem_rows", [])
-                if "Empty audio file" in item["reasons"]]
+                if "Broken Files" in item["reasons"]]
     assert bool(affected) is expected
     if expected:
         assert [item["path"] for item in affected] == [row["file_private_path"]]
@@ -97,7 +103,7 @@ def test_compilation_artist_variation_does_not_create_mixed_folder_problem():
 
 
 @pytest.mark.parametrize("reason,code", [
-    ("Empty audio file", "empty-audio-file"),
+    ("Broken Files", "empty-audio-file"),
     ("Mixed album metadata in one folder", "mixed-album-folder"),
 ])
 def test_physical_problem_reasons_have_stable_exclusion_identities(reason, code):
@@ -128,7 +134,7 @@ def test_targeted_physical_context_uses_normalized_folder_index_equality(modes):
     assert "physical_seed_folders.library_id" in sql
 
 
-@pytest.mark.parametrize("reason", ["Empty audio file", "Mixed album metadata in one folder"])
+@pytest.mark.parametrize("reason", ["Broken Files", "Mixed album metadata in one folder"])
 def test_physical_reason_exclusion_round_trips_and_hides_only_exact_file(reason):
     row = _row()
     row["file_size"] = 0
@@ -147,12 +153,12 @@ def test_physical_reason_exclusion_round_trips_and_hides_only_exact_file(reason)
     row["ignored_repair_keys"] = [key]
     _, detail = _payloads(row)
     assert all(reason not in item["reasons"] for item in detail["track_problem_rows"])
-    other_reason = ({"Empty audio file", "Mixed album metadata in one folder"} - {reason}).pop()
+    other_reason = ({"Broken Files", "Mixed album metadata in one folder"} - {reason}).pop()
     assert any(other_reason in item["reasons"] for item in detail["track_problem_rows"])
     assert not browse._problem_reason_is_ignored({key}, path + ".other", reason, scope="file")
 
 
-@pytest.mark.parametrize("reason", ["Empty audio file", "Mixed album metadata in one folder"])
+@pytest.mark.parametrize("reason", ["Broken Files", "Mixed album metadata in one folder"])
 def test_physical_reason_album_exclusion_preserves_summary_detail_parity(reason):
     row = _row()
     row["file_size"] = 0
@@ -171,7 +177,7 @@ def test_canonical_file_size_controls_empty_detection(canonical, cached, expecte
     row["file_size"] = canonical
     row["file_entry"]["size"] = cached
     for payload in _payloads(row):
-        assert ("Empty audio file" in (payload or {}).get("problem_reasons", [])) is expected
+        assert ("Broken Files" in (payload or {}).get("problem_reasons", [])) is expected
 
 
 def test_repository_count_and_cached_items_follow_physical_reason_exclusion(monkeypatch):
@@ -209,13 +215,13 @@ def test_repository_count_and_cached_items_follow_physical_reason_exclusion(monk
     try:
         first = repository.build_problematic_files_payload()
         assert first["count"] == 1
-        assert first["items"][0]["problem_reasons"] == ["Empty audio file"]
-        assert first["initial_detail"]["problem_reasons"] == ["Empty audio file"]
+        assert first["items"][0]["problem_reasons"] == ["Broken Files"]
+        assert first["initial_detail"]["problem_reasons"] == ["Broken Files"]
         cached = repository.build_problematic_files_payload()
         assert cached["projection_cache_status"] == "evaluated"
         assert cached["count"] == 1
         row["ignored_repair_keys"] = [browse._problem_identity_row_key(
-            row["file_private_path"], "Empty audio file", scope="file")]
+            row["file_private_path"], "Broken Files", scope="file")]
         browse.invalidate_postgres_utility_projection_cache(database_url=url, kinds=["problematic-files"])
         excluded = repository.build_problematic_files_payload()
         assert excluded["count"] == 0
@@ -262,8 +268,8 @@ def _unreadable_row(*, compact, tags_read=False, size=1024):
 
 @pytest.mark.parametrize("compact", [False, True])
 @pytest.mark.parametrize("size,reason,sentence", [
-    (1024, "Damaged audio file", "No sound could be read from this file."),
-    (0, "Empty audio file", "The file is empty."),
+    (1024, "Broken Files", "The file is damaged."),
+    (0, "Broken Files", "The file is empty."),
 ])
 def test_a_file_nothing_can_be_played_from_shows_its_label_only(compact, size, reason, sentence):
     row = _unreadable_row(compact=compact, size=size)
@@ -280,7 +286,7 @@ def test_a_file_nothing_can_be_played_from_shows_its_label_only(compact, size, r
 def test_a_damaged_file_whose_tags_were_read_stays_judged_by_them(compact):
     summary, detail = _payloads(_unreadable_row(compact=compact, tags_read=True))
     for payload in (summary, detail):
-        assert {"Damaged audio file", "Missing year", "Missing cover art"} <= set(payload["problem_reasons"])
+        assert {"Broken Files", "Missing year", "Missing cover art"} <= set(payload["problem_reasons"])
 
 
 @pytest.mark.parametrize("compact", [False, True])
@@ -290,7 +296,7 @@ def test_a_missing_length_alone_is_not_damage(compact):
     if not compact:
         row["file_entry"].pop("audio_read_problem")
     summary, _detail = _payloads(row)
-    assert "Damaged audio file" not in summary["problem_reasons"]
+    assert "Broken Files" not in summary["problem_reasons"]
     assert "Missing year" in summary["problem_reasons"]
 
 
@@ -310,7 +316,7 @@ def test_a_damaged_file_beside_readable_ones_hides_none_of_the_albums_problems(c
         browse._problematic_album_projection_payloads([good, damaged])[0])
     assert "Missing cover art" in detail["problem_reasons"]
     rows = {item["path"]: item for item in detail["track_problem_rows"]}
-    assert rows[damaged["file_private_path"]]["reasons"] == ["Damaged audio file"]
+    assert rows[damaged["file_private_path"]]["reasons"] == ["Broken Files"]
     assert "problem_sentence" not in rows.get(good["file_private_path"], {})
 
 
@@ -334,10 +340,10 @@ def test_a_good_copy_in_the_place_of_a_damaged_file_gets_its_normal_labels_back(
     path = tmp_path / "song.mp3"
     path.write_bytes(bytes(50_000))
     for payload in _payloads(_row_read_from(path, compact=compact)):
-        assert payload["problem_reasons"] == ["Damaged audio file"]
+        assert payload["problem_reasons"] == ["Broken Files"]
     path.write_bytes((b"\xff\xfb\x90\x00" + bytes(413)) * 200)  # silent MPEG-1 Layer III, no tag
     for payload in _payloads(_row_read_from(path, compact=compact)):
-        assert "Damaged audio file" not in payload["problem_reasons"]
+        assert "Broken Files" not in payload["problem_reasons"]
         assert {"Missing artist and album", "Missing year", "Missing cover art"} <= set(payload["problem_reasons"])
 
 
@@ -349,9 +355,9 @@ def test_a_file_with_a_readable_tag_and_no_sound_keeps_its_tag_labels(tmp_path, 
                      + (len(item) + 32).to_bytes(4, "little") + (1).to_bytes(4, "little") + bytes(12))
     summary, detail = _payloads(_row_read_from(path, compact=compact))
     for payload in (summary, detail):
-        assert {"Damaged audio file", "Missing artist", "Missing year"} <= set(payload["problem_reasons"])
+        assert {"Broken Files", "Missing artist", "Missing year"} <= set(payload["problem_reasons"])
     [row] = detail["track_problem_rows"]
-    assert row["problem_sentence"] == "No sound could be read from this file."
+    assert row["problem_sentence"] == "The file is damaged."
 
 
 def test_an_excluded_damaged_file_does_not_list_its_blank_tags_instead():
@@ -359,3 +365,25 @@ def test_an_excluded_damaged_file_does_not_list_its_blank_tags_instead():
     detail = _payloads(row)[1]
     row["ignored_repair_keys"] = [detail["track_problem_rows"][0]["ignorable_reasons"][0]["row_key"]]
     assert _payloads(row) == (None, None)
+
+
+@pytest.mark.parametrize("size", [0, 1024])
+@pytest.mark.parametrize("code", FORMER_BROKEN_FILE_CODES)
+def test_a_file_excluded_under_a_former_label_stays_excluded_and_its_rule_names_the_label(size, code):
+    row = _unreadable_row(compact=True, size=size)
+    path = row["file_private_path"]
+    row["ignored_repair_keys"] = [f"{path}::problem-file::{code}"]
+    assert _payloads(row) == (None, None)
+    rule = browse._utility_problem_ignore_payload({
+        "ignored_repair_key": row["ignored_repair_keys"][0], "file_private_path": path,
+        "file_entry": {"path": path}, "alias_to_canonical": {},
+    })
+    # The rule keeps its own key, which is what putting the file back deletes.
+    assert (rule["problem_reason"], rule["row_key"]) == ("Broken Files", row["ignored_repair_keys"][0])
+    row["ignored_repair_keys"] = [f"{path}.other::problem-file::{code}"]
+    assert _payloads(row)[0]["problem_reasons"] == ["Broken Files"]
+
+
+@pytest.mark.parametrize("former", ["Empty audio file", "Damaged audio file"])
+def test_a_filter_saved_under_a_former_label_finds_the_broken_files(former):
+    assert browse._problematic_filter_reason(former) == "Broken Files"

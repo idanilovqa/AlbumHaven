@@ -1,4 +1,4 @@
-// "MusicBrainz: artist undecided" in Problematic Files (rows P1, P2).
+// "MBID: Artist undecided" in Problematic Files (rows P1, P2).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -17,7 +17,7 @@ function arkItem({ favoured = true, found = [1, 0] } = {}) {
   return {
     key: 'musicbrainz-album:ark', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'ark',
     name: 'Ark', album_artist: 'Ark', year: 1999, detail_loaded: false,
-    problem_reasons: ['MusicBrainz: artist undecided'],
+    problem_reasons: ['MBID: Artist undecided'],
     musicbrainz_artist_undecided: {
       album_key: 'ark', artist_name: 'Ark', track_count: 7,
       candidates: [
@@ -75,13 +75,13 @@ test('the favoured artist is marked Suggested and pre-selected, with the reason 
   const item = arkItem();
   const html = loadContext(item).context.buildMusicBrainzAlbumProblemDetail(item);
 
-  assert.match(html, /utility-detail-title">Ark</);
+  assert.match(html, /utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">Ark</);
   assert.match(html, />Year: 1999</);
   assert.match(html, />Tracks: 7</);
-  assert.match(html, /alert-label--warning"[^>]*>MusicBrainz: artist undecided</);
+  assert.match(html, /alert-label--warning"[^>]*>MBID: Artist undecided</);
   assert.match(html, /<\/div>\s*<div class="utility-album-problem-labels">.*<h4 class="utility-detail-section-title">Detected problems/s,
     'the label sits under the info block, before Detected problems');
-  assert.match(html, />Two MusicBrainz artists are named Ark, and no release proves which one made this album\. Choose the artist to file it under; nothing changes until you do\.</);
+  assert.match(html, />2 artists have this name\. Choose one:</);
   assert.match(html, />Candidate artists</);
   assert.match(html, /<strong>Suggested: Ark<\/strong><small>norwegian metal band<\/small>/);
   assert.match(html, new RegExp(`value="${NORWAY}"[^>]* checked`));
@@ -89,7 +89,7 @@ test('the favoured artist is marked Suggested and pre-selected, with the reason 
   assert.match(html, />No sampled recordings</);
   assert.match(assignButton(html), /ui-button--primary/);
   assert.doesNotMatch(assignButton(html), /disabled/);
-  assert.doesNotMatch(html, /MusicBrainz has no info/);
+  assert.doesNotMatch(html, /MBID: Album not found/);
 });
 
 test('evidence that favours neither pre-selects no one, and Assign waits for a choice (P2)', () => {
@@ -97,7 +97,7 @@ test('evidence that favours neither pre-selects no one, and Assign waits for a c
   const { context, requests } = loadContext(item);
   let html = context.buildMusicBrainzAlbumProblemDetail(item);
 
-  assert.match(html, />Two MusicBrainz artists are named Ark, and this album’s recordings appear on releases of both\. Choose the artist to file it under; nothing changes until you do\.</);
+  assert.match(html, />2 artists have this name\. Choose one:</);
   assert.doesNotMatch(html, /Suggested:| checked/);
   assert.match(assignButton(html), /disabled/);
   press(context);
@@ -153,7 +153,7 @@ test('an album already listed shows the entry beneath its detected problems, wit
   const { context } = loadContext(item);
 
   const sections = context.buildMusicBrainzAlbumSectionsHtml(item);
-  assert.match(context.buildMusicBrainzLabelRowHtml(item), /MusicBrainz: artist undecided/);
+  assert.match(context.buildMusicBrainzLabelRowHtml(item), /MBID: Artist undecided/);
   assert.match(sections, /Assign artist/);
   assert.doesNotMatch(sections, /data-musicbrainz-lookup-album/);
   assert.match(read('music_app/static/js/runtime/utility-list-builders.js'),

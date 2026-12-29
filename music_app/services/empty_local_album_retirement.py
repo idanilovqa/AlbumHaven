@@ -42,6 +42,8 @@ ALBUM_CHILD_TABLES = frozenset(
         # The Edits Queue's counts of those rows, one per album and section (0260); keyed to the album itself
         # since 0769, so a count never outlives the album whose rows it counts.
         "library.local_album_musicbrainz_correction_groups",
+        # Why a change's last write left its file as it was (0961), with the change's album.
+        "library.local_album_musicbrainz_correction_failures",
         # Album Latin titles (S7, 0256), remade from the title by the background refresh.
         "library.local_album_latin_titles",
         # What Problematic Files proposes for an undecided album (0259), remade by a re-check.

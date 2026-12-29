@@ -43,6 +43,7 @@ from pathlib import Path
 
 from music_app.services import musicbrainz_history as history
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
+from music_app.services.musicbrainz_correction_kinds import comparable, plain_letters
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.storage_devices import own_new_name
 
@@ -369,6 +370,19 @@ def _read_bytes(path: str) -> bytes | None:
         return None
 
 
+def trades_places(rows: Sequence[Mapping[str, object]]) -> bool:
+    """Whether a tag write's fields gave one file the title or the number another file gave up (a track order): put
+    back in part, two files would hold one."""
+    for field in ("title", "track_number"):
+        changed = [(row["track_id"], *(plain_letters(comparable(row[side])) or str(row[side] or "").strip()
+                                       for side in ("old_value", "new_value")))
+                   for row in rows if row["field"] == field]
+        taken = {new: track for track, old, new in changed if new and new != old}
+        if any(old != new and taken.get(old, track) != track for track, old, new in changed):
+            return True
+    return False
+
+
 class HistoryUndo:
     """Assess and perform Undo of one Log History entry's write. ``write_tags`` saves tag updates through the Edit
     Tags pipeline (the corrections writer's own save); the other collaborators default to the app's."""
@@ -512,7 +526,7 @@ class HistoryUndo:
                         self._identity(source) == (move["volume_id"], move["object_id"]) else None
                 if current and str(current) == source:
                     continue  # Already back (an earlier undo whose record failed).
-                if not current or not self._exists(str(current)):
+                if not current or not self._exists(str(current)) or self._replaced(str(current), move):
                     left.append((_name(target), None))
                     continue
                 if str(current) != target:
@@ -541,6 +555,12 @@ class HistoryUndo:
                      for name, taken in left] + questions
         return {"state": "ready", "questions": questions,
                 "work": {"moves": moves, "relocated": kinds == {_RELOCATED}}}
+
+    def _replaced(self, path: str, move: Mapping[str, object]) -> bool:
+        """Whether the file at ``path`` is another one than the step moved: on the drive it was on, by its identity. A
+        file moved to another drive is a copy with an identity of its own."""
+        now = self._identity(path) if move.get("volume_id") is not None else None
+        return now is not None and now[0] == move["volume_id"] and now[1] != move["object_id"]
 
     def _plan_sheet(self, record) -> dict[str, object]:
         """The CUE sheet the app wrote: removed (or the one it replaced put back)."""
@@ -714,7 +734,8 @@ class HistoryUndo:
         if self._write_tags is None:
             return "Writing to files is turned off on this server."
         album = {**record["album"], "library_id": record["library_id"]}
-        if not await self._write_tags(album, record["album_key"], updates, actor_account_id):
+        if not await self._write_tags(album, record["album_key"], updates, actor_account_id,
+                                      all_or_nothing=trades_places(record["rows"])):
             return "The tags could not be put back."
         return None
 

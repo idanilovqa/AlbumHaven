@@ -24,6 +24,7 @@
     back: 'M19 12H5m7-7-7 7 7 7',
     previous: 'm15 6-6 6 6 6',
     next: 'm9 6 6 6-6 6',
+    filter: 'M4 4h16l-6 7v7l-4 2v-9L4 4Z',
     refresh: 'M20 11a8 8 0 1 0-2.34 5.66M20 5v6h-6',
     bolt: 'm13 2-9 12h7l-1 8 10-13h-7z',
     info: 'M12 3.2a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 1 1 0-4.2ZM8.6 9h5v8.4h1.8v1.8H8.6v-1.8h1.8v-6.6H8.6V9Z',
@@ -126,7 +127,7 @@
     wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
   });
 
-  // variant 'icon': the service's icon alone, its name kept as the aria-label and tooltip.
+  // variant 'icon': the service's icon alone, its name kept as the aria-label and tooltip (`title` names the page instead).
   function renderExternalServiceLink(options = {}) {
     const service = externalServices[options.service];
     if (!service) throw new TypeError('Unknown external service.');
@@ -137,7 +138,7 @@
     const iconOnly = options.variant === 'icon';
     // text: the linked thing's own name in place of the service's (a band or release inside a sentence).
     const text = String(options.text || '').trim();
-    return `<a class="ui-external-link ui-external-link--${escape(options.service)}${iconOnly ? ' ui-external-link--icon-only' : ''}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}"${iconOnly ? ` title="${escape(service.label)}"` : ''}>`
+    return `<a class="ui-external-link ui-external-link--${escape(options.service)}${iconOnly ? ' ui-external-link--icon-only' : ''}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}"${iconOnly ? ` title="${escape(String(options.title || '').trim() || service.label)}"` : ''}>`
       + '<span class="ui-external-link__icon" aria-hidden="true"></span>'
       + (iconOnly ? '' : `<span class="ui-external-link__text">${escape(text || service.label)}</span>`) + '</a>';
   }

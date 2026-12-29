@@ -98,7 +98,7 @@ class DuplicateCopyRefreshContracts(unittest.TestCase):
                         self.assertIsNotNone(payload)
                         self.assertEqual("Duplicate files" in payload["problem_reasons"], len(remaining) > 1)
                         self.assertIn("Missing cover art", payload["problem_reasons"])
-                        self.assertNotIn("Album not found", payload["problem_reasons"])
+                        self.assertNotIn("Files missing", payload["problem_reasons"])
                     self.assertEqual(detail["has_duplicate_files"], len(remaining) > 1)
                     self.assertEqual(len(detail["duplicate_sources"]), len(remaining) if len(remaining) > 1 else 0)
                     self.assert_track_references(detail["tracks"], rows)
@@ -209,8 +209,8 @@ class DuplicateCopyRefreshContracts(unittest.TestCase):
         items = {item["key"]: item for item in payload["items"]}
         self.assertEqual(set(items), {ALBUM_KEY, missing_key})
         self.assertIn("Duplicate files", items[ALBUM_KEY]["problem_reasons"])
-        self.assertNotIn("Album not found", items[ALBUM_KEY]["problem_reasons"])
-        self.assertEqual(items[missing_key]["problem_reasons"], ["Album not found"])
+        self.assertNotIn("Files missing", items[ALBUM_KEY]["problem_reasons"])
+        self.assertEqual(items[missing_key]["problem_reasons"], ["Files missing"])
         self.assertEqual(items[missing_key]["inventory_status"], "missing")
         self.assertEqual(items[missing_key]["track_paths"], [])
 

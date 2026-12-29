@@ -245,6 +245,10 @@
   min-width: 0;
   line-height: 1.25;
 }
+.utility-problem-filter-option:has(> .utility-problem-filter-count) { grid-template-columns: 24px minmax(0, 1fr) auto; }
+.utility-problem-filter-count { color: var(--muted); line-height: 1.25; font-variant-numeric: tabular-nums; }
+.utility-problem-filter-option:disabled { opacity: 0.5; cursor: default; }
+.utility-problem-filter-heading { padding: 8px 8px 4px; color: var(--muted); font-size: 0.72rem; font-weight: 600; }
 .utility-problem-filter-empty {
   padding: 10px;
   color: var(--muted);
@@ -1086,6 +1090,11 @@
 }
 .utility-section-toggle:hover .utility-detail-section-title {
   color: var(--text);
+}
+/* The chevron stands left of the section's name, as in the track table's section header. */
+.utility-detail-section > .utility-section-toggle {
+  justify-content: flex-start;
+  gap: 8px;
 }
 .utility-section-chevron {
   color: var(--muted);
@@ -2059,6 +2068,8 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .utility-problem-suggestion { user-select: none; touch-action: pan-y; }
 #utility-modal .utility-detail-header { grid-template-columns: var(--utility-detail-cover-size) minmax(0, 1fr) auto; }
 .utility-detail-summary { min-width: 0; overflow-wrap: anywhere; }
+/* A detail header's name, artist and year stand at one gap, the lines' own. */
+.utility-detail-header > .utility-detail-summary > .utility-detail-title { margin-bottom: 6px; }
 .utility-detail-header > .utility-detail-cover { grid-column: 1; grid-row: 1; }
 .utility-detail-header > .utility-detail-summary { grid-column: 2; grid-row: 1; }
 .utility-detail-header > .utility-detail-header-actions { grid-column: 3; grid-row: 1; align-self: start; display: flex; align-items: center; gap: 4px; }
@@ -2236,10 +2247,17 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .musicbrainz-info__result > * {
   margin: 0;
   min-width: 0;
+  /* A long name or ID breaks inside its line; the window never scrolls sideways. */
+  overflow-wrap: anywhere;
 }
 
 .musicbrainz-info > .utility-section-heading:not(:first-child) {
   margin-top: 10px;
+}
+
+/* The kinds of "MBID: Remote info update needed" in a detail, as far apart as the sections of MusicBrainz Info. */
+[data-musicbrainz-remote-kind] + [data-musicbrainz-remote-kind] {
+  margin-top: 18px;
 }
 
 .musicbrainz-info__line {
@@ -2294,11 +2312,12 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 #utility-modal.is-mobile-page .edits-queue-search { flex: 1 1 calc(100% - 110px); max-width: none; }
 #utility-modal.is-mobile-page .edits-queue-top-actions { display: contents; }
 #utility-modal.is-mobile-page :is([data-edits-queue-top-action], [data-edits-queue-clear-applied], [data-edits-queue-clear-selection]) { order: 2; }
-/* Clear applied clears the whole queue, not a selection: with rows selected the line keeps to the selection's pair. */
-#utility-modal.is-mobile-page .edits-queue-controls:has([data-edits-queue-clear-selection]) [data-edits-queue-clear-applied] { display: none; }
+/* Clear applied clears the whole queue, not a selection or what a filter shows: with either the line keeps to the pair. */
+#utility-modal.is-mobile-page .edits-queue-controls:has([data-edits-queue-clear-selection], [data-edits-queue-filter-toggle][data-indicator="dot"]) [data-edits-queue-clear-applied] { display: none; }
 #utility-modal.is-mobile-page .edits-queue-controls > [role="group"] { order: 1; margin-left: auto; }
-#utility-modal.is-mobile-page .edits-queue-output { order: 4; flex: 1 0 100%; justify-content: space-between; }
-#utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-write-slot] { order: -1; }
+#utility-modal.is-mobile-page .edits-queue-output { order: 4; flex: 1 0 100%; justify-content: space-between; gap: 8px; }
+#utility-modal.is-mobile-page .edits-queue-output > :is([data-edits-queue-write-slot], [data-edits-queue-to-be-written]) { order: -1; }
+#utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-to-be-written] { margin-right: auto; }
 #utility-modal.is-mobile-page .edits-queue-auto-submit > * { flex-direction: row-reverse; }
 /* A kind's rows: actions side by side, also beside a phone's one-cell row; the field muted. A phone's first line ends
    with the change's source. */

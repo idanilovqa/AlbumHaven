@@ -22,9 +22,19 @@ async function openArtist({ galleryActions, searchToolbarActions }, artist) {
 }
 
 test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or none, and a pasted release moves the album to its band', { tag: '@area:album-details' }, async ({
-  galleryActions, musicBrainzInfoActions, searchToolbarActions, stepLogger,
+  galleryActions, musicBrainzInfoActions, searchToolbarActions, stepLogger, utilityEditsQueueActions,
 }) => {
   await openArtist({ galleryActions, searchToolbarActions }, band.name);
+
+  await stepLogger.step('An album\'s menu is whole when it opens: MusicBrainz Info stands last, worded by its ID', async () => {
+    for (const [album, label] of [[scenes.stored, EDIT], [scenes.bare, ADD]]) {
+      const opening = await galleryActions.watchAlbumContextMenuOpen(album);
+      expect(opening.entries, 'no entry joins the open menu').toHaveLength(1);
+      expect(opening.entries[0].at(-1)).toBe(label);
+      expect(opening.sizes, 'the menu keeps its size').toHaveLength(1);
+      expect(opening.requests, 'opening the menu asks nothing').toEqual([]);
+    }
+  });
 
   await stepLogger.step('An album with a stored release shows it, its band and its Discogs release', async () => {
     await musicBrainzInfoActions.open(scenes.stored, EDIT);
@@ -33,6 +43,8 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
       lines: [`Release: ${title(stored)}`, `This album belongs to ${BAND}`, `Release: ${title(discogs.stored)}`],
       alerts: [], candidates: [], reference: stored.release, helper: expect.any(String), saveEnabled: false,
     });
+    // The field holds a release's ID, so its link opens the release's page, never a release group's.
+    expect(await musicBrainzInfoActions.openPageInNewTab()).toBe(`https://musicbrainz.org/release/${stored.release}`);
     await musicBrainzInfoActions.closeDialog();
   });
 
@@ -42,6 +54,10 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
       headings: ['Add MusicBrainz release'], lines: [`This album belongs to ${BAND}`], alerts: [NO_RELEASE],
       candidates: [], reference: '', helper: HINT, saveEnabled: false,
     });
+    expect(await musicBrainzInfoActions.openedPage()).toBe('');
+    // A pasted page address names its kind itself.
+    await musicBrainzInfoActions.type(`https://musicbrainz.org/release-group/${stored.group}`);
+    expect(await musicBrainzInfoActions.openedPage()).toBe(`https://musicbrainz.org/release-group/${stored.group}`);
     await musicBrainzInfoActions.closeDialog();
   });
 
@@ -84,5 +100,11 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
       alerts: [], reference: pasted.release, saveEnabled: false,
     }));
     await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('The Edits Queue lists what the saved release corrects, with no other save, scan or restart', async () => {
+    await galleryActions.goto('/?mobile_page=utilities&utility_tab=edits-queue');
+    await utilityEditsQueueActions.openKindFirstPage('case');
+    await utilityEditsQueueActions.expectChangeState('case', scenes.pasted, pasted.misspelt.shown, 'Applied');
   });
 });

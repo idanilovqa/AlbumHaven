@@ -1,4 +1,4 @@
-"""The one-time read of the stored files without a length or of length 0, for the "Damaged audio file" label (migration 0954).
+"""The one-time read of the stored files without a length or of length 0, for the "Broken Files" label (migration 0954).
 
 A read records why it found no audio (``metadata.read_tags``). Files indexed before it did are unchanged, so no scan
 reads them again; this pass reads those whose track has no length, or one of 0. No index names them, so it walks the tracks once by

@@ -135,14 +135,16 @@ export async function createWriteUndoFixture({
 
 // Matches the scanned album to its release; each song's title change is then applied in the Edits Queue. A `missing`
 // song is on the release after the album's own, so Problematic Files lists the album for it. With `releasedArtist` the
-// release credits another artist for the album and every song: that name applies to them all.
-export async function matchWriteUndoFixture(fixture, { missing = null, releasedArtist = fixture.artist } = {}) {
+// release credits another artist for the album and every song: that name applies to them all. `crossed`: each song is
+// matched to the place where the release has the other one's title.
+export async function matchWriteUndoFixture(fixture, { missing = null, releasedArtist = fixture.artist, crossed = false } = {}) {
   const databaseUrl = String(process.env.DATABASE_MIGRATOR_URL || '').trim();
   resolveIsolatedE2ESetupConnection(databaseUrl);
   const group = `00000000-0000-4000-8000-${fixture.token.padStart(12, '0')}`;
   const release = `00000000-0000-4000-9000-${fixture.token.padStart(12, '0')}`;
+  const songs = crossed ? WRITE_UNDO_SONGS.toReversed() : WRITE_UNDO_SONGS;
   const { albumKey } = await runPython(MATCH, [databaseUrl, fixture.files[0], releasedArtist, fixture.album, group,
-    release, JSON.stringify(missing ? [...WRITE_UNDO_SONGS, { released: missing }] : WRITE_UNDO_SONGS),
+    release, JSON.stringify(missing ? [...songs, { released: missing }] : songs),
     String(WRITE_UNDO_SONGS.length)]);
   return albumKey;
 }

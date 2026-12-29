@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
 from music_app.services.musicbrainz_release_identity_postgres import (
     COMPARED_TRACK_SQL, last_scoped, older_matcher_sql)
 from music_app.services.musicbrainz_waiting_albums import asked_again_sql
@@ -31,7 +30,7 @@ def matching_done_sql(albums: str, decision: str) -> str:
     """True when the matcher is done with ``albums``; ``decision`` is its local_album_musicbrainz_releases row,
     left joined (no row is not done)."""
     older = older_matcher_sql(albums, decision, all_before=str(last_scoped("all")),
-                              uncertain_before=str(last_scoped("uncertain")), version=str(RELEASE_MATCHER_VERSION))
+                              uncertain_before=str(last_scoped("uncertain")), parts_before=str(last_scoped("parts")))
     return f"""({compared_album_sql(albums)}
         and {decision}.album_key is not null
         and ({decision}.decision_source = 'manual'

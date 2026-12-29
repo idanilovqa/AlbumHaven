@@ -21458,7 +21458,7 @@
     },
     {
       "id": "py:services/scan_cache_persistence.py#_publish_album_credits",
-      "action": "Republish the affected albums' credits, cover and year; each kept local user cover choice gets one stat (one read only when it lies outside the album's folders) and shows absent when gone",
+      "action": "Republish the affected albums' credits, cover and year; each kept local user cover choice gets one stat (one read only when it lies outside the album's folders) and, when gone, follows its file or shows absent",
       "entrypoints": [
         "py:music_app/services/scan_cache_persistence.py#_publish_album_credits:publisher:name"
       ],

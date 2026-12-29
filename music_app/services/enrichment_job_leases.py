@@ -19,8 +19,8 @@ RENEWED_LEASE = timedelta(minutes=10)
 RENEW_SECONDS = 60.0
 
 _lock = Lock()
-# The jobs of every step a lane of this process is at. A step, not its lane's name, holds its jobs: after a
-# failed pass the next pass uses the names again while a step of the failed one may still be working.
+# The jobs of every step a lane of this process is at. A step, not its lane's name, holds its jobs: every pass uses
+# the names again, and one that was cancelled may have left a step at work.
 _steps: list[set[int]] = []
 _step: ContextVar[set[int] | None] = ContextVar("enrichment_step", default=None)
 
@@ -73,3 +73,23 @@ class EnrichmentLeaseRepository:
                 """,
                 {"job_ids": job_ids, "worker_id": worker_id, "lease_expires_at": now + RENEWED_LEASE},
             ).rowcount
+
+    def end(self, *, worker_id: str, now: datetime, classification: str, safe_error: str) -> list[dict[str, object]]:
+        """End the jobs the present step has in work and its lane still holds as "exhausted"; their id and kind."""
+        with _lock:
+            job_ids = sorted(_step.get() or ())
+        if not job_ids:
+            return []
+        with self._connect(self._database_url) as connection:
+            return [dict(row) for row in connection.execute(
+                """
+                update ops.metadata_enrichment_jobs
+                set state = 'exhausted', lease_owner = null, lease_expires_at = null,
+                    provider_classification = %(classification)s, provider_observed_at = %(now)s,
+                    last_error = %(safe_error)s, updated_at = %(now)s, completed_at = %(now)s
+                where id = any(%(job_ids)s::bigint[]) and state = 'leased' and lease_owner = %(worker_id)s
+                returning id, job_kind
+                """,
+                {"job_ids": job_ids, "worker_id": worker_id, "now": now, "classification": classification,
+                 "safe_error": safe_error[:1024]},
+            ).fetchall()]

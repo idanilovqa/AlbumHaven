@@ -420,7 +420,41 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         """Store the release groups and releases seen with the series each is part of, then
         each compared album's decision. A library owner's manual choice is kept; albums no longer
         present simply have no row."""
-        observed = _aware_utc(observed_at)
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                stored, albums = self._store_outcomes(
+                    connection, job_id=job_id, worker_id=worker_id, outcomes=outcomes, observed=_aware_utc(observed_at))
+        # The decided albums' data corrections (S4), stored for Problematic Files.
+        from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+        try:
+            MusicBrainzCorrectionsPostgresRepository(
+                {"ALBUM_HAVEN_APP_DATABASE_URL": self._database_url}, connect=self._connect,
+            ).refresh(album_ids=[album["local_album_id"] for album in albums if album.get("local_album_id")],
+                      observed_at=_aware_utc(observed_at))
+        except Exception as exc:
+            # The type only: a database message can quote tags.
+            logging.getLogger(__name__).warning(
+                "MusicBrainz data corrections could not be refreshed: %s.", type(exc).__name__)
+        return stored
+
+    def refusal(self, *, job_id: int, worker_id: str, outcomes: list[dict[str, object]],
+                observed_at: datetime) -> Exception | None:
+        """Why the database would refuse to ``record`` these outcomes, None where it takes them. Nothing is stored."""
+        from music_app.services.musicbrainz_refused_data import REFUSED
+
+        try:
+            with self._connect(self._database_url) as connection:
+                with connection.transaction(force_rollback=True):
+                    self._store_outcomes(connection, job_id=job_id, worker_id=worker_id, outcomes=outcomes,
+                                         observed=_aware_utc(observed_at))
+        except REFUSED as error:
+            return error
+        return None
+
+    def _store_outcomes(self, connection, *, job_id: int, worker_id: str, outcomes: list[dict[str, object]],
+                        observed: datetime) -> tuple[int, list[dict[str, object]]]:
+        """``record`` in the caller's transaction: how many albums it decided, and the albums it looked at."""
         groups, releases, albums, editions, originals = {}, {}, [], {}, {}
         for outcome in outcomes:
             groups.update(outcome.get("release_groups") or {})
@@ -429,70 +463,56 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             releases.update(outcome.get("releases") or {})
             for album in outcome.get("albums") or []:
                 albums.append({**album, "artist_mbid": outcome.get("artist_mbid")})
-        with self._connect(self._database_url) as connection:
-            with _transaction(connection):
-                for group in groups.values():
-                    connection.execute(_UPSERT_GROUP, _group_params(group, observed))
-                for release in releases.values():
-                    connection.execute(_UPSERT_RELEASE, _release_params(release, groups, observed))
-                _replace_series(connection, groups.values(), releases.values(), observed)
-                _store_group_editions(connection, editions, observed)
-                _store_group_originals(connection, originals, observed)
-                # An album the user unlinked is never matched automatically: what the look up found is
-                # its suggestion, and it keeps no decision, song sets or proposals of that release.
-                albums = _store_suggestions(connection, albums, observed)
-                recorded = new_recordings(connection, (album.get("release_group_mbid") for album in albums))
-                row = connection.execute(_REPLACE_ALBUMS, {
-                    "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
-                    "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
-                    "rows": json.dumps([_album_row(album, groups, releases, observed, recorded) for album in albums]),
-                }).fetchone()
-                album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
-                links = [{"discogs_release_id": int(discogs_release_id), **answer} for outcome in outcomes
-                         for discogs_release_id, answer in (outcome.get("discogs_links") or {}).items()]
-                if links:
-                    connection.execute(_UPSERT_DISCOGS_LINKS, {"links": json.dumps(links), "observed_at": observed})
-                kept = {str(key): mark for outcome in outcomes for key, mark in (outcome.get("kept") or {}).items()}
-                if kept:
-                    connection.execute(_KEEP_RELEASES, {
-                        "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
-                        "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
-                        "kept": json.dumps(kept)})
-                for outcome in outcomes:
-                    if "artist_rename" in outcome:
-                        _store_artist_rename(connection, job_id, outcome["artist_rename"], observed)
-                boxes = sorted({album["release_mbid"] for album in albums
-                                if "box_set_discs" in (album.get("signals") or ()) and album.get("release_mbid")})
-                if boxes:
-                    connection.execute(_MARK_BOXSET_PARTS, {"job_id": _positive_id(job_id), "boxes": boxes})
-                if album_ids:
-                    connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
-                        "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
-                    _store_certain_album_artists(connection, album_ids, observed)
-                    # An album decided as one file holding its whole release: its file is measured in the
-                    # background to find the gaps between its songs (one_file_levels_jobs).
-                    from music_app.services.one_file_levels_jobs import queue_one_file_levels
+        for group in groups.values():
+            connection.execute(_UPSERT_GROUP, _group_params(group, observed))
+        for release in releases.values():
+            connection.execute(_UPSERT_RELEASE, _release_params(release, groups, observed))
+        _replace_series(connection, groups.values(), releases.values(), observed)
+        _store_group_editions(connection, editions, observed)
+        _store_group_originals(connection, originals, observed)
+        # An album the user unlinked is never matched automatically: what the look up found is
+        # its suggestion, and it keeps no decision, song sets or proposals of that release.
+        albums = _store_suggestions(connection, albums, observed)
+        recorded = new_recordings(connection, (album.get("release_group_mbid") for album in albums))
+        row = connection.execute(_REPLACE_ALBUMS, {
+            "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
+            "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
+            "rows": json.dumps([_album_row(album, groups, releases, observed, recorded) for album in albums]),
+        }).fetchone()
+        album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
+        links = [{"discogs_release_id": int(discogs_release_id), **answer} for outcome in outcomes
+                 for discogs_release_id, answer in (outcome.get("discogs_links") or {}).items()]
+        if links:
+            connection.execute(_UPSERT_DISCOGS_LINKS, {"links": json.dumps(links), "observed_at": observed})
+        kept = {str(key): mark for outcome in outcomes for key, mark in (outcome.get("kept") or {}).items()}
+        if kept:
+            connection.execute(_KEEP_RELEASES, {
+                "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
+                "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
+                "kept": json.dumps(kept)})
+        for outcome in outcomes:
+            if "artist_rename" in outcome:
+                _store_artist_rename(connection, job_id, outcome["artist_rename"], observed)
+        boxes = sorted({album["release_mbid"] for album in albums
+                        if "box_set_discs" in (album.get("signals") or ()) and album.get("release_mbid")})
+        if boxes:
+            connection.execute(_MARK_BOXSET_PARTS, {"job_id": _positive_id(job_id), "boxes": boxes})
+        if album_ids:
+            connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
+                "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
+            _store_certain_album_artists(connection, album_ids, observed)
+            # An album decided as one file holding its whole release: its file is measured in the
+            # background to find the gaps between its songs (one_file_levels_jobs).
+            from music_app.services.one_file_levels_jobs import queue_one_file_levels
 
-                    queue_one_file_levels(connection, album_ids=album_ids, now=observed)
-                _store_leftovers(connection, albums, observed)
-                _store_bonus_joins(connection, outcomes, album_ids, observed)
-                _store_manual_years(connection, album_ids)
-                if album_ids:
-                    connection.execute(_REPLACE_YEAR_PROPOSALS, {"album_ids": album_ids, "observed_at": observed})
-                    _replace_track_order_proposals(connection, album_ids, observed)
-        # The decided albums' data corrections (S4), stored for Problematic Files.
-        from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
-
-        try:
-            MusicBrainzCorrectionsPostgresRepository(
-                {"ALBUM_HAVEN_APP_DATABASE_URL": self._database_url}, connect=self._connect,
-            ).refresh(album_ids=[album["local_album_id"] for album in albums if album.get("local_album_id")],
-                      observed_at=observed)
-        except Exception as exc:
-            # The type only: a database message can quote tags.
-            logging.getLogger(__name__).warning(
-                "MusicBrainz data corrections could not be refreshed: %s.", type(exc).__name__)
-        return int(_row_mapping(row).get("stored") or 0)
+            queue_one_file_levels(connection, album_ids=album_ids, now=observed)
+        _store_leftovers(connection, albums, observed)
+        _store_bonus_joins(connection, outcomes, album_ids, observed)
+        _store_manual_years(connection, album_ids)
+        if album_ids:
+            connection.execute(_REPLACE_YEAR_PROPOSALS, {"album_ids": album_ids, "observed_at": observed})
+            _replace_track_order_proposals(connection, album_ids, observed)
+        return int(_row_mapping(row).get("stored") or 0), albums
 
     @property
     def database_url(self) -> str:

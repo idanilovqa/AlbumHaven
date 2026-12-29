@@ -271,7 +271,7 @@ def test_a_band_playing_its_own_song_is_never_shown_as_a_cover_of_itself():
     from music_app.services.album_details import _attach_album_detail_track_rows
     from music_app.services.library_browse_postgres import _apply_musicbrainz_track_covers
 
-    def bands_shown(album_artist, *track_artists):
+    def bands_shown(album_artist, *track_artists, band="Ironvale"):
         """The band after each track's title, on the rows Album Details itself makes of the album's tracks."""
         numbers = range(1, len(track_artists) + 1)
         album = _attach_album_detail_track_rows({
@@ -279,7 +279,7 @@ def test_a_band_playing_its_own_song_is_never_shown_as_a_cover_of_itself():
             "tracks": [{"path": f"{number}.flac", "title": f"Song {number}", "artist": artist, "disc_number": 1,
                         "track_number": number} for number, artist in zip(numbers, track_artists)],
             "musicbrainz_release": {"track_covers": [
-                {"disc_number": "1", "track_number": str(number), "original_artist": "Ironvale"} for number in numbers]},
+                {"disc_number": "1", "track_number": str(number), "original_artist": band} for number in numbers]},
         })
         return [row.get("cover_of_artist") for row in _apply_musicbrainz_track_covers(album)["track_rows"]]
 
@@ -288,6 +288,10 @@ def test_a_band_playing_its_own_song_is_never_shown_as_a_cover_of_itself():
     # On a compilation each track's own artist tells.
     assert bands_shown("Various Artists", "ironvale", "Ironvale feat. Harrow Lane", "Harrow Lane") == [
         None, None, "Ironvale"]
+    # Its name spelled with other accents or punctuation is the same band; a name of signs alone is read as it is.
+    assert bands_shown("Iron-Vale", "Iron-Vale", band="Írónvále") == [None]
+    assert bands_shown("+/-", "+/-", band="!!!") == ["!!!"]
+    assert bands_shown("!!!", "!!!", band="!!!") == [None]
 
 
 def test_status_reads_the_first_pass_from_this_process_and_opens_no_connection(monkeypatch):

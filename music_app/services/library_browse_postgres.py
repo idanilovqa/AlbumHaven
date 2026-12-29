@@ -12423,7 +12423,13 @@ def _apply_musicbrainz_track_covers(album: dict[str, object] | None) -> dict[str
               for item in ((album or {}).get("musicbrainz_release") or {}).get("track_covers") or []}
     if not covers:
         return album
+    from music_app.services.musicbrainz_correction_kinds import plain_letters
     from music_app.services.track_rows import _extract_terminal_featured_credit
+
+    def band_key(name: object) -> str:
+        # Accents, case and punctuation make no other band; a name of signs alone is compared as it is.
+        text = str(name or "").strip()
+        return plain_letters(text) or text
 
     rows = album.get("track_rows") or []
     # A row carries no artist of its own: the album's tracks do.
@@ -12435,9 +12441,8 @@ def _apply_musicbrainz_track_covers(album: dict[str, object] | None) -> dict[str
                            _positive_number(row.get("track_number")) or 0))
         # A band playing its own song is no cover, however MusicBrainz marks the recording.
         performer = performers.get(str(row.get("path") or ""), "")
-        if band and band.casefold() not in {
-                str(name or "").strip().casefold()
-                for name in (performer, _extract_terminal_featured_credit(performer)[0], album.get("album_artist"))}:
+        names = (performer, _extract_terminal_featured_credit(performer)[0], album.get("album_artist"))
+        if band and band_key(band) not in {band_key(name) for name in names}:
             row["cover_of_artist"] = band
     return album
 

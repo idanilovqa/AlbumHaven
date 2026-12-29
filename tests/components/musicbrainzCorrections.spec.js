@@ -1972,6 +1972,28 @@ test('EQ-READS: a long kind keeps the room of the page the server brings, so the
   expect(Math.abs(await length() - before), 'the queue keeps its length under the held bar').toBeLessThanOrEqual(1);
 });
 
+test('EQ-READS: the last kind listed under a bar held at the end of the queue leaves the queue at its end', async ({ page }) => {
+  await mountSlowQueue(page, { width: 1440, height: 900 }, { long: 'sequence_title' });
+  expect(await page.evaluate(() => editsQueue.kinds.at(-1).kind), 'the long kind is the last').toBe('sequence_title');
+  await page.evaluate(() => {
+    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+    const box = queueScroller.getBoundingClientRect();
+    queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
+  });
+  await expect.poll(() => page.evaluate(() => editsQueueKindPages(editsQueueGroup('sequence_title')).length), { timeout: 15_000 }).toBe(2);
+  await settleFrames(page);
+  const rows = kindGroup(page, 'sequence_title').locator('[data-edits-queue-row]');
+  await expect(rows, 'read, and not reached yet').toHaveCount(0);
+
+  // Its rows take the place of "Loading…" with the queue at its end: the browser must find no moment to scroll it back.
+  const at = await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; return Math.round(queueScroller.scrollTop); });
+  await expect(rows.first()).toBeAttached();
+  await settleFrames(page);
+  expect(await page.evaluate(() => Math.round(queueScroller.scrollTop)), 'the queue stays at its end').toBe(at);
+  await expect(rows.last()).toBeInViewport();
+});
+
 test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {
   await mount(page, { width: 1440, height: 900 });
   await mountFlatQueue(page, { ready: false });

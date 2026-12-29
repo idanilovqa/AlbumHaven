@@ -859,6 +859,8 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
 
 // The height of a row in the kinds' lists, known once one of them was listed (mountEditsQueueList).
 let editsQueueRowStride = 0;
+// What a kind's table takes beside its rows, measured with it: its line of column names.
+let editsQueueTableRoom = 0;
 
 // The room a kind's first rows will take, from its counts: "Loading…" holds it, so the queue is as long before the
 // rows arrive as after, and its scroll bar stays where it is. Zero while no row was measured yet.
@@ -872,7 +874,7 @@ function editsQueueKindRoom(group) {
     const each = rows / albums;
     return sum + Math.min(albums, EDITS_QUEUE_PAGE_SIZE, Math.ceil(EDITS_QUEUE_PAGE_ROWS / each)) * each;
   }, 0);
-  return Math.round(read * editsQueueRowStride);
+  return read ? Math.round(read * editsQueueRowStride + editsQueueTableRoom) : 0;
 }
 
 // Once the first row is measured: the kinds still waiting for their rows take their room. Under a held scroll bar
@@ -1514,8 +1516,10 @@ function mountEditsQueueList(key) {
   const probes = [...(body.children || [])].slice(before);
   const rowStride = probes.slice(probes.length / 2)
     .reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
+  const measures = key !== 'flat' && rowStride && !editsQueueRowStride;
+  if (measures) editsQueueTableRoom = table.getBoundingClientRect().height - body.getBoundingClientRect().height;
   probes.forEach((node) => node.remove());
-  if (key !== 'flat' && rowStride && !editsQueueRowStride) {
+  if (measures) {
     editsQueueRowStride = rowStride;
     holdEditsQueueUnreadRooms();
   }

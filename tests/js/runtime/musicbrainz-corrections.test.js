@@ -3588,16 +3588,17 @@ test('the room a kind keeps while it loads is that of the pages the server bring
   const room = (sections) => {
     context.counts = sections;
     return vm.runInContext(`(() => {
-      editsQueueRowStride = 40;
+      [editsQueueRowStride, editsQueueTableRoom] = [40, 30];
       editsQueue.sections = { review: [], applied: [] };
       Object.entries(counts).forEach(([section, held]) => { editsQueue.sections[section] = [{ kind: 'case', ...held }]; });
       return editsQueueKindRoom({ kind: 'case', albums: 1, rows: 1, sections: Object.keys(counts) });
     })()`, context);
   };
-  assert.equal(room({ applied: { albums: 2000, rows: 12000 } }), 9 * 6 * 40, 'the ninth album of six changes ends the page');
-  assert.equal(room({ applied: { albums: 2000, rows: 2000 } }), 50 * 40, 'fifty albums of one change');
-  assert.equal(room({ applied: { albums: 3, rows: 12 } }), 12 * 40, 'all there is');
-  assert.equal(room({ review: { albums: 3, rows: 3 }, applied: { albums: 2000, rows: 12000 } }), (3 + 54) * 40, 'a page of each section');
+  assert.equal(room({ applied: { albums: 2000, rows: 12000 } }), 9 * 6 * 40 + 30, 'the ninth album of six changes ends the page');
+  assert.equal(room({ applied: { albums: 2000, rows: 2000 } }), 50 * 40 + 30, 'fifty albums of one change');
+  assert.equal(room({ applied: { albums: 3, rows: 12 } }), 12 * 40 + 30, 'all there is');
+  assert.equal(room({ review: { albums: 3, rows: 3 }, applied: { albums: 2000, rows: 12000 } }), (3 + 54) * 40 + 30, 'a page of each section');
+  assert.equal(room({ applied: { albums: 0, rows: 0 } }), 0, 'nothing listed keeps no room');
   const python = read('music_app/services/musicbrainz_corrections.py').match(/^EDITS_QUEUE_PAGE_ROWS = (\d+)/m)[1];
   assert.equal(vm.runInContext('EDITS_QUEUE_PAGE_ROWS', context), Number(python), 'the server\'s own page');
 });

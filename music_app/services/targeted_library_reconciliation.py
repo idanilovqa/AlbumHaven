@@ -504,7 +504,10 @@ class TargetedLibraryReconciler:
             # reader schema changed, exactly as a full scan does; on a slow
             # disk re-reading every tag kept catch-ups running for hours.
             stored_entries: dict[str, dict[str, object]]
+            # A catch-up mostly publishes nothing, so it does not ask for chosen covers here: a publication then looks
+            # for those of the few files it changes.
             stored_entries, touches_user_covers = (
+                (self._repository.load_file_entries(set(active_by_path)), True) if publish_only_changes else
                 self._repository.load_folder_entries(
                     set(active_by_path),
                     gone_paths={*map(str, deleted_paths), *(str(move["source_path"]) for move in normalized_moves)},

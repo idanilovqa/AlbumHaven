@@ -352,6 +352,46 @@ def test_live_the_look_waits_while_a_scan_runs(emptied):
     assert _album(fixture) == before
 
 
+def test_the_look_lets_requests_go_first_before_each_pass_batch_and_album(monkeypatch):
+    """No connection is held while it waits."""
+    events, held = [], []
+    batches = [[{"id": 1}, {"id": 2}], [{"id": 3}]]
+
+    class Connection:
+        def execute(self, sql, _params=None):
+            kind = {emptied_cover_return._LIBRARY_SQL: "pass", emptied_cover_return._ALBUMS_SQL: "batch"}.get(sql, "end")
+            events.append(kind)
+            self.rows = batches.pop(0) if kind == "batch" else [{"id": 7, "completed": False}]
+            return self
+
+        def fetchone(self):
+            return self.rows[0]
+
+        def fetchall(self):
+            return self.rows
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def connection():
+        held.append(1)
+        yield Connection()
+        held.pop()
+
+    def wait(stop):
+        assert not held and stop is owner._stop
+        events.append("wait")
+
+    owner = EmptiedCoverReturn({}, scan_running=lambda: False)
+    monkeypatch.setattr(emptied_cover_return, "BATCH_SIZE", 2)
+    monkeypatch.setattr(emptied_cover_return.foreground_requests, "wait_between_requests", wait)
+    monkeypatch.setattr(owner, "_connection", connection)
+    monkeypatch.setattr(owner, "_look", lambda album: events.append(album["id"]) or (None, False))
+    assert owner.step() == RETRY_SECONDS
+    assert events == ["wait", "pass", "wait", "batch", "wait", 1, "wait", 2, "wait", "batch", "wait", 3, "end"]
+
+
 def _emptied_library(fixture, albums, emptied):
     """A library of this size whose last albums lost their chosen cover; the picture still lies beside every
     second one of them, another picture beside the rest."""

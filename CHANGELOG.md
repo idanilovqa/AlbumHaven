@@ -3,8 +3,9 @@
 ## 0.12.236 - 2026-12-29
 
 - Edit Tags: when files were renamed or replaced after the editor was opened, a save no longer writes into another song. The app says that nothing was saved and reads the files again.
-- A tag saved while the app reads through the library is no longer put back to its old value by that reading.
+- A tag saved while the app reads through the library is no longer shown with its old value afterwards.
 - Edit Tags opens a folder also when a file disappears from it while it is being read.
+- A tag save that was interrupted, and whose files were all deleted afterwards, no longer stops the app's recovery at every start.
 - Repair Album: a title or an album artist whose letters were read wrongly is now corrected in the files too, not only on the screen.
 - Repair Album: a title you have corrected with another program in the meantime stays as you wrote it, and the app reads the file again.
 - An album that was stored under a wrongly read name takes the right one the next time its files are read or saved. Its cover, rating and versions stay with it, and no second album appears.

@@ -795,6 +795,33 @@ def test_live_a_broken_file_is_a_duplicate_while_one_good_copy_lies_beside_it(lo
     assert settle(deleted=[good["path"]]) == (True, False), "It was removed."
 
 
+def test_live_every_album_of_a_folder_learns_that_the_folder_holds_several_or_no_longer_does(loose_library):
+    """Each step changes one album or one loose song; what the folder holds is said of all its albums."""
+    fixture = loose_library
+    mixed_reason = "Mixed album metadata in one folder"
+    first = fixture.entry("Owner/Shelf/First - 01.flac", album="First Album")
+    second = fixture.entry("Owner/Shelf/Second - 01.flac", album="Second Album")
+    unfinished = {**fixture.entry("Owner/Shelf/Third - 05.flac", album="Third Album"), "track_number": 5}
+    loose = {**fixture.entry("Owner/Shelf/stray.flac", artist=""), "album": "", "album_artist": ""}
+
+    def settle(*active, deleted=()):
+        _watcher_pass(fixture, active=active, deleted=deleted)
+        _finish_live_reconciliation(fixture.config)
+        _assert_read_is_a_full_rebuild(fixture)
+        return {item["name"] for item in _indexed_problematic_items(fixture.database_url, limit=50)
+                if mixed_reason in item["problem_reasons"]}
+
+    both = {"First Album", "Second Album"}
+    assert settle(first) == set()
+    assert settle(second) == both, "the album that was there first learns it too"
+    assert settle(deleted=[second["path"]]) == set(), "alone again"
+    assert settle(second) == both
+    assert settle(unfinished) == set(), "an incomplete album makes the folder a collection"
+    assert settle(deleted=[unfinished["path"]]) == both, "and it is gone"
+    assert settle(loose) == set(), "so does a song without an album"
+    assert settle(deleted=[loose["path"]]) == both
+
+
 def test_live_a_broken_file_of_an_album_is_looked_at_again_when_another_album_s_file_arrives(loose_library):
     fixture = loose_library
     # No length, as every file without sound: only such a song's stored entry is opened for a read problem.

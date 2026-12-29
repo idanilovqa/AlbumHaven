@@ -127049,6 +127049,32 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/spokenBits.functional.spec.js",
+    "case": "FTC-MBID-018 spoken bits tagged with their number alone show as [dialogue], and their files keep the number",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "album-spoken-bits",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:album-spoken-bits"
+    ],
+    "filesystemScenarios": [
+      "media-copy:album-spoken-bits"
+    ],
+    "expectedContracts": [
+      "spoken-bit-tagged-with-its-number-shows-as-dialogue",
+      "shown-only-title-never-reaches-the-file"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:album-spoken-bits",
+      "filesystemCopy": "media/cases/album-spoken-bits"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/correctedOriginalScript.functional.spec.js",
     "case": "FTC-MBID-017 a name and titles corrected to their original script keep their Latin forms beside them, and search finds the album by both",
     "profile": "functional-core",

@@ -131,7 +131,7 @@ def check_edited_songs(
     length. Its file's tags decide: it is written when no tag the page showed has another value in the file.
 
     `entries`: the library's entry of each path to write; `tracks`: what the page showed there; `noted_identity`: the
-    number stored for a path when the save joined the queue (None: only songs shown with a mark are checked). One
+    number stored for a path when the save joined the queue (None: only songs shown with a mark are compared). One
     look at each file; only a file with another number, or with none to compare, is read. A file that is not there,
     or a folder in its place, is in neither answer: its write reports it. `stamps` receives the size and time that one
     look found at each file.
@@ -141,8 +141,6 @@ def check_edited_songs(
     def check(path: str) -> tuple[FileIdentity | None, bool, bool] | None:
         track = tracks.get(path) or {}
         mark = str(track.get("file_mark") or "")
-        if not mark and noted_identity is None:
-            return None
         try:
             found = os.stat(path)
             identity = file_identity(path, found)
@@ -152,6 +150,8 @@ def check_edited_songs(
             return None
         if stamps is not None:
             stamps[path] = [found.st_size, found.st_mtime]
+        if not mark and noted_identity is None:
+            return identity, True, False  # nothing to compare with; the save's record still names the file
         shown = _shown_song(track, entries[path])
         noted = noted_identity(path) if noted_identity is not None and not mark else None
         if mark:

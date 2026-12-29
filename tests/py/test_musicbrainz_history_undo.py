@@ -146,6 +146,58 @@ def test_a_bonus_join_goes_back_while_applied_reads_undone_once_taken_apart_and_
         assert plan["questions"] == [], "it moves no file, so it asks nothing"
 
 
+_DISC_APART = "This disc is already back on its own album."
+_BONUS_APART = "These bonus songs are already back on their own album."
+_DISC_GONE = "Cannot undo: the disc's own album is no longer in the library. Nothing was changed."
+_BONUS_GONE = "Cannot undo: the bonus album is no longer in the library. Nothing was changed."
+
+
+@pytest.mark.parametrize(("key", "title", "edition", "disc_of_release", "apart", "gone"), [
+    ("band::harbor lights (cd 2)", "Harbor Lights (CD 2)", None, True, _DISC_APART, _DISC_GONE),
+    ("band::harbor lights (cd 2)", None, None, True, _DISC_APART, _DISC_GONE),
+    ("band::harbor lights extras", "Harbor Lights Extras", None, False, _BONUS_APART, _BONUS_GONE),
+    ("band::harbor lights", "Harbor Lights", "Bonus Disc", True, _BONUS_APART, _BONUS_GONE),
+    ("band::harbor lights bonus disc", None, None, True, _BONUS_APART, _BONUS_GONE),
+], ids=["a full disc", "a full disc whose album is gone", "bonus songs", "a bonus disc by its edition",
+        "a bonus disc whose album is gone"])
+def test_an_undo_that_cannot_be_done_speaks_of_a_full_disc_as_a_disc_and_of_bonus_songs_as_such(
+        key, title, edition, disc_of_release, apart, gone):
+    from music_app.services.musicbrainz_history_undo import _TAKE_APART_SQL, HistoryUndo
+    from music_app.services.scoped_relation_projection import _CONTEXT
+
+    row = {"state": "apart", "reason": "album_changed", "applied": False, "album_key": key, "album_title": title,
+           "edition": edition, "disc_of_release": disc_of_release}
+    record = {"kind": "bonus_join", "ids": [7], "undo_ref": "bonus_join:7", "undone": False, "library_id": 1,
+              "album_key": key, "album": {"album_title": title, "artist_name": "Band"}, "rows": [row]}
+    assert HistoryUndo({}).plan(record) == {"state": "refused", "reason": apart}
+
+    class Connection:
+        rolled_back, taken = 0, None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, _params=None):
+            self.sql = sql
+            return self
+
+        def fetchone(self):
+            return {_CONTEXT: {"library_id": 1}, _TAKE_APART_SQL: self.taken}.get(self.sql)
+
+        def rollback(self):
+            self.rolled_back += 1
+
+    connection = Connection()
+    undo = HistoryUndo({}, connect=lambda _url: connection)
+    assert undo._take_apart(record, None) == apart, "ended between the look and the undo"
+    connection.taken = {"away": [11], "bonus_exists": False, "album_ids": [1], "main_title": "Harbor Lights"}
+    assert undo._take_apart(record, None) == gone
+    assert connection.rolled_back == 2
+
+
 # -- Tags ------------------------------------------------------------------------------------------------------------
 
 def test_a_tag_write_records_only_the_fields_it_changed_per_file_of_a_known_track():

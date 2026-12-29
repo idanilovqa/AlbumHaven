@@ -80,21 +80,26 @@ def joined_disc_titles_sql(decisions: str = "library.local_album_musicbrainz_rel
 
 
 def disc_of_release_sql() -> str:
-    """Whether the albums of a join (``joins``) are matched to two discs of the join's one release, by their keys, and
-    the joined album holds as many songs as its disc has."""
+    """Whether the joined songs of a join (``joins``) are a whole disc of a release of several discs, by keyed reads:
+    of the release and disc their stored places name, which outlast their own album's row; else (a join decided apart
+    keeps no places, one by its name has none) of the disc their own album is matched to."""
     return """coalesce((
-          select own.disc_position = joins.bonus_disc and main_match.disc_position <> own.disc_position
-             and cardinality(joins.bonus_track_ids) = (
-               select jsonb_array_length(media.item -> 'tracks')
-               from integration.musicbrainz_releases edition
-               cross join lateral jsonb_array_elements(edition.media) as media(item)
-               where edition.mbid = own.release_mbid and media.item ->> 'position' = own.disc_position::text limit 1)
-          from library.local_album_musicbrainz_releases own
-          join library.local_album_musicbrainz_releases main_match
-            on main_match.library_id = own.library_id and main_match.album_key = joins.main_album_key
-           and main_match.state = 'release' and main_match.release_mbid = own.release_mbid
-          where own.library_id = joins.library_id and own.album_key = joins.bonus_album_key
-            and own.state = 'release' and own.release_mbid = joins.release_mbid), false)"""
+          select jsonb_array_length(edition.media) > 1 and cardinality(joins.bonus_track_ids) = (
+                   select jsonb_array_length(media.item -> 'tracks')
+                   from jsonb_array_elements(edition.media) as media(item)
+                   where media.item ->> 'position' = joined_disc.position limit 1)
+          from (
+            select joins.release_mbid as mbid, min(place.item ->> 'disc') as position
+            from jsonb_array_elements(joins.bonus_places) as place(item)
+            where joins.bonus_disc is not null
+            having count(distinct place.item ->> 'disc') = 1
+            union all
+            select own.release_mbid, own.disc_position::text
+            from library.local_album_musicbrainz_releases own
+            where joins.bonus_places is null and own.library_id = joins.library_id
+              and own.album_key = joins.bonus_album_key and own.state = 'release'
+          ) joined_disc
+          join integration.musicbrainz_releases edition on edition.mbid = joined_disc.mbid), false)"""
 
 
 def is_full_disc(disc_of_release: object, title: object, edition: object) -> bool:

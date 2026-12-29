@@ -63,6 +63,16 @@ NOT_RECORDED = "This write is no longer recorded, so it cannot be undone."
 ALREADY_APART = "These bonus songs are already back on their own album."
 # The bonus album's row is gone, and its name with it: no record of the join keeps the name.
 BONUS_ALBUM_GONE = "Cannot undo: the bonus album is no longer in the library. Nothing was changed."
+# The same two of a joined full disc.
+DISC_ALREADY_APART = "This disc is already back on its own album."
+DISC_ALBUM_GONE = "Cannot undo: the disc's own album is no longer in the library. Nothing was changed."
+
+
+def _joined_full_disc(record: Mapping[str, object]) -> bool:
+    """Whether a join's record is of a full disc. An album whose row is gone keeps its title in its key."""
+    [row] = record["rows"]
+    title = row.get("album_title") or str(row.get("album_key") or "").partition("::")[2]
+    return is_full_disc(row.get("disc_of_release"), title, row.get("edition"))
 
 
 def _taken_apart_message(title: str, count: int, main_title: str, elsewhere: Sequence[str] = (), *,
@@ -454,7 +464,7 @@ class HistoryUndo:
         if row["state"] == "apart" and row["reason"] == "user_apart":
             return {"state": "undone"}
         if row["state"] != "joined" or not row["applied"]:
-            return {"state": "refused", "reason": ALREADY_APART}
+            return {"state": "refused", "reason": DISC_ALREADY_APART if _joined_full_disc(record) else ALREADY_APART}
         return {"state": "ready", "questions": [], "work": {}}
 
     def _plan_tags(self, record) -> dict[str, object]:
@@ -673,6 +683,7 @@ class HistoryUndo:
             _CONTEXT, _first_row, publish_affected_relation_projection)
 
         library_id = int(record["library_id"])
+        full_disc = _joined_full_disc(record)
         with self._connect(self._database_url) as connection:
             connection.execute(relations.inventory_publication_advisory_lock_sql(caller="musicbrainz_undo"))
             connection.execute(relations.relation_projection_advisory_lock_sql())
@@ -680,13 +691,15 @@ class HistoryUndo:
             row = _first_row(connection.execute(_TAKE_APART_SQL, {"id": int(record["ids"][0])}))
             if context is None or row is None:
                 connection.rollback()
-                return LIBRARY_BUSY if context is None else ALREADY_APART
+                if context is None:
+                    return LIBRARY_BUSY
+                return DISC_ALREADY_APART if full_disc else ALREADY_APART
             row = _mapping(row)
             away = [int(track_id) for track_id in row["away"] or []]
             if away and not row["bonus_exists"]:
                 # No album to give the songs back to: the join stays as it is.
                 connection.rollback()
-                return BONUS_ALBUM_GONE
+                return DISC_ALBUM_GONE if full_disc else BONUS_ALBUM_GONE
             changed = apply_bonus_joins(connection, library_id, [int(album_id) for album_id in row["album_ids"] or []])
             try:
                 if changed:
@@ -701,7 +714,6 @@ class HistoryUndo:
                 connection.rollback()
                 return LIBRARY_BUSY
             title = str(record["album"].get("album_title") or "")
-            full_disc = is_full_disc(record["rows"][0].get("disc_of_release"), title, record["rows"][0].get("edition"))
             back = _mapping(_first_row(connection.execute(_GIVEN_BACK_SQL, {
                 "away": away, "library_id": library_id, "bonus_key": str(record["album_key"])})))
             logged = append_params(history.entry(

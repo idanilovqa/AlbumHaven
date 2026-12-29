@@ -3,9 +3,11 @@ separation pass on they are one album, headed by both discs' names, its title co
 real scan, the matcher's own join rule and the corrections, on isolated PostgreSQL."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from uuid import uuid4
 
+import pytest
 from psycopg.types.json import Jsonb
 
 from tests.e2e.support import isolatedPostgres
@@ -109,6 +111,38 @@ def test_live_two_cut_titled_folders_are_one_album_of_two_named_discs_under_the_
         assert _on(connection, second["track_ids"]) == {second["album_key"]}, "Undo gives the second disc back"
         assert _on(connection, first["track_ids"]) == {first["album_key"]}
         assert _gallery(connection, library_id, *keys) == set(keys)
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["its own album is gone", "the join has ended"])
+def test_live_an_undo_of_a_joined_disc_that_cannot_be_done_speaks_of_the_disc(watcher_repair_inventory, ended):
+    from music_app.services.musicbrainz_history_undo import DISC_ALBUM_GONE, DISC_ALREADY_APART, HistoryUndo
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    fixture = watcher_repair_inventory
+    fixture.seed(*_entries(fixture, CUT[0], 4, folder="Solenium One"),
+                 *_entries(fixture, CUT[1], 3, folder="Solenium Two"))
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        albums = _albums(connection, *CUT)
+        first, second = albums[CUT[0]], albums[CUT[1]]
+        library_id = first["library_id"]
+        outcome, now = _match(connection, [first, second])
+        _store_bonus_joins(connection, [outcome], [first["id"], second["id"]], now)
+        connection.commit()
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_disc_join")
+        if ended:  # As the matcher stores a set it finds no longer whole: apart, without places.
+            connection.execute("""update library.album_bonus_joins set state = 'apart', reason = 'album_changed',
+                main_album_key = null, main_signature = null, release_mbid = null, bonus_places = null, bonus_disc = null,
+                applied_at = null
+                where library_id = %s and bonus_album_key = %s""", (library_id, second["album_key"]))
+        else:
+            connection.execute("delete from library.local_albums where id = %s", (second["id"],))
+        connection.commit()
+
+    undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
+    assert asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None)) == {
+        "refused": DISC_ALREADY_APART if ended else DISC_ALBUM_GONE}
 
 
 def test_live_the_stored_changes_of_joined_albums_are_compared_again_once_by_the_background_refresh(

@@ -1166,9 +1166,10 @@ def test_a_missing_file_among_three_saves_the_other_two_and_names_the_one_not_sa
 
 
 def _replaced_file_error(_path):
-    from music_app.services.media_write_reservations import REPLACED_ERROR, MediaFileChanged
+    from music_app.services.media_write_reservations import MediaFileChanged
+    from music_app.services.tag_edit_left_alone import ANOTHER_FILE_IN_ITS_PLACE
 
-    return MediaFileChanged(REPLACED_ERROR)
+    return MediaFileChanged(ANOTHER_FILE_IN_ITS_PLACE)
 
 
 @pytest.mark.parametrize("edits", [{"genre": "Jazz"}, {"album": "Other"}], ids=["genre", "album"])
@@ -1188,12 +1189,13 @@ def test_a_file_exchanged_in_the_middle_of_a_save_is_left_out_and_named(config, 
     assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
 
 
-def test_a_save_whose_every_file_was_exchanged_tells_the_page_to_reopen_the_editor(config):
+def test_a_save_whose_every_file_was_exchanged_tells_the_page_that_nothing_was_saved(config):
     result, _paths, _media, _touched = _three_track_edit(
         config, edits={"genre": "Jazz"}, failing_error=_replaced_file_error, failing_index=(0, 1, 2))
 
     payload, _status = result
-    assert payload["code"] == "file_replaced" and "reopen Edit Tags" in payload["error"]
+    assert payload["code"] == "file_replaced"
+    assert payload["error"] == "Another file has taken this song's place, so nothing was saved."
     assert "failure_stage" not in payload
 
 

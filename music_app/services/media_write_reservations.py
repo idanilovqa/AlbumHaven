@@ -46,6 +46,7 @@ from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_watch_suppression import suppress_library_watch_events
 from music_app.services.postgres_connections import session_connection
 from music_app.services.storage_devices import file_identity
+from music_app.services.tag_edit_left_alone import ANOTHER_FILE_IN_ITS_PLACE
 
 FileIdentity = tuple[int, int]
 
@@ -70,7 +71,7 @@ GRANT_STATEMENT_MARK = "/* media-write-grant */"
 # that gives no name is logged as "unnamed", never as another.
 CALLERS = ("unnamed", "tag_edit", "watcher", "duplicate_removal")
 
-REPLACED_ERROR = "This file was replaced on disk; reopen Edit Tags to see its current tags."
+REPLACED_ERROR = "Another file has taken this song's place, so nothing was saved."
 GONE_ERROR = "This file is no longer on disk; reopen Edit Tags to see the album as it is now."
 
 # A row is live while its holder's backend is (pid and start, so a reused pid does not count) or, waiting,
@@ -338,7 +339,8 @@ class MediaWriteReservation:
             allowed = self._checked.get(local_path_key(raw_path), expected)
             if allowed is not None and actual is not None and actual != allowed:
                 self.read_again(raw_path)
-                raise MediaFileChanged(REPLACED_ERROR)
+                # Not REPLACED_ERROR: the save may keep its other files.
+                raise MediaFileChanged(ANOTHER_FILE_IN_ITS_PLACE)
             stored = self._stored_files.get(local_path_key(raw_path))
             # The file's other indexed paths change with it: the watcher must not re-read it under those either.
             with suppress_library_watch_events(stored.aliases if stored is not None else ()):

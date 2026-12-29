@@ -73,7 +73,7 @@ def test_another_file_at_the_path_stops_with_a_readable_error_and_a_reconcile(so
     held.queue_reconcile = (reconciled := []).append
     if checked:
         held.songs_checked({path: checked})
-    with pytest.raises(reservations.MediaFileChanged, match="replaced on disk"):
+    with pytest.raises(reservations.MediaFileChanged, match="another file has taken its place"):
         with held.verified_media_write(path):
             pytest.fail("another file must never be written")
     held.release()

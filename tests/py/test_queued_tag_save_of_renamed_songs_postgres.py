@@ -256,7 +256,7 @@ def test_live_other_tags_at_the_path_of_a_song_with_a_wrong_stored_length_are_no
 
     status, payload = _save_from_a_reopened_editor(route, first)
     assert (status, payload.get("code")) == (409, "file_replaced"), (status, payload)
-    assert payload.get("error") == "This file was replaced on disk; reopen Edit Tags to see its current tags."
+    assert payload.get("error") == "Another file has taken this song's place, so nothing was saved."
     assert _file_title(first) == route.entries[first]["title"], "a refused save writes nothing"
 
 
@@ -336,7 +336,7 @@ def test_live_repair_album_never_writes_into_another_song(songs):
     assert artists == {first: route.entries[second]["artist"], second: BROKEN_ARTIST}, (
         f"The repair of one song was written into another: {artists}")
     payload = decode_json(body)
-    assert payload.get("ok") is False and "replaced on disk" in str(payload.get("error")), (status, payload)
+    assert payload.get("ok") is False and "so nothing was saved" in str(payload.get("error")), (status, payload)
 
 
 def _is_free(path, *, within_seconds):

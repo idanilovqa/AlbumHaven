@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.12.235 - 2026-12-28
+
+- Gallery: when another gallery view is chosen while more albums are loading, the albums that were on their way are asked for again instead of staying away until the next scroll.
+
+## 0.12.234 - 2026-12-28
+
+- Covers: when automatic covers have been found, an open artist page or search reads only the changed albums' covers instead of loading the whole page again.
+- Covers: a cover the app found by itself while it looks through a music folder is no longer replaced by the older one, as long as the album's files have not changed.
+- While the app looks through a whole music folder for changes, saving no longer waits for minutes. A tag save in that folder can still wait for some seconds.
+- Looking through a whole music folder for changes takes less than half the time when little has changed.
+- Problematic Files: the list keeps its place after a repair.
+- Phone: the menu icon and the back arrow stand level with the title.
+- Settings: while the list of problematic files loads, album preloads that have not been sent yet wait for it. A click on an album never waits.
+
 ## 0.12.233 - 2026-12-27
 
 - Android: when you come back to the app after music played in the background, the player shows the current song and time at once. Before, it ran through every song and position played in the meantime. If the album has ended, its last song stands there as finished.

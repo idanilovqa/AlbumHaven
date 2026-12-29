@@ -96,6 +96,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/home/reviews/{review_id:int}/image"): "library.releases.read",
     ("GET", "/home/shop-editions"): "library.releases.read",
     ("GET", "/home/shop-editions/{link_id:int}/image"): "library.releases.read",
+    ("GET", "/album-covers"): "library.browse.read",
     ("GET", "/album-details"): "library.browse.read",
     ("GET", "/utilities/problematic-files"): "library.problems.read",
     ("GET", "/utilities/problematic-files/detail"): "library.problems.read",

@@ -69,6 +69,55 @@ test('PF first-visible timing shares the click boundary and does not replace ful
   assert.equal(events.at(-1), 'unlisten');
 });
 
+test('PF open times separate the page from the test and name what held the page', async (t) => {
+  const { measureProblematicFilesSettingsOpenWithNetworkEvidence } = await importFile('helpers/utilityPerformanceHelpers.js');
+  let now = 5000;
+  t.mock.method(Date, 'now', () => now);
+  const script = { duration: 90.4, invokerType: 'event-listener', sourceFunctionName: 'openUtilityModal',
+    sourceURL: 'http://localhost/static/js/runtime-bundle.js?v=private', forcedStyleAndLayoutDuration: 30 };
+  let disconnected = 0;
+  const browser = vm.createContext({
+    setTimeout: (callback) => callback(),
+    performance: { timeOrigin: 4000 },
+    state: { utility: { problematicDiagnostics: { summaryLoad: {
+      requestMs: 80, parseMs: 2, stateCommitMs: 3, renderMs: 40, totalMs: 130, recordedAt: new Date(5190).toISOString(), itemCount: 50,
+    } } } },
+    PerformanceObserver: class {
+      static supportedEntryTypes = ['long-animation-frame'];
+      observe(options) { assert.deepEqual({ ...options }, { type: 'long-animation-frame', buffered: true }); }
+      takeRecords() {
+        return [{ startTime: 200, duration: 100 }, { startTime: 1010, duration: 60 }, { startTime: 1100, duration: 120, renderStart: 1200, scripts: [script] }];
+      }
+      disconnect() { disconnected += 1; }
+    },
+  });
+  const page = {
+    ...summaryResponsePage(), on: () => {}, off: () => {},
+    evaluate: async (read, argument) => {
+      if (argument === undefined) return { sequence: 0, preemptions: [] };
+      assert.equal(now, 5300, 'the page is read only after both readiness checks have ended');
+      return vm.runInContext(`(${read})`, browser)(argument);
+    },
+  };
+  const { openTimes, firstVisibleMs } = await measureProblematicFilesSettingsOpenWithNetworkEvidence(page, {
+    prepareToOpenSettings: async () => {}, openSettings: async () => { now = 5130; },
+  }, {
+    waitForFirstVisible: async () => { now = 5225; },
+    waitForReady: async () => { await new Promise(setImmediate); now = 5300; },
+  });
+  assert.equal(firstVisibleMs, 225);
+  assert.equal(disconnected, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(openTimes)), {
+    openReturnedMs: 130,
+    pageFinishedMs: 190,
+    load: { requestMs: 80, parseMs: 2, stateCommitMs: 3, renderMs: 40, totalMs: 130 },
+    longFrames: [
+      { startMs: 100, durationMs: 120, renderStartMs: 200, scripts: ['90 ms event-listener openUtilityModal runtime-bundle.js forced layout 30 ms'] },
+      { startMs: 10, durationMs: 60, renderStartMs: null, scripts: [] },
+    ],
+  });
+});
+
 test('PF first-visible evidence is retained when full readiness fails', async () => {
   const { measureProblematicFilesSettingsOpenWithNetworkEvidence } = await importFile('helpers/utilityPerformanceHelpers.js');
   const readyFailure = new Error('Authoritative full readiness failed');

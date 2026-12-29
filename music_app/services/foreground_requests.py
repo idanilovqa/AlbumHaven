@@ -59,6 +59,8 @@ YIELD_SECONDS = 0.001
 YIELD_WORK_RATIO = 9
 _gives_up: ContextVar[bool] = ContextVar("album_haven_gives_the_interpreter_up", default=False)
 _yielded = local()
+# Inside `holding_a_lock` nothing steps aside: a request in flight can be waiting for that very lock.
+_holds_a_lock: ContextVar[bool] = ContextVar("album_haven_holds_a_lock", default=False)
 # A request whose response starts later than this after its arrival is logged with the time of each step
 # (FTC-GALLERY-NAV-032: a gallery page waited 3.07 s before its handler ran, and nothing said where).
 SLOW_REQUEST_LOG_SECONDS = 1.0
@@ -187,7 +189,7 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
     competing with it for the interpreter and the database. Request code never waits here (11-29: a search
     during a full rescan was twice as slow while the scan loaded and grouped its whole file cache).
     Returns the seconds it waited."""
-    if _handling_request.get() or not busy():
+    if _handling_request.get() or _holds_a_lock.get() or not busy():
         return 0.0
     started = monotonic()
     wait_until_idle(max_wait_seconds)
@@ -257,6 +259,17 @@ def giving_the_interpreter_up() -> Iterator[None]:
         yield
     finally:
         _gives_up.reset(token)
+
+
+@contextmanager
+def holding_a_lock() -> Iterator[None]:
+    """For a transaction that holds a lock requests can wait for: `pause` no longer steps aside for them, which only
+    made both wait. In `giving_the_interpreter_up` it still gives way, a quarter of its work at most."""
+    token = _holds_a_lock.set(True)
+    try:
+        yield
+    finally:
+        _holds_a_lock.reset(token)
 
 
 @contextmanager

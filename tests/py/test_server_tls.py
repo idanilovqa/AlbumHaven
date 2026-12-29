@@ -6,7 +6,11 @@ import ipaddress
 from pathlib import Path
 import socket
 import ssl
-from concurrent.futures import ThreadPoolExecutor
+import sys
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -150,6 +154,78 @@ def test_failed_atomic_replacement_preserves_previous_certificate(tmp_path, monk
     assert list(path.parent.iterdir()) == [path]
 
 
+def _other_threads():
+    frames = sys._current_frames()
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread() and thread.ident in frames:
+            at = traceback.extract_stack(frames[thread.ident])[-1]
+            yield f"{thread.name} is in {at.name} ({Path(at.filename).name}:{at.lineno})"
+
+
+def _exchange_over_tls(server_context, client_context, *, timeout=5):
+    """One verified handshake, a ping and its pong. A failure says what both sides did, and when."""
+    server_socket, client_socket = socket.socketpair()
+    server_socket.settimeout(timeout)
+    client_socket.settimeout(timeout)
+    began = time.perf_counter()
+    steps = []
+
+    def note(step):
+        steps.append(f"{(time.perf_counter() - began) * 1000:.0f} ms: {step}")
+
+    def serve():
+        note("the server thread runs")
+        try:
+            with server_socket:
+                server_socket.recv(1, socket.MSG_PEEK)
+                note("the client's first bytes reached the server")
+                with server_context.wrap_socket(server_socket, server_side=True) as connection:
+                    note("the server finished its handshake")
+                    assert connection.recv(4) == b"ping"
+                    connection.sendall(b"pong")
+        except Exception as error:
+            note(f"the server raised {type(error).__name__}: {error}")
+            raise
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(serve)
+        # The handshake is its own call: a handshake inside wrap_socket closes the socket when it fails, and the
+        # server would be leaving before anybody has looked where it stood.
+        connection = client_context.wrap_socket(
+            client_socket, server_hostname="10.0.0.164", do_handshake_on_connect=False)
+        with connection:
+            try:
+                connection.do_handshake()
+                connection.sendall(b"ping")
+                assert connection.recv(4) == b"pong"
+            except Exception as error:
+                note(f"the client raised {type(error).__name__}: {error}")
+                steps.extend(_other_threads())
+                connection.close()
+                wait([future], timeout=5)
+                raise AssertionError("The TLS exchange failed.\n" + "\n".join(steps)) from error
+        future.result(timeout=timeout)
+
+
+def test_a_failed_tls_exchange_says_what_its_server_did(tmp_path):
+    options = _options(tmp_path)
+
+    class SilentServer:
+        def wrap_socket(self, connection, **_kwargs):
+            connection.settimeout(5)
+            while connection.recv(4096):  # it reads and never answers, until the client has given up
+                pass
+            raise ConnectionError("made-up server failure")
+
+    client_context = ssl.create_default_context(cafile=options["ssl_certfile"])
+    with pytest.raises(AssertionError) as failure:
+        _exchange_over_tls(SilentServer(), client_context, timeout=0.2)
+    report = str(failure.value)
+    for step in ("the server thread runs", "the client's first bytes reached the server", "the client raised",
+                 "is in wrap_socket (test_server_tls.py", "the server raised ConnectionError: made-up server failure"):
+        assert step in report
+
+
 def test_generated_certificate_supports_real_verified_tls_handshake(tmp_path):
     options = _options(tmp_path)
     cert = _certificate(options)
@@ -157,21 +233,7 @@ def test_generated_certificate_supports_real_verified_tls_handshake(tmp_path):
     server_context.load_cert_chain(options["ssl_certfile"])
     client_context = ssl.create_default_context()
     client_context.load_verify_locations(cadata=cert.public_bytes(serialization.Encoding.PEM).decode())
-    server_socket, client_socket = socket.socketpair()
-    server_socket.settimeout(5)
-    client_socket.settimeout(5)
-
-    def serve():
-        with server_socket, server_context.wrap_socket(server_socket, server_side=True) as connection:
-            assert connection.recv(4) == b"ping"
-            connection.sendall(b"pong")
-
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(serve)
-        with client_socket, client_context.wrap_socket(client_socket, server_hostname="10.0.0.164") as connection:
-            connection.sendall(b"ping")
-            assert connection.recv(4) == b"pong"
-        future.result(timeout=5)
+    _exchange_over_tls(server_context, client_context)
 
 
 @pytest.mark.parametrize("reload", [False, True])

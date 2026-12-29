@@ -23,8 +23,10 @@ PINNED_VERSION = 19
 # refresh_release_groups (0938) looks release groups up again for their genres and decides nothing.
 # A group's original release (group_original, 0957) is stored for the series lists and decides nothing.
 # 19: orders kept whole, fewer certain short albums, restarted numbers, groups of the album's year, names of untagged
-# files and folders; 0967 queues the albums these can change, so its scope is "named".
-PINNED_FINGERPRINT = "cdb26b48c4f1f4936133e5baca1ed97b3d6bc1e190a885a973b406e2c2371293"
+# files and folders; letters of another script in a Latin word count as the ones they look like
+# (an album without a release is asked again each week, so 0967 need not name it); 0967 queues the albums the others
+# can change, so its scope is "named".
+PINNED_FINGERPRINT = "d24b29974c67c9763a19277db18d0624b604fe509a149f128623a74030cf479e"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

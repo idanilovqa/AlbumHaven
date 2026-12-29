@@ -1423,7 +1423,8 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
       let scroller = document.querySelector('.edits-queue-controls').parentElement;
       while (!/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
       const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      scroller.scrollTop = document.querySelector('#edits-queue-case [data-edits-queue-row]').getBoundingClientRect().height * 60;
+      // The first page's 50 rows and, above them, the headings and the other kinds, up to 13 rows' height.
+      scroller.scrollTop = document.querySelector('#edits-queue-case [data-edits-queue-row]').getBoundingClientRect().height * 70;
       await frames();
       editsQueue.selected = new Set([editsQueue.pages['applied:case'].rows[70].id]);
       renderUtilityEditsQueue();

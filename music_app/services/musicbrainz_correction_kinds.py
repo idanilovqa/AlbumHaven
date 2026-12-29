@@ -1446,7 +1446,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             # An ambiguous pairing does not tell which song a song's change is for.
             row["mode"] = "auto" if not kept and (row["kind"] in automatic and not review_whole or _is_small_fix(row)
                                                   and quality != "ambiguous") else "review"
-    _hold_taken_numbers(rows, album, pairs)
+    # A joined disc is a disc of its own, whatever number its files are tagged with: it takes none of the album's.
+    _hold_taken_numbers(rows, own_songs, own_pairs)
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
     # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.
     review_whole = review_whole and any(row["mode"] == "review" and row["kind"] != "original_year" for row in rows)

@@ -1699,27 +1699,31 @@ def test_the_songs_of_a_joined_disc_of_the_albums_own_release_are_corrected_as_t
     assert [row for row in rows if row[1] == "track_number"] == []
 
 
-def test_a_joined_disc_beside_two_copies_of_a_song_with_different_titles():
-    """Two files of the album are paired to its first song, one titled as another song; a joined disc's song stands at
-    that place too. The copies' own changes are the same with the joined disc and without it."""
-    def rows(joined):
-        album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT)
-        for track, track_id in zip(album["tracks"], (11, 12)):
-            track["track_id"] = track_id
-        album["tracks"].append({**album["tracks"][0], "title": "night one", "track_id": 13})
-        album["pairing_entries"] = [_entry(1, 1, 11), _entry(2, 2, 12), _entry(1, 1, 13)]
-        if joined:
-            album["media"].append({"position": 2, "tracks": [
-                {"position": 1, "title": "Evening One", "artist_credit": [{"name": "Band"}]}]})
-            album["other_discs_local"] = True
-            album["joined_discs"] = [{"track_ids": [31], "disc_title": "", "bonus_title": "Album CD2",
-                                      "main_title": "Album", "joined_under": "Album", "edition": None}]
-            album["tracks"].append({"track_id": 31, "disc_number": 1, "track_number": 1, "title": "Evening One",
-                                    "artist": "Band"})
-            album["pairing_entries"].append(_entry(1, 1, 31, release_disc=2))
-        return [(row.get("local_track_id"), row["field"], row["proposed_value"]) for row in compare_album(album)["rows"]]
-
-    assert sorted(rows(joined=True), key=str) == sorted([*rows(joined=False), (31, "disc_number", "2")], key=str)
+@pytest.mark.parametrize("matched", [True, False], ids=["a disc of the album's release", "a disc of no known release"])
+def test_a_joined_disc_beside_two_copies_with_different_titles_and_an_own_song_at_their_place(matched):
+    """The copies keep their numbers and the album's own song follows its last track, by itself, though the joined
+    disc has a song of that number too; the joined disc's songs keep theirs."""
+    album = _two_copies()
+    album["tracks"].append({"disc_number": None, "track_number": 2, "title": "Night One (Bonus Track)", "artist": "Band",
+                            "track_id": 120})
+    evening = [f"Evening Air {number}" for number in range(1, 9)]
+    album["tracks"] += [{"disc_number": None, "track_number": number, "title": title, "artist": "Band",
+                         "track_id": 200 + number} for number, title in enumerate(evening, start=1)]
+    album["joined_discs"] = [{"track_ids": list(range(201, 209)), "disc_title": "", "bonus_title": "Album CD2",
+                              "main_title": "Album", "joined_under": "Album", "edition": None}]
+    if matched:
+        album["other_discs_local"] = True
+        album["media"].append({"position": 2, "tracks": [
+            {"position": number, "title": title, "artist_credit": [{"name": "Band"}]}
+            for number, title in enumerate(evening, start=1)]})
+        album["pairing_entries"] += [_entry(number, number, 200 + number, release_disc=2) for number in range(1, 9)]
+    rows = compare_album(album)["rows"]
+    assert [(row.get("local_track_id"), row["current_value"], row["proposed_value"], row["mode"]) for row in rows
+            if row["field"] == "track_number"] == [(120, "2", "7", "auto")]
+    # Songs 7 and 8 are alone at their places, so their rows name no track.
+    assert [(row["track_number"], row.get("local_track_id")) for row in rows
+            if row["field"] == "disc_number" and row["proposed_value"] == "2"] == (
+        [*((number, 200 + number) for number in range(1, 7)), (7, None), (8, None)] if matched else [])
 
 
 def test_of_two_files_paired_to_one_release_song_at_one_place_only_the_release_song_pairs():

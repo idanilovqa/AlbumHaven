@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -15,11 +16,21 @@ import pytest
 BEFORE = "c80e5b3f6bb808b44d4711aebd2b489f4703a349"
 ROUNDS = 8
 CASES = ("tests/py/test_musicbrainz_loose_track_edits_live.py::test_live_the_time_of_a_loose_tracks_decisions_is_printed",
-         "tests/py/test_musicbrainz_loose_tracks_live.py::test_live_the_time_of_a_loose_tracks_stored_match_is_printed")
-NAMES = ("decision", "save, changed match", "save, same match again")
+         "tests/py/test_musicbrainz_loose_tracks_live.py::test_live_the_time_of_a_loose_tracks_stored_match_is_printed",
+         # The same on one kept connection, as the app's pool gives them.
+         "tests/py/test_loose_times_warm_live.py")
+WARM = "tests/py/test_loose_times_warm_live.py"
+NAMES = ("decision", "save, changed match", "save, same match again",
+         "decision, kept connection", "save, changed match, kept connection", "save, same match again, kept connection",
+         "first decision on a connection", "first save on a connection")
 _TIMES = (re.compile(r"\[loose-decision\] median ([\d.]+) ms"),
           re.compile(r"\[loose-save\] a changed match: median ([\d.]+) ms"),
-          re.compile(r"the same match again: median ([\d.]+) ms"))
+          re.compile(r"\[loose-save\] .*the same match again: median ([\d.]+) ms"),
+          re.compile(r"\[loose-decision-warm\] median ([\d.]+) ms"),
+          re.compile(r"\[loose-save-warm\] a changed match: median ([\d.]+) ms"),
+          re.compile(r"\[loose-save-warm\] .*the same match again: median ([\d.]+) ms"),
+          re.compile(r"\[loose-decision-warm\] .*the first ([\d.]+) ms"),
+          re.compile(r"\[loose-save-warm\] a changed match: median [\d.]+ ms, the first ([\d.]+) ms"))
 HERE = Path(__file__).resolve().parents[2]
 
 
@@ -28,7 +39,7 @@ def _git(*arguments, cwd=HERE):
 
 
 def _timed(checkout):
-    """The three medians (ms) one run of both timing tests prints in ``checkout``."""
+    """The medians (ms) one run of the timing tests prints in ``checkout``."""
     done = subprocess.run([sys.executable, "-m", "pytest", *CASES, "-q", "-s", "-p", "no:cacheprovider"], cwd=checkout,
                           capture_output=True, text=True, timeout=600, env={**os.environ, "PYTHONPATH": str(checkout)})
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-1500:]
@@ -45,6 +56,8 @@ def test_live_a_loose_tracks_times_before_and_now_in_alternating_rounds(tmp_path
     _git("init", "-q", cwd=before)
     _git("fetch", "-q", "--depth", "1", f"{server}/{repository}.git", BEFORE, cwd=before)
     _git("checkout", "-q", "--detach", "FETCH_HEAD", cwd=before)
+    # The kept-connection timing is this commit's own file: the commit compared with runs the same one.
+    shutil.copyfile(HERE / WARM, before / WARM)
     sides = {"before": before, "now": HERE, "before again": before}
     order = list(sides)
     rounds = []
@@ -61,10 +74,10 @@ def test_live_a_loose_tracks_times_before_and_now_in_alternating_rounds(tmp_path
         # Passes where the change is no larger than two runs of the same commit differ by.
         verdict = "passes" if statistics.median(changed) <= statistics.median(map(abs, noise)) else "FAILS"
         lines.append(
-            f"[loose-paired] {name} {verdict}: now less before, median {statistics.median(changed):+.2f} ms "
-            f"(rounds {' '.join(f'{value:+.2f}' for value in changed)}); before again less before, median "
-            f"{statistics.median(noise):+.2f} ms, median of its sizes {statistics.median(map(abs, noise)):.2f} ms "
-            f"(rounds {' '.join(f'{value:+.2f}' for value in noise)}); medians before "
+            f"[loose-paired] {name} {verdict}: now less before, median {statistics.median(changed):+.3f} ms "
+            f"(rounds {' '.join(f'{value:+.3f}' for value in changed)}); before again less before, median "
+            f"{statistics.median(noise):+.3f} ms, median of its sizes {statistics.median(map(abs, noise)):.3f} ms "
+            f"(rounds {' '.join(f'{value:+.3f}' for value in noise)}); medians before "
             f"{statistics.median(taken['before'][at] for taken in rounds):.2f}, now "
             f"{statistics.median(taken['now'][at] for taken in rounds):.2f} ms")
     with capsys.disabled():

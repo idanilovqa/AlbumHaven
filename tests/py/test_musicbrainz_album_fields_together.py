@@ -181,10 +181,10 @@ def _unrelated(**extra):
                   certain_match=True, proposals=[_YEAR], **extra)
 
 
-def test_an_unrelated_title_and_artist_apply_only_where_the_songs_prove_the_release_whole():
+def test_an_unrelated_title_applies_only_where_the_songs_prove_the_release_whole_and_the_artist_once_approved():
     names = ("album", 0), ("album_artist", 0)
     whole = _modes(_perfect(_unrelated()))
-    assert [whole[name] for name in names] == ["auto", "auto"]
+    assert [whole[name] for name in names] == ["auto", "review"], "another artist's name waits however certain"
     missing = _perfect(_unrelated())
     missing["media"][0]["tracks"].append({"position": 3, "title": "Hidden Song", "length": 200_000})
     for held in (_unrelated(), _uncertain_lengths(_unrelated()), missing):
@@ -201,6 +201,6 @@ def test_one_disc_is_measured_by_its_own_songs_and_a_placeholder_is_no_name():
     disc["media"][0]["position"] = 2
     disc["media"].insert(0, {"position": 1, "title": "", "tracks": [{"position": 1, "title": "Other"}]})
     disc["pairing"] = {"match_quality": "order_exact", "pairing": {(1, 1): (2, 1), (1, 2): (2, 2)}}
-    assert _modes(_perfect(disc))[("album_artist", 0)] == "auto"
+    assert _modes(_perfect(disc))[("year", 0)] == "auto"
     nameless = _modes({**_unrelated(), "title": "Unknown Album", "artist_name": "Unknown Artist"})
     assert nameless[("album", 0)] == nameless[("album_artist", 0)] == "auto"

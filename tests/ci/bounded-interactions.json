@@ -21495,7 +21495,7 @@
     },
     {
       "id": "py:services/scan_cache_persistence.py#_publish_album_credits",
-      "action": "Republish the affected albums' credits, cover and year; each kept local user cover choice gets at most one stat, and follows its file or shows absent as proven before the lock",
+      "action": "Republish the affected albums' credits, cover and year; each kept local user cover choice follows its file or shows absent as proven before the lock; at most 20 choices without a valid proof get one stat each",
       "entrypoints": [
         "py:music_app/services/scan_cache_persistence.py#_publish_album_credits:publisher:name"
       ],
@@ -21509,21 +21509,21 @@
       "workClass": "affected-set",
       "proof": "contract",
       "cardinalities": {
-        "small": 10,
-        "production": 200
+        "small": 200,
+        "production": 1000
       },
       "budgets": {
-        "stat_calls": 200,
+        "stat_calls": 20,
         "open_calls": 0,
         "filesystem_enumerations": 0
       },
       "growth": {
-        "metric": "open_calls",
+        "metric": "stat_calls",
         "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_absent_user_cover_bounded_contracts.py::test_an_album_publication_checks_the_disk_only_for_absent_user_choices",
       "testIdentity": "test_an_album_publication_checks_the_disk_only_for_absent_user_choices",
-      "rollback": "A folder listing, or reading every chosen file, per published album makes filesystem_enumerations or open_calls grow and the contract fails; stat_calls stays one per kept user choice (owner, 2026-12-07: absent chosen cover)."
+      "rollback": "A folder listing, or reading every chosen file, per published album makes filesystem_enumerations or open_calls grow and the contract fails; a stat per kept user choice under the lock makes stat_calls grow with the published albums (owner, 2026-12-07: absent chosen cover)."
     },
     {
       "id": "py:services/scan_cache_persistence.py#_published_artist_count_sql",

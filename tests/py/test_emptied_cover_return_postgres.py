@@ -425,6 +425,9 @@ def test_live_the_look_costs_what_its_emptied_albums_cost_at_any_library_size(wa
         # Four albums in one batch, two brought back: a listing and a picture read each; of the two shown the
         # size, and their date once more under the lock. A connection for the library, the batch's read, its writes
         # and the completion, one at a time.
+        # The 500 rows bound the large library. In the small one the planner may read a table of a few pages whole,
+        # which is cheaper and costs more rows than the large one's reads by key: no row limit applies there, and
+        # small_reads_by_key proves instead that every such read can go by key.
         budgets={"filesystem_enumerations": 4, "open_calls": 6, "stat_calls": 4, "pool_leases": 4,
                  "leases_held_across_io": 0, "sql_statements": 14, "worker_wakes": 1, "scanned_rows": 500},
         growth=("sql_statements", 0),

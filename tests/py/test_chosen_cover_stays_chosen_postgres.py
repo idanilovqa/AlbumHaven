@@ -318,8 +318,12 @@ def test_live_a_save_passes_while_the_disk_holds_a_picture(chosen, monkeypatch, 
 
 @selections
 @publications
-def test_live_a_file_changed_after_it_was_read_is_not_taken(chosen, monkeypatch, selection, publication):
+@pytest.mark.parametrize("replaced", ["before the last check", "after the last check"])
+def test_live_a_file_changed_after_it_was_read_does_not_stay_the_cover(chosen, monkeypatch, selection, publication, replaced):
+    """The moved picture is replaced by another between its proof and the publication's lock. Before the last check of
+    its date and size it is not taken. After it, the next scan finds that it is not the file the choice followed."""
     from music_app.services import scan_cache_persistence
+    from music_app.services.chosen_cover_files import ChosenCoverDisk
 
     fixture, song = chosen
     folder = Path(song["path"]).parent
@@ -328,20 +332,33 @@ def test_live_a_file_changed_after_it_was_read_is_not_taken(chosen, monkeypatch,
     before = _choose(fixture, selection, cover)
     renamed = folder.with_name("Renamed")
     shutil.move(folder, renamed)
-    moved, lock, replaced = renamed / cover.name, scan_cache_persistence._inventory_publication_advisory_lock_sql, []
+    moved, song, done = renamed / cover.name, {**song, "path": str(renamed / "01.flac")}, []
+    owner, name = ((ChosenCoverDisk, "ask_again") if replaced == "before the last check"
+                   else (scan_cache_persistence, "_inventory_publication_advisory_lock_sql"))
+    step = getattr(owner, name)
 
-    def replaced_before_the_lock(**options):
-        if not replaced:
+    def replace_first(*args, **options):
+        if not done:
             moved.write_bytes(_jpeg("different", EDGE))
-            replaced.append(True)
-        return lock(**options)
+            done.append(True)
+        return step(*args, **options)
 
     with monkeypatch.context() as patch:
-        patch.setattr(scan_cache_persistence, "_inventory_publication_advisory_lock_sql", replaced_before_the_lock)
-        _publish(fixture, song, publication, folder=renamed)
-    assert replaced
-    _assert_shown(fixture, selection, cover, before=before)  # left as it was: not the other picture
+        patch.setattr(owner, name, replace_first)
+        _publish(fixture, song, publication)
+    assert done
+    if replaced == "before the last check":
+        _assert_shown(fixture, selection, cover, before=before)  # left as it was: not the other picture
+    else:
+        _assert_shown(fixture, selection, moved, before=before)
+        _publish(fixture, song, publication)
+        _assert_absent(fixture)
+        assert "followed_cover" not in _albums(fixture)["Chosen Album"]["metadata"]
 
     moved.write_bytes(CHOSEN)
-    _publish(fixture, {**song, "path": str(renamed / "01.flac")}, publication)
+    _publish(fixture, song, publication)
     _assert_shown(fixture, selection, moved, before=before)
+    assert _albums(fixture)["Chosen Album"]["metadata"]["followed_cover"]["path"] == str(moved)
+    _publish(fixture, song, publication)
+    _assert_shown(fixture, selection, moved, before=before)
+    assert "followed_cover" not in _albums(fixture)["Chosen Album"]["metadata"], "the found file is compared for ever"

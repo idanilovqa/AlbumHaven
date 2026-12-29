@@ -168,7 +168,45 @@ def test_the_search_goes_in_batches_and_stops_between_two_albums_when_the_app_st
 
     assert list(prove(lambda: False)) == [1, 2, 3, 4]
     assert asked == [0, 2, 4]
-    proofs = prove(lambda: len(read) == 2)
-    assert list(proofs) == [1, 2]
+    assert prove(lambda: len(read) == 2) == {}, "files that were not compared once more count as proven"
     assert read == [tmp_path / "Album 1" / "chosen.jpg", tmp_path / "Album 2" / "chosen.jpg"]
-    assert [proof.change["cover_path"] for proof in proofs.values()] == list(map(str, read))
+
+    def replaced_later(path):
+        if path == tmp_path / "Album 4" / "chosen.jpg":  # a picture proven long before the search ends
+            (tmp_path / "Album 1" / "chosen.jpg").write_bytes(b"another picture")
+        return real(path)
+
+    monkeypatch.setattr(cover_workflow, "cover_revision_and_stamp", replaced_later)
+    proofs = prove(lambda: False)
+    assert proofs[1].change is None, "a file changed since it was read is followed"
+    for number in (2, 3, 4):
+        moved, change = tmp_path / f"Album {number}" / "chosen.jpg", proofs[number].change
+        assert change["cover_path"] == str(moved)
+        assert (change["file_date"], change["file_size"]) == (moved.stat().st_mtime_ns, moved.stat().st_size)
+
+
+def test_a_library_that_goes_silent_after_the_proofs_is_asked_once_more(monkeypatch, tmp_path):
+    root = tmp_path / "library"
+    (root / "Album").mkdir(parents=True)
+    disk = ChosenCoverDisk(lambda: [str(root)])
+    gone = [root / "Album" / f"{number}.jpg" for number in range(3)]
+    assert all(disk.is_gone(path, "") for path in gone)
+    asked = []
+
+    def silent(path, *_args, **_options):
+        asked.append(path)
+        raise _missing(3)
+
+    monkeypatch.setattr(chosen_cover_files.os, "stat", silent)
+    monkeypatch.setattr(chosen_cover_files.os, "scandir", silent)
+    disk.ask_again()
+    assert not any(disk.holds(str(path), None) for path in gone), "a silent drive proves that a file is gone"
+    assert asked == [gone[0], root]
+
+
+def test_the_stamp_of_a_followed_cover_belongs_to_its_own_place_and_bytes():
+    followed = {"path": "a.jpg", "cover_revision": "r", "date": 5, "size": 7}
+    stamp = chosen_cover_files.followed_cover_stamp
+    assert stamp({"cover_path": "a.jpg", "cover_revision": "r", "followed_cover": followed}) == (5, 7)
+    for other in ({"cover_path": "b.jpg"}, {"cover_revision": "s"}, {"followed_cover": None}):
+        assert stamp({"cover_path": "a.jpg", "cover_revision": "r", "followed_cover": followed, **other}) is None

@@ -1,8 +1,9 @@
-"""Bounded-interaction contract: an album publication checks the disk only for a user's choice it did not read.
+"""Bounded-interaction contract: an album publication asks the disk about a fixed number of chosen covers at most.
 
 Owner (2026-12-07): a user's chosen picture that is gone from its stored path is shown as absent. The watcher's
-album publication (_publish_album_credits) learns that per album: at most one stat per kept choice, never a folder
-listing or a read of the chosen bytes; those are done before its lock (_prove_covers_of_snapshot). Throwaway database and generated files only.
+album publication (_publish_album_credits) learns that before its lock (_prove_covers_of_snapshot), which a user's save
+waits for. Under the lock: never a folder listing or a read of the chosen bytes, and at most _COVER_CHECKS_UNDER_LOCK
+stats, however many albums it publishes. Throwaway database and generated files only.
 """
 from __future__ import annotations
 
@@ -21,10 +22,13 @@ _ABSENT = 2
 
 def _publish(
     fixture, monkeypatch, album_count: int, *, renamed: str | None = None, before_the_lock: OperationCounts | None = None,
+    proofs_are: str | None = None,
 ) -> OperationCounts:
     """Publish ``album_count`` albums with a chosen cover each. ``_ABSENT`` of the covers are gone, or, with
     ``renamed``, each album's folder (or the one folder above them all) has another name than the stored paths.
-    ``before_the_lock`` counts what the proofs cost; the answer counts the publication alone, which holds the lock."""
+    ``before_the_lock`` counts what the proofs cost; the answer counts the publication alone, which holds the lock.
+    ``proofs_are``: "missing" for every album (a silent drive), or "outdated", as when the user chose anew since."""
+    from music_app.services.chosen_cover_files import CoverProof
     from music_app.services.publication_cancellation import NO_CANCELLATION
     from music_app.services.scan_cache_persistence import (
         _prove_covers_of_snapshot, _publish_album_credits, _synchronize_album_cover_file_entries_sql,
@@ -69,7 +73,8 @@ def _publish(
         covers[title].unlink()  # outside the app
 
     counts = OperationCounts()
-    proofs = {}
+    proofs = {"missing": {}, "outdated": {album_id: CoverProof("an earlier choice", None) for album_id, _key in album_ids},
+              None: None}[proofs_are]
     with fixture.adapter._connect_to_database() as connection:
         if before_the_lock is not None:
             keys = dict(zip((key for _id, key in album_ids), entries))
@@ -89,8 +94,9 @@ def _publish(
                 {"titles": list(covers)},
             ).fetchall()
         }
-    assert {title for title, path in shown.items() if path is None} == set(absent), "only the absent choices"
-    assert all(shown[title] == str(covers[title]) for title in covers if title not in absent)
+    noticed = set() if proofs_are == "missing" else set(absent)
+    assert {title for title, path in shown.items() if path is None} == noticed, "only the absent choices"
+    assert all(shown[title] == str(covers[title]) for title in covers if title not in noticed)
     return counts
 
 
@@ -111,8 +117,8 @@ def test_an_album_publication_checks_the_disk_only_for_absent_user_choices(watch
 @pytest.mark.parametrize("renamed", ["each album", "their parent"])
 def test_renamed_folders_are_searched_before_the_lock(watcher_repair_inventory, monkeypatch, capsys, renamed):
     """Before the lock, per album: one look at the old place, one at the new one and one read of the file there. A
-    missing folder is listed once, and so is each folder above it, however many albums it held. Under the lock, which
-    a user's save waits for: one look at the file that was read."""
+    missing folder is listed once, and so is each folder above it, however many albums it held. The file that was read
+    is looked at once more at the end. Under the lock, which a user's save waits for, the disk is not asked."""
     for size in (10, 200):
         counts = OperationCounts()
         locked = _publish(watcher_repair_inventory, monkeypatch, size, renamed=renamed, before_the_lock=counts)
@@ -120,6 +126,17 @@ def test_renamed_folders_are_searched_before_the_lock(watcher_repair_inventory, 
             for when, spent in (("before the lock", counts), ("under the lock", locked)):
                 print(f"\nCD {renamed} renamed, {size} albums, {when}: {spent.stat_calls} stats, "
                       f"{spent.open_calls} reads, {spent.filesystem_enumerations} folder listings")
-        assert (locked.stat_calls, locked.open_calls, locked.filesystem_enumerations) == (size, 0, 0)
-        assert (counts.stat_calls, counts.open_calls) == (2 * size, size)
+        assert (locked.stat_calls, locked.open_calls, locked.filesystem_enumerations) == (0, 0, 0)
+        assert (counts.stat_calls, counts.open_calls) == (3 * size, size)
         assert counts.filesystem_enumerations <= 3 + (size if renamed == "each album" else 0)
+
+
+@pytest.mark.parametrize(("proofs_are", "checks"), [("missing", 0), ("outdated", 20)])
+def test_albums_without_a_valid_proof_never_multiply_the_checks_under_the_lock(
+    watcher_repair_inventory, monkeypatch, proofs_are, checks,
+):
+    """An album that got no proof keeps its choice unasked until the next scan. A choice the user changed since its
+    proof is asked about, up to the fixed number."""
+    for size in (200, 1_000):
+        locked = _publish(watcher_repair_inventory, monkeypatch, size, proofs_are=proofs_are)
+        assert (locked.stat_calls, locked.open_calls, locked.filesystem_enumerations) == (checks, 0, 0), size

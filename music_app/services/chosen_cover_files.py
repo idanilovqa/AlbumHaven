@@ -4,8 +4,10 @@ A missing answer is not a missing file: a drive that is off, a share that does n
 cannot be read all report "not found" or fail. A chosen cover counts as gone only when its folder answered.
 
 A publication asks before it takes the inventory lock, which a user's save needs too: ChosenCoverDisk lists
-folders and reads pictures there, and each answer is a CoverProof. Under the lock ``still_holds`` compares only
-the date and size of the one file the proof rests on.
+folders and reads pictures there, compares each file's date and size once more at the end, and each answer is a
+CoverProof. Under the lock a proof is compared with the album's stored choice alone, never with the disk. The date
+and size stay with a choice that followed its file (``followed_cover``) until the next proof finds the same file
+there, so a picture replaced in between is not kept.
 """
 from __future__ import annotations
 
@@ -30,6 +32,15 @@ def absent_cover_path(metadata: Mapping[str, object]) -> str:
     return str(absent.get("path") or "")
 
 
+def followed_cover_stamp(album: Mapping[str, object]) -> Stamp | None:
+    """The date and size of the file the shown choice followed, until a later proof has found that file again."""
+    followed = album.get("followed_cover")
+    if not isinstance(followed, Mapping) or (followed.get("path"), followed.get("cover_revision")) != (
+            album.get("cover_path"), str(album.get("cover_revision") or "")):
+        return None
+    return int(followed["date"]), int(followed["size"])
+
+
 def own_cover_places(name: str, track_paths: Iterable[str]) -> list[Path]:
     """Where a cover called ``name`` lies when it moved along with these tracks: beside them or their disc folders."""
     places: dict[str, Path] = {}
@@ -49,17 +60,7 @@ class CoverProof:
     """What the disk said about one album's choice, for the state it was read in."""
 
     state: str
-    change: dict[str, object] | None  # what must change on the album, or None: the choice is where it was
-    path: str = ""  # the file the change rests on
-    stamp: Stamp | None = None  # None: no file there
-
-    def still_holds(self) -> bool:
-        try:
-            return file_stamp(self.path) == self.stamp
-        except FileNotFoundError:
-            return self.stamp is None
-        except OSError:
-            return False
+    change: dict[str, object] | None  # what must change on the album, or None: the choice stays as it is
 
 
 def choice_state(album: Mapping[str, object]) -> str:
@@ -121,6 +122,20 @@ class ChosenCoverDisk:
             except OSError as error:
                 self._proves_missing(path, error)  # a root that does not answer is not asked again
         return None
+
+    def ask_again(self) -> None:
+        """The roots and folders answer anew: one of them may have gone silent since."""
+        self._folders.clear()
+
+    def holds(self, path: str, stamp: Stamp | None) -> bool:
+        """The file still has this date and size, or, for None, is still not there."""
+        place = Path(path)
+        if self._is_silent(place):
+            return False
+        try:
+            return file_stamp(place) == stamp
+        except OSError as error:
+            return self._proves_missing(place, error) and stamp is None
 
     def _revision(self, path: Path) -> str:
         from music_app.services import cover_workflow  # its image libraries load with the first read

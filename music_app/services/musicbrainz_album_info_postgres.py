@@ -152,7 +152,7 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
         "track_pairing": json.dumps(edition.get("track_pairing") or [] if quality == "reordered" else []),
         "unpaired_release_positions": json.dumps(edition.get("unpaired_release_positions") or []
                                                  if quality else []),
-        "track_order_cause": edition.get("track_order_cause") if quality == "reordered" else None,
+        "track_order_cause": edition.get("track_order_cause") if quality in {"reordered", "order_exact"} else None,
         "track_order_differs": quality in {"reordered", "ambiguous"},
         "edition_placement": placement, "edition_own_tracks": json.dumps(own_tracks),
         "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind,

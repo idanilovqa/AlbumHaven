@@ -275,7 +275,8 @@ def _opens(monkeypatch):
     opened, open_file = [], metadata.MutagenFile
 
     def counted(source, *args, **kwargs):
-        opened.append(str(getattr(source, "name", source)))  # a path, or a file without its pictures
+        # A path, or a file opened without its pictures. A Path has a name too: only its last part.
+        opened.append(str(source if isinstance(source, (str, Path)) else source.name))
         return open_file(source, *args, **kwargs)
 
     monkeypatch.setattr(metadata, "MutagenFile", counted)

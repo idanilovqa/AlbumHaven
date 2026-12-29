@@ -387,3 +387,96 @@ def test_a_file_excluded_under_a_former_label_stays_excluded_and_its_rule_names_
 @pytest.mark.parametrize("former", ["Empty audio file", "Damaged audio file"])
 def test_a_filter_saved_under_a_former_label_finds_the_broken_files(former):
     assert browse._problematic_filter_reason(former) == "Broken Files"
+
+
+def _misread(name):
+    """A UTF-8 name read as Latin-1, as some copying programs leave it."""
+    return name.encode("utf-8").decode("latin-1")
+
+
+@pytest.mark.parametrize("broken,beside,found", [
+    ("01 - Harbor Lights.mp3", ["01 Harbor Lights.mp3"], ["01 Harbor Lights.mp3"]),
+    ("02 - " + _misread("Я") + ".mp3", ["02 - Я.mp3"], ["02 - Я.mp3"]),
+    ("03 " + _misread("Рассвет") + ".mp3", ["03 - Рассвет.flac"], ["03 - Рассвет.flac"]),
+    ("1-01 Harbor Lights.mp3", ["2-01 Harbor Lights.mp3", "1-01 - Harbor Lights.flac"], ["1-01 - Harbor Lights.flac"]),
+    # Nothing beside it, another song of that number, two songs of that number, another number, or no number at all.
+    ("01 - Harbor Lights.mp3", [], None),
+    ("01 - Harbor Lights.mp3", ["01 Morning Bell.mp3"], None),
+    ("01 - Harbor Lights.mp3", ["01 Harbor Lights.mp3", "01 Morning Bell.mp3"], None),
+    ("01 - Harbor Lights.mp3", ["02 Harbor Lights.mp3"], None),
+    ("Harbor Lights.mp3", ["Harbor Lights.flac"], None),
+])
+def test_a_broken_file_is_paired_by_the_number_and_title_of_the_two_file_names(broken, beside, found):
+    from music_app.services.broken_file_copies import files_of_the_same_song
+
+    folder = "D:\\Music\\Strays\\"
+    pairs = files_of_the_same_song([folder + broken], [folder + name for name in [broken, *beside]])
+    assert pairs == ({folder + broken: [folder + name for name in found]} if found else {})
+
+
+class _FolderReads:
+    """Answers the pairing's two reads; ``good`` holds each file's state."""
+
+    def __init__(self, good):
+        self.good, self.reads = good, 0
+
+    def execute(self, sql, params):
+        self.reads += 1
+        names = "scan_physical_parent as folder" in sql
+        rows = [{"root_id": 1, "folder": "d:/music/strays", "path": path} for path in self.good] if names else [
+            {"path": path, "entry": {"title": "Tag Title", "album": "Good Album", "bitrate": 320000}, "good": self.good[path],
+             "title": "Track", "duration_seconds": 200} for path in params["paths"]]
+        return type("Cursor", (), {"fetchall": lambda _self: rows})()
+
+
+@pytest.mark.parametrize("others,expected", [
+    ({"01 Song.mp3": True}, "01 Song.mp3"),
+    ({"01 Song.mp3": False}, None),                         # the file beside it is broken too
+    ({"01 Song.mp3": True, "01. Song.mp3": False}, "01 Song.mp3"),
+    ({"01 Song.mp3": True, "01 Song.flac": True}, None),    # two good files share number and title
+])
+def test_exactly_one_good_file_of_the_song_is_the_copy(others, expected):
+    from music_app.services.broken_file_copies import load_good_copies
+
+    folder, broken = "D:\\Music\\Strays\\", "D:\\Music\\Strays\\01 - Song.mp3"
+    connection = _FolderReads({broken: False, **{folder + name: good for name, good in others.items()}})
+    copies = load_good_copies(connection, [broken])
+    assert {path: copy["path"] for path, copy in copies.items()} == ({broken: folder + expected} if expected else {})
+    assert connection.reads <= 2
+    assert load_good_copies(connection, []) == {} and connection.reads <= 2, "No broken file, no read."
+
+
+def _good_copy():
+    return {"path": r"D:\Music\Artist\Album\01 Track.flac", "title": "Track", "album": "Good Album", "artist": "Artist",
+            "disc_number": None, "track_number": 1, "duration_seconds": 200, "bitrate": 900000}
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_a_broken_file_with_a_good_copy_is_a_duplicate_too_and_names_it(compact):
+    from music_app.services.duplicate_copy_review import project_duplicate_copy_review
+
+    row = {**_unreadable_row(compact=compact, size=0), "good_copy": _good_copy()}
+    summary, detail = _payloads(row)
+    assert summary["problem_reasons"] == detail["problem_reasons"] == ["Broken Files", "Duplicate files"]
+    [problem_row] = detail["track_problem_rows"]
+    assert problem_row["reasons"] == ["Broken Files", "Duplicate files"]
+    assert problem_row["problem_sentence"] == "The file is empty."
+    broken, good = project_duplicate_copy_review(detail["duplicate_sources"], include_paths=True)
+    assert [track["path"] for track in broken["tracks"]] == [row["file_private_path"]]
+    assert [track["path"] for track in good["tracks"]] == [_good_copy()["path"]]
+    assert good["album_title"] == "Good Album"
+    # The row finds its other copy by disc, number and title.
+    assert [[copy["tracks"][0][field] for field in ("disc_number", "track_number", "title")]
+            for copy in (broken, good)] == [[None, 1, "Track"]] * 2
+    assert not detail["has_duplicate_files"], "The album itself has no second copy."
+    assert all(source["deletable"] is False for source in detail["duplicate_sources"])
+
+
+def test_a_good_copy_marks_only_a_broken_file():
+    assert _payloads({**_row(), "good_copy": _good_copy()}) == (None, None)
+
+
+def test_an_excluded_broken_file_does_not_come_back_as_a_duplicate():
+    row = {**_unreadable_row(compact=False, size=0), "good_copy": _good_copy()}
+    row["ignored_repair_keys"] = [browse._problem_identity_row_key(row["file_private_path"], "Broken Files", scope="file")]
+    assert _payloads(row) == (None, None)

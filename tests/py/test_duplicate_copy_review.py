@@ -215,6 +215,19 @@ class RequestBoundaryHelperTests(unittest.TestCase):
                 self.assertEqual(all("copy_ref" in copy for copy in reviews), delete_allowed)
                 self.assertNotIn("private", json.dumps(reviews).casefold())
 
+    def test_actual_helper_signs_no_copy_that_shares_its_folder(self):
+        """A broken file and its good copy lie in one folder: neither may offer to delete it."""
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+            config={}, auth_policy_config={"hmac": {"secret": "s" * 32, "key_version": 7}},
+        )), state=SimpleNamespace(current_actor=SimpleNamespace(current_library_id=5)))
+        payload = {"albums": [{"key": "strays", "duplicate_sources": [
+            {**source, "deletable": False} for source in copies()]}]}
+        helper, _ = self.helper(paths_allowed=True, delete_allowed=True)
+        helper(request, payload, include_duplicate_copy_review=True)
+        reviews = payload["albums"][0]["duplicate_copy_review"]
+        self.assertEqual(len(reviews), 2)
+        self.assertFalse(any("copy_ref" in copy for copy in reviews))
+
     def test_actual_helper_queries_path_capability_and_projects_before_redaction(self):
         for paths_allowed in (False, True):
             with self.subTest(paths_allowed=paths_allowed):

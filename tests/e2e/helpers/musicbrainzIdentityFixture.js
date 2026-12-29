@@ -369,14 +369,16 @@ export async function createMusicBrainzIdentityFixture() {
      * same number, as a release of the album has. */
     async discogsRelease(id, { title, year = null, tracks = [], genres = [], styles = [], formats = [], lengthsOf = null }) {
       const tracklist = tracks.map((track, index) => ({ position: String(index + 1), title: track, length: null }));
-      await sql(`insert into integration.discogs_releases (id, title, release_year, tracks, genres, styles, formats, details_version,
+      await sql(`insert into integration.discogs_releases (id, title, release_year, tracks, genres, styles, genre_pill_names, formats, details_version,
           refreshed_at)
         values (${Number(id)}, ${literal(title)}, ${year === null ? 'null' : Number(year)}, ${literal(JSON.stringify(tracklist))}::jsonb,
           array(select jsonb_array_elements_text(${literal(JSON.stringify(genres))}::jsonb)),
           array(select jsonb_array_elements_text(${literal(JSON.stringify(styles))}::jsonb)),
+          integration.discogs_genre_pill_names(array(select jsonb_array_elements_text(${literal(JSON.stringify(genres))}::jsonb)),
+            array(select jsonb_array_elements_text(${literal(JSON.stringify(styles))}::jsonb))),
           ${literal(JSON.stringify(formats))}::jsonb, 1, now())
         on conflict (id) do update set title = excluded.title, release_year = excluded.release_year, tracks = excluded.tracks, genres = excluded.genres,
-          styles = excluded.styles, formats = excluded.formats, details_version = 1, refreshed_at = now()`);
+          styles = excluded.styles, genre_pill_names = excluded.genre_pill_names, formats = excluded.formats, details_version = 1, refreshed_at = now()`);
       if (lengthsOf) {
         const album = await localAlbum(lengthsOf.artist, lengthsOf.album);
         await sql(`update integration.discogs_releases release set tracks = (

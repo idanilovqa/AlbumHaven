@@ -418,25 +418,6 @@ def test_live_an_automatic_result_gives_way_to_what_a_person_decided(watcher_rep
     assert _lost(fixture, successor, decided) == [], "an automatic result stood in the way"
 
 
-@pytest.mark.xfail(strict=True, reason="Not decided yet: whether each of several albums gets a copy of the choices "
-                                       "about the whole album. Until then they are dropped, and named in Log History.")
-@sets
-def test_live_where_every_choice_is_when_the_songs_go_to_two_albums(
-        watcher_repair_inventory, held):  # noqa: F811
-    fixture = watcher_repair_inventory
-    songs, album, kinds = _with_choices(fixture, held)
-    first, second = _retagged(songs, {})
-
-    fixture.seed({**first, "album": "Lantern Fields"}, {**second, "album": "Harbour Lights"})
-
-    one, other = _album_of(fixture, first["path"]), _album_of(fixture, second["path"])
-    assert len({album["album_id"], one["album_id"], other["album_id"]}) == 3
-    # The choices on song 1 are "with song 1"; the album's own are with both, or not carried.
-    left = _where(fixture, [("on the album the songs left", album), ("with song 2 only", other), ("with song 1", one)],
-                  kinds)
-    assert left == {}
-
-
 def _dropped(fixture, title="Quiet Harbour"):
     """What Log History says was dropped of the album."""
     with isolatedPostgres._connect(fixture.setup_url) as connection:
@@ -457,7 +438,7 @@ def test_every_kind_of_the_list_is_tried_here():
 @sets
 def test_live_what_no_album_gets_is_named_kind_by_kind(watcher_repair_inventory, held):  # noqa: F811
     """The songs go to two albums. Whatever neither of them holds afterwards is named in Log History, and nothing
-    else is."""
+    else is. Not decided yet: whether each of the albums gets a copy of the choices about the whole album instead."""
     fixture = watcher_repair_inventory
     songs, album, kinds = _with_choices(fixture, held)
     with isolatedPostgres._connect(fixture.setup_url) as connection:

@@ -11,10 +11,15 @@ from contextvars import ContextVar
 import os
 from pathlib import Path
 from threading import Lock
+from time import time_ns
 from typing import NamedTuple
+
+from music_app.services.storage_devices import volume_has_this_computers_clock
 
 _KEPT_BYTES = 64 * 1024 * 1024
 _UNKNOWN_TAG_BYTES = 4 * 1024 * 1024
+_CLOCK_STEP_NS = 100_000_000  # file clocks move in steps of up to 16 ms
+_COARSE_CLOCK_STEP_NS = 2_100_000_000  # FAT keeps every other second
 
 
 class OpenedTags(NamedTuple):
@@ -33,6 +38,19 @@ def exact_stamp(path: str | Path) -> tuple[int, ...] | None:
     except OSError:
         return None
     return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns
+
+
+def stamp_before_opening(path: str | Path) -> tuple[int, ...] | None:
+    """The file's stamp when every later write changes it. None for a file written just now: another write in the same
+    step of the clock could leave the stamp as it is. None too on a network drive: by its own clock the file may have
+    been written just now."""
+    now = time_ns()
+    stamp = exact_stamp(path)
+    if stamp is None:
+        return None
+    modified = stamp[-1]
+    step = _CLOCK_STEP_NS if modified % 1_000_000_000 else _COARSE_CLOCK_STEP_NS
+    return stamp if now - modified > step and volume_has_this_computers_clock(path, stamp[0]) else None
 
 
 def _tag_bytes(audio: object) -> int:
@@ -54,7 +72,7 @@ class OpenedTagsOfOneSave:
         self._lock = Lock()
 
     def keep(self, path: str, audio: object, stamp: tuple[int, ...] | None) -> None:
-        """``stamp``: the file's before it was opened."""
+        """``stamp``: the file's `stamp_before_opening`."""
         if audio is None or stamp is None:
             return
         size = _tag_bytes(audio)

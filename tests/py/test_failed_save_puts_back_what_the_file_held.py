@@ -6,7 +6,9 @@ Real files and the real reader and writer: a stand-in that keeps one text per fi
 from __future__ import annotations
 
 from io import BytesIO
+import os
 from pathlib import Path
+from time import time_ns
 from types import SimpleNamespace
 
 import pytest
@@ -27,13 +29,19 @@ from music_app.services.tag_edit_intents_postgres import _validate_changes
 from tests.py.lossless_formats_testing import decodes_cleanly, write_tagged_track
 
 
+def _written_a_minute_ago(path):
+    minute_ago = time_ns() - 60_000_000_000
+    os.utime(path, ns=(minute_ago, minute_ago))
+    return path
+
+
 def _mp3(path, tags):
     path.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 40)
     written = EasyID3()
     for name, values in tags.items():
         written[name] = values
     written.save(path)
-    return path
+    return _written_a_minute_ago(path)
 
 
 def _held(path):
@@ -327,6 +335,7 @@ def test_every_kind_of_song_is_written_whole_from_its_opened_tags(monkeypatch, t
     with_picture = suffix in (".flac", ".m4a")
     if with_picture:
         _add_picture(path)
+    _written_a_minute_ago(path)
     opened = _opens(monkeypatch)
 
     held = _saved([(str(path), {"path": str(path)}, {"title": title})])
@@ -407,6 +416,31 @@ def test_a_tag_another_program_writes_between_the_read_and_the_write_stays(tmp_p
         tags = EasyID3(path)
         tags["genre"] = ["Folk"]
         tags.save(path)
+
+    _saved([(str(path), {"path": str(path)}, {"title": "New"})], meanwhile=another_program)
+
+    assert _held(path) == {**_FULL, "title": ["New"], "genre": ["Folk"]}
+
+
+@pytest.mark.parametrize(("clock_step", "since", "own_clock"), [
+    (1, 16_000_000, True), (1_000_000_000, 1_900_000_000, True), (1, 3_600_000_000_000, False),
+], ids=["a fine file clock", "whole seconds", "a network drive an hour behind"])
+def test_a_tag_another_program_writes_in_the_same_step_of_the_file_clock_stays(
+        monkeypatch, tmp_path, clock_step, since, own_clock):
+    """The song was written just before the save, so the other program's write leaves its size and time as they were."""
+    monkeypatch.setattr(opened_tags, "volume_has_this_computers_clock", lambda _path, _device: own_clock)
+    path = _mp3(tmp_path / "01.mp3", _FULL)
+    modified = 1_700_000_000_123_456_700 // clock_step * clock_step
+    os.utime(path, ns=(modified, modified))
+    before = opened_tags.exact_stamp(path)
+    monkeypatch.setattr(opened_tags, "time_ns", lambda: modified + since)
+
+    def another_program():
+        tags = EasyID3(path)
+        tags["genre"] = ["Folk"]
+        tags.save(path)
+        os.utime(path, ns=(modified, modified))
+        assert opened_tags.exact_stamp(path) == before
 
     _saved([(str(path), {"path": str(path)}, {"title": "New"})], meanwhile=another_program)
 

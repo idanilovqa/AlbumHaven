@@ -14,6 +14,7 @@ from music_app.services.scan_cache_persistence import _file_identity_columns
 @pytest.fixture(autouse=True)
 def _fresh_volume_capabilities(monkeypatch):
     monkeypatch.setattr(storage_devices, "_PERSISTENT_FILE_ID_VOLUMES", {})
+    monkeypatch.setattr(storage_devices, "_OWN_CLOCK_VOLUMES", {})
 
 
 def test_identity_is_the_files_volume_and_object_id(tmp_path):
@@ -112,12 +113,44 @@ def test_the_serialized_scan_cache_entry_does_not_grow_with_the_identity():
     assert "file_volume_id" not in serialized and "file_object_id" not in serialized
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows drive types")
+def test_a_windows_drive_has_this_computers_clock_unless_it_is_a_network_drive(tmp_path, monkeypatch):
+    path = tmp_path / "track.flac"
+    path.write_bytes(b"a")
+    assert storage_devices.volume_has_this_computers_clock(path, path.stat().st_dev) is True
+
+    asked = []
+    monkeypatch.setattr(
+        storage_devices.os.path, "realpath",
+        lambda raw, **_options: asked.append(raw) or r"\\example-server\music\track.flac")
+    for _file in range(2):  # a mapped drive, or a folder that links to one
+        assert storage_devices.volume_has_this_computers_clock(path, 71) is False
+    assert len(asked) == 1, "the kind of drive is read once per volume"
+
+
+def test_a_drive_that_cannot_be_told_has_another_clock_and_is_asked_again(tmp_path, monkeypatch):
+    answers = [OSError("not now"), True]
+
+    def kind(*_args):
+        answer = answers.pop(0)
+        if isinstance(answer, OSError):
+            raise answer
+        return answer if os.name == "nt" else "ext4"
+
+    monkeypatch.setattr(storage_devices, "_windows_volume_is_local", kind)
+    monkeypatch.setattr(storage_devices, "_posix_filesystem", kind)
+    found = [storage_devices.volume_has_this_computers_clock(tmp_path, 71) for _file in range(3)]
+    assert found == [False, True, True] and answers == []
+    assert storage_devices.volume_has_this_computers_clock(tmp_path, 0) is False
+
+
 def test_posix_volumes_read_their_filesystem_from_the_mount_table_without_touching_mounts(monkeypatch):
     import io
 
     mountinfo = (
         "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"
         "40 22 8:17 / /media/stick rw,relatime - vfat /dev/sdb1 rw\n"
+        "41 22 0:50 / /media/share rw,relatime - cifs //example-server/music rw\n"
     )
     monkeypatch.setattr(storage_devices, "open", lambda *args, **kwargs: io.StringIO(mountinfo), raising=False)
     monkeypatch.setattr(storage_devices.os, "stat", lambda *args, **kwargs: pytest.fail("no mount point is stat'ed"))
@@ -126,3 +159,10 @@ def test_posix_volumes_read_their_filesystem_from_the_mount_table_without_touchi
     assert storage_devices._posix_volume_supports_file_ids(os.makedev(8, 1)) is True
     assert storage_devices._posix_volume_supports_file_ids(os.makedev(8, 17)) is False
     assert storage_devices._posix_volume_supports_file_ids(os.makedev(9, 9)) is True
+
+    monkeypatch.setattr(storage_devices.sys, "platform", "linux")
+    own_clock = [
+        storage_devices.volume_has_this_computers_clock("x", os.makedev(*device))
+        for device in ((8, 1), (8, 17), (0, 50), (9, 9))
+    ]
+    assert own_clock == [True, True, False, False]

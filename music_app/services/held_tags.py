@@ -16,7 +16,7 @@ from music_app.services.metadata import (
     EASY_TAG_NAMES, TagVerificationError, editable_tag_value, open_tag_file, open_written_tags,
     requested_disc_number,
 )
-from music_app.services.opened_tags import OpenedTagsOfOneSave, exact_stamp
+from music_app.services.opened_tags import OpenedTagsOfOneSave, stamp_before_opening
 
 
 class HeldTags(NamedTuple):
@@ -41,9 +41,10 @@ def _assign(audio, name: str, values: list[str]) -> None:
 
 
 def read_file_tags(path: str, repairs: Mapping[str, str], opened: OpenedTagsOfOneSave) -> HeldTags:
-    """The file's own values of the tags the repairs write. One open, which ``opened`` keeps for the write."""
+    """The file's own values of the tags the repairs write. One open, which ``opened`` keeps for the write
+    unless `stamp_before_opening` finds that a later write could go unnoticed."""
     with file_write_step("open_tags"):
-        stamp = exact_stamp(path)
+        stamp = stamp_before_opening(path)
         audio = open_tag_file(Path(path), easy=True)
     opened.keep(path, audio, stamp)
     names = {EASY_TAG_NAMES[field] for field in repairs if field in EASY_TAG_NAMES}

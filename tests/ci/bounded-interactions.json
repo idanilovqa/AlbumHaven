@@ -18537,7 +18537,28 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 4,
+        "open_calls": 6,
+        "stat_calls": 2,
+        "pool_leases": 7,
+        "leases_held_across_io": 0,
+        "sql_statements": 15,
+        "worker_wakes": 2,
+        "scanned_rows": 500
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_emptied_cover_return_postgres.py::test_live_the_look_costs_what_its_emptied_albums_cost_at_any_library_size",
+      "testIdentity": "test_live_the_look_costs_what_its_emptied_albums_cost_at_any_library_size",
+      "rollback": "The look reads the emptied choices by their index and opens only their own folders; a version that reads the whole library, holds a connection while the disk answers, or runs again after it finished fails its budgets. Reverting drops the look: covers an earlier version emptied stay empty."
     },
     {
       "id": "py:services/file_identity_backfill.py#FileIdentityBackfillOwner._run",

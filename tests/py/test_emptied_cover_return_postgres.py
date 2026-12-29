@@ -3,18 +3,24 @@
 Real database, generated images, made-up albums. The emptied state is written as that version left it: no cover
 path, the user's origin and the bytes' revision kept, no trace of where the file was.
 """
+from contextlib import contextmanager
 import json
 import logging
 import os
 from pathlib import Path
+import time
 
 import pytest
 
 from music_app.services import emptied_cover_return
 from music_app.services.emptied_cover_return import (
-    FIRST_WAIT_SECONDS, PASSES_PER_START, RETRY_SECONDS, SCAN_WAIT_SECONDS, EmptiedCoverReturn,
+    BATCH_SIZE, FIRST_WAIT_SECONDS, PASSES_PER_START, RETRY_SECONDS, SCAN_WAIT_SECONDS, EmptiedCoverReturn,
 )
 from tests.e2e.support import isolatedPostgres
+from tests.py.bounded_interactions import (
+    CountingConnection, LeaseTracker, OperationCounts, largest_reads, measure_scale_pair,
+)
+from tests.py.filesystem_operation_counting import count_filesystem_and_media
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 from tests.py.test_shared_folder_cover_choice_postgres import _jpeg, _sha
 
@@ -43,7 +49,7 @@ def _empty(fixture, title="Emptied Album", *, ordered_at=None):
     if ordered_at is not None:
         fields.update(selected_covers=[{"selection_id": "first", "kind": "local", "path": str(ordered_at)}],
                       selected_covers_revision=1)
-    _write(fixture, title, None, fields, without=("local_cover_width", "local_cover_height"))
+    _write(fixture, title, None, fields, without=("local_cover_width", "local_cover_height", "emptied_cover_looked_for_at"))
 
 
 def _look(fixture, *, scanning=False):
@@ -302,7 +308,11 @@ def test_live_an_album_without_song_files_keeps_no_pass_going(emptied, monkeypat
 
     def song_files_are(stale):
         with isolatedPostgres._connect(fixture.setup_url) as connection:
-            connection.execute("update library.local_track_files set scan_cache_stale = %s", (stale,))
+            connection.execute(
+                "update library.local_track_files"
+                " set metadata = jsonb_set(metadata, '{scan_cache,stale}', to_jsonb(%s::boolean))", (stale,))
+            stored = connection.execute("select distinct scan_cache_stale as stale from library.local_track_files").fetchall()
+        assert [row["stale"] for row in stored] == [stale]
 
     song_files_are(True)
     before = _album(fixture)
@@ -323,3 +333,97 @@ def test_live_the_look_waits_while_a_scan_runs(emptied):
     before = _album(fixture)
     assert _look(fixture, scanning=True) == SCAN_WAIT_SECONDS
     assert _album(fixture) == before
+
+
+def _emptied_library(fixture, albums, emptied):
+    """A library of this size whose last albums lost their chosen cover; the picture still lies beside every
+    second one of them, another picture beside the rest."""
+    fixture.config["IMAGE_EXTENSIONS"] = {".jpg"}
+    titles = [f"Album {index:04d}" for index in range(albums)]
+    songs = [fixture.entry(f"Artist {title}/{title}/01.flac", artist=f"Artist {title}", album=title) for title in titles]
+    fixture.seed(*songs)
+    for index, (title, song) in enumerate(list(zip(titles, songs))[-emptied:]):
+        (Path(song["path"]).parent / "front.jpg").write_bytes(OTHER if index % 2 else CHOSEN)
+        _empty(fixture, title)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.libraries set metadata = metadata - 'emptied_covers_looked_for_at'")
+        connection.execute("analyze library.local_albums")
+    return titles[-emptied:]
+
+
+def _counted_start(fixture, monkeypatch, *, scan_rows=False):
+    """One whole start of the look, on real rows and files, with its statements, leases and disk work counted."""
+    from music_app.services import cover_workflow, covers, gallery_projection_postgres, postgres_connections
+
+    counts = OperationCounts()
+    tracker = LeaseTracker(counts, time.perf_counter)
+    leased = postgres_connections.leased_connection
+
+    @contextmanager
+    def counted_lease(database_url, **options):
+        with tracker.lease(), leased(database_url, **options) as connection:
+            yield CountingConnection(connection, counts, scan_rows=scan_rows)
+
+    def disk(function):
+        def call(*args, **kwargs):
+            tracker.blocking_io()
+            return function(*args, **kwargs)
+        return call
+
+    with monkeypatch.context() as patch:
+        patch.setattr(postgres_connections, "leased_connection", counted_lease)
+        for owner, name in ((os, "listdir"), (cover_workflow, "cover_revision_for_path"), (covers, "image_dimensions")):
+            patch.setattr(owner, name, disk(getattr(owner, name)))
+        # The drain it wakes is one shared worker with a contract of its own.
+        patch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain",
+                      lambda _config: counts.count("worker_wakes"))
+        owner = EmptiedCoverReturn(fixture.config, scan_running=lambda: False)
+        owner._stop = _Waits()
+        with count_filesystem_and_media(monkeypatch, counts):
+            owner._run()
+    assert owner._stop.seconds == [FIRST_WAIT_SECONDS]
+    return counts
+
+
+def test_live_the_look_costs_what_its_emptied_albums_cost_at_any_library_size(watcher_repair_inventory, monkeypatch):
+    fixture, emptied = watcher_repair_inventory, 4
+
+    def run(albums):
+        titles = _emptied_library(fixture, albums, emptied)
+        counts = _counted_start(fixture, monkeypatch, scan_rows=True)
+        assert [bool(_album(fixture, title)["cover_path"]) for title in titles] == [True, False] * (emptied // 2)
+        print(f"CR {emptied} emptied albums of {albums}: {counts.scanned_rows} rows read, "
+              f"{counts.sql_statements} statements, {counts.pool_leases} leases, {counts.open_calls} files opened, "
+              f"{counts.filesystem_enumerations} folders listed; {largest_reads(counts)}")
+        later = _counted_start(fixture, monkeypatch)
+        assert (later.sql_statements, later.pool_leases, later.filesystem_enumerations, later.open_calls) == (1, 1, 0, 0), (
+            "a finished look works again at the next start")
+        return counts
+
+    measure_scale_pair(
+        interaction_id="py:services/emptied_cover_return.py#EmptiedCoverReturn._run",
+        small=20,
+        large=1_000,
+        run=run,
+        # Four albums, two brought back: a listing and a picture read each, and the size of the two shown.
+        budgets={"filesystem_enumerations": 4, "open_calls": 6, "stat_calls": 2, "pool_leases": 7,
+                 "leases_held_across_io": 0, "sql_statements": 15, "worker_wakes": 2, "scanned_rows": 500},
+        growth=("sql_statements", 0),
+    )
+
+
+def test_live_each_emptied_album_adds_the_same_work_and_no_connection_waits_for_the_disk(
+    watcher_repair_inventory, monkeypatch,
+):
+    fixture = watcher_repair_inventory
+    measured = {}
+    for emptied in (10, BATCH_SIZE + 10):
+        _emptied_library(fixture, emptied, emptied)
+        counts = measured[emptied] = _counted_start(fixture, monkeypatch)
+        batches = emptied // BATCH_SIZE + 1
+        assert counts.pool_leases == 2 + batches + emptied
+        assert counts.filesystem_enumerations == emptied
+        assert counts.open_calls == emptied + emptied // 2
+        assert counts.leases_held_across_io == 0
+    few, many = measured.values()
+    assert many.sql_statements - few.sql_statements == BATCH_SIZE // 2 * (5 + 1) + 1

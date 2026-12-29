@@ -51,6 +51,7 @@ class FakeConnection:
         self.calls = []
         self.problem_syncs = []
         self.matcher_marks = []
+        self.album_marks = []
         self.artist_locks = []
         self.transaction_count = 0
 
@@ -74,6 +75,9 @@ class FakeConnection:
             return FakeCursor()
         if "set matcher_version" in sql:
             self.matcher_marks.append(params)
+            return FakeCursor()
+        if "insert into library.musicbrainz_correction_refresh_marks" in sql:
+            self.album_marks.append(params)
             return FakeCursor()
         self.calls.append((sql, params))
         if not self._cursors:
@@ -520,6 +524,7 @@ def test_projection_refresh_is_complete_guarded_atomic_and_preserves_match_owner
     )
 
     assert refreshed is True
+    assert len(connection.album_marks) == 1, "its names changed: the albums they may name are compared again"
     assert connection.transaction_count == 1
     assert len(connection.artist_locks) == 2
     assert [index for index, _sql, _params in connection.artist_locks] == [0, 0]

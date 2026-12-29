@@ -735,6 +735,20 @@ def test_a_credit_without_a_credited_name_proposes_no_album_artist():
     assert _album_artist_rows("Fixture Duo", ("", "Fixture Folk Band", "")) == [], "the main name never stands in for it"
 
 
+@pytest.mark.parametrize(("tag", "names", "named"), [
+    ("Kaede Orihara", None, True),  # found by its name, or chosen by a person
+    ("Kaede Orihara", ["\u6298\u539f\u6953", "Orihara, Kaede"], True),  # its sort name
+    ("Ka\u0113de Orihara", ["\u6298\u539f\u6953", None, "Kaede Orihara"], True),  # an alias, but for an accent
+    ("Kaede Orihara", ["\u6298\u539f\u6953", None, "K. Orihara"], False),
+    ("Kaede Orihara", ["Fen Ash", None], False),
+])
+def test_an_artist_found_by_its_albums_is_the_tags_only_under_one_of_its_names(tag, names, named):
+    from music_app.services.musicbrainz_corrections_postgres import _named_artist
+
+    row = {"artist_mbid": "a1", "artist_name": tag, "artist_names": names}
+    assert _named_artist(row) == ("a1" if named else None)
+
+
 def test_a_correction_row_stored_before_the_rule_is_compared_again_and_dropped():
     from music_app.services import musicbrainz_corrections_postgres as store
 

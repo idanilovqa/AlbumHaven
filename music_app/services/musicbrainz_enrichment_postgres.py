@@ -702,6 +702,8 @@ class MusicBrainzEnrichmentPostgresRepository:
                         connection.execute(_RECORD_ALBUM_CREDIT_MATCH_SQL, {
                             **params, "credit_status": album_credit_status, "prior_match": prior})
                 if not row.get("protected"):
+                    if params["artist_mbid"]:
+                        connection.execute(_MARK_RENAMED_ALBUMS_SQL, params)
                     connection.execute(_upsert_identity_artists_sql(), {
                         **params, "identity_artists": json.dumps([
                             {key: value for key, value in _artist_projection(item, required=True).items()
@@ -894,6 +896,7 @@ class MusicBrainzEnrichmentPostgresRepository:
                 connection.execute(_MUSICBRAINZ_ENTITY_LOCK_SQL, params)
                 row = _row_mapping(connection.execute(_refresh_artist_sql(), params).fetchone())
                 connection.execute(_refresh_aliases_sql(), params)
+                connection.execute(_MARK_RENAMED_ALBUMS_SQL, params)
                 connection.execute(_refresh_country_sql(), params)
                 connection.execute(_refresh_tags_sql(), params)
         return bool(row.get("refreshed"))
@@ -2865,6 +2868,32 @@ def _refresh_artist_sql() -> str:
           and matches.artist_mbid = %(artist_mbid)s::uuid
         returning refreshed_artist.refreshed;
     """
+
+
+# An artist found by its albums alone is the tag's only under one of its names (musicbrainz_corrections_postgres.
+# _ARTIST_NAMES_SQL), which this write may have changed: its albums with a stored change of album artist are compared
+# again. By key: this artist's albums, and those of which it is the identity.
+_MARK_RENAMED_ALBUMS_SQL = """
+    insert into library.musicbrainz_correction_refresh_marks (album_id)
+    select albums.id
+    from (select matched.id
+          from library.local_artist_musicbrainz_matches matches
+          join library.local_albums matched
+            on matched.artist_id = matches.local_artist_id and matched.library_id = matches.library_id
+          where matches.local_artist_id = %(local_artist_id)s and matches.artist_mbid = %(artist_mbid)s::uuid
+            and matches.credit_name is not null and matches.decision_source <> 'manual'
+          union
+          select identified.id
+          from library.local_album_artist_identities identity
+          join library.local_albums identified
+            on identified.library_id = identity.library_id and identified.album_key = identity.album_key
+          where identity.artist_mbid = %(artist_mbid)s::uuid and identity.tag_differs
+            and identity.decision_source <> 'manual') found
+    join library.local_albums albums on albums.id = found.id
+    where exists (select 1 from library.local_album_musicbrainz_correction_rows correction
+                  where correction.library_id = albums.library_id and correction.album_key = albums.album_key
+                    and correction.field = 'album_artist')
+"""
 
 
 def _refresh_aliases_sql() -> str:

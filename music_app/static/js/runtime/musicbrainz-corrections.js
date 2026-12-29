@@ -859,8 +859,10 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
 
 // The height of a row in the kinds' lists, known once one of them was listed (mountEditsQueueList).
 let editsQueueRowStride = 0;
-// What a kind's table takes beside its rows, measured with it: its line of column names.
+// What a kind's table takes beside its rows (its line of column names, which a phone's has not), and the width both
+// were measured at: a kind listed at another width measures them anew.
 let editsQueueTableRoom = 0;
+let editsQueueMeasuredWidth = 0;
 
 // The room a kind's first rows will take, from its counts: "Loading…" holds it, so the queue is as long before the
 // rows arrive as after, and its scroll bar stays where it is. Zero while no row was measured yet.
@@ -1516,8 +1518,12 @@ function mountEditsQueueList(key) {
   const probes = [...(body.children || [])].slice(before);
   const rowStride = probes.slice(probes.length / 2)
     .reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
-  const measures = key !== 'flat' && rowStride && !editsQueueRowStride;
-  if (measures) editsQueueTableRoom = table.getBoundingClientRect().height - body.getBoundingClientRect().height;
+  const shown = table.getBoundingClientRect();
+  const measures = key !== 'flat' && rowStride && Math.abs(shown.width - editsQueueMeasuredWidth) >= 1;
+  if (measures) {
+    editsQueueMeasuredWidth = shown.width;
+    editsQueueTableRoom = shown.height - body.getBoundingClientRect().height;
+  }
   probes.forEach((node) => node.remove());
   if (measures) {
     editsQueueRowStride = rowStride;

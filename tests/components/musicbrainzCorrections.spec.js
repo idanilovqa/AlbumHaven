@@ -1994,6 +1994,36 @@ test('EQ-READS: the last kind listed under a bar held at the end of the queue le
   await expect(rows.last()).toBeInViewport();
 });
 
+test('EQ-READS: a kind listed at another width measures its row and its column names anew, and the kinds still loading take that room', async ({ page }) => {
+  await mountSlowQueue(page, { width: 1440, height: 900 }, { closed: ['spacing', 'sequence_title'] });
+  await expect(kindGroup(page, 'case').locator('[data-edits-queue-row]')).toHaveCount(6);
+  const measured = () => page.evaluate(() => ({ row: editsQueueRowStride, names: editsQueueTableRoom, width: editsQueueMeasuredWidth }));
+  const wide = await measured();
+  expect(wide.names, 'the wide table has its line of column names').toBeGreaterThan(20);
+  await expect.poll(() => page.evaluate(() => editsQueue.pageReads.size), { timeout: 15_000 }).toBe(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  // One kind waits for its rows meanwhile.
+  await page.evaluate(() => {
+    const group = editsQueueGroup('sequence_title');
+    const slot = document.querySelector('[data-edits-queue-kind-body="sequence_title"]');
+    slot.outerHTML = buildEditsQueueKindTableHtml({ ...group });
+  });
+  const spacing = kindGroup(page, 'spacing');
+  await spacing.locator('summary').click();
+  await expect(spacing.locator('[data-edits-queue-row]')).toHaveCount(6);
+  const narrow = await measured();
+  expect(narrow.width).toBeLessThan(wide.width);
+  const real = await spacing.evaluate((node) => {
+    const [table, body] = ['.compact-data-table', '.compact-data-table-body'].map((name) => node.querySelector(name).getBoundingClientRect());
+    return { names: table.height - body.height, row: node.querySelectorAll('[data-edits-queue-row]')[1].getBoundingClientRect().height };
+  });
+  expect(Math.abs(narrow.names - real.names), 'the column names as they are now').toBeLessThanOrEqual(1);
+  expect(Math.abs(narrow.row - real.row), 'the row as it is now').toBeLessThanOrEqual(1);
+  const waiting = await kindGroup(page, 'sequence_title').locator('[data-edits-queue-kind-loading]').evaluate((node) => parseFloat(node.style.minHeight));
+  expect(Math.abs(waiting - (6 * narrow.row + narrow.names)), 'and the kind still loading keeps that room').toBeLessThanOrEqual(1);
+});
+
 test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {
   await mount(page, { width: 1440, height: 900 });
   await mountFlatQueue(page, { ready: false });

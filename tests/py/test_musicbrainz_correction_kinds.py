@@ -2244,9 +2244,9 @@ def test_one_tagged_song_makes_the_albums_own_tags_real_ones():
     ("Various", 260, "track_artist_renamed", "review"),  # nor is another recording's artist this song's
 ])
 def test_a_song_tagged_as_nobody_takes_the_artists_of_the_track_it_pairs_with(tagged, seconds, kind, mode):
-    """Its title written another way ("$10 Solo") changes nothing: the release is certain and the pair with it."""
+    """Its title written another way ("$20 Waltz") changes nothing: the release is certain and the pair with it."""
     titles = ["Sail Out", "Harbour Song", "Last Light", "Paper Coat"]
-    album = _perfect(_album([*titles, "$10 Solo"], [*titles, "Ten Dollar Solo"], pairing=ORDER_EXACT,
+    album = _perfect(_album([*titles, "$20 Waltz"], [*titles, "Twenty Dollar Waltz"], pairing=ORDER_EXACT,
                             release_credit="Various Artists", certain_match=True), 180)
     solo, listed = album["tracks"][-1], album["media"][0]["tracks"][-1]
     solo["artist"], listed["length"] = tagged, seconds * 1000

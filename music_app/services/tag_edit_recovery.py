@@ -450,6 +450,8 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
             # The other files are settled: kept in the record, a later save of theirs would be put back too.
             repository.leave_files_alone(_text(intent.get("id")), reasons)
 
+    # By path alone: this call settles one record, which names a file once. Another record of the same file is
+    # settled by a call of its own, and a tag that no longer has that record's value stays.
     held_by_path = {
         change["path"]: HeldTags(dict(change["held_tags"]), change["requested_values"])
         for intent in recoverable_intents

@@ -21,6 +21,9 @@ BUILDER_VERSION = "root-gallery-v7"
 _LOGGER = logging.getLogger(__name__)
 _PENDING = {}
 _PENDING_LOCK = Lock()
+# The databases whose last catch-up by key was refused each time: their next relation drain repeats it.
+_REFUSED_CATCH_UPS: set[str] = set()
+_CATCH_UP_TRIES = 3
 _PREPARATIONS: dict[str | tuple[str, str], Future] = {}
 _PREPARATIONS_LOCK = Lock()
 _OCCURRENCE_FIELDS = frozenset({
@@ -198,7 +201,9 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
     statement. The aliases are not read when the caller already holds every published alias of the shown
     names: ``resolved_alias_names`` lists the names whose aliases ``alias_to_canonical`` holds. Returns
     ``publish_all(targets)``, which takes ``(header, expected_generation)`` pairs and returns the scope keys
-    whose patch the database refused (a changed generation or baseline).
+    whose patch the database refused (a changed generation or baseline). With ``refuse_other_keys`` it refuses
+    every one itself when an affected album has a key that is not among ``keys``: a save gave it another one since
+    they were read, and the database would raise.
 
     With ``change_log`` (a relation publication's ``change_log_params``), the patch statement also writes the
     gallery change log, and ``change_log["written"]`` says it did."""
@@ -211,7 +216,7 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
     # The affected albums' missing-album rows are the same for every header: loaded once per publication.
     missing_rows = repository._read_missing_album_rows(connection, album_keys=keys) if keys else []
 
-    def publish_all(targets):
+    def publish_all(targets, *, refuse_other_keys=False):
         targets = [(header, expected, dict(header["view_state"])) for header, expected in targets]
         if not targets:
             return []
@@ -221,6 +226,8 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
             browse._root_gallery_membership_sql(candidate_albums_only=True),
             {**browse._root_sidebar_params({}), "gallery_album_ids": album_ids},
         ).fetchall() if keys else []
+        if refuse_other_keys and not {str(row["album_key"]) for row in rows} <= set(keys):
+            return [header["scope_key"] for header, _expected, _state in targets]
         visible = defaultdict(set)
         row_album_ids = sorted({int(row["album_id"]) for row in rows})
         if row_album_ids:
@@ -1059,7 +1066,13 @@ def drain_journaled_relations(config, *, connect=None, progress=None, replay_con
         return {"initialized": True, "updated": False, "reconciliation_requested": True}
     # Keyed only: the drain never rebuilds the gallery in full (startup owns initialization). A header whose gap
     # the change log does not cover catches up in the background, batch by batch (0344).
-    start_queued_gallery_catch_up(config, connect=connect)
+    with _PENDING_LOCK:
+        refused = config.get("ALBUM_HAVEN_APP_DATABASE_URL") in _REFUSED_CATCH_UPS
+    if refused or ((result or {}).get("gallery_catch_up") or {}).get("refused"):
+        # Refused again, it waits for the next drain: the save that got in between queues one.
+        _catch_up_headers_by_key(config, connect, queue_if_refused=False)
+    else:
+        start_queued_gallery_catch_up(config, connect=connect)
     return result
 
 
@@ -1082,16 +1095,33 @@ def refresh_gallery_after_quick_scan(config, *, connect=None):
     return _catch_up_headers_by_key(config, connect)
 
 
-def _catch_up_headers_by_key(config, connect):
+def _catch_up_headers_by_key(config, connect, *, queue_if_refused=True):
     """Every header behind the current generation catches up with the albums the change log names; one whose gap
-    the log does not cover goes to the background catch-up, batch by batch."""
+    the log does not cover goes to the background catch-up, batch by batch.
+
+    A save committed meanwhile moves the generation, and the database refuses the patch: it is tried again from the
+    newest state, ``_CATCH_UP_TRIES`` times in all. Refused each time, it stays with the relation drain, which
+    repeats it: the albums it carries are in no journal, so no other drain would bring them."""
     from music_app.services import gallery_membership_catch_up as catch_up
     from music_app.services import library_browse_postgres as browse
 
     repository = browse.PostgresLibraryBrowseRepository(config, connect=connect)
     with repository._connect_to_database() as connection:
-        result = catch_up.catch_up_lagging_headers(connection, config)
-        connection.commit()
+        for tried in range(_CATCH_UP_TRIES):
+            result = catch_up.catch_up_lagging_headers(connection, config, read_current_keys=tried > 0)
+            connection.commit()
+            if not result["refused"]:
+                break
+    database_url = config.get("ALBUM_HAVEN_APP_DATABASE_URL")
+    with _PENDING_LOCK:
+        _REFUSED_CATCH_UPS.discard(database_url)
+        if result["refused"]:
+            _REFUSED_CATCH_UPS.add(database_url)
+    if result["refused"]:
+        _LOGGER.warning("The catch-up of %s gallery scope(s) was refused %s times: saves changed the gallery meanwhile."
+                        " The next relation drain repeats it.", len(result["refused"]), _CATCH_UP_TRIES)
+        if queue_if_refused:
+            queue_journaled_relation_drain(config, connect=connect)
     start_queued_gallery_catch_up(config, connect=connect)
     return result
 

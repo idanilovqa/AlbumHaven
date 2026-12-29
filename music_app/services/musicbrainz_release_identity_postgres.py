@@ -234,9 +234,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                        for row in connection.execute(_BONUS_JOIN_CANDIDATE_ARTISTS).fetchall()]
             if not artists:
                 return 0
-            return int(_row_mapping(connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
-                reason="bonus_join_candidates", observed_at=observed_at, force=True,
-                local_artist_ids=artists)).fetchone()).get("enqueued") or 0)
+            return enqueue_artists(connection, artists, reason="bonus_join_candidates", observed_at=observed_at)
 
     def artistless_progress(self) -> tuple[int, int]:
         """How many albums with no local artist are compared and how many still wait."""
@@ -2127,6 +2125,14 @@ def _store_leftovers(connection, albums: list[dict[str, object]], observed: date
 _ALBUM_KEYS_BY_ID = """
     select id, library_id, album_key from library.local_albums where id = any(%(album_ids)s::bigint[])
 """
+
+
+def enqueue_artists(connection, local_artist_ids: list[int], *, reason: str, observed_at: datetime) -> int:
+    """Queue the artists' albums to be compared, in the caller's transaction: one statement, one job for each artist
+    with an identity that has none waiting."""
+    return int(_row_mapping(connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
+        reason=reason, observed_at=observed_at, force=True, local_artist_ids=local_artist_ids)).fetchone())
+        .get("enqueued") or 0)
 
 
 def _enqueue_params(*, reason: str, observed_at: datetime, force: bool,

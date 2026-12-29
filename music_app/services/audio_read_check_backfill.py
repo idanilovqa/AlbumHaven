@@ -42,7 +42,8 @@ _START_SQL = f"""
     from ({_LIBRARY_SQL}) as selected(id)
     on conflict (library_id) do nothing
 """
-# One row per file to read, or one without a file; each names the batch's last track and its size.
+# One row per file to read, or one without a file; each names the batch's last track and its size. A track without a length
+# asks for its files by key ("offset 0"): joined as tables, the planner may read every active file of the library.
 _BATCH_SQL = """
     with batch as materialized (
       select tracks.id, (tracks.duration_seconds is null or tracks.duration_seconds <= 0) as no_length from library.local_tracks tracks
@@ -51,10 +52,14 @@ _BATCH_SQL = """
     ), unread as (
       select files.id as file_id, files.private_path, files.file_size_bytes
       from batch
-      join library.local_track_files files on files.track_id = batch.id and files.scan_cache_stale is false
+      cross join lateral (
+        select stored.id, stored.library_root_id, stored.private_path, stored.file_size_bytes
+        from library.local_track_files stored
+        where stored.track_id = batch.id and stored.scan_cache_stale is false and stored.file_size_bytes > 0
+          and jsonb_typeof(stored.metadata #> '{scan_cache,file_entry,audio_read_problem}') is distinct from 'object'
+        offset 0) files
       join library.library_roots roots on roots.id = files.library_root_id and roots.is_active
-      where batch.no_length and files.file_size_bytes > 0
-        and jsonb_typeof(files.metadata #> '{scan_cache,file_entry,audio_read_problem}') is distinct from 'object'
+      where batch.no_length
     )
     select edge.last_track_id, edge.tracks, unread.*
     from (select max(id) as last_track_id, count(*) as tracks from batch) edge

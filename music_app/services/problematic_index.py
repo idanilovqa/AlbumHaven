@@ -26,6 +26,7 @@ from threading import Lock
 from typing import Any, NoReturn
 
 from music_app.services import musicbrainz_problem_labels
+from music_app.services.album_local_membership import physical_album_folder_sql
 from music_app.services.artist_family_links import AlbumArtistFamily, family_related_albums_sql, load_library_artist_family
 from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.runtime_shutdown import create_daemon_executor
@@ -366,14 +367,82 @@ def _duplicate_result_rows(repository: Any, connection: Any, library_id: int,
     ]
 
 
+# Whether a folder holds several albums is said of each album in it, so a change of one can change the others' items:
+# the albums whose stored item says otherwise than the rows just read.
+_NEIGHBOURS_TO_TELL_SQL = """
+    select seen.album_id
+    from unnest(%(album_ids)s::bigint[], %(mixed)s::boolean[]) seen(album_id, mixed)
+    where seen.mixed <> coalesce((
+      select bool_or(items.item -> 'problem_reasons' ? %(reason)s) from library.problematic_index_items items
+      where items.library_id = %(library_id)s and items.album_id = seen.album_id), false)
+    order by 1
+"""
+
+# One album of each folder whose loose songs changed, to be evaluated with them: its neighbours follow
+# (_neighbours_to_tell). A song without an album tag makes the folder a collection, so there only an album still
+# listed as one of several is asked for; every album of such a folder is, so a few are looked at.
+_ALBUM_OF_LOOSE_FOLDERS_SQL = f"""
+    select distinct chosen.album_id
+    from unnest(%(root_ids)s::bigint[], %(folders)s::text[]) marked(root_id, folder)
+    cross join lateral (
+      select array_agg(distinct songs.album_id) filter (where songs.album_id is not null) as album_ids,
+        bool_or(files.untagged) as collection
+      from (
+        select files.track_id, coalesce(btrim(files.scan_file_album), '') = '' as untagged
+        from library.local_track_files files
+        where files.library_root_id = marked.root_id
+          and {physical_album_folder_sql("files.private_path")} = marked.folder
+          and files.scan_cache_stale is false
+        offset 0
+      ) files
+      cross join lateral (
+        select tracks.album_id from library.local_tracks tracks where tracks.id = files.track_id offset 0
+      ) songs
+    ) held
+    cross join lateral (
+      select wanted.album_id from unnest(held.album_ids[1:10]) wanted(album_id)
+      where not held.collection or exists (
+        select 1 from library.problematic_index_items items
+        where items.library_id = %(library_id)s and items.album_id = wanted.album_id
+          and items.item -> 'problem_reasons' ? %(reason)s)
+      limit 1
+    ) chosen
+"""
+
+
+def _neighbours_to_tell(connection: Any, library_id: int, rows: list[object], scoped_ids: list[int]) -> list[int]:
+    """The albums beside the evaluated ones in their folders whose stored item no longer says what ``rows``, which
+    hold the files of those too, say of the folder. No statement where no other album is in a folder."""
+    browse = _browse()
+    scoped = set(scoped_ids)
+    mixed: dict[int, bool] = {}
+    for row in rows:
+        if (album_id := _value(row, "album_id")) is None or int(album_id) in scoped:
+            continue
+        file = browse._row_mapping(row)
+        mixed[int(album_id)] = mixed.get(int(album_id), False) or (
+            file.get("file_mixed_album_folder") is True
+            and file.get("local_album_membership_problem") != browse._OUTSIDE_COPY_REASON)
+    return _album_ids_by_key(connection, _NEIGHBOURS_TO_TELL_SQL, {
+        "library_id": library_id, "album_ids": list(mixed), "mixed": list(mixed.values()),
+        "reason": browse._MIXED_REASON}) if mixed else []
+
+
+def _album_ids_by_key(connection: Any, sql: str, params: Mapping[str, object]) -> list[int]:
+    """Read through the indexes also right after a bulk change, when the tables have no statistics yet."""
+    return [int(_value(row, "album_id")) for row in read_without_sequential_scans(
+        connection, lambda: connection.execute(sql, params).fetchall())]
+
+
 def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: list[int],
                 include_loose: bool, *, duplicates: bool = True,
-                loose_folders: list[tuple[int, str]] | None = None,
+                loose_folders: list[tuple[int, str]] | None = None, tell_neighbours: bool = False,
                 ) -> tuple[list[dict[str, object]], list[dict[str, object]], list[int]]:
     """Fresh items and duplicate results of ``album_ids`` (plus duplicate peers), never of another album that
     shares a folder with them (its labels and copies are not read here, so its row stays as it is), and the
     loose-track items of ``loose_folders`` (root id, folder), or of every loose group with
     ``include_loose``. Loose groups are read under every root: a read applies root activity.
+    With ``tell_neighbours`` an album whose folder now holds several albums, or no longer does, is evaluated too.
 
     Returns the item rows, the duplicate result rows (none without ``duplicates``) and
     every album id whose old rows they replace. A pair a save formed or broke is in scope
@@ -412,6 +481,9 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         )
         if _value(row, "track_id") is not None
     ]
+    if tell_neighbours and (neighbours := _neighbours_to_tell(connection, library_id, rows, scoped_ids)):
+        return _index_rows(repository, connection, library_id, sorted({*album_ids, *neighbours}), include_loose,
+                           duplicates=duplicates, loose_folders=loose_folders)
     if include_loose:
         loose_folders = [(int(_value(row, "root_id")), str(_value(row, "folder"))) for row in connection.execute(
             "select root_id, folder from library.problematic_loose_groups where library_id = %s", (library_id,),
@@ -683,7 +755,8 @@ def _drain(repository: Any, connection: Any, library_id: int, marks: list[object
             return 0
         connection.execute("set local work_mem = '16MB'")
         connection.execute("set local jit = off")
-        index_rows, duplicate_rows, replaced = _index_rows(repository, connection, library_id, album_ids, include_loose)
+        index_rows, duplicate_rows, replaced = _index_rows(
+            repository, connection, library_id, album_ids, include_loose, tell_neighbours=True)
         _write(connection, library_id, index_rows, duplicate_rows, sorted({*replaced, *album_ids}),
                replace_loose=include_loose)
     return connection.execute(
@@ -817,7 +890,8 @@ def _drain_groups(repository: Any, connection: Any, library_id: int, groups: lis
                   try_lock: bool = False) -> int:
     """Evaluate the marked loose groups and CUE sources ``groups`` and clear exactly their marks, never waiting
     for one a writer holds; how many it cleared. A group whose last loose file went loses its item and keeps its
-    row; a CUE source no longer listed loses its item."""
+    row; a CUE source no longer listed loses its item. Loose songs also decide whether a folder holds several albums:
+    an album of each folder is evaluated with them."""
     loose = [row for row in groups if _value(row, "source_identity") is None]
     cue = [row for row in groups if _value(row, "source_identity") is not None]
     folders = [(int(_value(row, "root_id")), str(_value(row, "folder"))) for row in loose]
@@ -828,11 +902,16 @@ def _drain_groups(repository: Any, connection: Any, library_id: int, groups: lis
             return 0
         connection.execute("set local work_mem = '16MB'")
         connection.execute("set local jit = off")
-        index_rows = _index_rows(
-            repository, connection, library_id, [], False, duplicates=False, loose_folders=folders,
-        )[0] if loose else []
+        album_ids = _album_ids_by_key(connection, _ALBUM_OF_LOOSE_FOLDERS_SQL, {
+            "library_id": library_id, "root_ids": [root_id for root_id, _folder in folders],
+            "folders": [folder for _root_id, folder in folders], "reason": _browse()._MIXED_REASON,
+        }) if loose else []
+        index_rows, duplicate_rows, replaced = _index_rows(
+            repository, connection, library_id, album_ids, False, duplicates=bool(album_ids), loose_folders=folders,
+            tell_neighbours=True,
+        ) if loose else ([], [], [])
         index_rows = [*index_rows, *_cue_sheet_rows(connection, library_id, cue)]
-        _write(connection, library_id, index_rows, [], [], replace_loose=False, item_keys=keys)
+        _write(connection, library_id, index_rows, duplicate_rows, replaced, replace_loose=False, item_keys=keys)
     cleared = connection.execute(
         """with free as (
              select marked.item_key from library.problematic_loose_groups marked

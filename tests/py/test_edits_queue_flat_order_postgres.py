@@ -2,8 +2,16 @@
 order they give, the pages read by it, and the one-time fill of the groups stored before."""
 from __future__ import annotations
 
+import threading
+from contextlib import nullcontext
+
+import pytest
+from psycopg.errors import DeadlockDetected
+
 from music_app.services import edits_queue_flat_order as flat
 from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
+from music_app.services.loose_track_states import CHANGES
+from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_corrections_postgres import _corrections
 from tests.py.test_musicbrainz_corrections_scale_postgres import _add_albums
@@ -244,6 +252,55 @@ def test_the_fill_gives_loose_tracks_their_place_first_and_flat_is_ready_only_on
             "select track_id, flat_artist, flat_title from library.local_track_musicbrainz_corrections").fetchall()}
     assert steps[:2] == [(2, 3, False), (3, 3, False)] and steps[-1] == (3, 3, True)
     assert named == dict(zip(loose, [("Harbor", "Tide"), ("Elan", "Quay"), ("Elan", "Quay")], strict=True))
+
+
+@pytest.mark.parametrize("turned_round", [False, True], ids=["in every writer's order", "turned round"])
+def test_the_fill_and_a_decision_take_the_loose_tracks_in_one_order(monkeypatch, turned_round):
+    """A decision has the first track and goes on to the second. The fill waits for it with none held; were it to begin
+    with the last track, each would wait for the other and the database would end one."""
+    setup_url, _repository, _before = _renamed(monkeypatch)
+    _loose(setup_url, ("Harbor", "Tide"), ("Elan", "Quay"))
+    if turned_round:
+        order = "order by changes.track_id, changes.field for no key update"
+        assert flat._FILL_LOOSE_SQL.count(order) == 1
+        monkeypatch.setattr(flat, "_FILL_LOOSE_SQL", flat._FILL_LOOSE_SQL.replace(
+            order, "order by changes.track_id desc, changes.field for no key update"))
+    ended = {}
+
+    def fill():
+        try:
+            with isolatedPostgres._connect(_as_app()) as connection:
+                flat.fill_flat_order(connection, unopened=flat.unopened_fills(connection))
+            ended["fill"] = "done"
+        except Exception as error:  # noqa: BLE001 - the case says what the fill failed with
+            ended["fill"] = type(error).__name__
+
+    thread = threading.Thread(target=fill)
+    with isolatedPostgres._connect(_as_app()) as click:
+        picked = click.execute(f"select track_id, field, current_value, proposed_value from {CHANGES}"
+                               " order by track_id").fetchall()
+        assert len(picked) == 2
+        click.execute(f"select 1 from {CHANGES} where track_id = %s for no key update", (picked[0]["track_id"],))
+        thread.start()
+        thread.join(1.0)
+        assert thread.is_alive(), "the fill waits for the decision"
+        try:
+            decided = LooseTrackEdits({}, connect=lambda _url: nullcontext(click)).decide(
+                decision="approved", from_states=("pending",), picked=picked, actor_account_id=None, now=NOW)
+            click.commit()
+            ended["decision"] = "done" if decided == 2 else decided
+        except DeadlockDetected as error:
+            click.rollback()
+            ended["decision"] = type(error).__name__
+    thread.join(30)
+
+    if turned_round:
+        assert sorted(ended.values()) == ["DeadlockDetected", "done"]
+        return
+    assert ended == {"fill": "done", "decision": "done"}
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = connection.execute(f"select decision, flat_artist, flat_title from {CHANGES} order by track_id").fetchall()
+    assert [tuple(row.values()) for row in stored] == [("approved", "Harbor", "Tide"), ("approved", "Elan", "Quay")]
 
 
 def test_the_fill_steps_aside_for_a_request_before_every_batch(monkeypatch):

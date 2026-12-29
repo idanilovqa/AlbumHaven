@@ -860,7 +860,8 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
     rows: editsQueueVirtualList() ? [] : rows.flatMap(editsQueueTableRows) });
 }
 
-// The height of a row in the kinds' lists, known once one of them was listed (mountEditsQueueList).
+// The height of a row in the kinds' lists: a sample's when the queue is drawn (sampleEditsQueueRow), then a listed one's
+// (mountEditsQueueList).
 let editsQueueRowStride = 0;
 // What a kind's table takes beside its rows (its line of column names, which a phone's has not), and the width both
 // were measured at: a kind listed at another width measures them anew.
@@ -868,7 +869,7 @@ let editsQueueTableRoom = 0;
 let editsQueueMeasuredWidth = 0;
 
 // The room a kind's first rows will take, from its counts: "Loading…" holds it, so the queue is as long before the
-// rows arrive as after, and its scroll bar stays where it is. Zero while no row was measured yet.
+// rows arrive as after, and its scroll bar stays where it is.
 function editsQueueKindRoom(group) {
   if (!editsQueueRowStride || !group) return 0;
   const read = (group.sections || []).reduce((sum, section) => {
@@ -1438,7 +1439,10 @@ function renderUtilityEditsQueue() {
     mountEditsQueueList('flat');
     keepEditsQueueFlatPlace(place);
   }
-  else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
+  else {
+    (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
+    sampleEditsQueueRow(tables);
+  }
   watchEditsQueueUnreadKinds(tables);
   flashEditsQueueFoundRow();
 }
@@ -1512,6 +1516,35 @@ function loadEditsQueueKindMore(kind, { ahead = false } = {}) {
   return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind, { more: true, ahead })));
 }
 
+// The height of `html`, an item, listed in `body`: measured after another one, as every row but a list's first is: a row
+// after a row has a rule above it.
+function measureEditsQueueItem(body, html) {
+  const before = body.children?.length || 0;
+  body.insertAdjacentHTML('beforeend', html + html);
+  const probes = [...(body.children || [])].slice(before);
+  const height = probes.slice(probes.length / 2).reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
+  return { height, remove: () => probes.forEach((node) => node.remove()) };
+}
+
+// Before any row is here: the kinds that wait keep the room of their rows from the first moment, also under a scroll
+// bar taken by then. The first listed row measures anew.
+function sampleEditsQueueRow(tables) {
+  const loading = [...(tables.querySelectorAll?.('[data-edits-queue-kind-loading]') || [])]
+    .find((node) => node.getBoundingClientRect?.().width);
+  if (!loading || Math.abs(loading.parentElement.getBoundingClientRect().width - editsQueueMeasuredWidth) < 1) return;
+  const id = 'edits-queue-sample';
+  const table = editsQueueElement(buildEditsQueueTableHtml(id, '', []));
+  loading.before(table);
+  const body = table.querySelector('.compact-data-table-body');
+  const row = { id, section: 'applied', state: 'applied', kind: 'case', field: 'title', artist_name: 'a', album_title: 'a',
+    track_number: 1, track_title: 'a', current_value: 'a', proposed_value: 'A', members: [] };
+  const item = measureEditsQueueItem(body, buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id, rows: editsQueueTableRows(row) }));
+  editsQueueRowStride = item.height;
+  editsQueueTableRoom = table.getBoundingClientRect().height - body.getBoundingClientRect().height;
+  table.remove();
+  holdEditsQueueUnreadRooms();
+}
+
 // A kind's (or the flat view's) rows in the shared virtualized list: its rows near the screen are mounted, and
 // the end of its rows near the screen reads its next page (the flat view: every kind's with more).
 function mountEditsQueueList(key) {
@@ -1525,21 +1558,16 @@ function mountEditsQueueList(key) {
   const items = editsQueueListRows(key);
   // A row and its "Move to" line are one item of the list.
   const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: editsQueueTableRows(row) });
-  // The list's stride is an item's height in this layout, so its spacers hold the unmounted rows' place. The item
-  // is measured after another one, as every row but a list's first is: a row after a row has a rule above it.
-  const before = body.children?.length || 0;
-  const itemHtml = items.length ? renderRow(items[0]) : '';
-  body.insertAdjacentHTML('beforeend', itemHtml + itemHtml);
-  const probes = [...(body.children || [])].slice(before);
-  const rowStride = probes.slice(probes.length / 2)
-    .reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
+  // The list's stride is an item's height in this layout, so its spacers hold the unmounted rows' place.
+  const item = measureEditsQueueItem(body, items.length ? renderRow(items[0]) : '');
+  const rowStride = item.height || undefined;
   const shown = table.getBoundingClientRect();
   const measures = key !== 'flat' && rowStride && Math.abs(shown.width - editsQueueMeasuredWidth) >= 1;
   if (measures) {
     editsQueueMeasuredWidth = shown.width;
     editsQueueTableRoom = shown.height - body.getBoundingClientRect().height;
   }
-  probes.forEach((node) => node.remove());
+  item.remove();
   if (measures) {
     editsQueueRowStride = rowStride;
     holdEditsQueueUnreadRooms();

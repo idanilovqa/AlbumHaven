@@ -1813,9 +1813,9 @@ test('a Shift-click across kinds selects the unread changes between its rows, co
 // Every kind open in both sections, on a server that answers slowly: `refuse` says how often the reads of a section's
 // kind get a 503 first. `window.reads` counts what is on its way; the messages shown are in `window.toasts`.
 // `long` names a kind of 2,000 applied albums with six changes each, of which a page brings nine.
-async function mountSlowQueue(page, viewport, { refuse = {}, closed = [], long = '' } = {}) {
+async function mountSlowQueue(page, viewport, { refuse = {}, closed = [], long = '', held = false } = {}) {
   await mount(page, viewport);
-  await page.evaluate(async ({ phone, refused, collapsed, longKind }) => {
+  await page.evaluate(async ({ phone, refused, collapsed, longKind, barHeld }) => {
     if (!phone) {
       document.querySelector('.utility-modal-dialog').style.height = '800px';
       document.querySelector('.utility-modal-body').style.height = '100%';
@@ -1851,7 +1851,14 @@ async function mountSlowQueue(page, viewport, { refuse = {}, closed = [], long =
     };
     Object.assign(editsQueue, { selected: new Set(), collapsed: new Set(collapsed) });
     await loadUtilityEditsQueue(true);
-  }, { phone: Boolean(viewport.phone), refused: refuse, collapsed: closed, longKind: long });
+    if (!barHeld) return;
+    // The bar is taken as soon as the queue is drawn, before any kind has a row.
+    if (document.querySelector('[data-edits-queue-row]')) throw new Error('A row came before the bar was taken.');
+    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+    const box = queueScroller.getBoundingClientRect();
+    queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
+  }, { phone: Boolean(viewport.phone), refused: refuse, collapsed: closed, longKind: long, barHeld: held });
 }
 const queueReads = (page) => page.evaluate(() => window.reads);
 const kindGroup = (page, kind) => page.locator(`[data-edits-queue-kind-group="${kind}"]`);
@@ -2161,14 +2168,8 @@ test('EQ-READS: a long kind keeps the room of the page the server brings, so the
 });
 
 test('EQ-READS: the last kind listed under a bar held at the end of the queue leaves the queue at its end', async ({ page }) => {
-  await mountSlowQueue(page, { width: 1440, height: 900 }, { long: 'sequence_title' });
+  await mountSlowQueue(page, { width: 1440, height: 900 }, { long: 'sequence_title', held: true });
   expect(await page.evaluate(() => editsQueue.kinds.at(-1).kind), 'the long kind is the last').toBe('sequence_title');
-  await page.evaluate(() => {
-    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
-    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
-    const box = queueScroller.getBoundingClientRect();
-    queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
-  });
   await expect.poll(() => page.evaluate(() => editsQueueKindPages(editsQueueGroup('sequence_title')).length), { timeout: 15_000 }).toBe(2);
   await settleFrames(page);
   const rows = kindGroup(page, 'sequence_title').locator('[data-edits-queue-row]');
@@ -2179,7 +2180,13 @@ test('EQ-READS: the last kind listed under a bar held at the end of the queue le
   await expect(rows.first()).toBeAttached();
   await settleFrames(page);
   expect(await page.evaluate(() => Math.round(queueScroller.scrollTop)), 'the queue stays at its end').toBe(at);
-  await expect(rows.last()).toBeInViewport();
+  // The kinds kept the room of their rows before the first one came: none is cut off under the held bar.
+  await expect(rows.last()).toBeInViewport({ ratio: 0.9 });
+  await expect(rows.last()).toContainText('applied sequence_title 8');
+  const cut = await page.evaluate(() => [...document.querySelectorAll('[data-edits-queue-kind-body]')]
+    .filter((body) => body.querySelector('.compact-data-table')?.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom + 1)
+    .map((body) => body.dataset.editsQueueKindBody));
+  expect(cut, 'no kind is cut off').toEqual([]);
 });
 
 test('EQ-READS: a kind listed at another width measures its row and its column names anew, and the kinds still loading take that room', async ({ page }) => {

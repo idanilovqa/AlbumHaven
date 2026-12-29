@@ -386,8 +386,10 @@ def test_live_a_catch_up_refused_each_time_is_the_next_relation_drains(library, 
     assert not gallery._REFUSED_CATCH_UPS
 
 
-def test_live_a_catch_up_no_save_disturbs_runs_once(library, monkeypatch, capsys):
+def test_live_a_catch_up_no_save_disturbs_runs_once(library, monkeypatch):
     """Counted: a quick scan's end without a refused catch-up sends these statements and no more."""
+    import warnings
+
     import psycopg
 
     from music_app.services import gallery_projection_postgres as gallery
@@ -404,8 +406,8 @@ def test_live_a_catch_up_no_save_disturbs_runs_once(library, monkeypatch, capsys
     result = gallery.refresh_gallery_after_quick_scan(library.config, connect=isolatedPostgres._connect)
     monkeypatch.undo()
 
-    with capsys.disabled():
-        print("\nundisturbed catch-up statements:", len(sent))
+    # A warning reaches the log of a parallel run too; what a worker prints does not.
+    warnings.warn(f"undisturbed catch-up statements: {len(sent)}", stacklevel=1)
     assert result["caught_up"] and result["refused"] == [] and _shown(library, behind, found)
     assert sum("library.patch_gallery_membership(" in query for query in sent) == 1
     [log_read] = [query for query in sent if "from library.gallery_membership_change_log log" in query]

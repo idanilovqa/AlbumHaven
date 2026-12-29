@@ -634,8 +634,8 @@ const DEFECTS = [
     id: 'BI-18 quick scan end that rebuilds the gallery scopes instead of catching their headers up by key',
     language: 'py',
     file: 'music_app/services/gallery_projection_postgres.py',
-    anchor: '        result = catch_up.catch_up_lagging_headers(connection, config)\n',
-    replacement: '        result = ensure_gallery_projection_ready(config) or catch_up.catch_up_lagging_headers(connection, config)\n',
+    anchor: '            result = catch_up.catch_up_lagging_headers(connection, config, read_current_keys=tried > 0)\n',
+    replacement: '            result = ensure_gallery_projection_ready(config) or catch_up.catch_up_lagging_headers(connection, config, read_current_keys=tried > 0)\n',
     expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_projection_postgres\.py#_ensure_gallery_projection_ready at .* from py:music_app\/services\/gallery_projection_postgres\.py#refresh_gallery_after_quick_scan:refresh:name/,
   },
   {

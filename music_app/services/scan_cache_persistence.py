@@ -48,6 +48,10 @@ from music_app.services.untagged_folder_albums import (
     with_folder_albums,
 )
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
+from music_app.services.chosen_cover_files import (
+    ChosenCoverDisk, CoverProof, absent_cover_path, choice_state, file_stamp, followed_cover_stamp, is_plainly_missing,
+    own_cover_places,
+)
 from music_app.services.cover_mutation import (
     CoverMutationEffect, CoverMutationFinalizationError, CoverMutationCommitUncertainError,
     cover_source_keys, assert_ordered_sources_untouched, PreparedCoverTarget,
@@ -94,6 +98,7 @@ from music_app.services.ordered_cover_references import (
     project_selected_cover_metadata,
 )
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
+from music_app.services.runtime_shutdown import runtime_shutdown_requested
 from music_app.services.edit_tag_timings import collect_persistence_stages, persistence_lap, persistence_stage
 from music_app.services.reread_album_names import rename_reread_albums
 from music_app.services.relation_projection_postgres import (
@@ -481,6 +486,11 @@ class ScanCacheAdapter(Protocol):
     ) -> dict[str, dict[str, object]]:
         ...
 
+    def load_folder_entries(
+        self, paths: set[str], *, gone_paths: Iterable[str] = (), gone_folders: Iterable[str] = (),
+    ) -> tuple[dict[str, dict[str, object]], bool]:
+        ...
+
     def persist_targeted_inventory_mutation(
         self,
         *,
@@ -496,6 +506,7 @@ class ScanCacheAdapter(Protocol):
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
         still_deleted: Callable[[str], bool] | None = None,
+        touches_user_covers: bool = True,
         caller: str = "unnamed",
     ) -> dict[str, object]:
         ...
@@ -1338,6 +1349,23 @@ class PostgresScanCacheAdapter:
             if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None
         )
 
+    def load_folder_entries(
+        self, paths: set[str], *, gone_paths: Iterable[str] = (), gone_folders: Iterable[str] = (),
+    ) -> tuple[dict[str, dict[str, object]], bool]:
+        """`load_file_entries` of a pass's files and, in the same statement, whether an album that holds a stored file
+        at one of them, at a path that is gone or in a folder that is gone has a cover the user chose."""
+        ranges = _folder_ranges(("", folder) for folder in gone_folders)
+        with self._connect_to_database() as connection:
+            rows = [_row_mapping(row) for row in connection.execute(_load_folder_entries_sql(), {
+                "source": _SOURCE, "paths": sorted(paths), "touched_paths": sorted({*paths, *gone_paths}),
+                "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
+            }).fetchall()]
+        entries = dict(
+            hydrated for row in rows
+            if row["private_path"] is not None and (hydrated := _hydrated_file_entry(row)) is not None
+        )
+        return entries, bool(rows[0]["touches_user_covers"])
+
     def load_targeted_subtree_track_paths(
         self, subtrees_by_root: dict[str, set[str]],
     ) -> tuple[str, ...]:
@@ -1397,6 +1425,40 @@ class PostgresScanCacheAdapter:
             caller="album_move",
         )
 
+    def _prove_covers_of_changed_files(
+        self, file_entries: Mapping[str, dict[str, object]], stale_by_root: Mapping[str, Mapping[str, set[str]]],
+    ) -> dict[int, CoverProof]:
+        """The proofs a reconciliation's publication needs. No connection is held while the disk answers."""
+        stale_paths = {path for stale in stale_by_root.values() for path in stale["paths"]}
+        ranges = _folder_ranges(
+            (root_id, folder) for root_id, stale in stale_by_root.items() for folder in stale["subtrees"])
+        left, arriving = tuple(ranges["lower_bounds"]), None
+
+        def read_batch(after: int) -> list[dict[str, object]]:
+            nonlocal arriving
+            with self._connect_to_database() as connection:
+                rows = _user_cover_batch(connection, after, by_files=True, params={
+                    "touched_paths": sorted({*file_entries, *stale_paths}),
+                    "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
+                })
+                separate_release_keys = _load_separate_release_keys(connection) if rows and arriving is None else ()
+            if rows and arriving is None:  # the songs this publication brings, by the album it puts them in
+                entries = _file_cache_with_inferred_blank_album_memberships(
+                    {path: dict(entry) for path, entry in file_entries.items()})
+                albums = self._build_albums(entries, separate_release_keys)
+                arriving = _track_paths_by_album(_inventory_rows_from_albums(entries, albums)[3])
+            return rows
+
+        def track_paths(row: Mapping[str, object]) -> list[str]:
+            return [*arriving.get(str(row["album_key"]), ()), *(
+                path for path in row["live_paths"] if path not in stale_paths and not path.startswith(left))]
+
+        def library_roots() -> list[str]:
+            with self._connect_to_database() as connection:
+                return _load_library_root_paths(connection)
+
+        return _prove_user_covers(read_batch, track_paths, library_roots)
+
     def persist_targeted_inventory_mutation(
         self,
         *,
@@ -1412,6 +1474,7 @@ class PostgresScanCacheAdapter:
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
         still_deleted: Callable[[str], bool] | None = None,
+        touches_user_covers: bool = True,
         caller: str = "unnamed",
     ) -> dict[str, object]:
         """Publish one targeted inventory mutation without rebuilding relations.
@@ -1431,6 +1494,9 @@ class PostgresScanCacheAdapter:
 
         ``still_deleted`` is asked under the lock for each of ``deleted_paths``, which the caller decided before
         it: a file that came back in between stays.
+
+        ``touches_user_covers`` false: the caller's own read (`load_folder_entries`) found no chosen cover in the
+        albums it touches, so there is none to prove. One chosen since then stays until a later pass proves it.
         """
         normalized_root_id = str(root_id or "").strip()
         if not normalized_root_id:
@@ -1475,6 +1541,10 @@ class PostgresScanCacheAdapter:
             )
 
         lap = persistence_lap()
+        cover_proofs: dict[int, CoverProof] | None = None
+        if caller == "reconciliation":  # it reports what changed on the disk; the other callers write what they know
+            cover_proofs = self._prove_covers_of_changed_files(file_cache, stale_by_root) if touches_user_covers else {}
+            lap("targeted.user_covers")
         with self._connect_to_database() as connection, ExitStack() as publication_stack:
             lap("targeted.connect")
             connection.execute(_inventory_publication_advisory_lock_sql(caller=caller))
@@ -1908,7 +1978,8 @@ class PostgresScanCacheAdapter:
             lap("targeted.missing_and_retire")
             published_albums = _publish_album_credits(
                 connection, self._build_albums, separate_release_keys, affected_album_keys,
-                with_cover_and_year=True,
+                with_cover_and_year=True, cover_proofs=cover_proofs,
+                folders_answered=confirmed_duplicate_removal is not None,
             )
             # The aggregate never moves an ordered selection's primary; its files show that primary. The
             # membership check already read whether any of these albums holds one.
@@ -3934,6 +4005,7 @@ class PostgresScanCacheAdapter:
             # Compare before the lock; under it, write only what changed.
             unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
             cancellation.check()
+            cover_proofs = _prove_covers_of_snapshot(connection, _track_paths_by_album(track_rows), cancellation)
             with persistence_stage("publication.lock_wait"):
                 connection.execute(_inventory_publication_advisory_lock_sql(caller="snapshot_save"))
                 locked_at = perf_counter()
@@ -4051,11 +4123,7 @@ class PostgresScanCacheAdapter:
             cancellation.check()
             for part in statistics.parts(album_rows, first=FIRST_REFRESH_ROWS):
                 _execute_pipeline_batches(connection, _upsert_local_album_sql(), part)
-            track_paths_by_album: dict[str, list[str]] = {}
-            for track_row in track_rows:
-                if track_row.get("album_key"):
-                    track_paths_by_album.setdefault(str(track_row["album_key"]), []).append(str(track_row["track_key"]))
-            _withhold_absent_user_covers(connection, track_paths_by_album)
+            _settle_user_covers(connection, _track_paths_by_album(track_rows), cover_proofs)
             for part in statistics.parts(featured_artist_rows, first=FIRST_REFRESH_ROWS):
                 _execute_pipeline_batches(connection, _upsert_local_album_featured_artist_sql(), part)
             featured_sync_params = {
@@ -10839,6 +10907,8 @@ def _persist_local_cover_selection_sql(
                 'cover_selection_provenance',
                 'cover_selection_repair_previous',
                 'cover_automatic_write',
+                'absent_cover',
+                'followed_cover',
                 'remote_cover_url',
                 'remote_cover_thumbnail_url',
                 'remote_cover_source',
@@ -10855,6 +10925,8 @@ def _persist_local_cover_selection_sql(
                 - array[
                     'selected_local_cover_source_path',
                   'cover_automatic_write',
+                  'absent_cover',
+                  'followed_cover',
                   'remote_cover_url',
                   'remote_cover_thumbnail_url',
                   'remote_cover_source',
@@ -11518,6 +11590,18 @@ def _load_file_entries_sql(
 """
 
 
+def _load_folder_entries_sql() -> str:
+    """The stored entries at %(paths)s, each with ``touches_user_covers``; one row without a path when none is stored."""
+    return f"""
+        with stored as materialized (
+          {_load_file_entries_sql(targeted_paths=True).rstrip().removesuffix(";")}
+        ), chosen as materialized (
+          select exists({_load_kept_user_covers_sql(by_files=True)}) as touches_user_covers
+        )
+        select chosen.touches_user_covers, stored.* from chosen left join stored on true;
+    """
+
+
 def _load_targeted_album_file_rows(connection, album_keys) -> list[object]:
     """Every retained file row of the named albums, read by key whatever the tables' statistics."""
     return connection.execute(
@@ -11728,21 +11812,51 @@ def _followed_cover_metadata_sql(existing_album: str, incoming_cover_path: str, 
                 else {existing_album}.metadata end"""
 
 
-def _load_kept_user_covers_sql() -> str:
-    """These albums' kept local user choices (ordered, or a legacy user selection) that name a file."""
-    return f"""
-        select album.id, album.album_key, album.cover_path, album.metadata ->> 'cover_revision' as cover_revision
+_USER_COVER_BATCH = 100
+
+
+def _load_kept_user_covers_sql(*, by_files: bool = False, batched: bool = False) -> str:
+    """These albums' kept local user choices (ordered, or a legacy user selection) that name a file, shown or absent.
+    ``by_files``: of the albums that hold a file at one of these paths or in one of these folders, with the paths of
+    the album's live files. ``batched``: the next %(batch)s of them after album %(after)s."""
+    touched, chosen, live_paths = "", "album.album_key = any(%(album_keys)s::text[])", ""
+    if by_files:
+        touched = f"""
+        with touched as materialized (
+          select track.album_id
+          from library.local_track_files file join library.local_tracks track on track.id = file.track_id
+          where file.private_path = any(%(touched_paths)s::text[])
+          union
+          select track.album_id
+          from unnest(%(lower_bounds)s::text[], %(upper_bounds)s::text[]) as subtree(lower_bound, upper_bound)
+          {_FILES_IN_RANGE.format(ranges="subtree")}
+          join library.local_tracks track on track.id = file.track_id
+        )"""
+        chosen = "album.id = any(array(select touched.album_id from touched))"
+        live_paths = """,
+               array(select files.private_path from library.local_tracks tracks
+                     join library.local_track_files files on files.track_id = tracks.id
+                     where tracks.album_id = album.id and files.scan_cache_stale is false) as live_paths"""
+    batch_filter, next_batch = (
+        ("and album.id > %(after)s", "order by album.id limit %(batch)s") if batched else ("", "order by album.id"))
+    return f"""{touched}
+        select album.id, album.album_key, album.cover_path, album.metadata ->> 'cover_revision' as cover_revision,
+               album.metadata -> 'selected_covers' as selected_covers,
+               album.metadata -> 'absent_cover' as absent_cover,
+               album.metadata -> 'followed_cover' as followed_cover{live_paths}
         from library.local_albums album
         join library.libraries lib on lib.id = album.library_id
         join app.bootstrap_owners owner on owner.account_id = lib.owner_account_id
         where owner.owner_key = 'local-bootstrap-owner'
           and lib.name = 'Local Library' and lib.library_kind = 'local'
-          and album.album_key = any(%(album_keys)s::text[])
-          and nullif(album.cover_path, '') is not null
+          and {chosen}
           and nullif(album.metadata ->> 'remote_cover_url', '') is null
           and case when {_has_ordered_cover_selection_sql("album.metadata")}
             then album.metadata -> 'selected_covers' -> 0 ->> 'kind' = 'local'
-            else album.metadata ->> 'cover_selection_origin' = 'user' end
+            else album.metadata ->> 'cover_selection_origin' = 'user'
+              and (nullif(album.cover_path, '') is not null or album.metadata ? 'absent_cover') end
+          {batch_filter}
+        {next_batch}
     """
 
 
@@ -11756,59 +11870,252 @@ def _keeps_local_user_cover_choice(metadata: object) -> bool:
     return metadata.get("cover_selection_origin") == "user"
 
 
-def _withhold_absent_user_covers_sql() -> str:
-    """The album shows no picture; its choice (origin, revision, selection) stays the user's."""
-    return """
+def _settle_user_covers_sql() -> str:
+    """Point these albums at their chosen file, or show no picture. The choice (origin, revision, selection) stays
+    the user's either way. An absent cover leaves its path and stored size in ``absent_cover``, where the next
+    publication finds it again; a cover that is shown takes the size of those same bytes back. One that followed its
+    file keeps that file's date and size in ``followed_cover`` for the next publication's proof."""
+    size = "array['local_cover_width', 'local_cover_height']::text[]"
+    path = "to_jsonb(settled.cover_path)"
+    return f"""
         update library.local_albums album
-        set cover_path = null,
-            metadata = album.metadata - array['local_cover_width', 'local_cover_height']::text[]
-        from jsonb_to_recordset(%(albums)s::jsonb) as absent(album_id bigint, cover_path text)
-        where album.id = absent.album_id and album.cover_path = absent.cover_path
+        set cover_path = settled.cover_path,
+            metadata = case when settled.cover_path is null
+              then (album.metadata - {size} - 'followed_cover')
+                || jsonb_build_object('absent_cover', jsonb_strip_nulls(jsonb_build_object(
+                     'path', settled.recorded_path, 'cover_revision', settled.cover_revision,
+                     'local_cover_width', album.metadata -> 'local_cover_width',
+                     'local_cover_height', album.metadata -> 'local_cover_height')))
+              else (case
+                      when {_has_ordered_cover_selection_sql("album.metadata")}
+                      then case when album.metadata #>> '{{selected_covers,0,path}}' = settled.recorded_path
+                        then jsonb_set(album.metadata, '{{selected_covers,0,path}}', {path}) else album.metadata end
+                      when album.metadata ->> 'selected_local_cover_source_path' = settled.recorded_path
+                      then jsonb_set(album.metadata, '{{selected_local_cover_source_path}}', {path})
+                      else album.metadata end - array['absent_cover', 'followed_cover']::text[])
+                || case when settled.file_date is null then '{{}}'::jsonb
+                     else jsonb_build_object('followed_cover', jsonb_build_object(
+                       'path', settled.cover_path, 'cover_revision', settled.cover_revision,
+                       'date', settled.file_date, 'size', settled.file_size)) end
+                || case when album.metadata #>> '{{absent_cover,cover_revision}}' = settled.cover_revision
+                        and nullif(album.metadata ->> 'local_cover_width', '') is null
+                     then (album.metadata -> 'absent_cover') - array['path', 'cover_revision']::text[]
+                     else '{{}}'::jsonb end
+                || jsonb_strip_nulls(jsonb_build_object('local_cover_width', settled.local_cover_width,
+                                                        'local_cover_height', settled.local_cover_height))
+              end
+        from jsonb_to_recordset(%(albums)s::jsonb) as settled(
+          album_id bigint, shown_path text, recorded_path text, cover_path text, cover_revision text,
+          local_cover_width integer, local_cover_height integer, file_date bigint, file_size bigint)
+        where album.id = any(%(album_ids)s::bigint[])  -- the planner can count these, not the rows in the JSON
+          and album.id = settled.album_id and album.cover_path is not distinct from settled.shown_path
+          and coalesce(album.metadata ->> 'cover_revision', '') = settled.cover_revision
         returning album.id
     """
 
 
-def _chosen_cover_is_present(path: Path, revision: str) -> bool:
-    """The stored file still exists and, when ``revision`` is given, holds exactly the chosen bytes."""
-    from music_app.services.cover_workflow import cover_revision_for_path
+def _write_settled_covers(connection, settled: list[Mapping[str, object]]) -> list[int]:
+    """The albums changed; the scan entries of their tracks show the album's cover too."""
+    album_ids = [int(_row_mapping(row)["id"]) for row in connection.execute(
+        _settle_user_covers_sql(),
+        {"albums": _jsonb([dict(change) for change in settled]), "album_ids": [change["album_id"] for change in settled]},
+    ).fetchall()]
+    if album_ids:
+        connection.execute(_synchronize_album_cover_file_entries_sql(by_album_ids=True), {"album_ids": album_ids})
+    return album_ids
 
+
+def return_user_cover(connection, settled: Mapping[str, object], proven: tuple[int, int]) -> bool:
+    """Outside a publication: show one emptied choice at the file that holds its bytes, as a cover write does.
+    False when the album's cover or choice, or the file since it was ``proven`` (its date and size), changed. The
+    caller commits."""
+    connection.execute(_inventory_publication_advisory_lock_sql(caller="cover_write"))
     try:
-        if not path.is_file():
+        if file_stamp(str(settled["cover_path"])) != proven:
             return False
-        return not revision or cover_revision_for_path(path) == revision
     except OSError:
-        return True  # an unreadable file proves nothing: the choice is left as it is
+        return False
+    album_ids = _write_settled_covers(connection, [settled])
+    if album_ids:
+        connection.execute(_increment_cover_mutation_revision_sql())
+        record_album_cover_changes(connection, album_ids)
+    return bool(album_ids)
 
 
-def _withhold_absent_user_covers(connection, track_paths_by_album: Mapping[str, Iterable[str]]) -> None:
-    """Owner (2026-12-07): a user's chosen picture that is no longer at its stored path is shown as absent: no
-    picture, the user's ownership kept, and Problematic Files lists the album as Missing cover art through the
-    album row's journal mark. Nothing else is inferred as the choice.
+def _load_library_root_paths(connection) -> list[str]:
+    return [str(_row_mapping(row)["root_path"]) for row in connection.execute("""
+        select root.root_path
+        from library.library_roots root
+        join library.libraries lib on lib.id = root.library_id
+        join app.bootstrap_owners owner on owner.account_id = lib.owner_account_id
+        where owner.owner_key = 'local-bootstrap-owner'
+          and lib.name = 'Local Library' and lib.library_kind = 'local'
+    """).fetchall()]
 
-    Per kept local choice of these albums, one stat: a file in the album's own folder (or beside its disc
-    folders) must still exist. A file anywhere else, as after the album's tracks moved away from it, must also
-    still hold the recorded bytes (one read), or another album's picture would show."""
+
+def _settled_user_cover(
+    row: Mapping[str, object], track_paths: Iterable[str], disk: ChosenCoverDisk,
+) -> dict[str, object] | None:
+    """What must change on a kept local choice after looking at the disk, or None."""
+    revision, shown = str(row.get("cover_revision") or ""), str(row.get("cover_path") or "")
+    ordered = row["selected_covers"] if isinstance(row.get("selected_covers"), list) else []
+    recorded = shown or (str(ordered[0].get("path") or "") if ordered else absent_cover_path(row))
+    if not recorded:
+        return None
+    settled = {"album_id": int(row["id"]), "shown_path": row.get("cover_path"), "recorded_path": recorded,
+               "cover_revision": revision}
+    if shown:
+        own_folders = {folder(path) for path in track_paths for folder in (physical_album_folder, physical_album_root)}
+        followed = followed_cover_stamp(row)
+        # The songs' own folder vouches for the picture, unless it was replaced as the choice followed it there.
+        vouched = physical_album_folder(shown) in own_folders and (followed is None or disk.holds(shown, followed))
+        if not disk.is_gone(Path(shown), "" if vouched else revision):
+            found_again = followed is not None and disk.stamps.get(str(Path(shown))) is not None
+            return {**settled, "cover_path": shown} if row.get("absent_cover") or found_again else None
+    elsewhere = {shown, *(str(cover.get("path") or "") for cover in ordered[1:])}
+    places = dict.fromkeys([recorded, *map(str, own_cover_places(Path(recorded).name, track_paths))])
+    found = disk.find([place for place in places if place not in elsewhere], revision)
+    if found is None and not shown:
+        return None  # still absent
+    return {**settled, "cover_path": found}
+
+
+def _track_paths_by_album(track_rows: Iterable[Mapping[str, object]]) -> dict[str, list[str]]:
+    paths: dict[str, list[str]] = {}
+    for row in track_rows:
+        if row.get("album_key"):
+            paths.setdefault(str(row["album_key"]), []).append(str(row["track_key"]))
+    return paths
+
+
+def _user_cover_batch(
+    connection, after: int, *, params: Mapping[str, object], by_files: bool = False,
+) -> list[dict[str, object]]:
+    return [_row_mapping(row) for row in connection.execute(
+        _load_kept_user_covers_sql(by_files=by_files, batched=True),
+        {**params, "after": after, "batch": _USER_COVER_BATCH},
+    ).fetchall()]
+
+
+def _prove_user_covers(
+    read_batch: Callable[[int], list[dict[str, object]]],
+    track_paths_of: Callable[[Mapping[str, object]], Iterable[str]],
+    load_library_roots: Callable[[], Iterable[str]],
+    stop: Callable[[], bool] = runtime_shutdown_requested,
+) -> dict[int, CoverProof]:
+    """Before the publication's lock: where each of the user's choices is now, one album and one picture at a time.
+    ``read_batch`` gives the next choices after an album id, and leaves no transaction open.
+
+    A user's chosen picture that is no longer at its stored path follows its file into the album's own folder, or is
+    proven gone; an absent one returns once its file is back. Only a file that holds exactly the recorded bytes is
+    followed or shown again. One stat per choice while it is there. A file outside the album's own folders (or those
+    beside its disc folders) must also still hold the recorded bytes (one read), or another album's picture would
+    show. One that is gone is looked for at its old path and, by its name, in the album's own folders: one stat each,
+    and one read of a file found there. ChosenCoverDisk bounds what a missing folder or a silent root costs.
+    An album none of whose songs is known to be anywhere has no folder to look in and gets no proof.
+
+    At the end each file a change rests on is compared once more, date and size: one changed meanwhile changes
+    nothing. The lock is taken next, and under it the disk is not asked again."""
+    disk, proofs, rests_on, after = ChosenCoverDisk(load_library_roots), {}, {}, 0
+    while rows := read_batch(after):
+        for row in rows:
+            if stop():
+                return {}
+            if track_paths := track_paths_of(row):
+                album_id, change = int(row["id"]), _settled_user_cover(row, track_paths, disk)
+                proofs[album_id] = CoverProof(choice_state(row), change)
+                if change:
+                    path = str(Path(str(change["cover_path"] or change["shown_path"])))
+                    rests_on[album_id] = path, disk.stamps.get(path)
+        if len(rows) < _USER_COVER_BATCH:
+            break
+        after = int(rows[-1]["id"])
+    disk.ask_again()
+    for album_id, (path, stamp) in rests_on.items():
+        if stop():
+            return {}
+        proof = proofs[album_id]
+        if not disk.holds(path, stamp):
+            proofs[album_id] = CoverProof(proof.state, None)
+        elif stamp and proof.change["cover_path"] != proof.change["shown_path"]:
+            proof.change.update(file_date=stamp[0], file_size=stamp[1])
+    return proofs
+
+
+def _prove_covers_of_snapshot(
+    connection, track_paths_by_album: Mapping[str, Iterable[str]], cancellation: Any,
+) -> dict[int, CoverProof]:
+    """The proofs a snapshot's publication needs, on its own connection before its lock. Each transaction ends before
+    the disk is asked, so none stays open while a drive answers."""
+    album_keys = sorted(track_paths_by_album)
+
+    def read_batch(after: int) -> list[dict[str, object]]:
+        rows = _user_cover_batch(connection, after, params={"album_keys": album_keys}) if album_keys else []
+        if rows:
+            connection.commit()
+        return rows
+
+    def library_roots() -> list[str]:
+        roots = _load_library_root_paths(connection)
+        connection.commit()
+        return roots
+
+    def stop() -> bool:
+        cancellation.check()
+        return runtime_shutdown_requested()
+
+    return _prove_user_covers(
+        read_batch, lambda row: track_paths_by_album[str(row["album_key"])], library_roots, stop)
+
+
+def _provable_change(proof: CoverProof, track_paths: Iterable[str]) -> dict[str, object] | None:
+    """The proof's change when it still counts: the album's folders, as the publication knows them, hold the file
+    it follows."""
+    change = proof.change
+    if change is None:
+        return None
+    found = change["cover_path"]
+    if found and found not in (change["recorded_path"], *map(str, own_cover_places(Path(str(found)).name, track_paths))):
+        return None
+    return change
+
+
+# A user's save waits while a publication holds the lock, so it asks the disk about this many files at most.
+_COVER_CHECKS_UNDER_LOCK = 20
+
+
+def _settle_user_covers(
+    connection, track_paths_by_album: Mapping[str, Iterable[str]], proofs: Mapping[int, CoverProof] | None,
+    *, folders_answered: bool = False,
+) -> None:
+    """Under the publication's lock: point the user's choices of these albums at their file, or show them as absent:
+    no picture, the user's ownership kept, and Problematic Files lists the album as Missing cover art through the
+    album row's journal mark.
+
+    A user's save waits for this lock, so no folder is listed and no picture read here, and a proof is compared with
+    the album's stored choice alone. The disk is asked, one stat each and _COVER_CHECKS_UNDER_LOCK at most, only
+    about a choice the user changed since its proof, or for a caller that proves nothing (``proofs`` None: a save or
+    a removal, about the albums it wrote). Such a choice is shown as absent when its file is plainly missing
+    (``folders_answered``: the caller knows that its folder was reachable). Every other choice stays as it is until
+    a later pass proves it."""
     if not track_paths_by_album:
         return
-    absent = []
-    rows = connection.execute(_load_kept_user_covers_sql(), {"album_keys": sorted(track_paths_by_album)}).fetchall()
-    for raw_row in rows:
+    settled, checks_left = [], _COVER_CHECKS_UNDER_LOCK
+    for raw_row in connection.execute(
+        _load_kept_user_covers_sql(), {"album_keys": sorted(track_paths_by_album)},
+    ).fetchall():
         row = _row_mapping(raw_row)
-        path, revision = str(row["cover_path"]), str(row.get("cover_revision") or "")
-        own_folders = {
-            folder(track_path)
-            for track_path in track_paths_by_album.get(str(row["album_key"])) or ()
-            for folder in (physical_album_folder, physical_album_root)
-        }
-        if not _chosen_cover_is_present(Path(path), "" if physical_album_folder(path) in own_folders else revision):
-            absent.append({"album_id": int(row["id"]), "cover_path": path})
-    if not absent:
-        return
-    album_ids = [int(_row_mapping(row)["id"]) for row in connection.execute(
-        _withhold_absent_user_covers_sql(), {"albums": _jsonb(absent)},
-    ).fetchall()]
-    if album_ids:  # the tracks' scan entries show the album's (absent) cover too
-        connection.execute(_synchronize_album_cover_file_entries_sql(by_album_ids=True), {"album_ids": album_ids})
+        proof, shown = proofs.get(int(row["id"])) if proofs is not None else None, row.get("cover_path")
+        if proof is not None and proof.state == choice_state(row):
+            if change := _provable_change(proof, track_paths_by_album[str(row["album_key"])]):
+                settled.append(change)
+        elif shown and checks_left and (proof is not None or proofs is None):
+            checks_left -= 1
+            if is_plainly_missing(str(shown), folder_answered=folders_answered):
+                settled.append({"album_id": int(row["id"]), "shown_path": shown, "recorded_path": shown,
+                                "cover_path": None, "cover_revision": str(row.get("cover_revision") or "")})
+    if settled:
+        _write_settled_covers(connection, settled)
 
 
 def _upsert_local_album_sql(
@@ -11900,7 +12207,10 @@ def _upsert_local_album_sql(
     """
 
 
-def _publish_album_credits(connection, build_albums, separate_release_keys, album_keys, *, with_cover_and_year):
+def _publish_album_credits(
+    connection, build_albums, separate_release_keys, album_keys, *, with_cover_and_year,
+    cover_proofs: Mapping[int, CoverProof] | None = None, folders_answered: bool = False,
+):
     """Replace each album's scan-owned credits (its member and featured artists) from all of its
     retained active members, not just the paths a watcher event or a save named: a logical album
     can span containers and roots. An entirely missing album keeps its historical credits.
@@ -11980,7 +12290,8 @@ def _publish_album_credits(connection, build_albums, separate_release_keys, albu
         aggregate_rows,
     )
     if with_cover_and_year:
-        _withhold_absent_user_covers(connection, {key: list(files_by_album[key]) for key in user_choice_keys})
+        _settle_user_covers(connection, {key: list(files_by_album[key]) for key in user_choice_keys}, cover_proofs,
+                            folders_answered=folders_answered)
     _execute_pipeline_batches(connection, _upsert_local_album_featured_artist_sql(), featured_artist_rows)
     connection.execute(
         _synchronize_targeted_local_album_featured_artists_sql(),

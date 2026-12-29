@@ -49229,7 +49229,13 @@ function normalizeUtilityLogHistoryRevision(value) {
 
 async function loadUtilityLogHistory(force = false) {
   const controller = getUtilityLogHistoryController();
-  if (state.utility.logHistoryLoaded && !force) { renderUtilityLogHistory(); return { revision: controller.getState().revision }; }
+  if (state.utility.logHistoryLoaded && !force) {
+
+
+    renderUtilityLogHistory();
+    await controller.refreshNavigation().catch(() => {});
+    return { revision: controller.getState().revision };
+  }
   if (controller.getState().loading) return state.utility.logHistoryLoadPromise;
   const owner = state.utility;
   owner.logHistoryLoadPromise = controller.refresh().then(() => ({ revision: controller.getState().revision })).catch(() => null).finally(() => { owner.logHistoryLoadPromise = null; });
@@ -49966,7 +49972,8 @@ function openUtilityLogHistoryTab(entryId = '') {
     const controller = getUtilityLogHistoryController();
 
 
-    if (!owner.logHistory?.length) controller.refreshNavigation().catch(() => {});
+
+    if (!owner.logHistory?.length && !owner.logHistoryLoaded) controller.refreshNavigation().catch(() => {});
     return controller.selectEvent(entryId).catch(() => null);
   };
   if (owner.activeTab !== 'log-history' && typeof confirmBackgroundAppearanceLeave === 'function'

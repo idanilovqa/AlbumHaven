@@ -73,28 +73,7 @@ function activateTriggerSurface(surface, close, options = {}) {
     previous.close();
   }
   activeTriggerSurface = { surface, close, anchor: options.anchor, parent: activeTriggerSurface };
-  surface.addEventListener?.('wheel', keepWheelInPanel, { passive: false });
   if (typeof CustomEvent === 'function') surface.ownerDocument?.dispatchEvent?.(new CustomEvent('album-haven:surface-opening', { detail: { surface } }));
-}
-
-// The wheel over an open panel is the panel's: it scrolls what the panel can still scroll that way and stops at its
-// end, and the page behind scrolls only with the pointer over the page. Heard on the open panel alone, so the wheel
-// anywhere else stays a passive one; a closed panel hears none, so the listener stays with its panel. A pinch (the
-// wheel with Ctrl) is left to the browser.
-function keepWheelInPanel(event) {
-  if (event.ctrlKey || event.defaultPrevented) return;
-  const surface = event.currentTarget;
-  const down = event.deltaY > 0;
-  const sideways = !event.deltaY && event.deltaX;
-  for (let element = event.target; element?.nodeType === 1; element = element === surface ? null : element.parentElement) {
-    const [size, client, at, overflow] = sideways
-      ? [element.scrollWidth, element.clientWidth, element.scrollLeft, 'overflowX']
-      : [element.scrollHeight, element.clientHeight, element.scrollTop, 'overflowY'];
-    if (size - client <= 1) continue;
-    const further = sideways ? (event.deltaX > 0 ? at + client < size - 1 : at > 0) : (down ? at + client < size - 1 : at > 0);
-    if (further && /auto|scroll/.test(getComputedStyle(element)[overflow])) return;
-  }
-  event.preventDefault();
 }
 
 // Every open panel placed at a trigger stays at it: whatever moves the trigger, its panel is placed again, and the join

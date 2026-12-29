@@ -28,7 +28,7 @@ from typing import Any
 
 from music_app.services.artist_credit_parts import collapsed_credit, credit_artists_sql
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql
-from music_app.services.musicbrainz_correction_kinds import credited_album_artist
+from music_app.services.musicbrainz_correction_kinds import credited_album_artist, in_own_letters
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows, artist_not_shown_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _connect, _row_mapping
 from music_app.services.postgres_connections import gallery_addition_connection
@@ -89,7 +89,7 @@ def _apply_credited_artist(album: MutableMapping[str, object]) -> None:
     artist = album.get("musicbrainz_artist") or {}
     # A split name's label ("Twin Name (Poland)") gives way only to a really different credit.
     if shown and not (artist.get("group_label") and shown == artist.get("canonical_name")):
-        album["display_artist"] = shown
+        album["display_artist"] = in_own_letters(album.get("album_artist"), shown)
 
 
 def apply_correction_display(connection: Any, album: MutableMapping[str, object], *, album_id: object,
@@ -240,7 +240,7 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
             album["title_latin_language"] = latin_form_language(album.get("name"),
                                                                 evidence=row.get("title_latin_evidence") or "")
         credited = credited_artist_name(row.get("artist_credit"))
-        shown = row.get("corrected_album_artist") or credited
+        shown = row.get("corrected_album_artist") or in_own_letters(album.get("album_artist"), credited or "")
         if shown and shown != album.get("album_artist"):
             album["display_artist"] = shown
         if credited and shown == credited and (links := credit_links(row.get("artist_credit"), row.get("credit_artists"))):

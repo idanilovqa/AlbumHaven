@@ -178,7 +178,8 @@ def _project_missing_album_actions_for_request(
 
             def copy_reference(source, album_key=album_key):
                 tracks = source.get("tracks") if isinstance(source, dict) else None
-                if copy_reference_service is None or not isinstance(album_key, str) or not isinstance(tracks, list):
+                if copy_reference_service is None or not isinstance(album_key, str) or not isinstance(tracks, list) \
+                        or source.get("deletable") is False:
                     return None
                 try:
                     return copy_reference_service.issue(

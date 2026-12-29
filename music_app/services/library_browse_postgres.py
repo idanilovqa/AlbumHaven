@@ -5281,7 +5281,7 @@ class PostgresLibraryBrowseRepository:
                 return _execute_problematic_sql(active_connection, self._database_url, build_sql, params)
 
             def album_rows(cursor: Any) -> list[object]:
-                return list(cursor.fetchall())
+                return _attach_good_copies(active_connection, list(cursor.fetchall()))
 
             def standalone_rows() -> list[object]:
                 return self._load_problematic_loose_file_rows(
@@ -5482,7 +5482,7 @@ class PostgresLibraryBrowseRepository:
             )
             rows.append(row)
         _attach_loose_ignored_repair_keys(connection, rows)
-        return rows
+        return _attach_good_copies(connection, rows)
 
     def _load_utility_rules_rows(self) -> list[object]:
         with self._browse_connection_context() as connection:
@@ -8164,6 +8164,7 @@ def _problematic_file_entry_from_row(row_payload: Mapping[str, object]) -> dict[
         "text_corrections": _row_json_mapping(row_payload.get("file_text_corrections")) or file_entry.get("text_corrections"),
         "audio_read_problem": (_row_json_mapping(row_payload.get("file_audio_read_problem"))
                                or file_entry.get("audio_read_problem")),
+        "_good_copy": row_payload.get("good_copy"),
         "local_album_membership_problem": current_membership_label(
             row_payload["local_album_membership_problem"]
             if "local_album_membership_problem" in row_payload
@@ -8241,6 +8242,36 @@ def _broken_file_sentence(entry: Mapping[str, object]) -> str | None:
     if _file_is_empty(entry):
         return "The file is empty."
     return "The file is damaged." if entry.get("audio_read_problem") else None
+
+
+def _attach_good_copies(connection: Any, rows: list[object]) -> list[object]:
+    """Each broken file's row with the good copy beside it in its folder (``broken_file_copies``)."""
+    from music_app.services.broken_file_copies import load_good_copies
+
+    broken = {}
+    for index, row in enumerate(rows):
+        payload = _row_mapping(row)
+        if _file_is_empty({"_physical_file_size": payload.get("file_size")}) or payload.get("file_audio_read_problem") \
+                or _row_json_mapping(payload.get("file_entry")).get("audio_read_problem"):
+            broken[index] = str(payload.get("file_private_path") or "")
+    good = load_good_copies(connection, broken.values())
+    for index, path in broken.items():
+        if path in good:
+            rows[index] = {**_row_mapping(rows[index]), "good_copy": good[path]}
+    return rows
+
+
+def _good_copy_pairs(album: Mapping[str, object]) -> list[tuple[str, Mapping[str, object]]]:
+    """(broken file, its good copy) of the album's files whose "Broken Files" is not excluded: a file the user
+    excluded is not listed again as a duplicate."""
+    ignored = set(album.get("_ignored_repair_keys") or ())
+    identity = str(album.get("album_ref") or album.get("key") or "")
+    return [
+        (path, entry["_good_copy"]) for entry in album.get("_file_entries") or ()
+        if isinstance(entry, Mapping) and entry.get("_good_copy") and _broken_file_sentence(entry)
+        and not _problem_reason_is_ignored(ignored, path := str(entry.get("path") or ""), BROKEN_FILES_REASON, scope="file")
+        and not _problem_reason_is_ignored(ignored, identity, BROKEN_FILES_REASON, scope="album")
+    ]
 
 
 def _file_tags_unreadable(entry: Mapping[str, object]) -> bool:
@@ -8549,9 +8580,10 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
     if _album_file_year_mismatch(album):
         add("Year mismatch")
 
+    good_copies = dict(_good_copy_pairs(album))
     for entry in file_entries:
         path = str(entry.get("path") or "")
-        for reason in _physical_file_problem_reasons(entry):
+        for reason in _physical_file_problem_reasons(entry, good_copies):
             if not _problem_reason_is_ignored(
                 ignored_repair_keys, path, reason, scope="file",
             ):
@@ -8922,9 +8954,12 @@ def _problematic_encoding_repair_preview(
     return result if include_preview_rows else {**result, "preview_rows": []}
 
 
-def _physical_file_problem_reasons(entry: Mapping[str, object]) -> Iterable[str]:
+def _physical_file_problem_reasons(entry: Mapping[str, object], good_copies: Mapping[str, object]) -> Iterable[str]:
+    """``good_copies``: the album's ``_good_copy_pairs`` by broken file."""
     if _broken_file_sentence(entry):
         yield BROKEN_FILES_REASON
+        if str(entry.get("path") or "") in good_copies:
+            yield "Duplicate files"
     # A proven copy is a duplicate, whatever its folder holds (owner, 2026-11-24).
     proven_copy = entry.get("local_album_membership_problem") == _OUTSIDE_COPY_REASON
     if entry.get("_mixed_album_folder") is True and not proven_copy:
@@ -9054,6 +9089,7 @@ def _iter_problematic_track_reasons(
         rejected_local_album_paths(ordered_entries) if mixed_paths else {}
     )
     album_problem_tracks = _album_problem_tracks(album, ordered_entries)
+    good_copies = dict(_good_copy_pairs(album))
     for entry in ordered_entries:
         if not isinstance(entry, dict):
             continue
@@ -9085,7 +9121,7 @@ def _iter_problematic_track_reasons(
                 if reason_fields is not None:
                     reason_fields[reason] = field
 
-        for reason in _physical_file_problem_reasons(entry):
+        for reason in _physical_file_problem_reasons(entry, good_copies):
             add(reason, "problem-file")
         if _file_tags_unreadable(entry):
             if reasons:
@@ -9766,6 +9802,7 @@ def _stray_copy_problem_rows(
 
 
 def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, object] | None:
+    from music_app.services.broken_file_copies import copy_sources
     from music_app.services.problem_suggestions import build_problem_suggestions
 
     duplicate_source_materializer = album.get("_duplicate_source_materializer")
@@ -9795,7 +9832,7 @@ def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, 
     detail = {
         **summary,
         "has_duplicate_files": bool(album.get("has_duplicate_files")),
-        "duplicate_sources": album.get("duplicate_sources", []),
+        "duplicate_sources": [*(album.get("duplicate_sources") or []), *copy_sources(_good_copy_pairs(album))],
         "problem_reasons": reasons,
         "issue_count": len(reasons),
         "album_problem_rows": [

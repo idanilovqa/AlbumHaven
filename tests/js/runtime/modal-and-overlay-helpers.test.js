@@ -284,6 +284,11 @@ function loadHelper() {
     filename: path.join(path.dirname(helperPath), 'album-artbox.js'),
   });
   vm.runInContext(helperSource, context, { filename: helperPath });
+  // saved-lists.js owns the menus' "Send to" item (savedLists.spec.js covers it in a browser).
+  context.installSendToList ??= () => {};
+  context.sendToListItemHtml ??= () => '';
+  context.songEntriesOfRows ??= () => [];
+  context.albumEntries ??= () => [];
   context.__preloaders = preloaders;
   return {
     context,
@@ -3348,6 +3353,8 @@ test('gallery album menu offers Separate release for versions, not for unversion
   const menu = { hidden: true, dataset: {}, style: {}, innerHTML: '' };
   const context = vm.createContext({
     console,
+    albumEntries: () => [],
+    sendToListItemHtml: () => '',
     state: { view: { manual_version_links: {} } },
     document: { getElementById: (id) => (id === 'album-card-context-menu' ? menu : null), createElement: () => menu, body: { appendChild() {} } },
     escapeHtml: (value) => String(value ?? ''),
@@ -3384,6 +3391,8 @@ test('gallery album menu offers Mark as a version beside a same-name album of th
   const albums = [album('ba::2025', 2025), album('ba::2026', 2026), album('other', 2026, 'Other Album')];
   const context = vm.createContext({
     console,
+    albumEntries: () => [],
+    sendToListItemHtml: () => '',
     state: { view: { manual_version_links: {}, artist_groups: [{ artist: 'Fixture Artist', albums }] } },
     document: { getElementById: (id) => (id === 'album-card-context-menu' ? menu : null), createElement: () => menu, body: { appendChild() {} } },
     escapeHtml: (value) => String(value ?? ''),

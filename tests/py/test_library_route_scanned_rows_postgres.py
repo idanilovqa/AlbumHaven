@@ -736,6 +736,19 @@ def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published
         later = ask("playlist, later page", "GET", songs, query={"after": str(first["after"])})
         assert later["library_non_album_tracks"]
 
+        # A row names its file by reference; the page sends that back, and the song it means is added once.
+        made = run_asgi_request(app, "POST", "/playlists", json_body={"title": "Sent"})
+        sent = first["library_non_album_tracks"][4:1:-1]
+        assert all(isinstance(row["track_id"], str) and isinstance(row["song_id"], int) for row in sent)
+        fresh = f"/playlists/{_json(made[2])['list']['ref']}"
+        again = ask("songs sent to a playlist", "POST", f"{fresh}/items",
+                    json_body={"track_ids": [row["track_id"] for row in sent]})
+        assert (again["changed"], again["list"]["count"]) == (0, 3)
+        status, _headers, body = run_asgi_request(app, "GET", f"{fresh}/songs")
+        assert [row["song_id"] for row in _json(body)["library_non_album_tracks"]] == [row["song_id"] for row in sent]
+        status, _headers, body = run_asgi_request(app, "DELETE", f"{fresh}/items", json_body={"track_ids": [sent[1]["song_id"]]})
+        assert (status, _json(body)["changed"], _json(body)["list"]["count"]) == (200, 1, 2)
+
         top = {"surface": "albums", "album_top": refs[saved_lists.ALBUM_TOP]}
         first = ask("Album Top, first page", "GET", "/view-data", query=top)
         assert (len(first["artist_groups"][0]["albums"]), first["album_count"]) == (200, albums)

@@ -6,11 +6,20 @@
   menu.className = 'album-card-context-menu';
   menu.hidden = true;
   menu.innerHTML = '';
+  installSendToList(menu, hideAlbumCardContextMenu);
   document.body.appendChild(menu);
   return menu;
 }
 
 const POINTER_MENU_EDGE_MARGIN_PX = 8;
+
+// Menus end above the persistent player.
+function pointerMenuBottomLimit() {
+  const playerTop = document.querySelector?.('[data-shell-slot="bottom_player"]')?.getBoundingClientRect?.().top;
+  const viewportBottom = Number(window.innerHeight) || Infinity;
+  return Math.min(viewportBottom, Number.isFinite(playerTop) && playerTop > 0 ? playerTop : viewportBottom)
+    - POINTER_MENU_EDGE_MARGIN_PX;
+}
 
 // A menu opened at the pointer shows whole inside the area above the persistent player: near the
 // bottom (or right) edge it opens above (or left of) the pointer instead, and is clamped on screen.
@@ -20,10 +29,7 @@ function placePointerMenu(menu, x, y) {
   menu.style.top = `${y}px`;
   const rect = menu.getBoundingClientRect?.();
   if (!rect || typeof window === 'undefined') return;
-  const playerTop = document.querySelector?.('[data-shell-slot="bottom_player"]')?.getBoundingClientRect?.().top;
-  const viewportBottom = Number(window.innerHeight) || rect.bottom;
-  const bottomLimit = Math.min(viewportBottom, Number.isFinite(playerTop) && playerTop > 0 ? playerTop : viewportBottom)
-    - POINTER_MENU_EDGE_MARGIN_PX;
+  const bottomLimit = pointerMenuBottomLimit();
   const rightLimit = (Number(window.innerWidth) || rect.right) - POINTER_MENU_EDGE_MARGIN_PX;
   const clamp = (value, max) => Math.max(POINTER_MENU_EDGE_MARGIN_PX, Math.min(value, max));
   const left = x + rect.width > rightLimit ? x - rect.width : x;
@@ -44,6 +50,8 @@ function recordPointerMenuScrollOrigin(menu, x, y) {
 }
 
 function pointerMenuScrolledSinceOpen(menu, event) {
+  // A long list in the menu's own second layer scrolls inside it.
+  if (menu?.contains?.(event?.target)) return false;
   const target = event?.target === document ? document.scrollingElement : event?.target;
   const origin = menu?.scrollOrigin?.get(target);
   return !origin || origin[0] !== target.scrollTop || origin[1] !== target.scrollLeft;
@@ -77,6 +85,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
   menu.dataset.albumKey = getAlbumIdentity(album);
   menu.dataset.menuKind = 'album';
   menu.albumContext = album || null;
+  menu.sendEntries = albumEntries(album);
   const albumKey = String(album?.key || '');
   const manualVersionLinks = state.view?.manual_version_links && typeof state.view.manual_version_links === 'object'
     ? state.view.manual_version_links
@@ -106,6 +115,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       ? '<button type="button" class="album-card-context-menu-item" data-album-card-action="mark-version">Mark as a version</button>'
       : '',
     ...separateItems,
+    sendToListItemHtml('album-tops', menu.sendEntries),
   ].join('');
   recordPointerMenuScrollOrigin(menu, x, y);
   menu.hidden = false;
@@ -140,7 +150,8 @@ function ensureArtistTreeContextMenu() {
   return menu;
 }
 
-// Owner 2026-11-16: right-clicking selected Loose Tracks offers Edit Tags in the album-card menu.
+// Owner 2026-11-16: right-clicking selected Loose Tracks offers Edit Tags in the album-card menu. Owner 2026-12-28:
+// a song in any track table can be sent to a playlist from it.
 function ensureLooseTracksContextMenu() {
   let menu = document.getElementById('loose-tracks-context-menu');
   if (menu) return menu;
@@ -148,28 +159,43 @@ function ensureLooseTracksContextMenu() {
   menu.id = 'loose-tracks-context-menu';
   menu.className = 'album-card-context-menu';
   menu.hidden = true;
-  // The header Edit Tags button's own action, so both open the editor for the same selection.
-  menu.innerHTML = '<button type="button" class="album-card-context-menu-item" data-open-non-album-tag-editor="1">Edit Tags</button>';
+  installSendToList(menu, hideLooseTracksContextMenu);
   document.body.appendChild(menu);
   return menu;
 }
 
-function hideLooseTracksContextMenu() {
+function hideLooseTracksContextMenu(event) {
   const menu = document.getElementById('loose-tracks-context-menu');
-  if (!menu || menu.hidden) return;
+  if (!menu || menu.hidden || (event?.type === 'scroll' && menu.contains(event.target))) return;
   menu.hidden = true;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
 function showLooseTracksContextMenu(event) {
   if (isMobileClient() || usesMobilePageLayout()) return false;
-  // Edit Tags shows in the header only for accounts allowed to edit; the menu follows it.
-  if (!document.querySelector('#non-album-modal [data-open-non-album-tag-editor="1"]')) return false;
-  const controller = nonAlbumTrackSelectionController;
-  const path = controller?.pathForRow?.(controller.rowFromEvent?.(event));
-  if (!path) return false;
-  if (!controller.getSelectedPaths().includes(path)) controller.sync([path]);
+  // A heart whose love differs from Last.fm opens its own note.
+  if (event.target?.closest?.('button[data-love-differs]')) return false;
+  let rows = [event.target?.closest?.('[data-track-row-path]')];
+  let canEdit = false;
+  let select = () => {};
+  if (!event.target?.closest?.('#track-modal')) {
+    // Edit Tags shows in the header only for accounts allowed to edit; the menu follows it.
+    canEdit = Boolean(document.querySelector('#non-album-modal [data-open-non-album-tag-editor="1"]'));
+    const controller = nonAlbumTrackSelectionController;
+    const path = controller?.pathForRow?.(controller.rowFromEvent?.(event));
+    if (!path) return false;
+    const selected = controller.getSelectedPaths().includes(path) ? controller.getSelectedPaths() : [path];
+    rows = selected.map((selectedPath) => controller.rowByPath?.get(selectedPath));
+    select = () => controller.sync(selected);
+  }
+  const entries = songEntriesOfRows(rows);
+  const sendItem = sendToListItemHtml('playlists', entries);
+  if (!canEdit && !sendItem) return false;
+  select();
   const menu = ensureLooseTracksContextMenu();
+  menu.sendEntries = entries;
+  // The header Edit Tags button's own action, so both open the editor for the same selection.
+  menu.innerHTML = `${canEdit ? '<button type="button" class="album-card-context-menu-item" data-open-non-album-tag-editor="1">Edit Tags</button>' : ''}${sendItem}`;
   menu.hidden = false;
   placePointerMenu(menu, event.clientX, event.clientY);
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideLooseTracksContextMenu);
@@ -1403,7 +1429,7 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
   return request.promise;
 }
 
-function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = buildProblematicAlbumTrackPathIndex()) {
+function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = buildProblematicAlbumTrackPathIndex(), { songColumns = false } = {}) {
   const playback = getPlayerPlaybackSnapshot();
   return items.map((item, offset) => {
     const rowIndex = startingIndex + offset + 1;
@@ -1437,13 +1463,14 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       playbackTitle: title,
       artist: String(item.artist || ''),
       albumArtist: String(item.album_artist || ''),
-      album: '',
-      coverRef: '',
+      // Loose tracks are on no album; a playlist's songs name theirs.
+      album: songColumns ? String(item.album || '') : '',
+      coverRef: songColumns ? String(item.cover_ref || '') : '',
       durationSeconds: Number(item.duration_seconds) || 0,
       duration,
       originalDuration: duration,
       trackNumber: rowIndex,
-      secondaryArtist: [knownArtist, yearLabel && yearLabel !== 'Unknown' ? yearLabel : ''].filter(Boolean).join(' • '),
+      secondaryArtist: [knownArtist, songColumns ? item.album : yearLabel !== 'Unknown' && yearLabel].filter(Boolean).join(' • '),
       year: item.year || '',
       trackPreference: noteTrackPreference(trackPath || mediaRef, item, mediaRef),
       trackStats: item.track_stats || (
@@ -1522,6 +1549,7 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
   const visibleItems = collectionKey
     ? items.filter((item) => trackBelongsToLooseTracksPage(item, collectionKey))
     : items;
+  const songColumns = Boolean(playlistPageRef(collectionKey));
   const paged = !collectionKey && Array.isArray(totals?.sections);
   const counted = new Map(paged ? totals.sections.map((section) => [
     looseTrackSectionKey(section), section,
@@ -1572,7 +1600,7 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
     if (!sectionItems.length && !count) return null;
     const shown = Math.max(0, Math.min(sectionItems.length, rowsLeft));
     rowsLeft -= shown;
-    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems.slice(0, shown), runningIndex, problematicIndex);
+    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems.slice(0, shown), runningIndex, problematicIndex, { songColumns });
     for (let offset = shown; offset < sectionItems.length; offset += LOOSE_TRACKS_ROWS_PER_CHUNK) {
       later.push({ section: section.key, items: sectionItems.slice(offset, offset + LOOSE_TRACKS_ROWS_PER_CHUNK),
         startingIndex: runningIndex + offset, rowOffset: offset });
@@ -1593,7 +1621,7 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
       lengthDisplay: formatAlbumDuration(sectionSeconds),
     };
   }).filter(Boolean);
-  const playlistSeconds = playlistPageRef(collectionKey) ? openPlaylist(collectionKey)?.seconds : undefined;
+  const playlistSeconds = songColumns ? openPlaylist(collectionKey)?.seconds : undefined;
   const totalSeconds = paged || playlistSeconds !== undefined
     ? Number(paged ? totals.duration_seconds : playlistSeconds) || 0
     : visibleItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
@@ -1615,6 +1643,7 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
     mobile: 'grouped',
     mobileColumns: 'var(--album-track-preference-columns)',
     preferences: true,
+    songColumns,
     totalLength: formatAlbumDuration(totalSeconds),
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
   };
@@ -1635,7 +1664,7 @@ function appendNonAlbumTrackChunk(table, plan, chunk) {
   if (!body) return false;
   section.querySelector('[data-cdt-empty]')?.remove();
   body.insertAdjacentHTML('beforeend', buildAlbumTrackTableSectionRowsHtml(plan.config, chunk.groupIndex, {
-    tracks: buildNonAlbumTrackRowsMarkup(chunk.items, chunk.startingIndex, plan.problematicIndex),
+    tracks: buildNonAlbumTrackRowsMarkup(chunk.items, chunk.startingIndex, plan.problematicIndex, plan.config),
     rowOffset: chunk.rowOffset,
   }));
   return true;

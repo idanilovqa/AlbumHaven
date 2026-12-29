@@ -197,13 +197,15 @@ function observePlaylistPageEnd(table, plan, pageKey) {
 
 // ---- Changes: this tab's own and those the live feed reports
 
-function refreshSavedLists(mode) {
+// `changed`, when known, names the lists that did: the open one is read again only when it is among them.
+function refreshSavedLists(mode, changed = null) {
   if (savedLists.lists[mode] || state.ui.libraryNavigationMode === mode) void loadSavedLists(mode, { fresh: true });
   const ref = openSavedListRef(mode);
   if (!ref) {
     if (mode === 'playlists') savedLists.playlist = null;
     return;
   }
+  if (changed && !changed.has(ref)) return;
   if (mode === 'playlists') {
     void loadPlaylistPage(state.ui.nonAlbumCollectionName).then(refreshOpenLooseTracksPage)
       .catch((error) => { if (error.gone) closeNonAlbumModal(); });
@@ -239,10 +241,11 @@ function savedListDialogHtml(title) {
 }
 
 // `saved` (with the entries it holds) edits that list; without it a new one is made. Nothing is written before Save.
-function openSavedListDialog(mode, saved = null) {
+// `entries` start a new list with songs or albums already chosen.
+function openSavedListDialog(mode, saved = null, entries = []) {
   const { name, ids, find } = SAVED_LIST_KINDS[mode];
-  const chosen = new Map((saved?.entries || []).map((item) => [item.id, item]));
-  const held = new Set(chosen.keys());
+  const chosen = new Map((saved?.entries || entries).map((item) => [item.id, item]));
+  const held = new Set(saved ? chosen.keys() : []);
   let found = null;
   let timer = 0;
   let generation = 0;
@@ -284,7 +287,7 @@ function openSavedListDialog(mode, saved = null) {
         const add = event.target.closest('[data-saved-list-add]');
         const drop = event.target.closest('[data-saved-list-drop]');
         if (add) { const id = Number(add.dataset.savedListAdd); chosen.set(id, found.find((item) => item.id === id)); }
-        else if (drop) chosen.delete(Number(drop.dataset.savedListDrop));
+        else if (drop) chosen.delete([...chosen.keys()].find((id) => String(id) === drop.dataset.savedListDrop));
         else return;
         draw();
         field('search').focus();
@@ -338,13 +341,13 @@ async function editSavedList(mode) {
   if (mode === 'album-tops') {
     const albums = (state.view.artist_groups || []).flatMap((group) => group.albums || []);
     return openSavedListDialog(mode, { ref, title: state.view.album_top?.title || '',
-      entries: albums.map((album) => ({ id: Number(album.album_id), title: album.display_name || album.name, artist: album.album_artist, year: album.year, cover_ref: album.cover_ref })) });
+      entries: albums.flatMap(albumEntries) });
   }
   const held = openPlaylist(state.ui.nonAlbumCollectionName);
   if (!held) return null;
   // The rows read so far: a long playlist lists more once it is scrolled.
   return openSavedListDialog(mode, { ref, title: held.title,
-    entries: held.rows.map((row) => ({ id: Number(row.track_id), title: row.title, artist: row.artist, album: row.album, cover_ref: row.cover_ref })) });
+    entries: held.rows.map((row) => ({ id: row.song_id, title: row.title, artist: row.artist, album: row.album, cover_ref: row.cover_ref })) });
 }
 
 async function deleteSavedList(mode, saved) {
@@ -353,6 +356,98 @@ async function deleteSavedList(mode, saved) {
     onSubmit: () => changeSavedList(mode, 'DELETE', saved.ref) });
   if (confirmed) savedListRemoved(mode, saved.ref);
   return confirmed;
+}
+
+// ---- Send to: the item of a right-click menu whose second layer lists the account's playlists or Album Tops
+
+function sendToListItemHtml(mode, entries) {
+  if (!entries.length || !savedListAllowed(mode, 'items.manage')) return '';
+  return `<div class="send-to-list" data-send-to-list="${mode}"><button type="button" class="album-card-context-menu-item" data-send-to-list-open aria-haspopup="menu" aria-expanded="false">Send to ${SAVED_LIST_KINDS[mode].name}<span aria-hidden="true">›</span></button><div class="album-card-context-menu send-to-list__menu" role="menu" aria-label="${SAVED_LIST_KINDS[mode].heading}" hidden></div></div>`;
+}
+
+function sendToListRowsHtml(mode) {
+  const row = (label, attributes) => `<button type="button" role="menuitem" class="album-card-context-menu-item" title="${escapeHtml(label)}" ${attributes}>${escapeHtml(label)}</button>`;
+  const lists = savedLists.lists[mode];
+  const note = !lists ? (savedLists.requests[mode] ? 'Loading…' : 'Your lists could not be read.')
+    : lists.length ? '' : `No ${SAVED_LIST_KINDS[mode].heading} yet`;
+  return (savedListAllowed(mode, 'create') ? row(`New ${SAVED_LIST_KINDS[mode].name}…`, 'data-send-to-new-list') : '')
+    + (lists || []).map(({ ref, title }) => row(title, `data-send-to-list-ref="${escapeHtml(ref)}"`)).join('')
+    + (note ? `<p class="send-to-list__note" role="status">${note}</p>` : '');
+}
+
+// The second layer opens beside its item, on the side with room, and stays on screen.
+function drawSendToList(item) {
+  const menu = item.querySelector('.send-to-list__menu');
+  menu.innerHTML = sendToListRowsHtml(item.dataset.sendToList);
+  menu.hidden = false;
+  menu.style.top = '';
+  menu.classList.remove('send-to-list__menu--left');
+  if (menu.getBoundingClientRect().right > window.innerWidth - POINTER_MENU_EDGE_MARGIN_PX) menu.classList.add('send-to-list__menu--left');
+  const { top, bottom } = menu.getBoundingClientRect();
+  const over = Math.min(Math.max(0, bottom - pointerMenuBottomLimit()), Math.max(0, top - POINTER_MENU_EDGE_MARGIN_PX));
+  menu.style.top = `${menu.offsetTop - over}px`;
+}
+
+async function openSendToList(item) {
+  const opener = item.querySelector('[data-send-to-list-open]');
+  if (opener.getAttribute('aria-expanded') === 'true') return;
+  opener.setAttribute('aria-expanded', 'true');
+  const mode = item.dataset.sendToList;
+  const reading = savedLists.lists[mode] ? null : loadSavedLists(mode);
+  drawSendToList(item);
+  if (!reading) return;
+  await reading;
+  if (item.isConnected && opener.getAttribute('aria-expanded') === 'true') drawSendToList(item);
+}
+
+function closeSendToList(item) {
+  if (!item) return;
+  item.querySelector('[data-send-to-list-open]').setAttribute('aria-expanded', 'false');
+  item.querySelector('.send-to-list__menu').hidden = true;
+}
+
+// Set up once per menu; the menu's `sendEntries` are what it was opened on, and `close` hides it.
+function installSendToList(menu, close) {
+  menu.addEventListener('mouseover', (event) => {
+    const item = event.target.closest('[data-send-to-list]');
+    if (item) void openSendToList(item);
+    // The menu's own edge, on the way to the second layer, closes nothing.
+    else if (event.target.closest('.album-card-context-menu-item')) closeSendToList(menu.querySelector('[data-send-to-list]'));
+  });
+  menu.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-send-to-list]');
+    if (!item) return;
+    // The page's own click handlers close every menu.
+    event.stopPropagation();
+    const mode = item.dataset.sendToList;
+    const ref = event.target.closest('[data-send-to-list-ref]')?.dataset.sendToListRef;
+    const entries = menu.sendEntries;
+    if (ref) { close(); void sendToSavedList(mode, ref, entries); }
+    else if (event.target.closest('[data-send-to-new-list]')) { close(); void openSavedListDialog(mode, null, entries); }
+    else if (event.target.closest('[data-send-to-list-open]')) void openSendToList(item);
+  });
+}
+
+async function sendToSavedList(mode, ref, entries) {
+  try {
+    const { list, changed } = await changeSavedList(mode, 'POST', `${ref}/items`, { [SAVED_LIST_KINDS[mode].ids]: entries.map(({ id }) => id) });
+    showToast(changed ? `${savedListCount(mode, changed)} added to ${list.title}` : `Already in ${list.title}`);
+    if (changed) refreshSavedLists(mode, new Set([ref]));
+  } catch (error) {
+    showToast(error.message, 'error', 3200);
+  }
+}
+
+// What a menu sends: the songs of table rows (their Play buttons hold the file's reference), or a gallery card's
+// album. A song inside a CUE file has no file of its own to send.
+function songEntriesOfRows(rows) {
+  return rows.map((row) => row?.querySelector?.('.play-track-button[data-track-id]')?.dataset).filter((song) => song?.trackId && !song.cueSegmentRef)
+    .map((song) => ({ id: song.trackId, title: song.trackTitle, artist: song.trackArtist, album: song.trackAlbum, cover_ref: song.trackCover }));
+}
+
+function albumEntries(album) {
+  const id = Number(album?.album_id);
+  return id ? [{ id, title: album.display_name || album.name, artist: album.album_artist, year: album.year, cover_ref: album.cover_ref }] : [];
 }
 
 // ---- Importing playlist files

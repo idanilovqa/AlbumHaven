@@ -136,6 +136,41 @@ test("request capture: the end of a playlist's rows reads one next page", async 
   });
 });
 
+test('request capture: the Send to menu reads the lists once, however long the pointer moves over it', async () => {
+  await measureInteractionContract('js:runtime/saved-lists.js#installSendToList', {
+    setup(moves) {
+      const loaded = load();
+      let draws = 0;
+      const attributes = { 'aria-expanded': 'false' };
+      const opener = { getAttribute: name => attributes[name], setAttribute(name, value) { attributes[name] = value; } };
+      const layer = {
+        style: {}, classList: { add() {}, remove() {} }, offsetTop: 0,
+        getBoundingClientRect: () => ({ top: 10, bottom: 100, right: 100 }),
+        set innerHTML(_html) { draws += 1; },
+      };
+      const item = {
+        dataset: { sendToList: 'playlists' }, isConnected: true,
+        querySelector: selector => (selector === '[data-send-to-list-open]' ? opener : layer),
+      };
+      Object.assign(loaded.context, { pointerMenuBottomLimit: () => 700, POINTER_MENU_EDGE_MARGIN_PX: 8 });
+      loaded.context.window.innerWidth = 1280;
+      const menu = node({ querySelector: () => item });
+      loaded.context.installSendToList(menu, () => {});
+      const over = found => menu.listeners.mouseover({ target: { closest: selector => (selector === found ? item : null) } });
+      return { ...loaded, moves, drawn: () => draws, enter: () => over('[data-send-to-list]'), leave: () => over('.album-card-context-menu-item') };
+    },
+    async act({ capture, drawn, enter, leave, moves }) {
+      const [from, drawnBefore] = [capture.requests.length, drawn()];
+      for (let move = 0; move < moves; move += 1) enter();
+      await settle();
+      const requests = since(capture, from);
+      assert.equal(drawn() - drawnBefore, 1 + requests.length, 'drawn once, and once more when its lists arrive');
+      leave();
+      return { requests };
+    },
+  });
+});
+
 test('request capture: a search in the list window is one request once typing pauses', async () => {
   await measureInteractionContract('js:runtime/saved-lists.js#openSavedListDialog', {
     setup(letters) {

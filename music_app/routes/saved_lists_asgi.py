@@ -76,6 +76,14 @@ def _ids(body: dict[str, object], name: str) -> list[int]:
     return [value for value in values if type(value) is int and 0 < value < 2 ** 63] if isinstance(values, list) else []
 
 
+def _songs(connection: Any, library_id: int, values: object) -> list[int]:
+    """The songs a request names, in its order: by id, or by file (the page's track reference, which the reference
+    boundary turned into the file's path on the way in)."""
+    values = values if isinstance(values, list) else []
+    of_files = saved_lists.songs_of_files(connection, library_id, [value for value in values if isinstance(value, str)])
+    return _ids({"songs": [of_files.get(value) if isinstance(value, str) else value for value in values]}, "songs")
+
+
 def _own_list(connection: Any, account_id: int, library_id: int, kind: str, ref: str, *, lock: bool = False) -> Any:
     saved = saved_lists.find_list(connection, account_id, library_id, kind, ref, lock=lock)
     if saved is None:
@@ -102,9 +110,10 @@ async def _change(request: Request, kind: str, ref: str,
                   change: Callable[[Any, Any], object]) -> JSONResponse:
     def work(connection: Any, account: int, library: int) -> dict[str, object]:
         saved = _own_list(connection, account, library, kind, ref, lock=True)
-        change(connection, saved)
+        changed = change(connection, saved)
         left = saved_lists.find_list(connection, account, library, kind, ref)
-        return {"list": _shown(left) if left else None}
+        # How many entries were added or taken out: none when the list already held them all.
+        return {"list": _shown(left) if left else None, **({} if changed is None else {"changed": changed})}
 
     return await _answer(request, work)
 
@@ -116,9 +125,10 @@ async def _rename(request: Request, kind: str, ref: str) -> JSONResponse:
 
 async def _change_items(request: Request, kind: str, ref: str, change: Callable[[Any, Any, list[int]], int]) -> JSONResponse:
     body = await _body(request)
-    songs, albums = _ids(body, "track_ids"), _ids(body, "album_ids")
+    albums = _ids(body, "album_ids")
     return await _change(request, kind, ref, lambda connection, saved: change(
-        connection, saved, songs + saved_lists.songs_of_albums(connection, saved["library_id"], albums)))
+        connection, saved, _songs(connection, saved["library_id"], body.get("track_ids"))
+        + saved_lists.songs_of_albums(connection, saved["library_id"], albums)))
 
 
 @router.get("/playlists")
@@ -159,7 +169,8 @@ async def playlist_songs(request: Request, playlist_ref: str, after: int = 0) ->
         if not after:
             playlist_import.relink(connection, saved["id"], library)
         songs, following = saved_lists.read_songs(connection, saved, after=after)
-        rows = [{**song, "tag_artist": song["artist"], "genre": "", "exception_type": "",
+        # `song_id`: on its way out a row's `track_id` becomes its file's reference.
+        rows = [{**song, "song_id": song["track_id"], "tag_artist": song["artist"], "genre": "", "exception_type": "",
                  "year_label": str(song["year"] or "Unknown")} for song in songs]
         # The key names the row type: the reader's own plays, ratings and loves are laid over these rows.
         return _project_album_payload_for_request(request, {

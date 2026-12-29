@@ -119648,5 +119648,65 @@
       "playlist-files-show-what-was-found-take-the-chosen-kind-and-open-once-imported"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "songs are sent to a playlist from the right-click menu, and the open playlist is not read again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "songs-are-sent-to-a-playlist-from-the-right-click-menu-and-the-open-playlist-is-not-read-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a narrow playlist table names the artist and album under the title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-narrow-playlist-table-names-the-artist-and-album-under-the-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "an album is sent to an Album Top from its card, and the second layer stays on screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-is-sent-to-an-album-top-from-its-card-and-the-second-layer-stays-on-screen"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a song on the album page is sent to a playlist from its row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-song-on-the-album-page-is-sent-to-a-playlist-from-its-row"
+    ],
+    "ownerApproval": "approved"
   }
 ]

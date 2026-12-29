@@ -11,6 +11,10 @@ const modals = stripJinja(read('templates/partials/primary-modals.html') + read(
 const searchField = stripJinja(read('templates/partials/search-input.html').match(/{% macro search_input\([^]*?-%}([^]*?){%- endmacro %}/)[1])
   .replace('type="search" name="" id=""', 'type="search" id="saved-list-search"').replaceAll('type=""', 'type="button"');
 const runtimeModules = JSON.parse(read('static/js/component-manifest.json')).bundle.modules.filter(file => !file.endsWith('/bootstrap-init.js'));
+// bootstrap-init.js starts the whole page, so only its own right-click menu listeners are taken from it.
+const bootstrap = read('static/js/runtime/bootstrap-init.js');
+const menuListeners = bootstrap.slice(bootstrap.indexOf("document.addEventListener('contextmenu'"), bootstrap.indexOf('function reconcileLoopEditSessionExpiry'))
+  + bootstrap.match(/^window\.addEventListener\('scroll', hideAlbumCardContextMenuOnScroll, true\);/m)[0];
 const treeItem = read('templates/components/navigation-tree-item.html');
 const mode = (label, key) => `<button data-library-navigation-mode="${key}" aria-pressed="false">${label}</button>`;
 const pageHtml = `<!doctype html><html><body><div id="app-shell">
@@ -24,8 +28,10 @@ const pageHtml = `<!doctype html><html><body><div id="app-shell">
     <div id="albums-scroll"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div></main>
   </div>${modals}</body></html>`;
 
+// As the server sends them: `song_id` is the library's own, `track_id` its file's reference.
+const fileRef = (number) => `SongFile${String(number).padStart(14, '0')}`;
 const songs = Array.from({ length: 130 }, (_, index) => ({
-  track_id: index + 1, path: `song-${index + 1}`, title: `Song ${index + 1}`, artist: 'Orlo', album: 'Static Bloom',
+  song_id: index + 1, track_id: fileRef(index + 1), path: `song-${index + 1}`, title: `Song ${index + 1}`, artist: 'Orlo', album: 'Static Bloom',
   duration_seconds: 200, exception_type: 'Custom Collection',
 }));
 const albums = ['Dawn', 'Hearth'].map((name, index) => ({
@@ -38,6 +44,8 @@ async function openLibrary(page) {
     'album-tops': [{ ref: 't1', title: 'Best of 2024', count: 2 }],
   };
   const writes = [];
+  const reads = [];
+  Object.defineProperties(writes, { reads: { value: reads }, lists: { value: lists } });
   await page.route('http://lists.test/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -68,6 +76,7 @@ async function openLibrary(page) {
         all_artists_active: !top, artist_count: 1, album_count: 2, artists_sidebar: [], artist_groups: [{ artist: top?.title || 'Fern', albums }] });
     }
     if (!lists[kind]) return answer({ ok: true });
+    if (request.method() === 'GET') reads.push(url.pathname);
     if (!ref) {
       if (request.method() === 'POST') {
         const list = { ref: 'made', title: request.postDataJSON().title, count: 1 };
@@ -81,6 +90,12 @@ async function openLibrary(page) {
       const after = Number(url.searchParams.get('after'));
       return answer({ ok: true, list, library_non_album_tracks: songs.slice(after, after + 100), after: after ? null : 100 });
     }
+    if (request.method() === 'POST' && part === 'items') {
+      const sent = Object.values(request.postDataJSON())[0].length;
+      const changed = list.title === 'Holds them all' ? 0 : sent;
+      list.count += changed;
+      return answer({ ok: true, list, changed });
+    }
     if (request.method() === 'PATCH') list.title = request.postDataJSON().title;
     if (request.method() === 'DELETE' && !part) lists[kind] = lists[kind].filter(item => item !== list);
     return answer({ ok: true, list });
@@ -90,7 +105,9 @@ async function openLibrary(page) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
   }
   for (const file of runtimeModules) await page.addScriptTag({ path: path.join(root, 'music_app/static', file) });
-  for (const file of ['base.css', 'dialog-component.css', 'navigation-tree.css', 'runtime/compact-data-table.css']) {
+  await page.addScriptTag({ content: menuListeners });
+  for (const file of ['base.css', 'dialog-component.css', 'navigation-tree.css', 'runtime/compact-data-table.css',
+    'runtime/album-track-table.css', 'runtime/album-artbox-and-gallery-card.css', 'runtime/trigger-anchor.css']) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
   }
   return writes;
@@ -170,4 +187,100 @@ test('playlist files show what was found, take the chosen kind and open once imp
     { ref: 'road.m3u', kind: 'album_top', title: 'road' },
   ]);
   await expect(tree(page)).toContainText('road');
+});
+
+const rightClickMenu = page => page.locator('.album-card-context-menu:visible').first();
+const secondLayer = page => page.locator('.send-to-list__menu:visible');
+
+test('songs are sent to a playlist from the right-click menu, and the open playlist is not read again', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const writes = await openLibrary(page);
+  writes.lists.playlists.push({ ref: 'p2', title: 'Road trip', count: 4 }, { ref: 'p3', title: 'Holds them all', count: 9 });
+  await page.getByRole('button', { name: 'Playlists', exact: true }).click();
+  await tree(page).getByText('Late night').click();
+  await expect(songTitles(page)).toHaveCount(100);
+  const first = songTitles(page).first();
+  await expect(first.locator('[data-cdt-column="artist"]')).toHaveText('Orlo');
+  await expect(first.locator('[data-cdt-column="album"]')).toHaveText('Static Bloom');
+  await expect(first.locator('.album-track-table__secondary')).toBeHidden();
+
+  for (const row of [1, 2, 3]) {
+    await songTitles(page).nth(row).locator('.album-track-table__title').click({ modifiers: ['ControlOrMeta'] });
+  }
+  await songTitles(page).nth(2).locator('.album-track-table__title').click({ button: 'right' });
+  await rightClickMenu(page).getByText('Send to Playlist').hover();
+  await expect(secondLayer(page).getByRole('menuitem')).toHaveText(['New Playlist…', 'Late night', 'Road trip', 'Holds them all']);
+  const layers = [await rightClickMenu(page).boundingBox(), await secondLayer(page).boundingBox()];
+  expect(Math.abs(layers[1].x - (layers[0].x + layers[0].width))).toBeLessThanOrEqual(2);
+  const readsBefore = writes.reads.length;
+  await secondLayer(page).getByText('Road trip').click();
+  await expect(rightClickMenu(page)).toBeHidden();
+  await expect(tree(page).locator('[data-open-saved-list="p2"]')).toContainText('7');
+  expect(writes.at(-1)).toEqual(['POST', '/playlists/p2/items', { track_ids: [2, 3, 4].map(fileRef) }]);
+  expect(writes.reads.slice(readsBefore), 'only the names and counts are read again').toEqual(['/playlists']);
+
+  await songTitles(page).nth(8).locator('.album-track-table__title').click({ button: 'right' });
+  await rightClickMenu(page).getByText('Send to Playlist').click();
+  await secondLayer(page).getByText('New Playlist…').click();
+  await dialog(page).getByRole('button', { name: 'Remove Song 9', exact: true }).click();
+  await expect(dialog(page).getByRole('button', { name: 'Remove Song 9', exact: true })).toHaveCount(0);
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+  await songTitles(page).nth(8).locator('.album-track-table__title').click({ button: 'right' });
+  await rightClickMenu(page).getByText('Send to Playlist').click();
+  await secondLayer(page).getByText('New Playlist…').click();
+  await dialog(page).getByLabel('Name').fill('Fresh');
+  await dialog(page).getByRole('button', { name: 'Create' }).click();
+  await expect(dialog(page)).toBeHidden();
+  expect(writes.slice(-2)).toEqual([
+    ['POST', '/playlists', { title: 'Fresh' }], ['POST', '/playlists/made/items', { track_ids: [fileRef(9)] }],
+  ]);
+});
+
+test('a narrow playlist table names the artist and album under the title', async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 800 });
+  await openLibrary(page);
+  await page.getByRole('button', { name: 'Playlists', exact: true }).click();
+  await tree(page).getByText('Late night').click();
+  const first = songTitles(page).first();
+  await expect(first.locator('.album-track-table__secondary')).toHaveText('Orlo • Static Bloom');
+  await expect(first.locator('[data-cdt-column="album"]')).toBeHidden();
+});
+
+test('an album is sent to an Album Top from its card, and the second layer stays on screen', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const writes = await openLibrary(page);
+  for (let index = 0; index < 40; index += 1) writes.lists['album-tops'].push({ ref: `t${index + 2}`, title: `Top ${index + 2}`, count: 1 });
+  await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
+  await tree(page).getByText('Best of 2024').click();
+  const card = page.locator('.album-card').filter({ hasText: 'Hearth' });
+  await card.click({ button: 'right' });
+  // Opened at the right edge, the second layer turns to the left.
+  await page.evaluate(() => { document.getElementById('album-card-context-menu').style.left = `${innerWidth - 200}px`; });
+  await rightClickMenu(page).getByText('Send to Album Top').hover();
+  await expect(secondLayer(page).getByRole('menuitem')).toHaveCount(42);
+  const box = await secondLayer(page).boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(1280);
+  expect(box.y + box.height).toBeLessThanOrEqual(800);
+  await secondLayer(page).getByText('Top 41').scrollIntoViewIfNeeded();
+  await expect(secondLayer(page), 'scrolling the lists keeps the menu open').toBeVisible();
+  await secondLayer(page).getByText('Top 41').click();
+  await expect.poll(() => writes.at(-1)).toEqual(['POST', '/album-tops/t41/items', { album_ids: [2] }]);
+});
+
+test('a song on the album page is sent to a playlist from its row', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const writes = await openLibrary(page);
+  await page.evaluate((trackId) => {
+    const modal = document.getElementById('track-modal');
+    modal.hidden = false;
+    modal.innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [{ path: 'a', trackId, title: 'Tide', artist: 'Fern' }, { path: 'b', title: 'Not in the library' }] }] });
+  }, fileRef(31));
+  // A row that names no song of the library has nothing to send.
+  await page.locator('#track-modal [data-track-row-path="b"] .album-track-table__title').click({ button: 'right' });
+  await expect(rightClickMenu(page)).toHaveCount(0);
+  await page.locator('#track-modal [data-track-row-path="a"] .album-track-table__title').click({ button: 'right' });
+  await rightClickMenu(page).getByText('Send to Playlist').hover();
+  await secondLayer(page).getByText('Late night').click();
+  await expect.poll(() => writes.at(-1)).toEqual(['POST', '/playlists/p1/items', { track_ids: [fileRef(31)] }]);
 });

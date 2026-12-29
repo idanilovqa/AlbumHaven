@@ -361,7 +361,7 @@ if (window.AlbumHavenAppCopy?.viewMissing) {
 }
 
 document.addEventListener('contextmenu', (event) => {
-  if (event.target.closest('#non-album-modal [data-track-row-path]') && showLooseTracksContextMenu(event)) {
+  if (event.target.closest(':is(#non-album-modal, #track-modal) [data-track-row-path]') && showLooseTracksContextMenu(event)) {
     event.preventDefault();
     return;
   }
@@ -429,10 +429,10 @@ window.addEventListener('resize', () => {
   hideVersionContextMenu();
   hideLooseTracksContextMenu();
 });
-window.addEventListener('scroll', () => {
+window.addEventListener('scroll', (event) => {
   hideStatusContextMenu();
   hideVersionContextMenu();
-  hideLooseTracksContextMenu();
+  hideLooseTracksContextMenu(event);
 }, true);
 
 

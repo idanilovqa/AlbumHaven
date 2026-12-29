@@ -22,6 +22,8 @@ const libraryLiveEvents = {
   pendingInventoryRevision: 0,
   // Albums whose ratings changed (old and new keys of a re-keyed album): only their details are dropped.
   pendingRatedAlbumKeys: new Set(),
+  // The playlists and Album Tops that changed; null once a change did not name its lists.
+  pendingSavedListRefs: new Set(),
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
@@ -46,6 +48,10 @@ function noteLibraryLiveChange(message) {
     const bulk = new Set(Array.isArray(refs.bulk) ? refs.bulk : []);
     for (const kind of Array.isArray(message?.kinds) ? message.kinds : []) {
       libraryLiveEvents.pendingKinds.add(String(kind));
+      if (/^(playlist|album_top)\./.test(kind)) {
+        if (!Array.isArray(refs.saved_lists) || bulk.has(kind)) libraryLiveEvents.pendingSavedListRefs = null;
+        refs.saved_lists?.forEach((ref) => libraryLiveEvents.pendingSavedListRefs?.add(String(ref)));
+      }
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
@@ -122,6 +128,8 @@ function flushLibraryLiveEvents() {
   const allCollections = libraryLiveEvents.pendingAllCollections || resync;
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
+  const savedListRefs = resync ? null : libraryLiveEvents.pendingSavedListRefs;
+  libraryLiveEvents.pendingSavedListRefs = new Set();
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
@@ -130,8 +138,8 @@ function flushLibraryLiveEvents() {
   if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
     refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
   }
-  if (kinds.has('playlist.updated') || kinds.has('playlist.removed') || resync) refreshSavedLists('playlists');
-  if (kinds.has('album_top.updated') || kinds.has('album_top.removed') || resync) refreshSavedLists('album-tops');
+  if (kinds.has('playlist.updated') || kinds.has('playlist.removed') || resync) refreshSavedLists('playlists', savedListRefs);
+  if (kinds.has('album_top.updated') || kinds.has('album_top.removed') || resync) refreshSavedLists('album-tops', savedListRefs);
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {

@@ -155,3 +155,21 @@
 .album-card-context-menu-item:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.08);
 }
+
+/* "Send to": an item whose second layer opens beside it. The layers touch, so the pointer can cross between them. */
+.send-to-list { position: relative; }
+.send-to-list > .album-card-context-menu-item { display: flex; justify-content: space-between; gap: 14px; }
+.send-to-list__menu {
+  position: absolute;
+  top: -7px;
+  left: calc(100% + 6px);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 280px;
+  max-height: min(360px, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.send-to-list__menu--left { right: calc(100% + 6px); left: auto; }
+.send-to-list__menu .album-card-context-menu-item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.send-to-list__note { margin: 0; padding: 8px 10px; opacity: 0.7; }

@@ -23266,6 +23266,46 @@
       "rollback": "One request per change, holding every changed entry. Sending an entry at a time grows with the list, which this contract rejects."
     },
     {
+      "id": "js:runtime/saved-lists.js#installSendToList",
+      "action": "Open the Send to layer of a right-click menu and choose a list; one item per menu, whatever is crossed",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/saved-lists.js#installSendToList:event:click",
+        "js:music_app/static/js/runtime/saved-lists.js#installSendToList:event:mouseover"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/saved-lists.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/playlists"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 2000
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/saved-lists.test.js",
+      "testIdentity": "request capture: the Send to menu reads the lists once, however long the pointer moves over it",
+      "rollback": "An open layer is left as it is, and later menus use the kept lists. Reading or drawing them on every pointer move grows with the moves, which this contract rejects."
+    },
+    {
       "id": "js:runtime/saved-lists.js#loadPlaylistPage",
       "action": "Read one page of the open playlist's songs",
       "entrypoints": [

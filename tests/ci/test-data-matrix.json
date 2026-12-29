@@ -119607,6 +119607,111 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
+    "case": "the sort button orders the top and shows the rated or the unrated albums, which keep their numbers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-sort-button-orders-the-top-and-shows-the-rated-or-the-unrated-albums-which-keep-their-numbers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
+    "case": "an album held in the gallery waits in its own place of the small gallery, then follows the pointer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-held-in-the-gallery-waits-in-its-own-place-of-the-small-gallery-then-follows-the-pointer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
+    "case": "Escape puts a carried album back, and leaving the top closes the small gallery",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "escape-puts-a-carried-album-back-and-leaving-the-top-closes-the-small-gallery"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
+    "case": "the Edit window drags an album by its number, and keeps the settings of the top",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-edit-window-drags-an-album-by-its-number-and-keeps-the-settings-of-the-top"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
+    "case": "an imported relisten is suggested by year, and only an Album Top has an order",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-imported-relisten-is-suggested-by-year-and-only-an-album-top-has-an-order"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
+    "case": "with a finger › on a phone a hold lifts the album and carries it to another place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-a-hold-lifts-the-album-and-carries-it-to-another-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
+    "case": "with a finger › on a wide touch screen a hold opens the menu, and moving on lifts the album instead",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-wide-touch-screen-a-hold-opens-the-menu-and-moving-on-lifts-the-album-instead"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/savedLists.spec.js",
     "case": "a playlist opens from the side bar with every song, and Edit renames it and takes songs out",
     "profile": null,

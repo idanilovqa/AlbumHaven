@@ -83,6 +83,7 @@ function albumCardHtml(album, options = {}) {
     albumFallback,
     openLabel: `Open ${displayName} tracklist${albumMissing ? '. Album not found' : ''}`,
     title: displayName,
+    position: albumTopPosition(album),
     artist: album.album_artist,
     year: displayYear,
     ratingHtml: ratingMarkup,
@@ -93,6 +94,11 @@ function albumCardHtml(album, options = {}) {
     hasDuplicateFiles: album?.has_duplicate_files === true,
     displayMode: options.displayMode || state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
   });
+}
+
+// Its place in the Album Top on screen, when that top shows the numbers.
+function albumTopPosition(album) {
+  return typeof state !== 'undefined' && state?.view?.album_top?.show_positions ? Number(album?.album_top_number) || 0 : 0;
 }
 
 function getAlbumCardSourceCategories(album) {
@@ -124,6 +130,7 @@ function getAlbumCardRenderKey(album) {
   return JSON.stringify([
     getAlbumCardNodeIdentity(album),
     getAlbumCardVersionKey(album),
+    albumTopPosition(album),
     String(album?.name || ''),
     String(album?.display_name || ''),
     String(album?.album_artist || ''),

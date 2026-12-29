@@ -468,14 +468,19 @@ def load_gallery_projection_preview_entries(connection, view_state, artist_names
 SAVED_LIST_PAGE = 200
 
 
-def load_saved_list_occurrences(connection, context, view_state, list_id, *, after):
-    """One page of an Album Top's albums in its order, as the scope's stored occurrences, and where the next page
-    starts (None at the end). None when the scope was never published."""
+def load_saved_list_occurrences(connection, context, view_state, list_id, *, cursor="", rated=None):
+    """One page of an Album Top in the order shown: its albums' stored occurrences, each with its number in the whole
+    top, where the next page starts (None at the end), and how many albums `rated` leaves (None without it).
+    None when the scope was never published. `rated` keeps the albums with a rating, or those without one."""
     if not context or not context.get("incremental_membership") or not _header(
             connection, context, view_state, allow_stale=True, include_sidebar=False):
         return None
-    rows = connection.execute("""
-        select items.position, entry.payload
+    place, _, number = str(cursor or "").partition("-")
+    place, number = (int(place), int(number)) if place.isdecimal() and number.isdecimal() else (0, 0)
+    parameters = {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state),
+                  "list_id": list_id, "place": place, "number": number, "limit": SAVED_LIST_PAGE + 1, "rated": rated}
+    shown = """
+        select items.place, albums.album_key, entry.payload
         from app.saved_list_items items
         join library.local_tracks tracks on tracks.id = items.track_id
         join library.local_albums albums on albums.id = tracks.album_id
@@ -485,12 +490,32 @@ def load_saved_list_occurrences(connection, context, view_state, list_id, *, aft
             and not (payload ? 'missing_album_key')
           limit 1
         ) entry
-        where items.list_id = %(list_id)s and items.position > %(after)s
-        order by items.position limit %(limit)s
-    """, {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state),
-          "list_id": list_id, "after": after, "limit": SAVED_LIST_PAGE + 1}).fetchall()
-    page = rows[:SAVED_LIST_PAGE]
-    return [row["payload"] for row in page], page[-1]["position"] if len(rows) > SAVED_LIST_PAGE else None
+        where items.list_id = %(list_id)s"""
+    if rated is None:
+        # The cursor carries the number reached: a later page counts nothing before it.
+        rows = connection.execute(
+            shown + " and items.place > %(place)s order by items.place limit %(limit)s", parameters).fetchall()
+        numbered = [(number + index, row) for index, row in enumerate(rows, 1)]
+    else:
+        # A number is the album's in the whole top, so the top's own entries are counted, each read by key. The
+        # stars on a card are the library owner's.
+        rows = connection.execute(f"""
+            with shown as materialized ({shown}),
+            numbered as (
+              select shown.*, row_number() over (order by place) as number,
+                     exists (select 1 from app.album_ratings ratings
+                             join library.libraries on library.libraries.id = ratings.library_id
+                               and library.libraries.owner_account_id = ratings.account_id
+                             where ratings.library_id = %(library_id)s and ratings.album_key = shown.album_key
+                               and ratings.rating is not null) as rated
+              from shown),
+            kept as (select *, count(*) over () as kept from numbered where rated = %(rated)s)
+            select * from kept where place > %(place)s order by place limit %(limit)s""", parameters).fetchall()
+        numbered = [(row["number"], row) for row in rows]
+    page = numbered[:SAVED_LIST_PAGE]
+    following = f"{page[-1][1]['place']}-{page[-1][0]}" if len(rows) > SAVED_LIST_PAGE else None
+    kept = None if rated is None else rows[0]["kept"] if rows else 0
+    return [(number, row["payload"]) for number, row in page], following, kept
 
 
 def _header_artist_count(header, sidebar):
@@ -1153,10 +1178,12 @@ def initialize_gallery_membership(config, *, connect=None):
 def finish_full_relation_publication(connection, config, relation_views):
     """Refresh existing gallery scopes before clearing a full writer's journal."""
     from music_app.services import library_browse_postgres as browse
+    from music_app.services.album_top_updates import note_changed_albums
 
     context = gallery_projection_context(connection)
     if not context or not context["incremental_membership"]:
         return
+    note_changed_albums(connection, context["library_id"], None)
     _refresh_all_stray_duplicate_ownership(connection)
     headers = connection.execute("""select scope_key,view_state,source_generation
         from library.gallery_membership_headers where library_id=%s""",

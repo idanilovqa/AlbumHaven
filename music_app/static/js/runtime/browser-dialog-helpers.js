@@ -61,6 +61,7 @@ function showAppFormDialog(options = {}) {
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
+  if (modal.dataset) modal.dataset.closesByButtonOnly = options.closesByButtonOnly ? '1' : '';
   modal.hidden = false; modal.style.zIndex = '125';
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
   if (anchoredPanel) {

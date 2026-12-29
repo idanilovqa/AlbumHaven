@@ -113,6 +113,16 @@ function resolveViewAlbumTop(view = {}) {
   return view.query || view.selected_artist || view.all_artists_active ? '' : String(view.selected_album_top || '').trim();
 }
 
+// The Album Top's Rated or Not rated filter ('1', '0' or none): asked for by an address, or the one its page was read with.
+function resolveViewAlbumTopRated(view = {}) {
+  return String(view.album_top_rated ?? view.album_top?.rated ?? '');
+}
+
+function appendAlbumTopParams(params, view) {
+  params.set('album_top', resolveViewAlbumTop(view));
+  if (resolveViewAlbumTopRated(view)) params.set('rated', resolveViewAlbumTopRated(view));
+}
+
 function buildUrl(view) {
   const params = new URLSearchParams();
   const resolvedSurface = resolveViewSurface(view);
@@ -126,7 +136,7 @@ function buildUrl(view) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
-  if (resolveViewAlbumTop(view)) params.set('album_top', resolveViewAlbumTop(view));
+  if (resolveViewAlbumTop(view)) appendAlbumTopParams(params, view);
   if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
@@ -202,7 +212,7 @@ function buildApiUrl(view, options = {}) {
   });
   // An Album Top is never tiered, anchored or filtered like artists; its pages follow their own cursor.
   if (resolvedSurface === 'albums' && resolveViewAlbumTop(view)) {
-    params.set('album_top', resolveViewAlbumTop(view));
+    appendAlbumTopParams(params, view);
     return `/view-data?${params}`;
   }
   (view.related_filter_artists || []).forEach((artist) => {
@@ -249,7 +259,9 @@ function parseUrlStateFromUrl(url, baseOrigin) {
     playlist_id: u.searchParams.get('playlist_id') || '',
     query: u.searchParams.get('q') || '',
     selected_artist: u.searchParams.get('artist') || '',
-    ...(u.searchParams.get('album_top') ? { selected_album_top: u.searchParams.get('album_top') } : {}),
+    ...(u.searchParams.get('album_top') ? {
+      selected_album_top: u.searchParams.get('album_top'), album_top_rated: u.searchParams.get('rated') || '',
+    } : {}),
     all_artists_active: ['1', 'true', 'yes', 'on'].includes((u.searchParams.get('all_artists') || '').toLowerCase()),
     gallery_scope: u.searchParams.get('gallery_scope') || 'all',
     gallery_display_mode: normalizeGalleryDisplayMode(u.searchParams.get('gallery_display')),

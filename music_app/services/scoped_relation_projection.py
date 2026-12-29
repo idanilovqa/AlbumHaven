@@ -1135,6 +1135,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                            (library_id, result['processed_relation_album_ids']))
     result['relation_compatibility_bridge_ms'] = (perf_counter() - bridge_started) * 1000
     if config is not None:
+        from music_app.services.album_top_updates import note_changed_albums
         from music_app.services.gallery_membership_catch_up import (
             catch_up_lagging_headers, change_log_params, log_published_albums,
         )
@@ -1145,6 +1146,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
         )
         if result['first_gallery_generation'] is None:
             raise RuntimeError('Affected library changes have no gallery publication journal.')
+        note_changed_albums(connection, library_id, result['processed_relation_album_ids'])
         target_generation = None
         if context.get('gallery_generation') is not None:
             start = int(context['gallery_generation'])

@@ -48,7 +48,22 @@
 .saved-list-form .navigation-tree--choice:empty { display: none; }
 .saved-list-form__count { margin: 0; color: var(--muted, var(--appearance-muted)); font-size: .85rem; }
 .saved-list-form__count:empty { display: none; }
-.saved-list-entry { position: relative; }
+.saved-list-form [data-saved-list-entries], .saved-list-entry { position: relative; }
+/* The number in the top gives way to a handle under the pointer; a finger drags by the number itself. */
+#app-form-modal .saved-list-entry--numbered .navigation-tree-item { padding-left: 46px; }
+.saved-list-entry__number { position: absolute; z-index: 1; inset: 0 auto 0 0; display: grid; place-items: center; width: 46px; padding: 0; border: 0 !important; border-radius: 8px; background: transparent !important; box-shadow: none !important; color: var(--muted, var(--appearance-muted)); font: inherit; font-variant-numeric: tabular-nums; cursor: grab; touch-action: none; }
+.saved-list-entry__number svg { display: none; width: 20px; height: 20px; fill: currentColor; }
+.saved-list-entry__number:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-focus-outline, #55c7ff)); outline-offset: -4px; }
+.saved-list-entry.is-carried { z-index: 3; border-radius: 9px; background: color-mix(in srgb, var(--text) 14%, var(--panel, #1a1a1a)); box-shadow: 0 10px 22px #000a; }
+@media (hover: hover) {
+  .saved-list-entry:hover .saved-list-entry__number > svg { display: block; }
+  .saved-list-entry:hover .saved-list-entry__number > span { display: none; }
+}
+.album-top-order-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.album-top-order-button { min-width: 160px; justify-content: space-between; gap: 10px; }
+.album-top-order-button > svg { flex: 0 0 auto; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.album-top-switches .gallery-switch { padding-inline: 0; font: inherit; font-size: .9rem; }
+.album-top-switches small { margin-top: 2px; font-size: .82rem; }
 .saved-list-form .navigation-tree-item .action-button { flex: 0 0 auto; pointer-events: none; }
 /* A row in the list is taken out by its X only, so the row itself is no control. */
 .saved-list-form .saved-list-entry--chosen .navigation-tree-item { padding-right: 52px; cursor: default; }
@@ -61,12 +76,21 @@
 .saved-list-entry--song .action-button { width: 28px; height: 28px; min-width: 28px; min-height: 28px; flex-basis: 28px; }
 .saved-list-form, .saved-list-entries { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .saved-list-entries { gap: 2px; max-height: min(330px, 45vh); overflow-y: auto; }
+.saved-list-entries.saved-list-imports { max-height: min(560px, 62vh); }
 .saved-list-entries:empty { display: none; }
 .saved-list-form__field { display: grid; gap: 6px; }
 .saved-list-form__field input { box-sizing: border-box; width: 100%; height: 36px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--text) 22%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); font: inherit; }
 .saved-list-entries small { color: var(--muted, var(--appearance-muted)); }
-.saved-list-import { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: end; padding: 6px 4px; }
-.saved-list-import > :is(small, details, strong) { grid-column: 1 / -1; }
+.saved-list-import { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px 20px; align-items: start; padding: 6px 4px; }
+.saved-list-import + .saved-list-import { margin-top: 14px; }
+.saved-list-import > :is(label, p, small, details, strong) { grid-column: 1 / -1; }
+.saved-list-import > [hidden] { display: none; }
+.saved-list-import__label { line-height: 36px; }
+.saved-list-import > div > small { display: block; margin-top: 5px; font-size: .82rem; }
+.saved-list-import__result { margin: 0; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--text) 14%, transparent); }
+.saved-list-import :is(p.saved-list-import__result, .saved-list-import__result > summary) { color: var(--muted, var(--appearance-muted)); }
+.saved-list-import__result b { color: var(--text); font-weight: 600; }
+.saved-list-import__result + details { margin-top: -8px; }
 .saved-list-import summary { width: fit-content; cursor: pointer; }
 .saved-list-import [data-playlist-import-entries] > div { max-height: min(260px, 32vh); margin-top: 8px; overflow-y: auto; }
 .saved-list-import ol { display: grid; gap: 6px; margin: 0; padding: 0 8px 0 3.4em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

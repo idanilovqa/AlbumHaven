@@ -184,6 +184,7 @@ test('request capture: songs dragged to the side bar are one request when they a
         elementFromPoint: () => ({ closest: () => list }),
         addEventListener(type, listener) { listeners[type] = listener; },
       });
+      loaded.context.window.addEventListener = () => {};
       return { ...loaded, moves, listeners };
     },
     async act({ capture, context, listeners, moves }) {
@@ -242,11 +243,11 @@ test('a list that could not be read says so in the side bar, and an account that
   assert.equal(elements['sidebar-list'].innerHTML, '[The library is offline.]');
 });
 
-test('an import says how many repeated songs were removed, whichever kind is chosen', () => {
+test('an import says how many repeats were removed, whichever kind is chosen', () => {
   const { context } = load();
   const preview = { songs: 1, albums: 31, repeated: 2, missing: 4 };
-  assert.equal(context.playlistImportSummary(preview, 'playlist'), '1 song found · 2 repeated songs removed · 4 songs not in your library');
-  assert.equal(context.playlistImportSummary(preview, 'album_top'), '31 albums found · 2 repeated songs removed · 4 songs not in your library');
+  assert.equal(context.playlistImportSummaryHtml(preview, 'playlist'), '<b>1 song</b> · 2 repeats removed');
+  assert.equal(context.playlistImportSummaryHtml(preview, 'album_top'), '<b>31 albums</b> · 2 repeats removed');
 });
 
 test('a slow answer for the playlist that was left never replaces the one opened since', async () => {

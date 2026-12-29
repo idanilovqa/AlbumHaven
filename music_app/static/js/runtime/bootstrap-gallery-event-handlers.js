@@ -1374,10 +1374,10 @@ function beginAlbumCardLongPress(event) {
 
 function updateAlbumCardLongPress(event) {
   const gesture = albumCardLongPressGesture;
-  if (!gesture || gesture.pointerId !== event.pointerId || gesture.opened) return;
+  if (!gesture || gesture.pointerId !== event.pointerId) return;
   const deltaX = Number(event.clientX || 0) - gesture.x;
   const deltaY = Number(event.clientY || 0) - gesture.y;
-  if (Math.hypot(deltaX, deltaY) > ARTIST_TREE_LONG_PRESS_MOVE_TOLERANCE_PX) {
+  if (Math.hypot(deltaX, deltaY) > ARTIST_TREE_LONG_PRESS_MOVE_TOLERANCE_PX && (!gesture.opened || liftAlbumFromMenu(event))) {
     clearAlbumCardLongPressGesture();
   }
 }
@@ -1406,6 +1406,7 @@ function handleGalleryBootstrapPointerDown(event) {
   if (event.target?.closest?.('#albums-scroll')) cancelRootGalleryArtistAlignment();
   beginArtistTreeLongPress(event);
   beginAlbumCardLongPress(event);
+  if (state.view?.album_top) beginAlbumOfTopHold(event);
   const lightboxImage = event.target.closest('#image-lightbox-image');
   if (beginLightboxPinchPointer(event)) {
     event.preventDefault();

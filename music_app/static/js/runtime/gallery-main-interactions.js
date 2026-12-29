@@ -837,6 +837,8 @@ function updateGalleryMainControls() {
   });
   const viewCluster = document.querySelector('[data-gallery-view-cluster]');
   if (viewCluster) {
+    const ratedButtons = viewCluster.querySelectorAll('[data-album-top-rated]');
+    if (ratedButtons.length) syncAlbumTopRatedButtons(ratedButtons);
     viewCluster.querySelectorAll('[data-gallery-view-choice]').forEach(button => {
       button.dataset.actionValue = button.dataset.galleryViewChoice;
       button.removeAttribute('data-gallery-bar-action');
@@ -852,7 +854,8 @@ function updateGalleryMainControls() {
       onOpen: () => { if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()
         && typeof activateTriggerSurface === 'function') activateTriggerSurface(viewCluster, () => UnfoldingActionButton.mount(viewCluster).close()); },
       onClose: () => { if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(viewCluster); },
-      onSelect: view => transitionGalleryMain({ type: 'set-view', view }),
+      onSelect: (view, button) => (button.dataset.albumTopRated ? toggleAlbumTopRated(button.dataset.albumTopRated)
+        : transitionGalleryMain({ type: 'set-view', view })),
     }).select(mainState.view);
   }
 }
@@ -1182,11 +1185,7 @@ function renderGalleryMainContext(bar, context) {
   const mobileHome = typeof shouldShowMobileHome === 'function' && shouldShowMobileHome();
   const albumTop = !mobileHome && resolveViewAlbumTop(state.view) ? state.view.album_top : null;
   if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : albumTop ? 'gallery' : context.kind;
-  const editAlbumTop = bar.querySelector('[data-edit-saved-list]');
-  if (!albumTop) editAlbumTop?.remove();
-  else if (!editAlbumTop) {
-    bar.querySelector('.gallery-bar__actions')?.insertAdjacentHTML('afterbegin', savedListEditButtonHtml('album-tops', 'gallery-action-button'));
-  }
+  if (albumTop || bar.querySelector('[data-album-top-sort]')) syncAlbumTopActions(bar, albumTop);
   summary.hidden = false;
   if (metadata) {
     metadata.hidden = true;
@@ -1207,7 +1206,7 @@ function renderGalleryMainContext(bar, context) {
     oldInfo?.remove();
   } else if (albumTop) {
     name.textContent = albumTop.title;
-    summary.textContent = savedListSummary('album-tops', state.view.album_count, albumTop.seconds);
+    summary.textContent = albumTopSummary(state.view.album_count, albumTop);
     oldInfo?.remove();
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;

@@ -65,7 +65,7 @@
 }
 /* Selected songs on their way to a playlist in the side panel. */
 .carried-songs { min-width: 0; padding: 6px 12px; font-size: .85rem; pointer-events: none; }
-.is-carrying-songs, .is-carrying-songs * { cursor: grabbing !important; }
+.is-carrying, .is-carrying * { cursor: grabbing !important; }
 #sidebar-list .navigation-tree-item.is-drop-target { outline: 1px solid var(--appearance-player-accent, var(--accent)) !important; outline-offset: -1px; }
 .album-track-table__tools { display: none; justify-content: flex-end; margin-bottom: 4px; }
 @container (max-width: 639px) {

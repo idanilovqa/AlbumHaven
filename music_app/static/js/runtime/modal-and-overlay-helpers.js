@@ -77,8 +77,13 @@ function hideAlbumCardContextMenu() {
 }
 
 // The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
+// A phone has no right-click menus.
+function hasAlbumCardContextMenu() {
+  return !isMobileClient() && !usesMobilePageLayout();
+}
+
 function showAlbumCardContextMenu(x, y, album, card = null) {
-  if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
+  if (!hasAlbumCardContextMenu()) { hideAlbumCardContextMenu(); return; }
   const menu = ensureAlbumCardContextMenu();
   menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
   if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);

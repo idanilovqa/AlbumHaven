@@ -7,6 +7,7 @@ const SAVED_LIST_KINDS = {
 };
 const PLAYLIST_FILE_TYPES = '.fpl,.fplite,.m3u,.m3u8,.pls,.xspf,.wpl,.zpl,.asx';
 const SAVED_LIST_SEARCH_DELAY_MS = 250;
+const ALBUM_GRIP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>';
 const savedLists = { lists: {}, titles: {}, requests: {}, playlist: null };
 
 function savedListAllowed(mode, action) {
@@ -132,14 +133,16 @@ function openSavedList(mode, ref) {
 }
 
 // The gallery of one Album Top, or All artists.
-function showAlbumTopGallery(request, push = true) {
+function showAlbumTopGallery(request, push = true, options = {}) {
   return fetchAndRender(buildUrl({
     surface_request: 'albums', visible_library_categories: state.view?.visible_library_categories || [], ...request,
-  }), push);
+  }), push, options);
 }
 
 function handleSavedListClick(event) {
   const target = (name) => event.target.closest?.(`[${name}]`);
+  const sort = target('data-album-top-sort');
+  if (sort) { event.preventDefault(); openAlbumTopSortMenu(sort); return true; }
   const open = target('data-open-saved-list');
   const create = target('data-new-saved-list');
   const edit = target('data-edit-saved-list');
@@ -276,7 +279,7 @@ async function refreshSavedLists(mode, changed = null) {
   if (mode === 'playlists') {
     void loadPlaylistPage(state.ui.nonAlbumCollectionName).then(refreshOpenLooseTracksPage)
       .catch((error) => { if (error.gone) savedListRemoved(mode, ref, known); });
-  } else void showAlbumTopGallery({ selected_album_top: ref }, false);
+  } else void reloadAlbumTop();
 }
 
 // The open playlist's rows leave the table in place: the page keeps its scroll and reads no songs again.
@@ -328,7 +331,7 @@ function savedListRemoved(mode, ref, known = savedLists.lists[mode] || []) {
 
 // A click anywhere on a found row adds its song or album. Only the X beside a row in the list takes it out
 // (owner 2026-12-29).
-function savedListEntryHtml(mode, item, { chosen, selected }) {
+function savedListEntryHtml(mode, item, { chosen, selected, number = 0 }) {
   const mark = chosen ? ''
     : `<span class="ui-button ui-button--icon action-button action-button--bare" role="img" aria-label="Add">${ButtonComponent.renderIconSvg('add', { className: 'action-button__icon' })}</span>`;
   const row = window.NavigationTree.renderItem({
@@ -346,7 +349,10 @@ function savedListEntryHtml(mode, item, { chosen, selected }) {
   });
   const remove = chosen ? ButtonComponent.renderActionButton({ ariaLabel: `Remove ${item.title || ''}`, icon: 'close', presentation: 'bare',
     attributes: { 'data-saved-list-remove': String(item.id) } }) : '';
-  return `<div class="saved-list-entry${mode === 'playlists' ? ' saved-list-entry--song' : ''}${chosen ? ' saved-list-entry--chosen' : ''}">${row}${remove}</div>`;
+  // An album's number in the top is also what it is dragged by.
+  const place = number ? `<button type="button" class="saved-list-entry__number" data-move-album="${escapeHtml(String(item.id))}" aria-label="${escapeHtml(`Move ${item.title || ''}`)}"><span data-album-number>${number}</span>${ALBUM_GRIP_SVG}</button>` : '';
+  return `<div class="saved-list-entry${mode === 'playlists' ? ' saved-list-entry--song' : ''}${chosen ? ' saved-list-entry--chosen' : ''}${number ? ' saved-list-entry--numbered' : ''}"${
+    number ? ` data-entry-id="${escapeHtml(String(item.id))}"` : ''}>${place}${row}${remove}</div>`;
 }
 
 function savedListCountText(mode, held, chosen) {
@@ -357,9 +363,10 @@ function savedListCountText(mode, held, chosen) {
     .map(([number, what]) => `${number.toLocaleString('en-US')} ${unit}${number === 1 ? '' : 's'} ${what}`).join(' · ');
 }
 
-function savedListDialogHtml(title) {
+function savedListDialogHtml(title, settingsHtml) {
   return `<div class="saved-list-form">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(title)}" data-saved-list-title></label>
+    ${settingsHtml}
     ${document.getElementById('saved-list-search-field').innerHTML}
     <p class="saved-list-form__count" role="status" data-saved-list-count></p>
     <div class="navigation-tree navigation-tree--choice" data-saved-list-entries aria-live="polite"></div>
@@ -378,6 +385,15 @@ function openSavedListDialog(mode, saved = null, entries = []) {
   let files = null;
   let remove = false;
   let extra = null;
+  let reorder = false;
+  // An Album Top's settings: as they were, and as they are chosen here.
+  const isTop = mode === 'album-tops';
+  const before = saved?.settings || (isTop ? NEW_ALBUM_TOP_SETTINGS : {});
+  const settings = { ...before };
+  // The albums in the order chosen; those added since come where that order puts them.
+  const listed = () => (isTop ? sortAlbumTopEntries(chosen.values(), settings.order) : [...chosen.values()]);
+  const changed = (content) => content.querySelector('[data-saved-list-title]').value.trim() !== saved.title
+    || settings.moved || Object.keys(before).some((key) => settings[key] !== before[key]) || savedListCountText(mode, held, chosen);
   // What Save compares to tell a rename from new entries.
   if (saved && !savedLists.lists[mode]) void loadSavedLists(mode);
   // The list this dialog works on: a new one is made once, also when adding its entries has to be tried again.
@@ -386,14 +402,14 @@ function openSavedListDialog(mode, saved = null, entries = []) {
     title: `${saved ? 'Edit' : 'New'} ${name}`,
     submitLabel: saved ? 'Save' : 'Create',
     submitEnabled: Boolean(saved),
-    contentHtml: savedListDialogHtml(saved?.title || ''),
+    contentHtml: savedListDialogHtml(saved?.title || '', isTop ? albumTopSettingsHtml(settings, { reorder: Boolean(saved) }) : ''),
     onMount(content, controls) {
       const field = (key) => content.querySelector(key === 'search' ? 'input[type="search"]' : `[data-saved-list-${key}]`);
       Object.assign(field('search'), { placeholder: find, ariaLabel: find });
       const draw = () => {
-        const items = found || [...chosen.values()];
-        field('entries').innerHTML = items.map((item) => savedListEntryHtml(mode, item,
-          { chosen: chosen.has(item.id), selected: Boolean(found) && chosen.has(item.id) })).join('')
+        const items = found || listed();
+        field('entries').innerHTML = items.map((item, index) => savedListEntryHtml(mode, item,
+          { chosen: chosen.has(item.id), selected: Boolean(found) && chosen.has(item.id), number: isTop && !found ? index + 1 : 0 })).join('')
           || (found ? window.NavigationTree.renderEmpty({ text: 'No match found' }) : '');
         // During a search the count leads to the entries themselves, which show when nothing is searched.
         const count = savedListCountText(mode, held, chosen);
@@ -421,7 +437,7 @@ function openSavedListDialog(mode, saved = null, entries = []) {
         const key = event.target.closest('[data-saved-list-remove]')?.dataset.savedListRemove;
         const row = event.target.closest('[data-saved-list-entry]');
         const item = (found || [...chosen.values()]).find((entry) => String(entry.id) === (key || row?.dataset.savedListEntry));
-        if (!item || (!key && chosen.has(item.id))) return;
+        if (!item || event.target.closest('[data-move-album]') || (!key && chosen.has(item.id))) return;
         if (key) chosen.delete(item.id);
         else chosen.set(item.id, item);
         draw();
@@ -436,6 +452,41 @@ function openSavedListDialog(mode, saved = null, entries = []) {
       field('files').addEventListener('change', (event) => {
         if (event.target.files.length) leave(() => { files = [...event.target.files]; });
       });
+      if (isTop) {
+        // The order the albums were moved into is the owner's own; the dropdown then says so.
+        const arrange = () => {
+          const order = [...field('entries').children].map((entry) => entry.dataset.entryId);
+          const albums = new Map(listed().map((item) => [String(item.id), item]));
+          chosen.clear();
+          order.forEach((id) => chosen.set(albums.get(id).id, albums.get(id)));
+          Object.assign(settings, { order: ALBUM_TOP_BY_HAND, moved: true });
+          showAlbumTopOrder(content.querySelector('[data-album-top-order-choice]'), settings.order);
+        };
+        const entryOf = (event) => event.target.closest('[data-move-album]')?.closest('[data-entry-id]');
+        field('entries').addEventListener('pointerdown', (event) => {
+          const item = entryOf(event);
+          if (item && event.button === 0) carryAlbum(event, { item, lifted: item, grid: field('entries'), onEnd: (moved) => { if (moved) arrange(); } });
+        });
+        field('entries').addEventListener('keydown', (event) => {
+          const item = entryOf(event);
+          if (item && moveInGridByKey(event, field('entries'), item)) { arrange(); event.target.focus(); }
+        });
+        // On the form itself: the dialog around it stays from one opening to the next.
+        content.firstElementChild.addEventListener('click', (event) => {
+          const toggle = event.target.closest('.gallery-switch');
+          const choice = event.target.closest('[data-album-top-order-choice]');
+          if (toggle) {
+            const on = toggle.getAttribute('aria-checked') !== 'true';
+            toggle.setAttribute('aria-checked', String(on));
+            settings[toggle.id === 'album-top-show-positions' ? 'show_positions' : 'load_new_albums'] = on;
+          } else if (choice) {
+            chooseAlbumTopOrder(choice, settings.order, (order) => { Object.assign(settings, { order, moved: false }); draw(); });
+          } else if (event.target.closest('[data-album-top-reorder]')) {
+            // Arranging starts from the top as it is stored, so what was changed here is saved first.
+            if (changed(content)) { reorder = true; submit.click(); } else leave(() => { reorder = true; });
+          }
+        });
+      }
       const canImport = window.AlbumHavenCapabilities?.allows?.('integration.local_playlists.analyze') !== false;
       if (saved || canImport) {
         const holder = document.createElement('div');
@@ -449,12 +500,25 @@ function openSavedListDialog(mode, saved = null, entries = []) {
     onClose() { clearTimeout(timer); generation += 1; extra?.remove(); },
     async onSubmit(content) {
       const title = content.querySelector('[data-saved-list-title]').value;
-      if (!list) ({ list } = await changeSavedList(mode, 'POST', '', { title }));
-      else if (title.trim() !== list.title) await changeSavedList(mode, 'PATCH', list.ref, { title });
+      // A save that fails leaves the window open; closing it then arranges nothing.
+      const arrangeNext = reorder;
+      reorder = false;
+      const { order, moved } = settings;
+      const switches = { show_positions: settings.show_positions, load_new_albums: settings.load_new_albums };
+      const byHand = isTop && order === ALBUM_TOP_BY_HAND;
+      if (!list) ({ list } = await changeSavedList(mode, 'POST', '', { title, ...(isTop ? { ...switches, ...(byHand ? {} : { order }) } : {}) }));
+      else {
+        const edits = { ...(title.trim() !== list.title ? { title } : {}),
+          ...(isTop && !byHand && order !== before.order ? { order } : {}),
+          ...Object.fromEntries(Object.entries(switches).filter(([key, value]) => isTop && value !== before[key])) };
+        if (Object.keys(edits).length) await changeSavedList(mode, 'PATCH', list.ref, edits);
+      }
       const added = [...chosen.keys()].filter((id) => !held.has(id));
       const dropped = [...held].filter((id) => !chosen.has(id));
       if (dropped.length) await changeSavedList(mode, 'DELETE', `${list.ref}/items`, { [ids]: dropped });
       if (added.length) await changeSavedList(mode, 'POST', `${list.ref}/items`, { [ids]: added });
+      if (byHand && moved) await changeSavedList(mode, 'PATCH', list.ref, { album_ids: [...chosen.keys()] });
+      reorder = arrangeNext;
       return list;
     },
   });
@@ -464,10 +528,12 @@ function openSavedListDialog(mode, saved = null, entries = []) {
     if (!done) {
       // Closed after its entries could not be added: the made list is there.
       if (list && !saved) refreshSavedLists(mode);
+      if (reorder) void arrangeAlbumTop();
       return null;
     }
     if (saved) {
       void refreshSavedLists(mode, new Set([saved.ref]));
+      if (reorder) void arrangeAlbumTop();
     } else {
       await loadSavedLists(mode, { fresh: true });
       openSavedList(mode, list.ref);
@@ -479,9 +545,14 @@ function openSavedListDialog(mode, saved = null, entries = []) {
 async function editSavedList(mode) {
   const ref = openSavedListRef(mode);
   if (mode === 'album-tops') {
-    const albums = (state.view.artist_groups || []).flatMap((group) => group.albums || []);
-    return openSavedListDialog(mode, { ref, title: state.view.album_top?.title || '',
-      entries: albums.flatMap(albumEntries) });
+    const { title, order, show_positions, load_new_albums } = state.view.album_top || {};
+    let entries;
+    try { entries = await readAlbumTopAlbums(ref); } catch (error) {
+      showToast(error.message, 'error', 3200);
+      return null;
+    }
+    if (openSavedListRef(mode) !== ref) return null;
+    return openSavedListDialog(mode, { ref, title: title || '', entries, settings: { order, show_positions, load_new_albums } });
   }
   const held = openPlaylist(state.ui.nonAlbumCollectionName);
   if (!held) return null;
@@ -591,7 +662,7 @@ function carrySongsToPlaylist(event, rows) {
   label.className = 'album-card-context-menu carried-songs';
   label.textContent = savedListCount('playlists', entries.length);
   document.body.append(label);
-  document.documentElement.classList.add('is-carrying-songs');
+  document.documentElement.classList.add('is-carrying');
   let target = null;
   const follow = ({ clientX, clientY }) => {
     Object.assign(label.style, { left: `${clientX + 14}px`, top: `${clientY + 14}px` });
@@ -604,7 +675,7 @@ function carrySongsToPlaylist(event, rows) {
   const drop = () => {
     listening.abort();
     label.remove();
-    document.documentElement.classList.remove('is-carrying-songs');
+    document.documentElement.classList.remove('is-carrying');
     target?.classList.remove('is-drop-target');
   };
   const listener = { capture: true, signal: listening.signal };
@@ -616,9 +687,10 @@ function carrySongsToPlaylist(event, rows) {
     if (ref) void sendToSavedList('playlists', ref, entries);
   }, listener);
   document.addEventListener('pointercancel', drop, listener);
-  document.addEventListener('keydown', (key) => {
+  // On the window: at the document an Escape would close the playlist's page first.
+  window.addEventListener('keydown', (key) => {
     if (key.key !== 'Escape') return;
-    key.stopPropagation();
+    key.stopImmediatePropagation();
     drop();
   }, listener);
   follow(event);
@@ -646,13 +718,10 @@ function choosePlaylistFiles() {
   input.click();
 }
 
-function playlistImportSummary(item, kind) {
+function playlistImportSummaryHtml(item, kind) {
   const count = (number, unit) => `${number.toLocaleString('en-US')} ${unit}${number === 1 ? '' : 's'}`;
-  return [
-    kind === 'album_top' ? `${count(item.albums, 'album')} found` : `${count(item.songs, 'song')} found`,
-    item.repeated ? `${count(item.repeated, 'repeated song')} removed` : '',
-    item.missing ? `${count(item.missing, 'song')} not in your library` : '',
-  ].filter(Boolean).join(' · ');
+  const found = kind === 'album_top' ? count(item.albums, 'album') : count(item.songs, 'song');
+  return `<b>${found}</b>${item.repeated ? ` · ${count(item.repeated, 'repeat')} removed` : ''}`;
 }
 
 // What a single file will import, in its order (several files show no entries, owner 2026-12-29): its songs, or its albums for an Album Top.
@@ -663,7 +732,7 @@ function playlistImportEntriesHtml({ preview, kind }) {
   const rows = listed.map(({ title, artist, year }) => (
     `<li>${escapeHtml(title)}<small>${escapeHtml([artist, year].filter(Boolean).join(' · '))}</small></li>`)).join('');
   const rest = count > listed.length ? `<p>and ${(count - listed.length).toLocaleString('en-US')} more</p>` : '';
-  return `<summary>${kind === 'album_top' ? 'Albums' : 'Songs'} (${count.toLocaleString('en-US')})</summary><div><ol>${rows}</ol>${rest}</div>`;
+  return `<div><ol>${rows}</ol>${rest}</div>`;
 }
 
 function playlistImportRowHtml(entry, index, withEntries) {
@@ -672,12 +741,14 @@ function playlistImportRowHtml(entry, index, withEntries) {
   const missing = preview.missing_names?.length
     ? `<details><summary>Not found (${preview.missing.toLocaleString('en-US')})</summary><ul>${preview.missing_names.map((name) => `<li>${escapeHtml(name)}</li>`).join('')}${
       preview.missing > preview.missing_names.length ? `<li>and ${(preview.missing - preview.missing_names.length).toLocaleString('en-US')} more</li>` : ''}</ul></details>` : '';
-  const suggestion = preview.kind === 'album_top'
-    ? '<small>This looks like an Album Top: most of its albums are complete. We suggest importing it as one.</small>' : '';
+  const row = (label, control, note, attributes = '') => `<span class="saved-list-import__label"${attributes}>${label}</span><div${attributes}>${control}${note ? `<small>${note}</small>` : ''}</div>`;
   return `<li class="saved-list-import" data-playlist-import="${index}">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
-    ${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}
-    ${suggestion}<small data-playlist-import-summary></small>${withEntries ? '<details open data-playlist-import-entries></details>' : ''}${missing}</li>`;
+    ${row('Import as', ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' }),
+    preview.kind === 'album_top' && 'Suggested: whole albums')}
+    ${row('Order', albumTopOrderButtonHtml(entry.order), preview.relisten && 'Suggested: relisten by year', ' data-playlist-import-order')}
+    ${withEntries ? '<details open class="saved-list-import__result"><summary data-playlist-import-summary></summary><div data-playlist-import-entries></div></details>'
+    : '<p class="saved-list-import__result" data-playlist-import-summary></p>'}${missing}</li>`;
 }
 
 // What the import is doing. The bar shows only for work that says how far it is; without a text nothing shows.
@@ -716,17 +787,19 @@ async function openPlaylistImport(files) {
         const entry = entries[index];
         if (!row) return;
         ButtonComponent.syncTextSwitch(row.querySelector('.ui-text-switch'), entry.kind === 'album_top');
-        row.querySelector('[data-playlist-import-summary]').textContent = playlistImportSummary(entry.preview, entry.kind);
+        row.querySelector('[data-playlist-import-summary]').innerHTML = playlistImportSummaryHtml(entry.preview, entry.kind);
+        row.querySelectorAll('[data-playlist-import-order]').forEach((part) => { part.hidden = entry.kind !== 'album_top'; });
         const listed = row.querySelector('[data-playlist-import-entries]');
-        if (listed) {
-          listed.innerHTML = playlistImportEntriesHtml(entry);
-          listed.hidden = !listed.innerHTML;
-        }
+        if (listed) listed.innerHTML = playlistImportEntriesHtml(entry);
       };
       list.addEventListener('click', (event) => {
-        const choice = event.target.closest('[data-playlist-import-kind]');
+        const choice = event.target.closest('[data-playlist-import-kind], [data-album-top-order-choice]');
         if (!choice) return;
         const index = Number(choice.closest('[data-playlist-import]').dataset.playlistImport);
+        if (choice.matches('[data-album-top-order-choice]')) {
+          chooseAlbumTopOrder(choice, entries[index].order, (order) => { entries[index].order = order; });
+          return;
+        }
         entries[index].kind = choice.getAttribute('data-playlist-import-kind');
         show(index);
       });
@@ -740,6 +813,7 @@ async function openPlaylistImport(files) {
             entry.preview = (await requestSavedLists(`/utilities/imports/local-playlists/analyze?${new URLSearchParams({ filename: file.name })}`,
               { method: 'POST', body: file, signal: reading.signal, onProgress: showRead })).preview;
             entry.kind = entry.preview.kind;
+            entry.order = entry.preview.relisten ? 'year' : NEW_ALBUM_TOP_SETTINGS.order;
           } catch (error) { entry.error = error.message; }
           if (reading.signal.aborted) return;
           read += file.size;
@@ -765,7 +839,7 @@ async function openPlaylistImport(files) {
         added += entry.preview.songs;
         const title = content.querySelector(`[data-playlist-import="${index}"] [data-playlist-import-title]`).value;
         entry.done = last = await requestSavedLists('/utilities/imports/local-playlists/import',
-          { method: 'POST', json: { ref: entry.preview.ref, kind: entry.kind, title } })
+          { method: 'POST', json: { ref: entry.preview.ref, kind: entry.kind, title, ...(entry.kind === 'album_top' ? { order: entry.order } : {}) } })
           .finally(() => showPlaylistImportProgress(content, ''));
       }
       return last || entries.findLast((entry) => entry.done)?.done;

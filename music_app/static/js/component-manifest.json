@@ -43,6 +43,7 @@
       "js/runtime/player-streaming-quality-switch.js",
       "js/runtime/shell-navigation-drawer.js",
       "js/runtime/saved-lists.js",
+      "js/runtime/album-top-order.js",
       "js/runtime/account-menu.js",
       "js/runtime/client-preferences-helpers.js",
       "js/runtime/gallery-display-preference-helpers.js",
@@ -302,6 +303,7 @@
       "css": [
         "css/admin-members.css",
         "css/appearance-backgrounds.css",
+        "css/dialog-component.css",
         "css/gallery-main.css",
         "css/runtime/trigger-anchor.css",
         "css/runtime/utilities.css"
@@ -930,6 +932,7 @@
       "requires": [
         "js/button-component.js",
         "js/runtime/album-artbox.js",
+        "js/runtime/album-top-order.js",
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
@@ -1020,6 +1023,7 @@
         "js/button-component.js",
         "js/navigation-tree.js",
         "js/runtime/album-artbox.js",
+        "js/runtime/album-top-order.js",
         "js/runtime/browser-dialog-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/gallery-main-interactions.js",
@@ -1033,6 +1037,27 @@
         "js/runtime/utility-list-builders.js",
         "js/runtime/utility-loaders-and-cover-lookup.js",
         "js/runtime/view-state-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/album-top-order.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/bootstrap-gallery-event-handlers.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/library-settings.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/saved-lists.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
       ],
       "hostReads": []
     },
@@ -1163,6 +1188,7 @@
         "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-cover-load-scheduler.js",
         "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
@@ -1848,6 +1874,7 @@
       "requires": [
         "js/runtime/album-additional-artbox.js",
         "js/runtime/album-details-cache.js",
+        "js/runtime/album-top-order.js",
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/browser-storage-helpers.js",

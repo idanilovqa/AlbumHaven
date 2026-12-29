@@ -13,6 +13,7 @@ from pathlib import PurePath, PureWindowsPath
 from typing import Any
 
 from music_app.services import lastfm_history_store, saved_lists
+from music_app.services.artist_family_links import family_related_artist_ids_sql
 from music_app.services.lastfm_play_matching import Play, PlayMatcher, name_key
 from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
@@ -20,6 +21,8 @@ from music_app.services.playlist_files import PlaylistEntry, PlaylistFileError, 
 
 # A list whose albums are in it whole, most of them, is a list of albums. A one-song album says nothing.
 ALBUM_TOP_PART = 0.7
+# A chronological relisten: this many albums of this many artists, this part of them in the order of their years.
+RELISTEN_ALBUMS, RELISTEN_ARTISTS, RELISTEN_PART = 10, 3, 0.9
 # How many of a file's songs, and of its albums, the import window lists.
 ENTRIES_SHOWN = 200
 # Audio files foobar2000 plays and this app's library does not read.
@@ -70,11 +73,36 @@ def preview(connection: Any, account_id: int, library_id: int, filename: str, da
         "repeated": len(entries) - len(missing) - len(songs), "missing": len(missing),
         "kind": "album_top" if several and whole >= ALBUM_TOP_PART * several else "playlist",
     }
+    counts["relisten"] = counts["kind"] == "album_top" and _is_relisten(connection, songs)
     progress(0.97)
     title = saved_lists.clean_title(PurePath(filename).stem) or "Playlist"
     ref = saved_lists.keep_import(connection, account_id, library_id, title, counts, songs) if songs else None
     return {**counts, "ref": ref, "title": title, "missing_names": missing[:MISSING_SHOWN],
             "listed": _listed(connection, songs)}
+
+
+def _is_relisten(connection: Any, songs: Sequence[int]) -> bool:
+    """Whether the albums follow each other by year and are mostly those of connected bands: sorting by year is then
+    suggested."""
+    albums = connection.execute(
+        """select albums.release_year as year, albums.artist_id
+           from (select tracks.album_id, min(sent.number) as first
+                 from unnest(%s::bigint[]) with ordinality as sent(track_id, number)
+                 join library.local_tracks tracks on tracks.id = sent.track_id
+                 where tracks.album_id is not null group by tracks.album_id) listed
+           join library.local_albums albums on albums.id = listed.album_id order by listed.first""",
+        (list(songs),)).fetchall()
+    years = [album["year"] for album in albums if album["year"]]
+    artists = {album["artist_id"] for album in albums if album["artist_id"]}
+    follows = sum(later >= earlier for earlier, later in zip(years, years[1:]))
+    if len(artists) < RELISTEN_ARTISTS or len(years) < RELISTEN_ALBUMS or follows < RELISTEN_PART * (len(years) - 1):
+        return False
+    related = {row["artist_id"] for row in connection.execute(
+        f"""select artists.artist_id from unnest(%(artists)s::bigint[]) as artists(artist_id)
+            where exists (select 1 from ({family_related_artist_ids_sql("artists.artist_id")}) related
+                          where related.artist_id = any(%(artists)s) and related.artist_id <> artists.artist_id)""",
+        {"artists": list(artists)})}
+    return sum(album["artist_id"] in related for album in albums) * 2 >= len(albums)
 
 
 def _listed(connection: Any, songs: Sequence[int]) -> dict[str, list[dict[str, object]]]:

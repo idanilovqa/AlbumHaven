@@ -10,6 +10,8 @@ per-process (`musicbrainz_http`) and web lookups share them; it moves once that 
 
 from __future__ import annotations
 
+from music_app.services.album_top_updates import FOLLOW_JOB_KIND as ALBUM_TOPS_JOB_KIND
+from music_app.services.album_top_updates import run_follow_job as run_album_tops_job
 from music_app.services.folder_file_counts import BACKFILL_JOB_KIND as FOLDER_COUNT_JOB_KIND
 from music_app.services.folder_file_counts import run_backfill_job as run_folder_count_backfill_job
 from music_app.services.foobar_import import SYNC_JOB_KIND as FOOBAR_SYNC_JOB_KIND
@@ -95,6 +97,8 @@ def register(registry: Registry) -> None:
     registry.add_kind(JobKind(FOOBAR_SYNC_JOB_KIND, "integrations", run_foobar_sync_job))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.
     registry.add_kind(JobKind(CATCH_UP_JOB_KIND, "projections", run_catch_up_job))
+    # Album Tops after changed albums (0793): sorted ones are sorted again, those that load new albums take them.
+    registry.add_kind(JobKind(ALBUM_TOPS_JOB_KIND, "projections", run_album_tops_job))
     # The Problematic Files pass: the backfill when no ready index exists, then every marked album.
     registry.add_kind(JobKind(MAINTENANCE_JOB_KIND, "projections", run_maintenance_job))
     # The one-time folder file count walk (0362): it lists the library's folders, so it runs on the scan lane.

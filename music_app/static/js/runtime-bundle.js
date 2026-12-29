@@ -2667,6 +2667,16 @@ function resolveViewAlbumTop(view = {}) {
   return view.query || view.selected_artist || view.all_artists_active ? '' : String(view.selected_album_top || '').trim();
 }
 
+// The Album Top's Rated or Not rated filter ('1', '0' or none): asked for by an address, or the one its page was read with.
+function resolveViewAlbumTopRated(view = {}) {
+  return String(view.album_top_rated ?? view.album_top?.rated ?? '');
+}
+
+function appendAlbumTopParams(params, view) {
+  params.set('album_top', resolveViewAlbumTop(view));
+  if (resolveViewAlbumTopRated(view)) params.set('rated', resolveViewAlbumTopRated(view));
+}
+
 function buildUrl(view) {
   const params = new URLSearchParams();
   const resolvedSurface = resolveViewSurface(view);
@@ -2680,7 +2690,7 @@ function buildUrl(view) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
-  if (resolveViewAlbumTop(view)) params.set('album_top', resolveViewAlbumTop(view));
+  if (resolveViewAlbumTop(view)) appendAlbumTopParams(params, view);
   if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
@@ -2756,7 +2766,7 @@ function buildApiUrl(view, options = {}) {
   });
   // An Album Top is never tiered, anchored or filtered like artists; its pages follow their own cursor.
   if (resolvedSurface === 'albums' && resolveViewAlbumTop(view)) {
-    params.set('album_top', resolveViewAlbumTop(view));
+    appendAlbumTopParams(params, view);
     return `/view-data?${params}`;
   }
   (view.related_filter_artists || []).forEach((artist) => {
@@ -2803,7 +2813,9 @@ function parseUrlStateFromUrl(url, baseOrigin) {
     playlist_id: u.searchParams.get('playlist_id') || '',
     query: u.searchParams.get('q') || '',
     selected_artist: u.searchParams.get('artist') || '',
-    ...(u.searchParams.get('album_top') ? { selected_album_top: u.searchParams.get('album_top') } : {}),
+    ...(u.searchParams.get('album_top') ? {
+      selected_album_top: u.searchParams.get('album_top'), album_top_rated: u.searchParams.get('rated') || '',
+    } : {}),
     all_artists_active: ['1', 'true', 'yes', 'on'].includes((u.searchParams.get('all_artists') || '').toLowerCase()),
     gallery_scope: u.searchParams.get('gallery_scope') || 'all',
     gallery_display_mode: normalizeGalleryDisplayMode(u.searchParams.get('gallery_display')),
@@ -3398,6 +3410,7 @@ function showAppFormDialog(options = {}) {
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
+  if (modal.dataset) modal.dataset.closesByButtonOnly = options.closesByButtonOnly ? '1' : '';
   modal.hidden = false; modal.style.zIndex = '125';
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
   if (anchoredPanel) {
@@ -6405,7 +6418,7 @@ function galleryMainPlural(count, singular) {
 function buildGallerySwitchHtml(config = {}) {
   const checked = Boolean(config.checked);
   return `<button class="gallery-switch" id="${escapeHtml(config.id || '')}" type="button" role="switch" aria-checked="${checked ? 'true' : 'false'}"${config.disabled ? ' disabled' : ''}${config.source ? ` data-gallery-source="${escapeHtml(config.source)}"` : ''}>
-    <span>${escapeHtml(config.label || '')}</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
+    <span class="gallery-switch__label">${escapeHtml(config.label || '')}${config.note ? `<small>${escapeHtml(config.note)}</small>` : ''}</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
   </button>`;
 }
 
@@ -6837,7 +6850,7 @@ function buildGalleryCardInfoHtml(config = {}) {
   const title = config.openAttributes
     ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
     : escapeHtml(config.title || '');
-  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row"><div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
+  return `<div class="album-body gallery-card-info">${String(config.positionHtml || '')}<h3 class="album-title">${title}</h3><div class="album-meta-row"><div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
 }
 
 // END js/runtime/gallery-main-components.js
@@ -7790,9 +7803,12 @@ function buildGalleryCardHtml(config = {}) {
   const duplicateAction = config.hasDuplicateFiles
     ? sourceAction('duplicate', 'Duplicate files', '<svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><path d="M24 6 45 42H3Z"/><path d="M24 18v11m0 6v1"/></svg>')
     : '';
+  // An Album Top's album carries its place in the top.
+  const position = Number(config.position) || 0;
+  const positionHtml = position ? `<span class="album-position">${position}</span>` : '';
   const surfaceOpen = config.identity && config.identity === getSurfaceFramedAlbumCardKey();
   return `
-    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}" data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}"${surfaceOpen ? ' data-album-surface-open' : ''}>
+    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}${position ? `;--album-position-digits:${String(position).length}` : ''}"${position ? ' data-album-position' : ''} data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}"${surfaceOpen ? ' data-album-surface-open' : ''}>
       <button class="album-card__artbox-trigger album-open-trigger cover" type="button" ${openAttributes} aria-label="${escapeHtml(config.openLabel || `Open ${config.title || 'album'} tracklist`)}">
         ${String(config.artboxHtml || '')}
       </button>
@@ -7800,10 +7816,11 @@ function buildGalleryCardHtml(config = {}) {
       ${sourceActions ? `<div class="gallery-card__source-actions gallery-card__source-actions--artwork" data-badges-fixed>${sourceActions}</div>` : ''}
       ${releaseYear ? `<span class="gallery-card__hover-year" aria-hidden="true">${escapeHtml(releaseYear)}</span>` : ''}
       ${displayMode === 'covers'
-        ? `<span class="gallery-card__focus-title">${escapeHtml(config.title || '')}</span>`
+        ? `${positionHtml}<span class="gallery-card__focus-title">${escapeHtml(config.title || '')}</span>`
         : buildGalleryCardInfoHtml({
             ...config,
             openAttributes,
+            positionHtml,
             sourceActionsHtml: sourceActions
             ? `<div class="gallery-card__source-actions gallery-card__source-actions--details" data-badges-fixed>${sourceActions}</div>`
               : '',
@@ -11152,6 +11169,8 @@ function updateGalleryMainControls() {
   });
   const viewCluster = document.querySelector('[data-gallery-view-cluster]');
   if (viewCluster) {
+    const ratedButtons = viewCluster.querySelectorAll('[data-album-top-rated]');
+    if (ratedButtons.length) syncAlbumTopRatedButtons(ratedButtons);
     viewCluster.querySelectorAll('[data-gallery-view-choice]').forEach(button => {
       button.dataset.actionValue = button.dataset.galleryViewChoice;
       button.removeAttribute('data-gallery-bar-action');
@@ -11167,7 +11186,8 @@ function updateGalleryMainControls() {
       onOpen: () => { if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()
         && typeof activateTriggerSurface === 'function') activateTriggerSurface(viewCluster, () => UnfoldingActionButton.mount(viewCluster).close()); },
       onClose: () => { if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(viewCluster); },
-      onSelect: view => transitionGalleryMain({ type: 'set-view', view }),
+      onSelect: (view, button) => (button.dataset.albumTopRated ? toggleAlbumTopRated(button.dataset.albumTopRated)
+        : transitionGalleryMain({ type: 'set-view', view })),
     }).select(mainState.view);
   }
 }
@@ -11497,11 +11517,7 @@ function renderGalleryMainContext(bar, context) {
   const mobileHome = typeof shouldShowMobileHome === 'function' && shouldShowMobileHome();
   const albumTop = !mobileHome && resolveViewAlbumTop(state.view) ? state.view.album_top : null;
   if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : albumTop ? 'gallery' : context.kind;
-  const editAlbumTop = bar.querySelector('[data-edit-saved-list]');
-  if (!albumTop) editAlbumTop?.remove();
-  else if (!editAlbumTop) {
-    bar.querySelector('.gallery-bar__actions')?.insertAdjacentHTML('afterbegin', savedListEditButtonHtml('album-tops', 'gallery-action-button'));
-  }
+  if (albumTop || bar.querySelector('[data-album-top-sort]')) syncAlbumTopActions(bar, albumTop);
   summary.hidden = false;
   if (metadata) {
     metadata.hidden = true;
@@ -11522,7 +11538,7 @@ function renderGalleryMainContext(bar, context) {
     oldInfo?.remove();
   } else if (albumTop) {
     name.textContent = albumTop.title;
-    summary.textContent = savedListSummary('album-tops', state.view.album_count, albumTop.seconds);
+    summary.textContent = albumTopSummary(state.view.album_count, albumTop);
     oldInfo?.remove();
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
@@ -19135,6 +19151,7 @@ const SAVED_LIST_KINDS = {
 };
 const PLAYLIST_FILE_TYPES = '.fpl,.fplite,.m3u,.m3u8,.pls,.xspf,.wpl,.zpl,.asx';
 const SAVED_LIST_SEARCH_DELAY_MS = 250;
+const ALBUM_GRIP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>';
 const savedLists = { lists: {}, titles: {}, requests: {}, playlist: null };
 
 function savedListAllowed(mode, action) {
@@ -19260,14 +19277,16 @@ function openSavedList(mode, ref) {
 }
 
 // The gallery of one Album Top, or All artists.
-function showAlbumTopGallery(request, push = true) {
+function showAlbumTopGallery(request, push = true, options = {}) {
   return fetchAndRender(buildUrl({
     surface_request: 'albums', visible_library_categories: state.view?.visible_library_categories || [], ...request,
-  }), push);
+  }), push, options);
 }
 
 function handleSavedListClick(event) {
   const target = (name) => event.target.closest?.(`[${name}]`);
+  const sort = target('data-album-top-sort');
+  if (sort) { event.preventDefault(); openAlbumTopSortMenu(sort); return true; }
   const open = target('data-open-saved-list');
   const create = target('data-new-saved-list');
   const edit = target('data-edit-saved-list');
@@ -19404,7 +19423,7 @@ async function refreshSavedLists(mode, changed = null) {
   if (mode === 'playlists') {
     void loadPlaylistPage(state.ui.nonAlbumCollectionName).then(refreshOpenLooseTracksPage)
       .catch((error) => { if (error.gone) savedListRemoved(mode, ref, known); });
-  } else void showAlbumTopGallery({ selected_album_top: ref }, false);
+  } else void reloadAlbumTop();
 }
 
 // The open playlist's rows leave the table in place: the page keeps its scroll and reads no songs again.
@@ -19456,7 +19475,7 @@ function savedListRemoved(mode, ref, known = savedLists.lists[mode] || []) {
 
 // A click anywhere on a found row adds its song or album. Only the X beside a row in the list takes it out
 // (owner 2026-12-29).
-function savedListEntryHtml(mode, item, { chosen, selected }) {
+function savedListEntryHtml(mode, item, { chosen, selected, number = 0 }) {
   const mark = chosen ? ''
     : `<span class="ui-button ui-button--icon action-button action-button--bare" role="img" aria-label="Add">${ButtonComponent.renderIconSvg('add', { className: 'action-button__icon' })}</span>`;
   const row = window.NavigationTree.renderItem({
@@ -19474,7 +19493,10 @@ function savedListEntryHtml(mode, item, { chosen, selected }) {
   });
   const remove = chosen ? ButtonComponent.renderActionButton({ ariaLabel: `Remove ${item.title || ''}`, icon: 'close', presentation: 'bare',
     attributes: { 'data-saved-list-remove': String(item.id) } }) : '';
-  return `<div class="saved-list-entry${mode === 'playlists' ? ' saved-list-entry--song' : ''}${chosen ? ' saved-list-entry--chosen' : ''}">${row}${remove}</div>`;
+  // An album's number in the top is also what it is dragged by.
+  const place = number ? `<button type="button" class="saved-list-entry__number" data-move-album="${escapeHtml(String(item.id))}" aria-label="${escapeHtml(`Move ${item.title || ''}`)}"><span data-album-number>${number}</span>${ALBUM_GRIP_SVG}</button>` : '';
+  return `<div class="saved-list-entry${mode === 'playlists' ? ' saved-list-entry--song' : ''}${chosen ? ' saved-list-entry--chosen' : ''}${number ? ' saved-list-entry--numbered' : ''}"${
+    number ? ` data-entry-id="${escapeHtml(String(item.id))}"` : ''}>${place}${row}${remove}</div>`;
 }
 
 function savedListCountText(mode, held, chosen) {
@@ -19485,9 +19507,10 @@ function savedListCountText(mode, held, chosen) {
     .map(([number, what]) => `${number.toLocaleString('en-US')} ${unit}${number === 1 ? '' : 's'} ${what}`).join(' · ');
 }
 
-function savedListDialogHtml(title) {
+function savedListDialogHtml(title, settingsHtml) {
   return `<div class="saved-list-form">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(title)}" data-saved-list-title></label>
+    ${settingsHtml}
     ${document.getElementById('saved-list-search-field').innerHTML}
     <p class="saved-list-form__count" role="status" data-saved-list-count></p>
     <div class="navigation-tree navigation-tree--choice" data-saved-list-entries aria-live="polite"></div>
@@ -19506,6 +19529,15 @@ function openSavedListDialog(mode, saved = null, entries = []) {
   let files = null;
   let remove = false;
   let extra = null;
+  let reorder = false;
+  // An Album Top's settings: as they were, and as they are chosen here.
+  const isTop = mode === 'album-tops';
+  const before = saved?.settings || (isTop ? NEW_ALBUM_TOP_SETTINGS : {});
+  const settings = { ...before };
+  // The albums in the order chosen; those added since come where that order puts them.
+  const listed = () => (isTop ? sortAlbumTopEntries(chosen.values(), settings.order) : [...chosen.values()]);
+  const changed = (content) => content.querySelector('[data-saved-list-title]').value.trim() !== saved.title
+    || settings.moved || Object.keys(before).some((key) => settings[key] !== before[key]) || savedListCountText(mode, held, chosen);
   // What Save compares to tell a rename from new entries.
   if (saved && !savedLists.lists[mode]) void loadSavedLists(mode);
   // The list this dialog works on: a new one is made once, also when adding its entries has to be tried again.
@@ -19514,14 +19546,14 @@ function openSavedListDialog(mode, saved = null, entries = []) {
     title: `${saved ? 'Edit' : 'New'} ${name}`,
     submitLabel: saved ? 'Save' : 'Create',
     submitEnabled: Boolean(saved),
-    contentHtml: savedListDialogHtml(saved?.title || ''),
+    contentHtml: savedListDialogHtml(saved?.title || '', isTop ? albumTopSettingsHtml(settings, { reorder: Boolean(saved) }) : ''),
     onMount(content, controls) {
       const field = (key) => content.querySelector(key === 'search' ? 'input[type="search"]' : `[data-saved-list-${key}]`);
       Object.assign(field('search'), { placeholder: find, ariaLabel: find });
       const draw = () => {
-        const items = found || [...chosen.values()];
-        field('entries').innerHTML = items.map((item) => savedListEntryHtml(mode, item,
-          { chosen: chosen.has(item.id), selected: Boolean(found) && chosen.has(item.id) })).join('')
+        const items = found || listed();
+        field('entries').innerHTML = items.map((item, index) => savedListEntryHtml(mode, item,
+          { chosen: chosen.has(item.id), selected: Boolean(found) && chosen.has(item.id), number: isTop && !found ? index + 1 : 0 })).join('')
           || (found ? window.NavigationTree.renderEmpty({ text: 'No match found' }) : '');
         // During a search the count leads to the entries themselves, which show when nothing is searched.
         const count = savedListCountText(mode, held, chosen);
@@ -19549,7 +19581,7 @@ function openSavedListDialog(mode, saved = null, entries = []) {
         const key = event.target.closest('[data-saved-list-remove]')?.dataset.savedListRemove;
         const row = event.target.closest('[data-saved-list-entry]');
         const item = (found || [...chosen.values()]).find((entry) => String(entry.id) === (key || row?.dataset.savedListEntry));
-        if (!item || (!key && chosen.has(item.id))) return;
+        if (!item || event.target.closest('[data-move-album]') || (!key && chosen.has(item.id))) return;
         if (key) chosen.delete(item.id);
         else chosen.set(item.id, item);
         draw();
@@ -19564,6 +19596,41 @@ function openSavedListDialog(mode, saved = null, entries = []) {
       field('files').addEventListener('change', (event) => {
         if (event.target.files.length) leave(() => { files = [...event.target.files]; });
       });
+      if (isTop) {
+        // The order the albums were moved into is the owner's own; the dropdown then says so.
+        const arrange = () => {
+          const order = [...field('entries').children].map((entry) => entry.dataset.entryId);
+          const albums = new Map(listed().map((item) => [String(item.id), item]));
+          chosen.clear();
+          order.forEach((id) => chosen.set(albums.get(id).id, albums.get(id)));
+          Object.assign(settings, { order: ALBUM_TOP_BY_HAND, moved: true });
+          showAlbumTopOrder(content.querySelector('[data-album-top-order-choice]'), settings.order);
+        };
+        const entryOf = (event) => event.target.closest('[data-move-album]')?.closest('[data-entry-id]');
+        field('entries').addEventListener('pointerdown', (event) => {
+          const item = entryOf(event);
+          if (item && event.button === 0) carryAlbum(event, { item, lifted: item, grid: field('entries'), onEnd: (moved) => { if (moved) arrange(); } });
+        });
+        field('entries').addEventListener('keydown', (event) => {
+          const item = entryOf(event);
+          if (item && moveInGridByKey(event, field('entries'), item)) { arrange(); event.target.focus(); }
+        });
+        // On the form itself: the dialog around it stays from one opening to the next.
+        content.firstElementChild.addEventListener('click', (event) => {
+          const toggle = event.target.closest('.gallery-switch');
+          const choice = event.target.closest('[data-album-top-order-choice]');
+          if (toggle) {
+            const on = toggle.getAttribute('aria-checked') !== 'true';
+            toggle.setAttribute('aria-checked', String(on));
+            settings[toggle.id === 'album-top-show-positions' ? 'show_positions' : 'load_new_albums'] = on;
+          } else if (choice) {
+            chooseAlbumTopOrder(choice, settings.order, (order) => { Object.assign(settings, { order, moved: false }); draw(); });
+          } else if (event.target.closest('[data-album-top-reorder]')) {
+            // Arranging starts from the top as it is stored, so what was changed here is saved first.
+            if (changed(content)) { reorder = true; submit.click(); } else leave(() => { reorder = true; });
+          }
+        });
+      }
       const canImport = window.AlbumHavenCapabilities?.allows?.('integration.local_playlists.analyze') !== false;
       if (saved || canImport) {
         const holder = document.createElement('div');
@@ -19577,12 +19644,25 @@ function openSavedListDialog(mode, saved = null, entries = []) {
     onClose() { clearTimeout(timer); generation += 1; extra?.remove(); },
     async onSubmit(content) {
       const title = content.querySelector('[data-saved-list-title]').value;
-      if (!list) ({ list } = await changeSavedList(mode, 'POST', '', { title }));
-      else if (title.trim() !== list.title) await changeSavedList(mode, 'PATCH', list.ref, { title });
+      // A save that fails leaves the window open; closing it then arranges nothing.
+      const arrangeNext = reorder;
+      reorder = false;
+      const { order, moved } = settings;
+      const switches = { show_positions: settings.show_positions, load_new_albums: settings.load_new_albums };
+      const byHand = isTop && order === ALBUM_TOP_BY_HAND;
+      if (!list) ({ list } = await changeSavedList(mode, 'POST', '', { title, ...(isTop ? { ...switches, ...(byHand ? {} : { order }) } : {}) }));
+      else {
+        const edits = { ...(title.trim() !== list.title ? { title } : {}),
+          ...(isTop && !byHand && order !== before.order ? { order } : {}),
+          ...Object.fromEntries(Object.entries(switches).filter(([key, value]) => isTop && value !== before[key])) };
+        if (Object.keys(edits).length) await changeSavedList(mode, 'PATCH', list.ref, edits);
+      }
       const added = [...chosen.keys()].filter((id) => !held.has(id));
       const dropped = [...held].filter((id) => !chosen.has(id));
       if (dropped.length) await changeSavedList(mode, 'DELETE', `${list.ref}/items`, { [ids]: dropped });
       if (added.length) await changeSavedList(mode, 'POST', `${list.ref}/items`, { [ids]: added });
+      if (byHand && moved) await changeSavedList(mode, 'PATCH', list.ref, { album_ids: [...chosen.keys()] });
+      reorder = arrangeNext;
       return list;
     },
   });
@@ -19592,10 +19672,12 @@ function openSavedListDialog(mode, saved = null, entries = []) {
     if (!done) {
       // Closed after its entries could not be added: the made list is there.
       if (list && !saved) refreshSavedLists(mode);
+      if (reorder) void arrangeAlbumTop();
       return null;
     }
     if (saved) {
       void refreshSavedLists(mode, new Set([saved.ref]));
+      if (reorder) void arrangeAlbumTop();
     } else {
       await loadSavedLists(mode, { fresh: true });
       openSavedList(mode, list.ref);
@@ -19607,9 +19689,14 @@ function openSavedListDialog(mode, saved = null, entries = []) {
 async function editSavedList(mode) {
   const ref = openSavedListRef(mode);
   if (mode === 'album-tops') {
-    const albums = (state.view.artist_groups || []).flatMap((group) => group.albums || []);
-    return openSavedListDialog(mode, { ref, title: state.view.album_top?.title || '',
-      entries: albums.flatMap(albumEntries) });
+    const { title, order, show_positions, load_new_albums } = state.view.album_top || {};
+    let entries;
+    try { entries = await readAlbumTopAlbums(ref); } catch (error) {
+      showToast(error.message, 'error', 3200);
+      return null;
+    }
+    if (openSavedListRef(mode) !== ref) return null;
+    return openSavedListDialog(mode, { ref, title: title || '', entries, settings: { order, show_positions, load_new_albums } });
   }
   const held = openPlaylist(state.ui.nonAlbumCollectionName);
   if (!held) return null;
@@ -19719,7 +19806,7 @@ function carrySongsToPlaylist(event, rows) {
   label.className = 'album-card-context-menu carried-songs';
   label.textContent = savedListCount('playlists', entries.length);
   document.body.append(label);
-  document.documentElement.classList.add('is-carrying-songs');
+  document.documentElement.classList.add('is-carrying');
   let target = null;
   const follow = ({ clientX, clientY }) => {
     Object.assign(label.style, { left: `${clientX + 14}px`, top: `${clientY + 14}px` });
@@ -19732,7 +19819,7 @@ function carrySongsToPlaylist(event, rows) {
   const drop = () => {
     listening.abort();
     label.remove();
-    document.documentElement.classList.remove('is-carrying-songs');
+    document.documentElement.classList.remove('is-carrying');
     target?.classList.remove('is-drop-target');
   };
   const listener = { capture: true, signal: listening.signal };
@@ -19744,9 +19831,10 @@ function carrySongsToPlaylist(event, rows) {
     if (ref) void sendToSavedList('playlists', ref, entries);
   }, listener);
   document.addEventListener('pointercancel', drop, listener);
-  document.addEventListener('keydown', (key) => {
+  // On the window: at the document an Escape would close the playlist's page first.
+  window.addEventListener('keydown', (key) => {
     if (key.key !== 'Escape') return;
-    key.stopPropagation();
+    key.stopImmediatePropagation();
     drop();
   }, listener);
   follow(event);
@@ -19774,13 +19862,10 @@ function choosePlaylistFiles() {
   input.click();
 }
 
-function playlistImportSummary(item, kind) {
+function playlistImportSummaryHtml(item, kind) {
   const count = (number, unit) => `${number.toLocaleString('en-US')} ${unit}${number === 1 ? '' : 's'}`;
-  return [
-    kind === 'album_top' ? `${count(item.albums, 'album')} found` : `${count(item.songs, 'song')} found`,
-    item.repeated ? `${count(item.repeated, 'repeated song')} removed` : '',
-    item.missing ? `${count(item.missing, 'song')} not in your library` : '',
-  ].filter(Boolean).join(' · ');
+  const found = kind === 'album_top' ? count(item.albums, 'album') : count(item.songs, 'song');
+  return `<b>${found}</b>${item.repeated ? ` · ${count(item.repeated, 'repeat')} removed` : ''}`;
 }
 
 // What a single file will import, in its order (several files show no entries, owner 2026-12-29): its songs, or its albums for an Album Top.
@@ -19791,7 +19876,7 @@ function playlistImportEntriesHtml({ preview, kind }) {
   const rows = listed.map(({ title, artist, year }) => (
     `<li>${escapeHtml(title)}<small>${escapeHtml([artist, year].filter(Boolean).join(' · '))}</small></li>`)).join('');
   const rest = count > listed.length ? `<p>and ${(count - listed.length).toLocaleString('en-US')} more</p>` : '';
-  return `<summary>${kind === 'album_top' ? 'Albums' : 'Songs'} (${count.toLocaleString('en-US')})</summary><div><ol>${rows}</ol>${rest}</div>`;
+  return `<div><ol>${rows}</ol>${rest}</div>`;
 }
 
 function playlistImportRowHtml(entry, index, withEntries) {
@@ -19800,12 +19885,14 @@ function playlistImportRowHtml(entry, index, withEntries) {
   const missing = preview.missing_names?.length
     ? `<details><summary>Not found (${preview.missing.toLocaleString('en-US')})</summary><ul>${preview.missing_names.map((name) => `<li>${escapeHtml(name)}</li>`).join('')}${
       preview.missing > preview.missing_names.length ? `<li>and ${(preview.missing - preview.missing_names.length).toLocaleString('en-US')} more</li>` : ''}</ul></details>` : '';
-  const suggestion = preview.kind === 'album_top'
-    ? '<small>This looks like an Album Top: most of its albums are complete. We suggest importing it as one.</small>' : '';
+  const row = (label, control, note, attributes = '') => `<span class="saved-list-import__label"${attributes}>${label}</span><div${attributes}>${control}${note ? `<small>${note}</small>` : ''}</div>`;
   return `<li class="saved-list-import" data-playlist-import="${index}">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
-    ${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}
-    ${suggestion}<small data-playlist-import-summary></small>${withEntries ? '<details open data-playlist-import-entries></details>' : ''}${missing}</li>`;
+    ${row('Import as', ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' }),
+    preview.kind === 'album_top' && 'Suggested: whole albums')}
+    ${row('Order', albumTopOrderButtonHtml(entry.order), preview.relisten && 'Suggested: relisten by year', ' data-playlist-import-order')}
+    ${withEntries ? '<details open class="saved-list-import__result"><summary data-playlist-import-summary></summary><div data-playlist-import-entries></div></details>'
+    : '<p class="saved-list-import__result" data-playlist-import-summary></p>'}${missing}</li>`;
 }
 
 // What the import is doing. The bar shows only for work that says how far it is; without a text nothing shows.
@@ -19844,17 +19931,19 @@ async function openPlaylistImport(files) {
         const entry = entries[index];
         if (!row) return;
         ButtonComponent.syncTextSwitch(row.querySelector('.ui-text-switch'), entry.kind === 'album_top');
-        row.querySelector('[data-playlist-import-summary]').textContent = playlistImportSummary(entry.preview, entry.kind);
+        row.querySelector('[data-playlist-import-summary]').innerHTML = playlistImportSummaryHtml(entry.preview, entry.kind);
+        row.querySelectorAll('[data-playlist-import-order]').forEach((part) => { part.hidden = entry.kind !== 'album_top'; });
         const listed = row.querySelector('[data-playlist-import-entries]');
-        if (listed) {
-          listed.innerHTML = playlistImportEntriesHtml(entry);
-          listed.hidden = !listed.innerHTML;
-        }
+        if (listed) listed.innerHTML = playlistImportEntriesHtml(entry);
       };
       list.addEventListener('click', (event) => {
-        const choice = event.target.closest('[data-playlist-import-kind]');
+        const choice = event.target.closest('[data-playlist-import-kind], [data-album-top-order-choice]');
         if (!choice) return;
         const index = Number(choice.closest('[data-playlist-import]').dataset.playlistImport);
+        if (choice.matches('[data-album-top-order-choice]')) {
+          chooseAlbumTopOrder(choice, entries[index].order, (order) => { entries[index].order = order; });
+          return;
+        }
         entries[index].kind = choice.getAttribute('data-playlist-import-kind');
         show(index);
       });
@@ -19868,6 +19957,7 @@ async function openPlaylistImport(files) {
             entry.preview = (await requestSavedLists(`/utilities/imports/local-playlists/analyze?${new URLSearchParams({ filename: file.name })}`,
               { method: 'POST', body: file, signal: reading.signal, onProgress: showRead })).preview;
             entry.kind = entry.preview.kind;
+            entry.order = entry.preview.relisten ? 'year' : NEW_ALBUM_TOP_SETTINGS.order;
           } catch (error) { entry.error = error.message; }
           if (reading.signal.aborted) return;
           read += file.size;
@@ -19893,7 +19983,7 @@ async function openPlaylistImport(files) {
         added += entry.preview.songs;
         const title = content.querySelector(`[data-playlist-import="${index}"] [data-playlist-import-title]`).value;
         entry.done = last = await requestSavedLists('/utilities/imports/local-playlists/import',
-          { method: 'POST', json: { ref: entry.preview.ref, kind: entry.kind, title } })
+          { method: 'POST', json: { ref: entry.preview.ref, kind: entry.kind, title, ...(entry.kind === 'album_top' ? { order: entry.order } : {}) } })
           .finally(() => showPlaylistImportProgress(content, ''));
       }
       return last || entries.findLast((entry) => entry.done)?.done;
@@ -19911,6 +20001,539 @@ async function openPlaylistImport(files) {
 }
 
 // END js/runtime/saved-lists.js
+
+// BEGIN js/runtime/album-top-order.js
+
+// The order of an Album Top: its position numbers, the gallery header's sort menu, the settings its dialogs share,
+// and arranging it by hand, with the small gallery that opens for it.
+const ALBUM_TOP_ORDERS = [
+  { value: 'original', label: 'Original order' }, { value: 'year', label: 'Year' }, { value: 'artist', label: 'Artist' },
+];
+const ALBUM_TOP_BY_HAND = 'custom';
+const ALBUM_TOP_RATED = [{ value: '1', label: 'Rated' }, { value: '0', label: 'Not rated' }];
+const NEW_ALBUM_TOP_SETTINGS = { order: 'original', show_positions: true, load_new_albums: false };
+
+function shownAlbumTop() {
+  return resolveViewAlbumTop(state.view) ? state.view.album_top || null : null;
+}
+
+function albumTopSummary(count, top) {
+  return top.rated ? `${Number(top.rated_count || 0).toLocaleString('en-US')} of ${savedListCount('album-tops', count)}`
+    : savedListSummary('album-tops', count, top.seconds);
+}
+
+// Reads the gallery on screen again: its filter stays, its scroll too when asked.
+function reloadAlbumTop(options = {}) {
+  const top = shownAlbumTop();
+  return top ? showAlbumTopGallery({ selected_album_top: top.ref, album_top_rated: resolveViewAlbumTopRated(state.view) }, false, options) : null;
+}
+
+async function changeAlbumTop(ref, settings, options = {}) {
+  await changeSavedList('album-tops', 'PATCH', ref, settings);
+  // What the live feed will report is then already known, so the gallery is read once.
+  await loadSavedLists('album-tops', { fresh: true });
+  if (shownAlbumTop()?.ref === ref) await reloadAlbumTop(options);
+}
+
+// ---- The gallery header
+
+// Kept in step with the gallery on screen; called at every scroll, so it changes only what differs.
+function syncAlbumTopActions(bar, top) {
+  const edit = bar.querySelector('[data-edit-saved-list]');
+  const sort = bar.querySelector('[data-album-top-sort]');
+  if (!top) {
+    edit?.remove();
+    sort?.remove();
+  } else if (!sort) {
+    bar.querySelector('.gallery-bar__actions')?.insertAdjacentHTML('afterbegin', ButtonComponent.renderActionButton({
+      icon: 'sort', ariaLabel: 'Sort albums', title: 'Sort albums', className: 'gallery-action-button',
+      attributes: { 'data-album-top-sort': true, 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+    }) + savedListEditButtonHtml('album-tops', 'gallery-action-button'));
+  }
+  if (albumTopArranging && albumTopArranging.ref !== top?.ref) albumTopArranging.close();
+  holdAlbumsWithTouch(Boolean(top));
+}
+
+// The phone has no sort button: its view button offers the filter, and Edit the order.
+function syncAlbumTopRatedButtons(buttons) {
+  const shown = Boolean(shownAlbumTop()) && usesMobilePageLayout();
+  buttons.forEach((button) => {
+    button.hidden = !shown;
+    button.setAttribute('aria-pressed', String(shown && resolveViewAlbumTopRated(state.view) === button.dataset.albumTopRated));
+  });
+}
+
+function toggleAlbumTopRated(value) {
+  const top = shownAlbumTop();
+  if (!top) return;
+  void showAlbumTopGallery({ selected_album_top: top.ref, album_top_rated: resolveViewAlbumTopRated(state.view) === value ? '' : value });
+}
+
+function albumTopSortRowHtml({ value, label }, selected, role, attribute) {
+  return `<button class="utility-problem-filter-option${selected ? ' is-selected' : ''}" type="button" role="${role}" aria-checked="${selected}" ${attribute}="${value}"><span class="utility-problem-filter-check" aria-hidden="true">${
+    selected ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ''}</span><span class="utility-problem-filter-label">${label}</span></button>`;
+}
+
+function albumTopSortMenu() {
+  let menu = document.getElementById('album-top-sort-menu');
+  if (menu) return menu;
+  menu = document.createElement('div');
+  Object.assign(menu, { id: 'album-top-sort-menu', className: 'gallery-anchored-menu', hidden: true });
+  Object.entries({ role: 'menu', 'aria-label': 'Sort albums', 'data-trigger-anchor-context': 'content' })
+    .forEach(([name, value]) => menu.setAttribute(name, value));
+  document.body.append(menu);
+  menu.addEventListener('click', (event) => {
+    const row = event.target.closest('[data-album-top-order], [data-album-top-filter]');
+    if (!row) return;
+    closeGalleryMainSurface(true);
+    if (row.dataset.albumTopFilter) toggleAlbumTopRated(row.dataset.albumTopFilter);
+    else void sortAlbumTop(row.dataset.albumTopOrder);
+  });
+  return menu;
+}
+
+function openAlbumTopSortMenu(anchor) {
+  const top = shownAlbumTop();
+  if (!top) return;
+  const menu = albumTopSortMenu();
+  const orders = savedListAllowed('album-tops', 'manage')
+    ? `${ALBUM_TOP_ORDERS.map((order) => albumTopSortRowHtml(order, order.value === top.order, 'menuitemradio', 'data-album-top-order')).join('')}<div class="account-menu-separator" role="separator"></div>` : '';
+  menu.innerHTML = orders + ALBUM_TOP_RATED.map((filter) => (
+    albumTopSortRowHtml(filter, filter.value === resolveViewAlbumTopRated(state.view), 'menuitemcheckbox', 'data-album-top-filter'))).join('');
+  openGalleryMainSurface('album-top-sort', anchor, menu);
+}
+
+async function sortAlbumTop(order) {
+  const top = shownAlbumTop();
+  if (!top || top.order === order) return;
+  const sort = () => changeAlbumTop(top.ref, { order });
+  if (top.order === ALBUM_TOP_BY_HAND) {
+    const { label } = ALBUM_TOP_ORDERS.find(({ value }) => value === order);
+    await showAppFormDialog({ title: `Sort by ${label.toLowerCase()}?`, submitLabel: 'Sort',
+      description: 'This replaces the order you arranged by hand.', onSubmit: () => sort().then(() => true) });
+    return;
+  }
+  await sort().catch((error) => showToast(error.message, 'error', 3200));
+}
+
+// ---- The settings in the New, Edit and Import windows
+
+function albumTopOrderLabel(order) {
+  return ALBUM_TOP_ORDERS.find(({ value }) => value === order)?.label || 'By hand';
+}
+
+function albumTopOrderButtonHtml(order) {
+  return ButtonComponent.renderButton({ label: albumTopOrderLabel(order), ariaLabel: `Order: ${albumTopOrderLabel(order)}`, className: 'album-top-order-button',
+    attributes: { 'data-album-top-order-choice': true, 'aria-haspopup': 'menu', 'aria-expanded': 'false' } })
+    .replace('</button>', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>');
+}
+
+function showAlbumTopOrder(button, order) {
+  button.querySelector('.ui-button__content').textContent = albumTopOrderLabel(order);
+  button.setAttribute('aria-label', `Order: ${albumTopOrderLabel(order)}`);
+}
+
+function chooseAlbumTopOrder(button, order, onSelect) {
+  openUtilityChoiceDropdown(button, { formats: ALBUM_TOP_ORDERS, selected: order, label: 'Order', matchTriggerWidth: true,
+    onSelect: (value) => { showAlbumTopOrder(button, value); onSelect(value); } });
+}
+
+function albumTopSettingsHtml(settings, { reorder }) {
+  const toggle = (key, label, note = '') => buildGallerySwitchHtml({ id: `album-top-${key.replaceAll('_', '-')}`, label, note, checked: settings[key] });
+  return `<div class="saved-list-form__field"><span>Order</span><div class="album-top-order-row">${albumTopOrderButtonHtml(settings.order)}${
+    reorder ? ButtonComponent.renderButton({ label: 'Reorder', attributes: { 'data-album-top-reorder': true } }) : ''}</div></div>
+    <div class="album-top-switches">${toggle('show_positions', 'Show position numbers in the gallery')}${
+    toggle('load_new_albums', 'Automatically load new albums from the artists in the top', 'Will load extended families to the top')}</div>`;
+}
+
+// The albums a dialog holds, as the server will sort them once saved.
+function sortAlbumTopEntries(entries, order) {
+  const text = (value) => String(value || '');
+  const artist = (item) => text(item.artist_sort ?? item.artist).toLowerCase();
+  const byArtist = (a, b) => artist(a).localeCompare(artist(b));
+  const byYear = (a, b) => (a.year || Infinity) - (b.year || Infinity) || (a.released ? 0 : 1) - (b.released ? 0 : 1)
+    || text(a.released).localeCompare(text(b.released));
+  const byTitle = (a, b) => text(a.title).toLowerCase().localeCompare(text(b.title).toLowerCase());
+  const compare = {
+    original: [(a, b) => (a.position ?? Infinity) - (b.position ?? Infinity)],
+    year: [byYear, byArtist, byTitle], artist: [byArtist, byYear, byTitle],
+  }[order];
+  return compare ? [...entries].sort((a, b) => compare.reduce((found, by) => found || by(a, b) || 0, 0)) : [...entries];
+}
+
+// ---- Moving one album of a grid by hand; a list is a grid of one column
+
+const ALBUM_CARRY_EDGE_PX = 64;
+const ALBUM_CARRY_STEP_PX = 16;
+const ALBUM_CARRY_START_PX = 4;
+let albumCarry = null;
+
+function centreOfElement(element) {
+  const { left, top, width, height } = element.getBoundingClientRect();
+  return { x: left + width / 2, y: top + height / 2 };
+}
+
+// Where in the grid a point is. The offsets are the layout's own: what is still sliding to its place does not count.
+function gridIndexAt(grid, { x, y }) {
+  const items = grid.children;
+  const first = items[0];
+  const style = getComputedStyle(grid);
+  const columns = Math.min(items.length, style.gridTemplateColumns.split(' ').length);
+  const width = columns > 1 ? items[1].offsetLeft - first.offsetLeft : first.offsetWidth;
+  const height = items.length > columns ? items[columns].offsetTop - first.offsetTop : first.offsetHeight + (parseFloat(style.rowGap) || 0);
+  const box = grid.getBoundingClientRect();
+  const column = Math.floor((x - box.left - first.offsetLeft) / width);
+  const row = Math.floor((y - box.top + grid.scrollTop - first.offsetTop) / height);
+  return Math.max(0, Math.min(items.length - 1, Math.max(0, row) * columns + Math.max(0, Math.min(columns - 1, column))));
+}
+
+// Moves the others past `item`, which itself never leaves the page: a finger on it would lose its hold.
+function moveInGrid(grid, item, from, to) {
+  if (from === to) return;
+  const first = Math.min(from, to);
+  const last = Math.max(from, to);
+  const passed = [...grid.children].slice(first, last + 1).filter((other) => other !== item);
+  const before = passed.map((other) => [other.offsetLeft, other.offsetTop]);
+  if (to > from) grid.insertBefore(gridFragment(passed), item);
+  else item.after(gridFragment(passed));
+  // Only what moved has a new number.
+  for (let index = first; index <= last; index += 1) grid.children[index].querySelector('[data-album-number]').textContent = String(index + 1);
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  passed.forEach((other, index) => {
+    const [left, top] = before[index];
+    other.animate([{ transform: `translate(${left - other.offsetLeft}px, ${top - other.offsetTop}px)` }, { transform: 'none' }], { duration: 170, easing: 'ease-out' });
+  });
+}
+
+function gridFragment(items) {
+  const fragment = document.createDocumentFragment();
+  fragment.append(...items);
+  return fragment;
+}
+
+function moveInGridByKey(event, grid, item) {
+  const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+  const step = { ArrowUp: -columns, ArrowDown: columns, ...(columns > 1 ? { ArrowLeft: -1, ArrowRight: 1 } : {}) }[event.key];
+  if (!step) return false;
+  event.preventDefault();
+  const from = [...grid.children].indexOf(item);
+  const to = Math.max(0, Math.min(grid.children.length - 1, from + step));
+  moveInGrid(grid, item, from, to);
+  item.scrollIntoView({ block: 'nearest' });
+  return from !== to;
+}
+
+function scrollerOfElement(element) {
+  for (let parent = element; parent; parent = parent.parentElement) {
+    if (parent.scrollHeight > parent.clientHeight && /auto|scroll/.test(getComputedStyle(parent).overflowY)) return parent;
+  }
+  return null;
+}
+
+// `lifted` is what follows the pointer; `item`, its place, stays in the grid. Without a grid the album only waits,
+// lifted, until `enter` gives it one. `onEnd` hears whether it was moved.
+function carryAlbum(event, { lifted, item = null, grid = null, onEnd }) {
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const pointer = { x: event.clientX, y: event.clientY };
+  const listening = new AbortController();
+  const listener = { capture: true, signal: listening.signal };
+  const shift = { x: 0, y: 0, scale: 1 };
+  let start = { ...pointer };
+  let moved = false;
+  let from = 0;
+  let at = 0;
+  let scroller = null;
+  let frame = 0;
+  let seen = null;
+  let applied = { x: 0, y: 0 };
+  const grabbed = centreOfElement(lifted);
+  const grab = { x: (grabbed.x - pointer.x) / lifted.offsetWidth, y: (grabbed.y - pointer.y) / lifted.offsetHeight };
+
+  const hold = () => {
+    lifted.classList.add('is-carried');
+    item?.classList.add('is-carried-place');
+    if (!grid) return;
+    from = at = [...grid.children].indexOf(item);
+    scroller = scrollerOfElement(grid);
+  };
+  const letGo = () => {
+    lifted.classList.remove('is-carried');
+    lifted.style.transform = '';
+    item?.classList.remove('is-carried-place');
+  };
+  const draw = () => {
+    if (moved && grid) {
+      if (scroller) {
+        const { top, bottom } = scroller.getBoundingClientRect();
+        const over = Math.min(0, pointer.y - top - ALBUM_CARRY_EDGE_PX) + Math.max(0, pointer.y - bottom + ALBUM_CARRY_EDGE_PX);
+        scroller.scrollTop += Math.max(-1, Math.min(1, over / ALBUM_CARRY_EDGE_PX)) * ALBUM_CARRY_STEP_PX;
+      }
+      const to = gridIndexAt(grid, pointer);
+      moveInGrid(grid, item, at, to);
+      at = to;
+    }
+    // Its place moves with the grid; the album stays where it is seen and goes on from there.
+    const place = lifted === item ? centreOfElement(item) : item ? centreOfElement(item.querySelector('[data-album-place]')) : grabbed;
+    if (lifted === item) { place.x -= applied.x; place.y -= applied.y; }
+    const goal = moved
+      ? { x: pointer.x + grab.x * lifted.offsetWidth - place.x, y: pointer.y + grab.y * lifted.offsetHeight - place.y, scale: 1 }
+      : { x: 5, y: -6, scale: 1 };
+    if (seen) { shift.x = seen.x - place.x; shift.y = seen.y - place.y; }
+    const pace = still ? 1 : 0.3;
+    // A row stays in its column.
+    if (lifted === item) goal.x = 0;
+    Object.keys(shift).forEach((key) => { shift[key] += (goal[key] - shift[key]) * pace; });
+    applied = { ...shift };
+    seen = { x: place.x + shift.x, y: place.y + shift.y };
+    lifted.style.transform = `translate(${shift.x}px, ${shift.y}px)${lifted === item ? '' : ` rotate(3deg) scale(${shift.scale})`}`;
+    frame = scheduleBrowserAnimationFrame(draw);
+  };
+
+  const finish = (kept) => {
+    if (albumCarry !== carry) return;
+    listening.abort();
+    cancelBrowserAnimationFrame(frame);
+    albumCarry = null;
+    document.documentElement.classList.remove('is-carrying');
+    if (!kept && grid) moveInGrid(grid, item, at, from);
+    const { transform } = lifted.style;
+    letGo();
+    if (!still) lifted.animate([{ transform }, { transform: 'none' }], { duration: 150, easing: 'ease-out' });
+    // The click that ends the hold opens nothing.
+    const swallow = (click) => {
+      if (Math.hypot(click.clientX - pointer.x, click.clientY - pointer.y) > ALBUM_CARRY_START_PX) return;
+      click.preventDefault();
+      click.stopImmediatePropagation();
+    };
+    document.addEventListener('click', swallow, true);
+    scheduleBrowserTimeout(() => document.removeEventListener('click', swallow, true), 60);
+    onEnd(kept && moved);
+  };
+  const carry = {
+    finish,
+    // The same album, now in a grid at another size; it waits there until the pointer moves.
+    enter(next) {
+      const size = lifted.offsetWidth;
+      letGo();
+      ({ lifted, item, grid } = next);
+      shift.scale = size / lifted.offsetWidth;
+      start = { ...pointer };
+      moved = false;
+      hold();
+    },
+  };
+  albumCarry = carry;
+  document.documentElement.classList.add('is-carrying');
+  const own = (move) => move.pointerId === event.pointerId;
+  document.addEventListener('pointermove', (move) => {
+    if (!own(move)) return;
+    if (!move.buttons) { finish(true); return; }
+    move.stopPropagation();
+    Object.assign(pointer, { x: move.clientX, y: move.clientY });
+    moved ||= Math.hypot(pointer.x - start.x, pointer.y - start.y) > ALBUM_CARRY_START_PX;
+  }, listener);
+  document.addEventListener('pointerup', (up) => { if (own(up)) finish(true); }, listener);
+  document.addEventListener('pointercancel', (cancel) => { if (own(cancel)) finish(false); }, listener);
+  // The browser's own dragging of a cover or of selected text would end this one.
+  ['dragstart', 'selectstart'].forEach((name) => document.addEventListener(name, (native) => native.preventDefault(), listener));
+  // On the window: a dialog's own Escape, taken at the document, would close the dialog.
+  window.addEventListener('keydown', (key) => {
+    if (key.key !== 'Escape') return;
+    key.preventDefault();
+    key.stopImmediatePropagation();
+    finish(false);
+  }, listener);
+  hold();
+  draw();
+  return carry;
+}
+
+// Calls `onHold` once the pointer has rested on its place; a move, a lift or a scroll before that ends the wait.
+function waitForHold(event, onHold) {
+  const waiting = new AbortController();
+  const listener = { capture: true, passive: true, signal: waiting.signal };
+  const timer = scheduleBrowserTimeout(() => { waiting.abort(); onHold(); }, ARTIST_TREE_LONG_PRESS_DELAY_MS);
+  const stop = () => { clearBrowserTimeout(timer); waiting.abort(); };
+  document.addEventListener('pointermove', (move) => {
+    if (Math.hypot(move.clientX - event.clientX, move.clientY - event.clientY) > ALBUM_CARRY_START_PX * 2) stop();
+  }, listener);
+  ['pointerup', 'pointercancel', 'wheel', 'keydown'].forEach((name) => document.addEventListener(name, stop, listener));
+}
+
+// A finger that carries an album, or still holds the menu its hold opened, does not scroll the page.
+function keepTouchFromScrolling(event) {
+  if (event.cancelable && (albumCarry || albumCardLongPressGesture?.opened)) event.preventDefault();
+}
+
+function holdAlbumsWithTouch(on) {
+  const gallery = document.getElementById('albums-scroll');
+  if (!gallery || (gallery.dataset.albumTopTouch === '1') === on) return;
+  gallery.dataset.albumTopTouch = on ? '1' : '';
+  if (on) gallery.addEventListener('touchmove', keepTouchFromScrolling, { passive: false });
+  else gallery.removeEventListener('touchmove', keepTouchFromScrolling);
+}
+
+// ---- The small gallery an Album Top is arranged in. Nothing is changed before Save.
+
+let albumTopArranging = null;
+
+function canArrangeAlbumTop() {
+  return Boolean(shownAlbumTop()) && !albumTopArranging && savedListAllowed('album-tops', 'manage');
+}
+
+function readAlbumTopAlbums(ref) {
+  return requestSavedLists(`/album-tops/${encodeURIComponent(ref)}/albums`).then(({ albums }) => albums);
+}
+
+function arrangedAlbumHtml(album, index) {
+  return `<div class="album-arrange-item" role="listitem" tabindex="0" data-arranged-album="${Number(album.id)}" title="${escapeHtml(album.title)}">
+    <div class="album-arrange-item__place" data-album-place><div class="album-arrange-item__cover">${buildUtilityAlbumArtbox({ cover_ref: album.cover_ref }, { label: '' })}</div></div>
+    <div class="album-arrange-item__text"><span class="album-position" data-album-number>${index + 1}</span><div><b>${escapeHtml(album.title)}</b><small>${
+  escapeHtml([album.artist, album.year].filter(Boolean).join(' · '))}</small></div></div></div>`;
+}
+
+function openAlbumTopArranging(ref, albums) {
+  const gallery = document.getElementById('albums-scroll');
+  const bar = document.querySelector('[data-gallery-bar-instance="gallery"]');
+  const view = document.createElement('div');
+  view.className = 'album-arrange';
+  view.innerHTML = `<div class="album-arrange__grid" role="list" aria-label="Reorder albums">${albums.map(arrangedAlbumHtml).join('')}</div>`;
+  gallery.after(view);
+  const grid = view.firstElementChild;
+  const listening = new AbortController();
+  const { signal } = listening;
+  const order = () => [...grid.children].map((item) => Number(item.dataset.arrangedAlbum));
+  const actions = document.createElement('div');
+  actions.className = 'album-arrange-actions';
+  actions.innerHTML = ButtonComponent.renderButton({ label: 'Cancel' }) + ButtonComponent.renderButton({ label: 'Save', variant: 'primary', disabled: true });
+  const [cancel, save] = actions.children;
+  const close = () => {
+    if (albumTopArranging !== arranging) return;
+    albumTopArranging = null;
+    listening.abort();
+    sized.disconnect();
+    albumCarry?.finish(false);
+    view.remove();
+    actions.remove();
+    gallery.classList.remove('is-being-arranged');
+    gallery.inert = false;
+    bar.classList.remove('is-arranging');
+  };
+  const changed = () => {
+    save.disabled = false;
+    save.removeAttribute('aria-disabled');
+    if (!actions.isConnected) bar.querySelector('.gallery-bar__actions').append(actions);
+  };
+  // The gallery keeps its size and scroll under the view; a page that takes its place takes this one's too.
+  const sized = new ResizeObserver(() => {
+    if (!gallery.offsetHeight) { close(); return; }
+    Object.assign(view.style, { top: `${gallery.offsetTop}px`, left: `${gallery.offsetLeft}px`, width: `${gallery.offsetWidth}px`, height: `${gallery.offsetHeight}px` });
+  });
+  sized.observe(gallery);
+  Object.assign(view.style, { top: `${gallery.offsetTop}px`, left: `${gallery.offsetLeft}px`, width: `${gallery.offsetWidth}px`, height: `${gallery.offsetHeight}px` });
+  gallery.classList.add('is-being-arranged');
+  gallery.inert = true;
+  bar.classList.add('is-arranging');
+  cancel.addEventListener('click', close, { signal });
+  save.addEventListener('click', () => {
+    save.disabled = true;
+    changeAlbumTop(ref, { album_ids: order() }, { preserveScroll: true }).then(close).catch((error) => {
+      save.disabled = false;
+      showToast(error.message, 'error', 3200);
+    });
+  }, { signal });
+  document.addEventListener('keydown', (event) => {
+    // An arrangement not saved yet is given up by Cancel alone.
+    if (event.key === 'Escape' && save.disabled && !event.defaultPrevented && document.getElementById('app-form-modal')?.hidden !== false) close();
+  }, { signal });
+  const carried = (item) => ({ item, grid, lifted: item.querySelector('.album-arrange-item__cover') });
+  view.addEventListener('pointerdown', (event) => {
+    const item = event.target.closest('[data-arranged-album]');
+    if (!item || event.button !== 0 || !event.isPrimary || albumCarry) return;
+    const lift = () => carryAlbum(event, { ...carried(item), onEnd: (moved) => { if (moved) changed(); } });
+    // A finger scrolls the gallery unless it rests on an album first.
+    if (event.pointerType === 'touch') waitForHold(event, lift);
+    else lift();
+  }, { signal });
+  view.addEventListener('touchmove', keepTouchFromScrolling, { passive: false, signal });
+  view.addEventListener('contextmenu', (event) => event.preventDefault(), { signal });
+  grid.addEventListener('keydown', (event) => {
+    const item = event.target.closest('[data-arranged-album]');
+    if (item && moveInGridByKey(event, grid, item)) changed();
+  }, { signal });
+  const arranging = {
+    ref, close, changed, carried, view,
+    item: (id) => grid.querySelector(`[data-arranged-album="${Number(id)}"]`),
+    showActions() { bar.querySelector('.gallery-bar__actions').append(actions); },
+  };
+  albumTopArranging = arranging;
+  return arranging;
+}
+
+async function arrangeAlbumTop() {
+  const ref = shownAlbumTop()?.ref;
+  try {
+    const albums = await readAlbumTopAlbums(ref);
+    if (shownAlbumTop()?.ref === ref && canArrangeAlbumTop()) openAlbumTopArranging(ref, albums).showActions();
+  } catch (error) {
+    showToast(error.message, 'error', 3200);
+  }
+}
+
+// An album held in the gallery lifts; the small gallery opens around it with its own place at the pointer's height.
+async function liftAlbumOfTop(event, card, album) {
+  const { ref } = shownAlbumTop();
+  let arranging = null;
+  const carry = carryAlbum(event, {
+    lifted: card.querySelector('.album-card__artbox-trigger'),
+    onEnd(moved) {
+      card.classList.remove('is-carried-place');
+      if (moved) arranging?.changed();
+      else arranging?.close();
+    },
+  });
+  card.classList.add('is-carried-place');
+  let albums;
+  try { albums = await readAlbumTopAlbums(ref); } catch (error) {
+    carry.finish(false);
+    showToast(error.message, 'error', 3200);
+    return;
+  }
+  if (albumCarry !== carry || shownAlbumTop()?.ref !== ref) return;
+  arranging = openAlbumTopArranging(ref, albums);
+  const item = arranging.item(album.album_id);
+  if (!item) { carry.finish(false); return; }
+  const { view } = arranging;
+  view.scrollTop = item.offsetTop + item.offsetWidth / 2 - (event.clientY - view.getBoundingClientRect().top);
+  carry.enter(arranging.carried(item));
+}
+
+function albumOfTopCard(card) {
+  const key = card?.querySelector('[data-open-tracklist="1"][data-album-key]')?.getAttribute('data-album-key');
+  return key ? resolveGalleryCardAlbum(key) : null;
+}
+
+function beginAlbumOfTopHold(event) {
+  if ((event.pointerType === 'touch' && hasAlbumCardContextMenu()) || event.button !== 0 || !event.isPrimary || albumCarry) return;
+  const card = event.target.closest?.('#albums-scroll .album-card');
+  if (!card || event.target.closest('.rating-row') || !canArrangeAlbumTop()) return;
+  waitForHold(event, () => {
+    const album = albumOfTopCard(card);
+    if (album && card.isConnected && canArrangeAlbumTop()) void liftAlbumOfTop(event, card, album);
+  });
+}
+
+// On a touch screen with the album's menu a hold opens that menu; moving on from there lifts the album instead.
+function liftAlbumFromMenu(event) {
+  const card = event.target.closest?.('#albums-scroll .album-card');
+  const album = canArrangeAlbumTop() ? albumOfTopCard(card) : null;
+  if (!album) return false;
+  hideAlbumCardContextMenu();
+  void liftAlbumOfTop(event, card, album);
+  return true;
+}
+
+// END js/runtime/album-top-order.js
 
 // BEGIN js/runtime/account-menu.js
 
@@ -23466,8 +24089,13 @@ function hideAlbumCardContextMenu() {
 }
 
 // The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
+// A phone has no right-click menus.
+function hasAlbumCardContextMenu() {
+  return !isMobileClient() && !usesMobilePageLayout();
+}
+
 function showAlbumCardContextMenu(x, y, album, card = null) {
-  if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
+  if (!hasAlbumCardContextMenu()) { hideAlbumCardContextMenu(); return; }
   const menu = ensureAlbumCardContextMenu();
   menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
   if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
@@ -28854,6 +29482,8 @@ function handleModalEscapeKeydown(event) {
   if (event.defaultPrevented) return;
   event.preventDefault?.();
   if (event.repeat || event.isComposing) return;
+  // A dropdown lies over the dialog it was opened in, and closes first.
+  if (typeof closeUtilityChoiceDropdown === 'function' && closeUtilityChoiceDropdown()) return;
   if (modal.id === 'tag-editor-modal') {
     if (state.tagEditor.reorder) {
       clearTagEditorReorderCue();
@@ -28886,6 +29516,8 @@ function handleModalEscapeKeydown(event) {
 }
 
 function dismissForegroundModal(modal) {
+  // A form that holds work already done closes by its own buttons only.
+  if (modal.dataset?.closesByButtonOnly) return;
   if (modal.id === 'tag-editor-modal') { closeTagEditorFromBackdrop(); return; }
   if (modal.id === 'utility-modal') { closeUtilityModal(); return; }
   const close = {
@@ -42018,6 +42650,15 @@ function measureUtilityChoiceListWidth(menu) {
   const rows = Array.from(menu.querySelectorAll('[data-foobar-format]'));
   const widest = Math.max(0, ...rows.map(row => (row.firstElementChild?.scrollWidth || 0) + horizontal(row)));
   return Math.ceil(widest + horizontal(menu));
+}
+
+// Closes an open dropdown and says whether there was one.
+function closeUtilityChoiceDropdown() {
+  const trigger = utilityChoiceTrigger;
+  if (!utilityFoobarFormatCleanup) return false;
+  utilityFoobarFormatCleanup();
+  trigger.focus({ preventScroll: true });
+  return true;
 }
 
 function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect, matchTriggerWidth = false }) {
@@ -65118,6 +65759,7 @@ function albumCardHtml(album, options = {}) {
     albumFallback,
     openLabel: `Open ${displayName} tracklist${albumMissing ? '. Album not found' : ''}`,
     title: displayName,
+    position: albumTopPosition(album),
     artist: album.album_artist,
     year: displayYear,
     ratingHtml: ratingMarkup,
@@ -65128,6 +65770,11 @@ function albumCardHtml(album, options = {}) {
     hasDuplicateFiles: album?.has_duplicate_files === true,
     displayMode: options.displayMode || state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
   });
+}
+
+// Its place in the Album Top on screen, when that top shows the numbers.
+function albumTopPosition(album) {
+  return typeof state !== 'undefined' && state?.view?.album_top?.show_positions ? Number(album?.album_top_number) || 0 : 0;
 }
 
 function getAlbumCardSourceCategories(album) {
@@ -65159,6 +65806,7 @@ function getAlbumCardRenderKey(album) {
   return JSON.stringify([
     getAlbumCardNodeIdentity(album),
     getAlbumCardVersionKey(album),
+    albumTopPosition(album),
     String(album?.name || ''),
     String(album?.display_name || ''),
     String(album?.album_artist || ''),
@@ -74865,10 +75513,10 @@ function beginAlbumCardLongPress(event) {
 
 function updateAlbumCardLongPress(event) {
   const gesture = albumCardLongPressGesture;
-  if (!gesture || gesture.pointerId !== event.pointerId || gesture.opened) return;
+  if (!gesture || gesture.pointerId !== event.pointerId) return;
   const deltaX = Number(event.clientX || 0) - gesture.x;
   const deltaY = Number(event.clientY || 0) - gesture.y;
-  if (Math.hypot(deltaX, deltaY) > ARTIST_TREE_LONG_PRESS_MOVE_TOLERANCE_PX) {
+  if (Math.hypot(deltaX, deltaY) > ARTIST_TREE_LONG_PRESS_MOVE_TOLERANCE_PX && (!gesture.opened || liftAlbumFromMenu(event))) {
     clearAlbumCardLongPressGesture();
   }
 }
@@ -74897,6 +75545,7 @@ function handleGalleryBootstrapPointerDown(event) {
   if (event.target?.closest?.('#albums-scroll')) cancelRootGalleryArtistAlignment();
   beginArtistTreeLongPress(event);
   beginAlbumCardLongPress(event);
+  if (state.view?.album_top) beginAlbumOfTopHold(event);
   const lightboxImage = event.target.closest('#image-lightbox-image');
   if (beginLightboxPinchPointer(event)) {
     event.preventDefault();

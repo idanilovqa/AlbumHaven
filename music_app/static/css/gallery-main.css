@@ -414,3 +414,44 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
 @media (prefers-reduced-motion: reduce) {
   :is(.gallery-card__source-overlay, .gallery-card__source-actions) { transition: none; }
 }
+
+/* An Album Top's album: its place in the top, large and light, with all its text on one edge beside it. */
+.album-position { color: var(--text); font-weight: 300; font-variant-numeric: lining-nums tabular-nums; letter-spacing: -.05em; pointer-events: none; }
+.album-card .album-body > .album-position { position: absolute; top: 8px; left: 12px; font-size: 2.5rem; line-height: 1.15; }
+.album-card[data-album-position]:is([data-gallery-display="cards"], [data-gallery-display="list"]) .album-body { padding-left: calc(var(--album-position-digits) * 1.28rem + 23px); }
+.album-card[data-gallery-display="covers"] > .album-position { position: absolute; z-index: 5; inset: auto 0 0; padding: 46px 13px 8px; border-radius: 0 0 13px 13px; background: linear-gradient(transparent, #0002 25%, #0007 60%, #000b); color: #fff; font-size: 3rem; line-height: 1; text-shadow: 0 0 10px #0007; transition: background-color 150ms ease; }
+.album-card[data-album-position][data-gallery-display="covers"] > .gallery-card__focus-title { padding: 46px 10px 17px calc(var(--album-position-digits) * 1.5rem + 24px); }
+.album-card[data-gallery-display="covers"]:is(:hover, :has(:focus-visible)) > .album-position { background: none; }
+@media (max-width: 900px) {
+  .album-card[data-gallery-display="cards"] .album-body > .album-position { top: 5px; left: 7px; font-size: 1.75rem; }
+  .album-card[data-album-position][data-gallery-display="cards"]:not([data-gallery-display="list"]) .album-body { padding-left: calc(var(--album-position-digits) * .9rem + 14px); }
+  .gallery-bar .gallery-bar__actions > [data-album-top-sort] { display: none; }
+}
+.gallery-view-cluster [data-album-top-rated][aria-pressed="true"] { color: var(--appearance-play, #4bc173); }
+#album-top-sort-menu { width: 190px; }
+
+/* An album on its way to another place: it follows the pointer over a dashed outline of the place it will take. */
+.is-carried { position: relative; z-index: 4; pointer-events: none; will-change: transform; }
+:is(.album-card__artbox-trigger, .album-arrange-item__cover).is-carried { filter: drop-shadow(0 14px 20px #000c); }
+.album-card.is-carried-place { overflow: visible; outline: 2px dashed var(--appearance-primary-button, var(--accent)); outline-offset: -2px; background: transparent; }
+.album-card.is-carried-place > :not(.is-carried) { visibility: hidden; }
+.album-card.is-carried-place::before, .album-card.is-carried-place::after { display: none; }
+
+/* The small gallery an Album Top is arranged in lies over the gallery itself, which keeps its scroll. */
+#albums-scroll.is-being-arranged { opacity: 0; }
+.album-arrange { position: absolute; z-index: 3; box-sizing: border-box; overflow: hidden auto; padding: 4px 4px 24px 0; scrollbar-width: thin; scrollbar-color: #ffffff24 transparent; overscroll-behavior: contain; user-select: none; -webkit-touch-callout: none; }
+.album-arrange__grid { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 14px 12px; }
+.album-arrange-item { min-width: 0; border-radius: 9px; cursor: grab; }
+.album-arrange-item:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-focus-outline, #55c7ff)); outline-offset: 3px; }
+.album-arrange-item__place { aspect-ratio: 1; border-radius: 9px; }
+.album-arrange-item__cover, .album-arrange-item__cover > * { width: 100%; height: 100%; border-radius: 9px; }
+.album-arrange-item__cover img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 9px; pointer-events: none; }
+.album-arrange-item.is-carried-place > .album-arrange-item__place { outline: 2px dashed var(--appearance-primary-button, var(--accent)); outline-offset: -2px; }
+.album-arrange-item.is-carried-place { z-index: 4; }
+.album-arrange-item__text { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 8px; height: 38px; padding-top: 6px; font-size: .8rem; }
+.album-arrange-item__text > .album-position { font-size: 1.75rem; line-height: 1.1; }
+.album-arrange-item__text > div { min-width: 0; }
+.album-arrange-item__text :is(b, small) { display: block; overflow: hidden; font-weight: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.album-arrange-item__text small { color: var(--muted, var(--appearance-muted)); }
+.gallery-bar.is-arranging .gallery-bar__actions > :not(.album-arrange-actions) { display: none; }
+.album-arrange-actions { display: flex; gap: 8px; }

@@ -2974,7 +2974,8 @@ class PostgresLibraryBrowseRepository:
         self, *, account_id: int, library_id: int, ref: str, query_params: Mapping[str, object] | None = None,
     ) -> dict[str, object] | None:
         """One page of an account's Album Top as a gallery: its albums in its own order, whatever their artist,
-        from the root gallery's stored cards. None when the account has no such list."""
+        from the root gallery's stored cards; each carries its number in the whole top. `rated=1` keeps the rated
+        ones, `rated=0` the others. None when the account has no such list."""
         from music_app.services import playlist_import, saved_lists
         from music_app.services.gallery_projection_postgres import (
             gallery_projection_context, load_saved_list_occurrences,
@@ -2983,27 +2984,32 @@ class PostgresLibraryBrowseRepository:
         params = query_params or {}
         view_state = _root_sidebar_view_state(params)
         cursor = str(params.get("gallery_cursor") or "")
-        after = int(cursor) if cursor.isdecimal() else 0
+        shown = str(params.get("rated") or "")
+        rated = {"1": True, "0": False}.get(shown)
         with self._browse_connection_context() as connection:
             saved = saved_lists.find_list(connection, account_id, library_id, saved_lists.ALBUM_TOP, ref)
             if saved is None:
                 return None
-            if not after:
+            if not cursor:
                 playlist_import.relink(connection, saved["id"], library_id)
                 connection.commit()
             _plan_keyed_reads(connection)
             context = gallery_projection_context(connection)
-            page = load_saved_list_occurrences(connection, context, view_state, saved["id"], after=after)
+            page = load_saved_list_occurrences(connection, context, view_state, saved["id"], cursor=cursor, rated=rated)
             if page is None:
                 raise GalleryProjectionPending("Gallery is being prepared.")
-            occurrences, following = page
-            order = {album_id: number for number, album_id in enumerate(
-                dict.fromkeys(occurrence["album_id"] for occurrence in occurrences))}
+            numbered, following, kept = page
+            occurrences = [occurrence for _number, occurrence in numbered]
+            order = {}
+            for number, occurrence in numbered:
+                order.setdefault(occurrence["album_id"], number)
             rows = _with_track_rollups(connection.execute(_root_gallery_page_rows_sql(), {
                 **_root_sidebar_params(view_state), "gallery_album_ids": list(order),
             }).fetchall(), occurrences) if order else []
             albums = sorted(_root_album_browse_album_payloads(rows, saved["title"], include_total_duration_seconds=True),
                             key=lambda album: order[album["album_id"]])
+            for album in albums:
+                album["album_top_number"] = order[album["album_id"]]
             self._attach_duplicate_sources(albums, indexed=True, evaluate_marks=False, connection=connection)
             self._apply_private_album_rating_overlays(albums, source_rows=rows, connection=connection)
         return {
@@ -3013,15 +3019,16 @@ class PostgresLibraryBrowseRepository:
             "all_artists_active": False,
             "selected_album_top": saved["ref"],
             "album_top": {"ref": saved["ref"], "title": saved["title"], "count": saved["count"],
-                          "seconds": saved["playing_seconds"]},
+                          "seconds": saved["playing_seconds"], "order": saved["album_order"],
+                          "show_positions": saved["show_positions"], "load_new_albums": saved["load_new_albums"],
+                          "rated": shown if rated is not None else "", "rated_count": kept},
             "artist_groups": [{"artist": saved["title"], "artist_display": saved["title"], "albums": albums,
                                "sections": []}] if albums else [],
             "primary_artist_groups": [],
             "family_artist_groups": [],
             # The cursor is a place in the list's order, so a change elsewhere in the list never restarts the reading.
             "gallery_page": {"revision": saved["ref"], "has_previous": False, "previous_cursor": None,
-                             "has_more": following is not None,
-                             "next_cursor": None if following is None else str(following)},
+                             "has_more": following is not None, "next_cursor": following},
             # The list's own count: no album is loaded or read to count them.
             "album_count": saved["count"],
         }

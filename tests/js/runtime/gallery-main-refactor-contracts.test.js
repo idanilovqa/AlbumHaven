@@ -181,6 +181,8 @@ function loadRuntime(overrides = {}) {
     console,
     hasHydratedLibraryNonAlbumTracks: () => false,
     resolveViewAlbumTop: view => String(view?.selected_album_top || ''),
+    syncAlbumTopActions() {},
+    albumTopSummary: count => `${count} albums`,
     albumHasDisplayCover: album => Boolean(album?.cover_url),
     buildAlbumDisplayCoverUrl: album => album?.cover_url || '',
     buildAlbumLightboxCoverUrl: album => album?.cover_url || '',

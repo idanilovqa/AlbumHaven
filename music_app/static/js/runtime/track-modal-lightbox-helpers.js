@@ -1773,6 +1773,8 @@ function handleModalEscapeKeydown(event) {
   if (event.defaultPrevented) return;
   event.preventDefault?.();
   if (event.repeat || event.isComposing) return;
+  // A dropdown lies over the dialog it was opened in, and closes first.
+  if (typeof closeUtilityChoiceDropdown === 'function' && closeUtilityChoiceDropdown()) return;
   if (modal.id === 'tag-editor-modal') {
     if (state.tagEditor.reorder) {
       clearTagEditorReorderCue();
@@ -1805,6 +1807,8 @@ function handleModalEscapeKeydown(event) {
 }
 
 function dismissForegroundModal(modal) {
+  // A form that holds work already done closes by its own buttons only.
+  if (modal.dataset?.closesByButtonOnly) return;
   if (modal.id === 'tag-editor-modal') { closeTagEditorFromBackdrop(); return; }
   if (modal.id === 'utility-modal') { closeUtilityModal(); return; }
   const close = {

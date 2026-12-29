@@ -614,6 +614,15 @@ function measureUtilityChoiceListWidth(menu) {
   return Math.ceil(widest + horizontal(menu));
 }
 
+// Closes an open dropdown and says whether there was one.
+function closeUtilityChoiceDropdown() {
+  const trigger = utilityChoiceTrigger;
+  if (!utilityFoobarFormatCleanup) return false;
+  utilityFoobarFormatCleanup();
+  trigger.focus({ preventScroll: true });
+  return true;
+}
+
 function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect, matchTriggerWidth = false }) {
   if (utilityFoobarFormatCleanup) {
     const sameTrigger = utilityChoiceTrigger === trigger;

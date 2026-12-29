@@ -149,6 +149,12 @@ def _shown(saved: Any) -> dict[str, object]:
     return {"ref": saved["ref"], "title": saved["title"], "count": saved["count"]}
 
 
+def _top_settings(body: dict[str, object]) -> dict[str, object]:
+    """What a request says about an Album Top's order, position numbers and automatic albums."""
+    settings = {name: body[name] for name in ("order", "show_positions", "load_new_albums") if name in body}
+    return {**settings, "album_ids": _ids(body, "album_ids")} if "album_ids" in body else settings
+
+
 async def _lists(request: Request, kind: str) -> JSONResponse:
     return await _answer(request, lambda connection, account, library: {
         "lists": saved_lists.read_lists(connection, account, library, kind)})
@@ -157,7 +163,8 @@ async def _lists(request: Request, kind: str) -> JSONResponse:
 async def _create(request: Request, kind: str) -> JSONResponse:
     body = await _body(request)
     return await _answer(request, lambda connection, account, library: {
-        "list": _shown(saved_lists.create_list(connection, account, library, kind, body.get("title")))})
+        "list": _shown(saved_lists.create_list(connection, account, library, kind, body.get("title"),
+                                               _top_settings(body)))})
 
 
 async def _change(request: Request, kind: str, ref: str,
@@ -172,9 +179,18 @@ async def _change(request: Request, kind: str, ref: str,
     return await _answer(request, work)
 
 
-async def _rename(request: Request, kind: str, ref: str) -> JSONResponse:
-    title = (await _body(request)).get("title")
-    return await _change(request, kind, ref, lambda connection, saved: saved_lists.rename_list(connection, saved, title))
+async def _edit(request: Request, kind: str, ref: str) -> JSONResponse:
+    """A new name; for an Album Top also its settings and its albums' order. What is not sent stays as it is."""
+    body = await _body(request)
+    settings = _top_settings(body) if kind == ALBUM_TOP else {}
+
+    def change(connection: Any, saved: Any) -> None:
+        if "title" in body or not settings:
+            saved_lists.rename_list(connection, saved, body.get("title"))
+        if settings:
+            saved_lists.change_top(connection, saved, settings)
+
+    return await _change(request, kind, ref, change)
 
 
 async def _change_items(request: Request, kind: str, ref: str, change: Callable[[Any, Any, list[int]], int]) -> JSONResponse:
@@ -197,7 +213,7 @@ async def playlist_create(request: Request) -> JSONResponse:
 
 @router.patch("/playlists/{playlist_ref}")
 async def playlist_rename(request: Request, playlist_ref: str) -> JSONResponse:
-    return await _rename(request, PLAYLIST, playlist_ref)
+    return await _edit(request, PLAYLIST, playlist_ref)
 
 
 @router.delete("/playlists/{playlist_ref}")
@@ -245,13 +261,20 @@ async def album_top_create(request: Request) -> JSONResponse:
 
 
 @router.patch("/album-tops/{album_top_ref}")
-async def album_top_rename(request: Request, album_top_ref: str) -> JSONResponse:
-    return await _rename(request, ALBUM_TOP, album_top_ref)
+async def album_top_edit(request: Request, album_top_ref: str) -> JSONResponse:
+    return await _edit(request, ALBUM_TOP, album_top_ref)
 
 
 @router.delete("/album-tops/{album_top_ref}")
 async def album_top_delete(request: Request, album_top_ref: str) -> JSONResponse:
     return await _change(request, ALBUM_TOP, album_top_ref, saved_lists.delete_list)
+
+
+@router.get("/album-tops/{album_top_ref}/albums")
+async def album_top_albums(request: Request, album_top_ref: str) -> JSONResponse:
+    """Every album of the top by name, for editing it and for arranging it by hand."""
+    return await _answer(request, lambda connection, account, library: {"albums": saved_lists.read_albums(
+        connection, _own_list(connection, account, library, ALBUM_TOP, album_top_ref))})
 
 
 @router.post("/album-tops/{album_top_ref}/items")
@@ -291,4 +314,5 @@ async def playlist_file_import(request: Request) -> JSONResponse:
     if kind not in saved_lists.KINDS:
         return JSONResponse({"ok": False, "error": "Choose Playlist or Album Top."}, status_code=400)
     return await _answer(request, lambda connection, account, library: {"kind": kind, "list": _shown(
-        saved_lists.finish_import(connection, account, library, body.get("ref"), kind, body.get("title")))})
+        saved_lists.finish_import(connection, account, library, body.get("ref"), kind, body.get("title"),
+                                  _top_settings({name: body[name] for name in ("order",) if name in body})))})

@@ -144,15 +144,8 @@ async function handleUtilityBootstrapClick(event) {
   const keepMissingAlbumButton = event.target.closest('#utility-modal [data-keep-missing-album="1"]');
   if (keepMissingAlbumButton) {
     event.preventDefault();
-    void keepMissingAlbum(getSelectedProblematicAlbum());
-    return;
-  }
-  const rescanMissingAlbumButton = event.target.closest('#utility-modal [data-rescan-missing-album="1"]');
-  if (rescanMissingAlbumButton) {
-    event.preventDefault();
-    if (!rescanMissingAlbumButton.disabled) {
-      void rescanMissingAlbum(getSelectedProblematicAlbum(), rescanMissingAlbumButton);
-    }
+    // A kept album leaves the list.
+    void keepMissingAlbum(getSelectedProblematicAlbum()).then((kept) => { if (kept) void loadProblematicFiles(true); });
     return;
   }
   const removeMissingAlbumButton = event.target.closest('#utility-modal [data-remove-missing-album="1"]');
@@ -650,7 +643,7 @@ async function handleUtilityBootstrapClick(event) {
 
   if (event.target.closest('[data-open-problematic-album-details="1"]')) {
     event.preventDefault();
-    openTrackModal(getSelectedProblematicAlbum(), { foreground: true });
+    openTrackModal(problematicAlbumDetailsTarget(getSelectedProblematicAlbum()), { foreground: true });
     return;
   }
 

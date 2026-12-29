@@ -1,10 +1,10 @@
 """The library owner's MusicBrainz album labels in Problematic Files, stored in the persisted index (migration 0393).
 
-"MusicBrainz has no info" (an automatic album flag), "MBID: Extra local tracks" (a leftover song set MusicBrainz
+"MBID: Album not found" (MusicBrainz has no release of it), "MBID: Extra local tracks" (a leftover song set MusicBrainz
 has on no release), the exact edition's tracks and audio discs the files lack ("MBID: Missing tracks", "MBID: Missing
 CD"), "Data Correction Needed" (an album in the stored "needed" correction group, or one the user
-unlinked from MusicBrainz, with its suggested releases, until a match is picked) and "MusicBrainz:
-artist undecided" (a split name's album with suggested artists, with its candidates) are read here for the albums
+unlinked from MusicBrainz, with its suggested releases, until a match is picked) and "MBID:
+Artist undecided" (a split name's album with suggested artists, with its candidates) are read here for the albums
 one index batch evaluates, and written into their items: a page reads them with its items and adds no statement. A
 flagged album with no other problem is listed by its labels alone. 0393's, 0424's, 0425's, 0430's and 0434's
 triggers mark an album whenever one of these inputs changes. Only the library owner sees them: ``owner_view`` takes them out of
@@ -20,8 +20,8 @@ from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
 from music_app.services.musicbrainz_corrections_postgres import NEEDED_SECTION
 from music_app.services.musicbrainz_enrichment_postgres import (
     ARTIST_UNDECIDED_CANDIDATES_SQL,
+    MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL,
     MUSICBRAINZ_ARTIST_UNDECIDED_LABEL,
-    MUSICBRAINZ_HAS_NO_INFO_LABEL,
 )
 
 # MusicBrainz's own gap, not the local copy's: its decided release lacks track lengths.
@@ -43,9 +43,8 @@ ONE_FILE_LABEL = "File split suggested"
 # MusicBrainz has no edition the files match, a problem of the local copy's (red), for either reason or both, listed
 # once: the release matcher's best fit both lacks some of the files' tracks and holds others (its closest edition,
 # with the tracks the files add up to), or the album's Discogs lookup found an edition MusicBrainz lacks (Discogs lists
-# it, or only the files hold it, 0452). It replaced "MBID: No matching edition", which a filter still names it by.
+# it, or only the files hold it, 0452). An album MusicBrainz has no release of at all is "MBID: Album not found" alone.
 EDITION_MISSING_LABEL = "MBID: Edition missing on MusicBrainz"
-RETIRED_EDITION_LABEL = "MBID: No matching edition"
 # The album holds a disc (or part) of an edition another album holds the rest of, and no album holds it whole (the
 # matcher's 'release_part_elsewhere' signal on both decisions). Nothing combines them; Combine may.
 EDITION_PART_LABEL = "MBID: Edition split across albums"
@@ -54,7 +53,15 @@ EDITION_PART_SIGNAL = "release_part_elsewhere"
 # proportion (another playback speed) or all longer or all shorter by seconds (the matcher's signals on the decision).
 LENGTHS_DIFFER_LABEL = "MBID: Lengths differ slightly"
 LENGTHS_DIFFER_SIGNALS = ("speed_shifted", "length_offset")
-LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
+# An album whose files are all gone, with no label of ``LABELS`` beside it. Anyone may see it.
+FILES_MISSING_REASON = "Files missing"
+# Earlier names and the labels that replaced them: an item stored under one is read under the new name until its album
+# is evaluated again, and a filter saved under one asks for the new one.
+RETIRED_LABELS = {"MBID: No matching edition": EDITION_MISSING_LABEL,
+                  "MusicBrainz has no info": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL,
+                  "MusicBrainz: artist undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL}
+RETIRED_REASONS = {**RETIRED_LABELS, "Album not found": FILES_MISSING_REASON}
+LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
@@ -69,7 +76,8 @@ _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz
 # Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
 ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
       or item -> 'problem_reasons' ?| %(musicbrainz_labels)s::text[])"""
-ITEM_LABELLED_PARAMETERS = {"musicbrainz_label_fields": list(_LABEL_FIELDS), "musicbrainz_labels": sorted(LABELS)}
+ITEM_LABELLED_PARAMETERS = {"musicbrainz_label_fields": list(_LABEL_FIELDS),
+                            "musicbrainz_labels": sorted({*LABELS, *RETIRED_LABELS})}
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
 # A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
@@ -298,7 +306,7 @@ _COPIED_LENGTHS_SQL = f"""
       group by decisions.release_mbid
 """
 
-# The automatic album flags a label lists: "has no info", "no matching edition", and "remote info update needed"
+# The automatic album flags a label lists: "album not found", "no matching edition", and "remote info update needed"
 # for every other reason (MusicBrainz's own data needs the update: missing track lengths, and the Edits Queue's
 # credit naming one artist twice or suite parts numbered in another style).
 _LABEL_REASONS = ", ".join(f"'{reason}'" for reason in (
@@ -419,10 +427,19 @@ _ONE_FILE_SQL = """
              where tracks.library_id = albums.library_id and tracks.album_id = albums.id) = 1
 """
 
-# What the album's Discogs lookup says MusicBrainz lacks, with the Discogs release it found. The lookup's primary key.
+# What the album's Discogs lookup says MusicBrainz lacks, with the Discogs release it found, and whether MusicBrainz
+# knows the album at all: its release group is decided, or a release of its title has other tracks. The lookup's and
+# the decision's primary keys, 0191's flag index.
 _EDITION_MISSING_SQL = """
       select lookups.mb_needs_update as source,
-             case when lookups.state = 'found' then lookups.discogs_release_id end as discogs_release_id
+             case when lookups.state = 'found' then lookups.discogs_release_id end as discogs_release_id,
+             exists (select 1 from library.local_album_musicbrainz_releases decided
+                     where decided.library_id = lookups.library_id and decided.album_key = lookups.album_key
+                       and decided.release_group_mbid is not null)
+             or exists (select 1 from library.musicbrainz_contribution_flags flags
+                        where flags.library_id = lookups.library_id and flags.album_key = lookups.album_key
+                          and flags.target_kind = 'album' and flags.source = 'automatic'
+                          and flags.reason = 'musicbrainz_no_matching_edition') as album_known
       from library.local_album_discogs_lookups lookups
       where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
         and lookups.mb_needs_update is not null
@@ -461,10 +478,11 @@ _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
            exists (select 1 from library.local_tracks tracks
-                   where tracks.library_id = albums.library_id and tracks.album_id = albums.id) as has_tracks,
+                   join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+                   where tracks.library_id = albums.library_id and tracks.album_id = albums.id) as has_files,
            array(
              select found.label from (
-               select case flags.reason when 'missing_from_musicbrainz' then %(no_info)s::text
+               select case flags.reason when 'missing_from_musicbrainz' then %(not_found)s::text
                         when 'musicbrainz_no_matching_edition' then %(edition_missing)s::text
                         when 'musicbrainz_incomplete' then %(missing_tracks)s::text
                         else %(remote)s::text end as label,
@@ -496,7 +514,11 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(one_file)s::text, 1 where one_file.release_mbid is not null
                union
-               select %(edition_missing)s::text, 1 where edition_missing.source is not null
+               select %(edition_missing)s::text, 1 where edition_missing.album_known
+               union
+               -- No release of it at all. An album whose artist is open, or that the user unlinked, says nothing here.
+               select %(not_found)s::text, 0 where edition_missing.album_known is false
+                 and undecided.evidence is null and unlinked.suggestions is null
                union
                select %(edition_part)s::text, 1 where edition_parts.others is not null
                union
@@ -589,7 +611,7 @@ PAGE_OWNER_FILTER = f"""
 
 
 # The parameters ``album_labels_column`` reads with.
-LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
+LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
                     "remote": REMOTE_INFO_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
@@ -662,7 +684,7 @@ def album_item(album: Mapping[str, object]) -> dict[str, object]:
         "album_artist": str(album.get("artist_name") or "").strip() or "Unknown Artist",
         "year": album.get("year"),
         "cover_path": album.get("cover_path") or None,
-        "problem_reasons": list(album.get("labels") or [MUSICBRAINZ_HAS_NO_INFO_LABEL]),
+        "problem_reasons": list(album.get("labels") or [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL]),
         "detail_loaded": False,
         **({"musicbrainz_artist_undecided": artist_undecided(album_key, album)} if album.get("artist_undecided") else {}),
         **({"musicbrainz_unlinked": unlinked(album_key, album)} if album.get("unlinked_suggestions") is not None
@@ -672,7 +694,7 @@ def album_item(album: Mapping[str, object]) -> dict[str, object]:
 
 
 def artist_undecided(album_key: str, album: Mapping[str, object]) -> dict[str, object]:
-    """"MusicBrainz: artist undecided": the album's candidate artists, the favoured one first."""
+    """"MBID: Artist undecided": the album's candidate artists, the favoured one first."""
     evidence = album["artist_undecided"]
     return {
         "album_key": album_key,
@@ -796,18 +818,38 @@ def edition_parts_of_album(connection, album_id: object) -> dict[str, object] | 
 def labelled_items(items: list[tuple[int | None, dict[str, object]]], albums: Mapping[int, Mapping[str, object]],
                    ) -> list[tuple[int, dict[str, object]]]:
     """``items`` (album id, item) with their albums' labels, and an item of its own for each flagged album
-    with tracks that has none."""
+    that has none. An album whose files are gone gets neither: what MusicBrainz says of it needs no work."""
     listed = set()
     result = []
     for album_id, item in items:
         album = albums.get(album_id) if album_id is not None and item.get("entity_kind") is None else None
-        if album is not None:
+        if album is not None and album.get("has_files"):
             listed.add(album_id)
             item = label_item(item, album)
         result.append((album_id, item))
     result.extend((album_id, album_item(album)) for album_id, album in albums.items()
-                  if album_id not in listed and album.get("labels") and album.get("has_tracks"))
+                  if album_id not in listed and album.get("labels") and album.get("has_files"))
     return result
+
+
+def current_names(item: dict[str, object]) -> dict[str, object]:
+    """A stored item with its retired reasons under their present names. "MBID: Album not found" stands alone: an item
+    stored with the edition label beside it loses that one; "Files missing" has no label at all beside it."""
+    reasons = item.get("problem_reasons") or ()
+    if not any(reason in RETIRED_REASONS for reason in reasons):
+        return item
+    named = dict.fromkeys(RETIRED_REASONS.get(reason, reason) for reason in reasons)
+    if FILES_MISSING_REASON in named:
+        return owner_view({**item, "problem_reasons": list(named)}, False)
+    if MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL in named:
+        named.pop(EDITION_MISSING_LABEL, None)
+    return {**item, "problem_reasons": list(named)}
+
+
+def stored_names(reasons: Iterable[str]) -> list[str]:
+    """The names stored items may hold ``reasons`` under: each one's present name and its retired ones."""
+    asked = list(reasons)
+    return [*asked, *(retired for retired, present in RETIRED_REASONS.items() if present in asked)]
 
 
 def owner_view(item: dict[str, object], owner: bool) -> dict[str, object]:
@@ -819,8 +861,9 @@ def owner_view(item: dict[str, object], owner: bool) -> dict[str, object]:
 
 
 def owner_reasons(reasons: Iterable[str], owner: bool) -> list[str]:
-    """The filter reasons the actor may see or ask for."""
-    return [reason for reason in reasons if owner or reason not in LABELS]
+    """The filter reasons the actor may see or ask for, a retired name read as its present one."""
+    present = dict.fromkeys(RETIRED_REASONS.get(reason, reason) for reason in reasons)
+    return [reason for reason in present if owner or reason not in LABELS]
 
 
 def carry_labels(item: Mapping[str, object], detail: dict[str, object]) -> dict[str, object]:

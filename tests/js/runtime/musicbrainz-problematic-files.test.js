@@ -89,7 +89,7 @@ test('multiple matches render a three-column single-selection table with footer 
   assert.match(html, /Local evidence/);
   assert.equal((html.match(/data-musicbrainz-select-identity=/g) || []).length, 2);
   assert.match(html, /11 of 12 albums agree/);
-  assert.match(html, new RegExp(`data-open-musicbrainz-url="https://musicbrainz.org/artist/${GERMAN}"`));
+  assert.match(html, new RegExp(`ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/artist/${GERMAN}"`));
   assert.match(html, /Germany · Group/);
   const assign = html.match(/<button[^>]*data-musicbrainz-assign="1"[^>]*>/)[0];
   assert.match(assign, /ui-button--primary/);
@@ -604,18 +604,14 @@ test('a MusicBrainz status change reloads only the Gallery view, never Problemat
   assert.doesNotMatch(body('fetchAndRender'), /loadProblematicFiles|\/utilities\/problematic-files/);
 });
 
-test('an artist MusicBrainz lacks shows the "MusicBrainz has no info" warning label beside its problem', async () => {
+test('an artist MusicBrainz lacks shows its one problem label', async () => {
   const notFound = detail({ match_state: 'not_found', problem_reason_code: 'musicbrainz_artist_not_found', unresolved_reason: 'MBID: Not found', candidates: [] });
-  const labels = async (problemReasons) => {
-    const item = artistItem({ problem_reasons: problemReasons });
-    const { context } = loadContext({ item, responses: { 'GET /api/musicbrainz/artists/7': { status: 200, body: { artist: notFound } } } });
-    await context.loadMusicBrainzArtistProblemDetail(item, { render: false });
-    return context.buildMusicBrainzArtistProblemDetail(item).match(/<div class="utility-album-problem-labels">.*?<\/div>/s)[0];
-  };
-  const flagged = await labels(['MBID: Not found', 'MusicBrainz has no info']);
-  assert.match(flagged, /alert-label--warning"[^>]*>MBID: Not found</);
-  assert.match(flagged, /alert-label--warning"[^>]*>MusicBrainz has no info</);
-  assert.doesNotMatch(await labels(['MBID: Not found']), /MusicBrainz has no info/);
+  const item = artistItem({ problem_reasons: ['MBID: Not found'] });
+  const { context } = loadContext({ item, responses: { 'GET /api/musicbrainz/artists/7': { status: 200, body: { artist: notFound } } } });
+  await context.loadMusicBrainzArtistProblemDetail(item, { render: false });
+  const row = context.buildMusicBrainzArtistProblemDetail(item).match(/<div class="utility-album-problem-labels">.*?<\/div>/s)[0];
+  assert.match(row, /alert-label--warning"[^>]*>MBID: Not found</);
+  assert.equal((row.match(/alert-label--/g) || []).length, 1);
 });
 
 test('a release without track lengths names the field, with its label in the standard row and "No length" as a label', () => {
@@ -640,7 +636,42 @@ test('a release without track lengths names the field, with its label in the sta
   assert.match(html, /Part &lt;II&gt;/);
   assert.match(html, />5:09</);
   // No "has no info" explanation for an album that has a release.
-  assert.doesNotMatch(html, /No release of this artist/);
+  assert.doesNotMatch(html, /Not on MusicBrainz/);
+});
+
+test('every album detail draws its name as the link that opens Album Details, from one header', () => {
+  const item = { key: 'musicbrainz-album:a', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'a',
+    name: 'Example <One>', album_artist: 'Example Artist', year: 1999, problem_reasons: ['MBID: Album not found'] };
+  const { context } = loadContext({ item });
+  context.buildUtilityAlbumArtbox = () => '<span class="artbox"></span>';
+  const link = '<h3 class="utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">Example &lt;One&gt;</button></h3>';
+
+  assert.ok(context.buildMusicBrainzAlbumProblemDetail(item).includes(link), 'a detail listed by a MusicBrainz label alone');
+  const header = context.buildUtilityAlbumDetailHeaderHtml({ cover: '<i></i>', title: 'Example <One>', artist: 'A & B', year: null });
+  assert.ok(header.includes(link));
+  assert.match(header, /<div class="utility-detail-meta">A &amp; B<\/div>\s*<div class="utility-detail-meta">Year: Unknown<\/div>/);
+  assert.doesNotMatch(header, /utility-detail-header-actions/, 'no empty actions box');
+
+  // The label-only item is no album of the list's own: it opens by its album's key; an ordinary album opens as it is.
+  const target = context.problematicAlbumDetailsTarget(item);
+  assert.equal(JSON.stringify(target), JSON.stringify({ album_key: 'a', key: 'a', title: 'Example <One>', preview_only: true, tracks: [] }));
+  const ordinary = { key: 'album-key', name: 'Plain', musicbrainz_album_key: 'album-key', problem_reasons: ['Missing year'] };
+  assert.equal(context.problematicAlbumDetailsTarget(ordinary), ordinary);
+});
+
+test('a button that opens MusicBrainz shows the MusicBrainz badge, never the generic external icon', () => {
+  const { context } = loadContext({});
+
+  const enabled = context.buildMusicBrainzExternalLinkHtml('https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000001', 'Open Example on MusicBrainz');
+  const disabled = context.buildMusicBrainzExternalLinkHtml('', 'Open entered artist on MusicBrainz', { disabled: true, className: 'search-field-button' });
+
+  for (const html of [enabled, disabled]) {
+    assert.match(html, /ui-external-link--musicbrainz/);
+    assert.match(html, /<span class="action-button__icon ui-external-link__icon" aria-hidden="true"><\/span>/);
+    assert.doesNotMatch(html, /ui-icon--external|<svg/);
+  }
+  assert.match(disabled, /search-field-button/);
+  assert.match(disabled, /disabled/);
 });
 
 test('an opened album shows its MusicBrainz label with its other problems, never under Detected problems', () => {
@@ -687,13 +718,14 @@ test('MusicBrainz labels are red for a problem and yellow for a suggestion or a 
   const { context } = loadContext();
   const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks',
     'MBID: Edition missing on MusicBrainz', 'MBID: Album not found', 'File may be cut off'];
-  const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MusicBrainz has no info',
+  const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MBID: Artist undecided',
     'MBID: Rare edition', 'File split suggested',
     "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums',
     'MBID: Lengths differ slightly'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
-  const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow] });
+  const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow],
+    musicbrainz_artist_undecided: { candidates: [] } });
   for (const text of red) assert.equal(colour(row, text), 'error', text);
   for (const text of yellow) assert.equal(colour(row, text), 'warning', text);
   // As a stored album problem (an ignorable pill), a MusicBrainz label keeps its colour; any other problem stays red.
@@ -839,6 +871,27 @@ test('two halves of one disc say the album holds part of it and name the rest', 
     disc_number: 1, total_discs: 1, others: [{ album_key: 'a::b', title: 'B', disc_number: 1 },
                                              { album_key: 'a::c', title: 'C', disc_number: 1 }] } });
   assert.match(three, /the rest of it is your albums &quot;B&quot; and &quot;C&quot;\. No album/);
+});
+
+test('an album MusicBrainz has no release of says so in one line, with Discogs when it has the album', () => {
+  const { context } = loadContext();
+  context.canRequestMusicBrainzLookups = () => true;
+  const discogsUrl = 'https://www.discogs.com/release/14129724';
+  const lines = (html) => [...html.matchAll(/<p class="utility-detail-meta">([^<]*)<\/p>/g)].map((match) => match[1]);
+  const album = (missing) => context.buildMusicBrainzAlbumSectionsHtml({ musicbrainz_album_key: 'k',
+    problem_reasons: ['MBID: Album not found'], ...(missing ? { musicbrainz_edition_missing: missing } : {}) });
+  assert.deepEqual(lines(album({ source: 'discogs_edition', discogs_url: discogsUrl })), ['Not on MusicBrainz. Discogs has it.']);
+  assert.deepEqual(lines(album({ source: 'files_edition', discogs_url: null })), ['Not on MusicBrainz.']);
+  assert.deepEqual(lines(album()), ['Not on MusicBrainz.']);
+  assert.match(album(), /data-musicbrainz-lookup-album="k"/, 'the Search button stays');
+});
+
+test('the names the short tags replaced filter as them, and are no labels', () => {
+  const { context } = loadContext();
+  assert.equal(context.normalizeProblemFilterReason('MusicBrainz has no info'), 'MBID: Album not found');
+  assert.equal(context.normalizeProblemFilterReason('MusicBrainz: artist undecided'), 'MBID: Artist undecided');
+  assert.equal(context.buildMusicBrainzLabelRowHtml({
+    problem_reasons: ['MusicBrainz has no info', 'MusicBrainz: artist undecided'] }), '');
 });
 
 test('the old "MBID: No matching edition" filters as "MBID: Edition missing on MusicBrainz", and is no label', () => {

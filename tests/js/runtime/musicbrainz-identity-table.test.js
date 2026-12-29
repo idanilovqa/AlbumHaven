@@ -37,7 +37,8 @@ test('the table draws the rows and selection it is given, reading no Problematic
   assert.equal((html.match(/ checked/g) || []).length, 1);
   assert.match(html, new RegExp(`value="${FIRST}"[^>]* checked`));
   assert.match(html, /No sampled recordings/);
-  assert.equal((html.match(/data-open-musicbrainz-url=/g) || []).length, 2);
+  assert.equal((html.match(/<a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https:\/\/musicbrainz\.org\//g) || []).length, 2);
+  assert.doesNotMatch(html, /ui-icon--external|data-open-musicbrainz-url/);
 });
 
 test('with nothing selected no row is checked', () => {

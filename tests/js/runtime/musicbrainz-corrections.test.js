@@ -78,6 +78,19 @@ function loadContext({ items = [], responses = {}, owner = true, activeTab = 'pr
 
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
+test('a correction\'s album name is the link that opens Album Details, and it opens the album by its own key', () => {
+  const { context } = loadContext();
+  const item = correctionItem();
+
+  const html = context.buildMusicBrainzCorrectionProblemDetail(item);
+
+  assert.match(html, new RegExp(`<h3 class="utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">${item.name}</button></h3>`));
+  const target = context.problematicAlbumDetailsTarget({ ...item, entity_kind: 'musicbrainz_correction' });
+  assert.equal(target.album_key, item.musicbrainz_correction.album_key);
+  assert.equal(target.key, item.musicbrainz_correction.album_key);
+  assert.equal(target.preview_only, true);
+});
+
 test('a correction shows its label, what was applied and what waits, with no Add to queue and no Apply changes', () => {
   const { context } = loadContext();
   const html = context.buildMusicBrainzCorrectionProblemDetail(correctionItem());

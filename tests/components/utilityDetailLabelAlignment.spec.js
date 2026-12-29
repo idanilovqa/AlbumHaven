@@ -42,7 +42,7 @@ async function mountDetail(page, { width, modalAttributes }) {
     document.getElementById('utility-problematic-detail').innerHTML = buildMusicBrainzAlbumProblemDetail({
       key: 'musicbrainz-album:lanterns', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'lanterns',
       name: 'The Lanterns Followed Us', album_artist: 'Larkspur Profundo', year: 1995,
-      problem_reasons: ['MusicBrainz has no info'], detail_loaded: false,
+      problem_reasons: ['MBID: Album not found'], detail_loaded: false,
     });
   });
 }
@@ -55,7 +55,7 @@ for (const variant of [
   test(`album labels start at the info block's left edge in ${variant.name}`, async ({ page }) => {
     await mountDetail(page, variant);
     const detail = page.locator('#utility-problematic-detail');
-    await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MusicBrainz has no info');
+    await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MBID: Album not found');
     const edges = await page.evaluate(() => {
       const left = (selector) => document.querySelector(selector).getBoundingClientRect().left;
       return {

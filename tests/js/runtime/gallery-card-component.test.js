@@ -160,7 +160,7 @@ test('the live virtual gallery delegates complete card markup to GalleryCard', (
   assert.match(source, /buildGalleryCardHtml\(/);
   assert.match(source, /buildAlbumArtboxHtml\(/);
   assert.match(source, /buildSmallAlertHtml\(/);
-  assert.match(source, /Album not found/);
+  assert.match(source, /Files missing/);
   assert.doesNotMatch(source, /Album deleted/);
 });
 

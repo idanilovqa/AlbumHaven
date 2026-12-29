@@ -2059,6 +2059,8 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .utility-problem-suggestion { user-select: none; touch-action: pan-y; }
 #utility-modal .utility-detail-header { grid-template-columns: var(--utility-detail-cover-size) minmax(0, 1fr) auto; }
 .utility-detail-summary { min-width: 0; overflow-wrap: anywhere; }
+/* A detail header's name, artist and year stand at one gap, the lines' own. */
+.utility-detail-header > .utility-detail-summary > .utility-detail-title { margin-bottom: 6px; }
 .utility-detail-header > .utility-detail-cover { grid-column: 1; grid-row: 1; }
 .utility-detail-header > .utility-detail-summary { grid-column: 2; grid-row: 1; }
 .utility-detail-header > .utility-detail-header-actions { grid-column: 3; grid-row: 1; align-self: start; display: flex; align-items: center; gap: 4px; }

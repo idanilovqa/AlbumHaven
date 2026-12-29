@@ -5,6 +5,8 @@ through the database journal in the writer's own transaction; a write that chang
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from psycopg.types.json import Jsonb
 
 from tests.py.test_problematic_index_edition_gaps_postgres import RELEASE, _decide, _medium, _release
@@ -14,7 +16,9 @@ from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noq
     _clear_marks,
     _marked,
     _page,
+    _split_artist,
     _sql,
+    _suggest,
     labelled_library,
     watcher_repair_inventory,
 )
@@ -158,6 +162,118 @@ def test_live_an_album_of_one_file_holding_a_whole_release_suggests_splitting_it
 
 
 EDITION_MISSING = "MBID: Edition missing on MusicBrainz"
+NOT_FOUND = "MBID: Album not found"
+UNDECIDED = "MBID: Artist undecided"
+GROUP = "00000000-0000-4000-8000-000000000958"
+
+
+def _known_group(fixture, album):
+    """MusicBrainz has the album, with no edition decided: its release group alone."""
+    _sql(fixture, "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                  " values (%(mbid)s, 'Quiet Album', now()) on conflict (mbid) do nothing", {"mbid": GROUP})
+    _sql(fixture, "insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                  " release_group_mbid, decision_source, matcher_version, observed_at)"
+                  " values (%(library_id)s, %(album_key)s, 'release_group', %(mbid)s, 'automatic', 1, now())",
+         {**album, "mbid": GROUP})
+
+
+def _lacks(fixture, album, source="discogs_edition"):
+    _sql(fixture, "update library.local_album_discogs_lookups set mb_needs_update = %(source)s"
+                  " where album_key = %(album_key)s", {**album, "source": source})
+
+
+def _musicbrainz_tags(fixture, name="Quiet Album", **page):
+    reasons = _by_name(_page(fixture, **page))[name]["problem_reasons"]
+    return [reason for reason in reasons if reason.startswith(("MBID", "MusicBrainz"))]
+
+
+def test_live_an_album_musicbrainz_has_no_release_of_has_the_one_tag(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _discogs_release(fixture, ["Album"])
+    _discogs_lookup(fixture, quiet)
+    _lacks(fixture, quiet)
+    assert _musicbrainz_tags(fixture) == [NOT_FOUND], "the lookup alone says it"
+
+    _sql(fixture, "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source,"
+                  " reason) values (%(library_id)s, 'album', %(album_key)s, 'automatic', 'missing_from_musicbrainz')",
+         dict(quiet))
+    assert _musicbrainz_tags(fixture) == [NOT_FOUND], "and the matcher's flag beside it adds none"
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert item["musicbrainz_edition_missing"]["source"] == "discogs_edition", "its line says Discogs has it"
+    assert [row["name"] for row in _page(fixture, reasons=(NOT_FOUND,), query="quiet")["items"]] == ["Quiet Album"]
+    assert not _page(fixture, reasons=(EDITION_MISSING,), query="quiet")["items"]
+    assert _musicbrainz_tags(fixture, owner=False) == []
+
+
+def test_live_a_release_group_found_later_marks_the_album_and_changes_its_tag(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _discogs_release(fixture, ["Album"])
+    _discogs_lookup(fixture, quiet)
+    _lacks(fixture, quiet)
+    assert _musicbrainz_tags(fixture) == [NOT_FOUND]
+    _clear_marks(fixture)
+
+    _known_group(fixture, quiet)
+
+    assert _marked(fixture, quiet)
+    assert _musicbrainz_tags(fixture) == [EDITION_MISSING]
+
+
+def test_live_0958_marks_only_the_albums_stored_under_a_renamed_or_the_edition_tag(labelled_library):
+    fixture = labelled_library
+    quiet, plain = _album(fixture, "Quiet Album"), _album(fixture, "Plain Album")
+    migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                 / "0958_mark_albums_whose_musicbrainz_label_was_renamed.sql").read_text(encoding="utf-8")
+    for stored in ("MusicBrainz has no info", "MusicBrainz: artist undecided", EDITION_MISSING, "Album not found"):
+        _sql(fixture, "update library.problematic_index_items set item = jsonb_set(item, '{problem_reasons}',"
+                      " jsonb_build_array(%(stored)s::text)) where album_id = %(id)s", {**quiet, "stored": stored})
+        _clear_marks(fixture)
+        _sql(fixture, migration)
+        assert _marked(fixture, quiet), stored
+        assert not _marked(fixture, plain)
+
+
+def test_live_an_open_artist_or_an_unlinked_album_is_not_called_absent_from_musicbrainz(labelled_library):
+    fixture = labelled_library
+    quiet, plain = _album(fixture, "Quiet Album"), _album(fixture, "Plain Album")
+    _discogs_release(fixture, ["Album"])
+    for album in (quiet, plain):
+        _discogs_lookup(fixture, album)
+        _lacks(fixture, album)
+    _split_artist(fixture, quiet)
+    _suggest(fixture, quiet)
+    assert _musicbrainz_tags(fixture) == [UNDECIDED]
+
+    _sql(fixture, "delete from library.local_album_artist_suggestions")
+    _sql(fixture, "insert into library.local_album_release_unlinks (library_id, album_key, unlinked_at)"
+                  " values (%(library_id)s, %(album_key)s, now())", dict(plain))
+    assert _musicbrainz_tags(fixture, "Plain Album") == []
+    assert _musicbrainz_tags(fixture) == [NOT_FOUND]
+
+
+def test_live_an_item_stored_under_the_old_names_is_listed_and_filtered_under_the_new_one(labelled_library):
+    """Nothing is filled again at the start: until its album is evaluated, a stored item keeps the old names."""
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _discogs_release(fixture, ["Album"])
+    _discogs_lookup(fixture, quiet)
+    _lacks(fixture, quiet)
+    _page(fixture)
+    _sql(fixture, "update library.problematic_index_items set item = jsonb_set(item, '{problem_reasons}',"
+                  " (item -> 'problem_reasons') - %(new)s::text"
+                  " || '[\"MusicBrainz has no info\", \"MBID: Edition missing on MusicBrainz\"]'::jsonb)"
+                  " where album_id = %(id)s", {**quiet, "new": NOT_FOUND})
+    _clear_marks(fixture)
+
+    page = _page(fixture)
+    assert _musicbrainz_tags(fixture) == [NOT_FOUND]
+    assert NOT_FOUND in page["problem_reason_types"] and "MusicBrainz has no info" not in page["problem_reason_types"]
+    for asked in (NOT_FOUND, "MusicBrainz has no info"):
+        assert [row["name"] for row in _page(fixture, reasons=(asked,), query="quiet")["items"]] == ["Quiet Album"], asked
+        assert not _page(fixture, owner=False, reasons=(asked,), query="quiet")["items"]
+    assert _musicbrainz_tags(fixture, owner=False) == []
 
 
 def test_live_an_edition_musicbrainz_lacks_is_labelled_with_where_it_is_known(labelled_library):
@@ -165,6 +281,7 @@ def test_live_an_edition_musicbrainz_lacks_is_labelled_with_where_it_is_known(la
     quiet = _album(fixture, "Quiet Album")
     _discogs_release(fixture, ["Album"])
     _discogs_lookup(fixture, quiet)
+    _known_group(fixture, quiet)
     assert EDITION_MISSING not in _by_name(_page(fixture))["Quiet Album"]["problem_reasons"]
 
     _clear_marks(fixture)

@@ -4,15 +4,15 @@ Owner decision 2026-11-08, corrected 2026-11-18, the one exception to "nothing i
 confirmation": New Arrivals files added by mistake and deleted again leave no trace. All must hold:
 
 1. Every file of the album is in a New Arrivals root. Any other source keeps a deleted album as
-   "Album not found" until the owner confirms its removal.
+   "Files missing" until the owner confirms its removal.
 2. Every file is missing with reason "deleted". An "unreachable" file, or any file still
    present, keeps it. A dropped drive or share can never remove anything.
 3. Nothing user-owned refers to it: no user rating, play, play preference, loop, scrobble or love,
    MusicBrainz/Discogs link, tag edit or text correction, version/split/merge marking, Problematic
-   Files ignore, or "Keep as missing". Artwork never counts: neither the cover, found in the folder
+   Files ignore, or "Keep" of a missing album. Artwork never counts: neither the cover, found in the folder
    or chosen in the app, nor Additional Artwork.
 
-A touched New Arrivals album stays "Album not found" like any other source.
+A touched New Arrivals album stays "Files missing" like any other source.
 
 Albums are removed through library.confirm_missing_album_removal, as a confirmed removal is;
 loose tracks through library.remove_deleted_loose_track (migration 0120). Both functions
@@ -80,7 +80,7 @@ _KEY_RELATED = "({key} = albums.album_key or starts_with({key}, albums.album_key
 # The candidates are every track of an album with a deleted file, and each loose track with one, read once.
 # A track is touched when any of its files is present or not "deleted" (an unreachable file never removes
 # anything), when any file is outside a New Arrivals root (owner 2026-11-18: automatic removal is a New
-# Arrivals rule; another source keeps its album as "Album not found" until the owner confirms), or when user
+# Arrivals rule; another source keeps its album as "Files missing" until the owner confirms), or when user
 # data refers to it, by file path (plays, preferences, scrobbles and loves are often stored with no track id)
 # or by track id. Each reference is an indexed lookup per candidate (migration 0314 adds the path indexes).
 _UNTOUCHED_DELETED_SQL = f"""

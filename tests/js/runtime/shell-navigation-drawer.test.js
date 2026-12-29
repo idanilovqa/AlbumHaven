@@ -1723,3 +1723,40 @@ test('clearing a search that keeps the gallery artist leaves the tree the user i
   assert.equal(context.syncLibraryNavigationToMainPanel(), true);
   assert.deepEqual(modes, ['artists']);
 });
+
+// Owner 2026-12-28: a section looked through without opening anything in it stayed selected once the panel folded.
+test('a folded panel selects the section the main panel shows, whichever section was being looked through', () => {
+  const sections = ['artists', 'custom-collections', 'playlists', 'album-tops'];
+  const screens = {
+    artists: () => {},
+    'custom-collections': context => { context.libraryLooseTracksPageOpen = () => true; },
+    playlists: context => { context.libraryLooseTracksPageOpen = () => true; context.playlistPageRef = () => 'list-1'; },
+    'album-tops': context => { context.resolveViewAlbumTop = () => 'top-1'; },
+  };
+  for (const [shown, open] of Object.entries(screens)) {
+    for (const browsed of sections) {
+      const { context, pendingTimers } = loadHelper();
+      const buttons = sections.map((mode) => {
+        const button = createElement();
+        button.setAttribute('data-library-navigation-mode', mode);
+        return button;
+      });
+      const selected = () => buttons.filter(button => button.getAttribute('aria-pressed') === 'true')
+        .map(button => button.getAttribute('data-library-navigation-mode'));
+      context.document.querySelectorAll = selector => (selector === '[data-library-navigation-mode]' ? buttons : []);
+      context.setLibraryNavigationMode = (mode) => {
+        context.state.ui.libraryNavigationMode = mode;
+        context.syncLibraryNavigationModePresentation(mode);
+      };
+      open(context);
+      context.setLibraryNavigationMode(browsed);
+      assert.deepEqual(selected(), [browsed], 'an open panel selects the section looked through');
+
+      context.toggleArtistTreeFold();
+      assert.deepEqual(selected(), [shown], `${browsed} looked through, ${shown} on screen: at once`);
+      [...pendingTimers.values()].forEach(run => run());
+      assert.deepEqual(selected(), [shown], `${browsed} looked through, ${shown} on screen: settled`);
+      assert.equal(context.state.ui.libraryNavigationMode, shown);
+    }
+  }
+});

@@ -18184,17 +18184,32 @@ function installMobileLibraryModeRailGestures() {
   }, { passive: true });
 }
 
-// The library navigation modes: each names its tree's heading.
-const LIBRARY_NAVIGATION_MODE_HEADINGS = { artists: 'Artists', 'custom-collections': 'Custom Collections', playlists: 'Playlists', 'album-tops': 'Album Tops' };
+// The side panel's sections, all of them: each names its tree's heading and when the main panel shows something of
+// its own. The panel works out every selected button from this list, so a new section needs only its entry here.
+const LIBRARY_NAVIGATION_MODES = {
+  artists: { heading: 'Artists' },
+  'custom-collections': {
+    heading: 'Custom Collections',
+    onScreen: () => libraryLooseTracksPageOpen() && !playlistPageRef(state.ui?.nonAlbumCollectionName),
+  },
+  playlists: {
+    heading: 'Playlists',
+    onScreen: () => libraryLooseTracksPageOpen() && Boolean(playlistPageRef(state.ui?.nonAlbumCollectionName)),
+  },
+  'album-tops': {
+    heading: 'Album Tops',
+    onScreen: (view) => !libraryLooseTracksPageOpen() && Boolean(resolveViewAlbumTop(view)),
+  },
+};
 
 function normalizeLibraryNavigationMode(mode) {
-  return Object.hasOwn(LIBRARY_NAVIGATION_MODE_HEADINGS, mode) ? mode : 'artists';
+  return Object.hasOwn(LIBRARY_NAVIGATION_MODES, mode) ? mode : 'artists';
 }
 
 function syncLibraryNavigationModePresentation(mode) {
   const normalized = normalizeLibraryNavigationMode(mode);
   const heading = document.getElementById('library-navigation-heading');
-  if (heading) heading.textContent = LIBRARY_NAVIGATION_MODE_HEADINGS[normalized];
+  if (heading) heading.textContent = LIBRARY_NAVIGATION_MODES[normalized].heading;
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
     const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -18462,12 +18477,20 @@ function libraryNavigationMainPanelKey(view = state.view || {}) {
 }
 
 function libraryNavigationModeForMainPanel(view = state.view || {}) {
-  if (libraryLooseTracksPageOpen()) return playlistPageRef(state.ui?.nonAlbumCollectionName) ? 'playlists' : 'custom-collections';
-  if (resolveViewAlbumTop(view)) return 'album-tops';
-  const searchWithoutArtist = String(view.query || '').trim()
+  return Object.keys(LIBRARY_NAVIGATION_MODES).find((mode) => LIBRARY_NAVIGATION_MODES[mode].onScreen?.(view)) || 'artists';
+}
+
+function searchFoundNoArtist(view = state.view || {}) {
+  return Boolean(String(view.query || '').trim())
     && !String(view.selected_artist || '').trim()
     && !(Array.isArray(view.artists_sidebar) && view.artists_sidebar.length);
-  return searchWithoutArtist ? state.ui.libraryNavigationMode : 'artists';
+}
+
+// Owner 2026-12-28: a section can be looked through without opening anything in it. That lasts while the panel is
+// open: a folded panel shows no tree, so its selected button is always the section the main panel shows.
+function returnLibraryNavigationToMainPanel() {
+  const mode = libraryNavigationModeForMainPanel();
+  if (state.ui.libraryNavigationMode !== mode) void setLibraryNavigationMode(mode);
 }
 
 // Returns true when it switched the tree (which redraws it); the caller then has nothing left to draw.
@@ -18494,7 +18517,7 @@ function syncLibraryNavigationToMainPanel() {
   // looking at (e.g. Custom Collections); the artist stays selected in the Artists tree, just not on screen.
   if (clearedSearchKeptGalleryArtist(previousKey, key)) return false;
   const mode = libraryNavigationModeForMainPanel();
-  if (state.ui.libraryNavigationMode === mode) return false;
+  if (state.ui.libraryNavigationMode === mode || (mode === 'artists' && searchFoundNoArtist())) return false;
   void setLibraryNavigationMode(mode);
   return true;
 }
@@ -18936,6 +18959,8 @@ function toggleArtistTreeFold({ instant = false } = {}) {
   if (typeof persistShellLayoutPreferences === 'function') persistShellLayoutPreferences();
   if (instant) root?.setAttribute?.('data-shell-motion', 'instant');
   const isFolded = syncArtistTreeFoldVisibility({ transitioning: !instant });
+  // The buttons say it at once; the tree itself changes when the fold ends, so it does not swap while fading out.
+  if (isFolded) syncLibraryNavigationModePresentation(libraryNavigationModeForMainPanel());
   const { compactNavigation, expandedTree } = getArtistTreeFoldElements();
   if (!instant) setLibraryViewButtonTravel({ compactNavigation, expandedTree });
   if (moveFocusWithinRail && isFolded) {
@@ -18944,6 +18969,7 @@ function toggleArtistTreeFold({ instant = false } = {}) {
   const settleArtistTree = () => {
     if (Boolean(state.ui.artistTreeFolded) !== isFolded) return;
     syncArtistTreeFoldVisibility();
+    if (isFolded) returnLibraryNavigationToMainPanel();
     // The expanded view rail takes over exactly where the travelling compact buttons stopped.
     compactNavigation?.querySelectorAll?.('[data-library-navigation-mode]')
       .forEach(clearLibraryViewButtonTravel);

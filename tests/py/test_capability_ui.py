@@ -174,3 +174,31 @@ def test_offline_read_only_hides_every_permitted_write_but_no_read():
     # A write the account cannot do is already denied, never listed twice.
     assert not read_only & set(value["denied_selectors"])
     assert not set(projection(["viewer"])["read_only_selectors"]) & {"#track-modal-edit-tags", "[data-open-tag-editor]"}
+
+
+def test_every_action_the_page_asks_about_is_answered():
+    """An action missing from UI_ACTIONS reads as denied for everyone, the owner included (2026-12-28)."""
+    import re
+    from pathlib import Path
+
+    runtime = Path(__file__).resolve().parents[2] / "music_app" / "static" / "js" / "runtime"
+    asked = {}
+    for path in runtime.glob("*.js"):
+        source = path.read_text(encoding="utf-8-sig")
+        for action in re.findall(r"""allows(?:\?\.)?\(\s*['"]([a-z_]+(?:\.[a-z_]+)+)['"]""", source):
+            asked.setdefault(action, path.name)
+    # saved-lists.js puts these names together from its kinds.
+    for kind in ("playlists", "album_tops"):
+        for action in ("create", "manage", "items.manage"):
+            asked[f"library.{kind}.{action}"] = "saved-lists.js"
+    assert "integration.local_playlists.analyze" in asked
+    assert {action: name for action, name in asked.items() if action not in UI_ACTIONS} == {}
+
+
+def test_owner_may_make_edit_and_import_lists_and_a_listener_may_not():
+    actions = [f"library.{kind}.{action}" for kind in ("playlists", "album_tops")
+               for action in ("create", "manage", "items.manage")] + ["integration.local_playlists.analyze"]
+    owner = projection(["owner"])["allowed_actions"]
+    listener = projection(["listener"])["allowed_actions"]
+    assert [action for action in actions if owner.get(action) is not True] == []
+    assert [action for action in actions if listener.get(action)] == []

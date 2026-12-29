@@ -74,6 +74,10 @@ UI_ACTIONS = tuple(sorted({
     *(action for actions in CAPABILITY_ACTIONS.values() for action in actions),
     # Ratings and Love stay visible without these; the page only stops offering the change.
     "library.album_preferences.manage", "library.track_preferences.manage",
+    # The side bar's lists: the page offers New, Edit and Import only where these are allowed.
+    "library.playlists.create", "library.playlists.manage", "library.playlists.items.manage",
+    "library.album_tops.create", "library.album_tops.manage", "library.album_tops.items.manage",
+    "integration.local_playlists.analyze",
 }))
 
 

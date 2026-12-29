@@ -139,6 +139,31 @@ def test_live_a_title_another_program_already_corrected_is_taken_over(edit_route
     assert _scanned(edit_route, first, "title") == READABLE, "the repair is no longer offered"
 
 
+@pytest.mark.parametrize("forget, still_held", [
+    pytest.param("file_volume_id = null, file_object_id = null",
+                 "file_volume_id is not null or file_object_id is not null", id="number"),
+    pytest.param("metadata = metadata #- '{scan_cache,file_entry,size}' #- '{scan_cache,file_entry,mtime}'",
+                 "(metadata #> '{scan_cache,file_entry}') ?| array['size', 'mtime']", id="size-and-time"),
+])
+def test_live_a_corrected_title_is_kept_when_the_library_does_not_know_the_file(
+    edit_route, read_again, forget, still_held,  # noqa: F811
+):
+    """Nothing stored to tell that the file changed: its own title decides, never the library's reading of it."""
+    first = next(iter(edit_route.entries))
+    _misread(edit_route, "title", [first])
+    _rows(edit_route.setup_url, f"update library.local_track_files set {forget} where private_path = %s", (first,))
+    assert _rows(edit_route.setup_url, f"select ({still_held}) as held from library.local_track_files "
+                                       "where private_path = %s", (first,))[0]["held"] is False
+    _corrected_by_another_program(first, "Corrected Elsewhere")
+    before = Path(first).read_bytes()
+
+    status, payload = _repair(edit_route, "title", [first])
+
+    assert Path(first).read_bytes() == before, "the repair wrote over the title the user had corrected"
+    assert (status, payload["ok"]) == (409, False), (status, payload)
+    assert read_again == [first], (status, payload)
+
+
 def test_live_a_title_corrected_otherwise_is_kept_and_read_again(edit_route, read_again):  # noqa: F811
     from music_app.services.metadata import build_text_repairs_for_entry
 

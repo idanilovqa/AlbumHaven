@@ -418,14 +418,15 @@ def _corrected_since_read(
     repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], stamps: Mapping[str, list[float]], workers: int,
 ) -> set[str]:
     """The files whose text another program changed since the library read them, to something else than the repair
-    would write: that correction stays. Only a file with another size or time than the library's is read; `stamps`
-    holds what the song check's one look at each file found, and no file is looked at again for this."""
+    would write: that correction stays. Only a file with another size or time than the library's, or whose size or
+    time the library does not hold, is read; `stamps` holds what the song check's one look at each file found,
+    and no file is looked at again for this."""
     from music_app.services.metadata import read_metadata_for_file
 
     def corrected(job: tuple[str, JsonDict, dict[str, str]]) -> bool:
         path, entry, repairs = job
         known, found = known_stamp(entry), stamps.get(path)
-        if known is None or found is None or same_file_stamp(known, found):
+        if found is None or same_file_stamp(known, found):
             return False
         try:
             current = read_metadata_for_file(Path(path))

@@ -12,7 +12,10 @@ const LIBRARY = `(select libraries.id from library.libraries libraries
   where owners.owner_key = 'local-bootstrap-owner' and libraries.library_kind = 'local' order by libraries.id limit 1)`;
 
 export function createShiftClickFixture({ long }) {
-  const token = randomUUID().replaceAll('-', '').slice(0, 8);
+  // Letters alone. A search ignores spaces, so a digit at the token's end joins the album's number: "…33" and "012"
+  // hold "330", and the search for album 330 then lists over a hundred albums, its row below the ones on screen.
+  const token = randomUUID().replaceAll('-', '').slice(0, 8)
+    .replace(/[0-9]/g, (digit) => 'ghijklmnop'[digit]);
   const album = (number) => `Tide ${token} ${number3(number)}`;
   return {
     token,
@@ -25,7 +28,7 @@ export function createShiftClickFixture({ long }) {
   };
 }
 
-// The seeded albums as rows: key, album, the song's own title and its release's. The token is eight hex digits.
+// The seeded albums as rows: key, album, the song's own title and its release's. The token is eight letters.
 const CHANGES = ({ token, long }) => `
   select 'shift-${token}::' || lpad(n::text, 3, '0') as key, 'Tide ${token} ' || lpad(n::text, 3, '0') as album,
          case when n <= ${long} then 'quiet harbour ' else 'North  Pier ' end || lpad(n::text, 3, '0') as tagged,

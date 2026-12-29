@@ -154,7 +154,7 @@ _STORE_CHANGES_SQL = f"""
           current_value = excluded.current_value, proposed_value = excluded.proposed_value,
           sort_title = excluded.sort_title, flat_artist = excluded.flat_artist, flat_title = excluded.flat_title,
           decision = null, decided_at = null, found_by = 'names',
-          decided_by_account_id = null, written_at = null, put_back_at = null
+          decided_by_account_id = null, written_at = null, put_back_at = null, write_failed_at = null
       -- The same change found again keeps its decision and its time in the queue; an undone one is not proposed again,
       -- a written one the file shows stays for its Undo, and an old value still owed to the file is put back first.
       where not (

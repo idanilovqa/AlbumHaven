@@ -1928,6 +1928,7 @@ function handleModalEscapeKeydown(event) {
       els.problemFilterButton.focus();
       return;
     }
+    if (state.utility.activeTab === 'edits-queue' && typeof closeEditsQueueFilter === 'function' && closeEditsQueueFilter({ focus: true })) return;
     if (typeof cancelActiveSavedLoopCreation === 'function' && cancelActiveSavedLoopCreation()) return;
     const editor = typeof getBackgroundAppearanceEditor === 'function' ? getBackgroundAppearanceEditor() : null;
     if (editor?.allowLeave(() => true) === false) return;

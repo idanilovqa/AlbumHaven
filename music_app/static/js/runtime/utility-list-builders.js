@@ -3862,6 +3862,32 @@ function getAlbumProblemFilterSortIndex(album) {
 
 const renderedProblemFilterOptions = new WeakMap();
 
+// An option of a utility search box's filter menu; `counted`: with room for its number at the end.
+function buildUtilityFilterOptionHtml({ attribute, value, label, counted = false }) {
+  return `<button class="utility-problem-filter-option" type="button" ${attribute}="${escapeHtml(value)}" role="option" aria-selected="false">
+    <span class="utility-problem-filter-check" aria-hidden="true"></span>
+    <span class="utility-problem-filter-label">${escapeHtml(label)}</span>${counted ? '<span class="utility-problem-filter-count"></span>' : ''}
+  </button>`;
+}
+
+// Marked in place, an option keeps its place and the focus.
+function markUtilityFilterOption(option, picked) {
+  if ((option.getAttribute('aria-selected') === 'true') === picked) return;
+  option.classList.toggle('is-selected', picked);
+  option.setAttribute('aria-selected', String(picked));
+  option.querySelector('.utility-problem-filter-check').innerHTML = picked
+    ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : '';
+}
+
+// The arrow keys, Home and End over a filter menu's options, from its button or an option.
+function focusUtilityFilterOption(options, { key, target }) {
+  const current = options.indexOf(target);
+  const next = key === 'Home' ? 0 : key === 'End' ? options.length - 1
+    : current < 0 ? (key === 'ArrowUp' ? options.length - 1 : 0)
+      : (current + (key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+  options[next]?.focus();
+}
+
 function renderProblemFilterControls(els) {
   const reasonTypes = getProblemReasonTypes();
   const selected = state.utility.selectedProblemFilters || [];
@@ -3902,12 +3928,7 @@ function renderProblemFilterControls(els) {
     if (renderedProblemFilterOptions.get(els.problemFilterMenu) !== optionsKey) {
       const scrollTop = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll')?.scrollTop || 0;
       const optionsHtml = options.length
-        ? options.map((reason) => `
-          <button class="utility-problem-filter-option" type="button" data-problem-filter-value="${escapeHtml(reason)}" role="option" aria-selected="false">
-            <span class="utility-problem-filter-check" aria-hidden="true"></span>
-            <span class="utility-problem-filter-label">${escapeHtml(reason)}</span>
-          </button>
-        `).join('')
+        ? options.map((reason) => buildUtilityFilterOptionHtml({ attribute: 'data-problem-filter-value', value: reason, label: reason })).join('')
         : completeReasonTypesAvailable ? '<div class="utility-problem-filter-empty">No problem types found.</div>' : '';
       els.problemFilterMenu.innerHTML = `<div class="trigger-anchor-scroll">${optionsHtml}</div>`;
       const scroller = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll');
@@ -3915,13 +3936,7 @@ function renderProblemFilterControls(els) {
       renderedProblemFilterOptions.set(els.problemFilterMenu, optionsKey);
     }
     (els.problemFilterMenu.querySelectorAll?.('[data-problem-filter-value]') || []).forEach((option) => {
-      const picked = selectedSet.has(option.getAttribute('data-problem-filter-value'));
-      if ((option.getAttribute('aria-selected') === 'true') === picked) return;
-      option.classList.toggle('is-selected', picked);
-      option.setAttribute('aria-selected', String(picked));
-      option.querySelector('.utility-problem-filter-check').innerHTML = picked
-        ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>'
-        : '';
+      markUtilityFilterOption(option, selectedSet.has(option.getAttribute('data-problem-filter-value')));
     });
   }
 }

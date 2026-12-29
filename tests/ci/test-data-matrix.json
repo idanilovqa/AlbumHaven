@@ -78694,6 +78694,36 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P1-02: on a phone (390 px) an album title and its edition are one row in Solid Black, the edition on its own line, and one Undo takes back both",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-title-and-edition-one-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P1-02: on desktop an album title and its edition are one row in Solid Black, the edition on its own line, and one Undo takes back both",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-title-and-edition-one-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "D2-04: on a phone (390 px) Grouped and Flat list the same changes, no row overlaps another, and a long new value takes at most two lines",
     "profile": null,
     "setupScope": "suite",
@@ -78860,6 +78890,21 @@
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "while the scroll bar is held Flat keeps its length through the rows that arrive, and lists them once it is let go",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-held-scroll-bar"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: a kind whose rows came while the scroll bar was held is listed when the held bar is pulled to it",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -90396,6 +90441,33 @@
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-failed-kind",
       "filesystemCopy": "media/cases/edits-queue-failed-kind"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueFilter.spec.js",
+    "case": "FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again, and so does a reload of the page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-filter",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-filter"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-state-and-a-section-list-exactly-their-changes-with-the-menus-numbers",
+      "grouped-and-flat-list-the-same-filtered-changes",
+      "undo-all-shown-undoes-only-the-listed-changes",
+      "clear-filter-lists-the-whole-queue-again",
+      "a-reload-opens-the-whole-queue-without-a-filter"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-filter",
+      "filesystemCopy": "media/cases/edits-queue-filter"
     },
     "ownerApproval": "approved"
   },
@@ -128275,6 +128347,141 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: a scroll bar held by the mouse and stopped is still held, until the button is let go",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scroll-bar-held-until-released"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: lists of rows of several heights keep their length while the bar is held, and the bar is never moved by the page",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-list-keeps-length"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: rows that came above the screen while the bar was held are listed at its release, and the rows on screen stay",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-rows-keep-place-at-release"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: last rows taller than the held list are clipped at its top, and none of them is squeezed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-rows-never-squeezed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: a long kind keeps the room of the page the server brings, so the held bar pulled anywhere over it shows rows",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-long-kind-shows-rows"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: the last kind listed under a bar held at the end of the queue leaves the queue at its end",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-queue-stays-at-its-end"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: a kind listed at another width measures its row and its column names anew, and the kinds still loading take that room",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "queue-room-measured-at-new-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorAlbumChanged.spec.js",
+    "case": "TAG-EDITOR-CHANGED: an album changed under the open editor is told in its footer with Reload, and Apply stays off until the reload",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "tag-editor-album-changed-under-it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorAlbumChanged.spec.js",
+    "case": "TAG-EDITOR-CHANGED: a library change that leaves the album's tracks as they are shows no alert and keeps Apply",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "tag-editor-album-changed-under-it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
     "case": "a near spelling shows a MusicBrainz hint under the field",
     "profile": null,
@@ -129664,6 +129871,111 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-folder-moves"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on a phone (390 px) the filter shows only the chosen states and sections, with their numbers, and its buttons decide only those",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on a phone (390 px) the short cut beside Write to files shows only what it writes, and all of it again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on a phone (390 px) \"Selected\" shows the selection alone, and a change no longer selected leaves it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on desktop the filter shows only the chosen states and sections, with their numbers, and its buttons decide only those",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on desktop the short cut beside Write to files shows only what it writes, and all of it again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on desktop \"Selected\" shows the selection alone, and a change no longer selected leaves it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: while the changes are still being counted the menu says so and shows no number",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
     ],
     "ownerApproval": "approved"
   },

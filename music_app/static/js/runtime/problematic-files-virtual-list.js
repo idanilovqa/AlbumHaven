@@ -2,6 +2,9 @@
   const DEFAULT_ROW_STRIDE = 68;
   const DEFAULT_OVERSCAN = 6;
   const savedOffsets = new WeakMap();
+  // A held list shown at its end (see spaceRows): its first child takes the room its other ones leave.
+  const HELD_AT_END = { display: 'grid', gridTemplate: 'minmax(0, 1fr) / minmax(0, 1fr)', gridAutoRows: 'max-content', alignContent: 'end' };
+  const NOT_AT_END = { display: '', gridTemplate: '', gridAutoRows: '', alignContent: '' };
 
   function clamp(value, minimum, maximum) {
     return Math.min(Math.max(value, minimum), maximum);
@@ -92,9 +95,9 @@
     if (moved) scrollWithGrowth(scroller, scroller.scrollTop, moved);
   }
 
-  // The element whose scroll bar the user holds: pressed beside its content, until it is let go. A bar tells of its
-  // release only by the end of its scroll, or by the next move of a pointer that holds nothing. The lists waiting for
-  // it (`barReleased`) then take in what arrived meanwhile.
+  // The element whose scroll bar the user holds: pressed beside its content, until the pointer is let go, or moves
+  // holding nothing (its release was lost). The end of a scroll is no release: a script that scrolls the element
+  // ends one too, under the hand. The lists waiting for the bar (`barReleased`) then take in what arrived meanwhile.
   let heldBar = null;
   const barReleased = new Set();
   let afterRelease = [];
@@ -109,12 +112,10 @@
   // Runs for every move of a held pointer: it only sees that the bar was let go, and the next frame does the rest.
   function releaseBar(event) {
     if (event.type === 'pointermove' && event.buttons) return;
-    if (event.type === 'scrollend' && event.target !== heldBar && event.target !== heldBar.ownerDocument) return;
     heldBar = null;
     global.removeEventListener('pointerup', releaseBar, true);
     global.removeEventListener('pointercancel', releaseBar, true);
     global.removeEventListener('pointermove', releaseBar, true);
-    global.removeEventListener('scrollend', releaseBar, true);
     global.requestAnimationFrame(takeInWaiting);
   }
 
@@ -128,7 +129,6 @@
     global.addEventListener('pointerup', releaseBar, true);
     global.addEventListener('pointercancel', releaseBar, true);
     global.addEventListener('pointermove', releaseBar, true);
-    global.addEventListener('scrollend', releaseBar, true);
   }
   global.addEventListener?.('pointerdown', pressBar, true);
 
@@ -191,14 +191,16 @@
     let items = [];
     let selectedKey = '';
     // Rows read ahead that arrived while they would have moved what the user sees or holds: they wait until they no
-    // longer do (see render).
+    // longer do (see render), with the selection and the status line that came with them.
     let heldItems = null;
+    let heldTexts = null;
     let heldPush = false;
     // Whether the next pass compares the mounted rows with their items: after a render, never for a scroll.
     let compareRows = false;
     const releaseHeld = () => {
       if (heldItems) {
         items = heldItems;
+        [selectedKey, footerText] = heldTexts;
         compareRows = Boolean(rowVersion);
       }
       heldItems = null;
@@ -207,6 +209,7 @@
     let scrolledSincePass = false;
     let disposed = false;
     let spacerGeometry = '';
+    let heldLength = 0;
     let footerText = '';
     const mountedRows = new Map();
     // An item may render lines attached under its row (an Edits Queue row's "Move to" line): they mount, move and
@@ -286,9 +289,51 @@
     // read once its end is back in view.
     const renderNow = () => {
       trimKeptRoom();
-      if (heldItems && !mustWait(heldPush)) releaseHeld();
-      if (scrollsItself || forcedOffset !== null) renderPass(2, false);
-      else keepPlaceBelow(list, (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
+      // Rows that waited may stand above the ones on screen of a scrolled list: the first of these stays where it is.
+      let above = 0;
+      if (heldItems && !mustWait(heldPush)) {
+        const at = scrollsItself && !horizontal ? Math.floor(Number(list.scrollTop) / getStride()) : -1;
+        const first = at > 0 ? items[at] : null;
+        releaseHeld();
+        // They only came, so it stands no higher than before: looked for past the rows that came above it.
+        let now = at;
+        while (first && now < items.length && items[now].key !== first.key) now += 1;
+        if (first && now < items.length) above = now - at;
+      }
+      if (scrollsItself || forcedOffset !== null) {
+        renderPass(2, false);
+        if (above) {
+          list.scrollTop += above * getStride();
+          renderPass(1, false);
+        }
+        return;
+      }
+      // The bar was let go: the list takes its own height again, and the first row on screen stays in place.
+      const top = visibleTop?.() ?? 0;
+      const stays = heldLength && !barHeld(list)
+        ? [...mountedRows.values()].find((row) => row.getBoundingClientRect().bottom > top) : null;
+      const stood = stays?.getBoundingClientRect().top;
+      let scrolledPast = false;
+      keepPlaceBelow(list, (past) => { scrolledPast = past; renderPass(2, past); }, { visibleTop: visibleTop?.(), least: getStride() });
+      const moved = stays?.isConnected && !scrolledPast ? stays.getBoundingClientRect().top - stood : 0;
+      const scroller = moved ? scrolledDown(list) : null;
+      if (scroller) scroller.scrollTop += moved;
+    };
+    // The spacers count every row alike, and rows differ (a long title takes two lines): as its window moves, a list
+    // grows or shrinks by the difference. While the bar it scrolls by is held it stays as long as it was: it has a
+    // fixed height and clips the rest, without scrolling itself. Once its last rows are mounted (`toEnd`) they stand
+    // at its end at their own heights: the spacer before them takes what they leave, and what they are taller than the
+    // list is clipped at its top.
+    const spaceRows = (beforeSize, afterSize, toEnd) => {
+      const dimension = horizontal ? 'width' : 'height';
+      if (heldLength) Object.assign(list.style, toEnd ? HELD_AT_END : NOT_AT_END);
+      before.style.cssText = `${dimension}:${toEnd ? 0 : beforeSize}px`;
+      after.style.cssText = `${dimension}:${afterSize}px`;
+    };
+    const holdLength = (length) => {
+      heldLength = length;
+      Object.assign(list.style, length ? { boxSizing: 'border-box', height: `${length}px`, overflow: 'clip' }
+        : { boxSizing: '', height: '', overflow: '', ...NOT_AT_END });
     };
     // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
     // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
@@ -296,20 +341,26 @@
       if (frame) global.cancelAnimationFrame(frame);
       frame = 0;
       if (disposed) return;
+      const keepsLength = !scrollsItself && barHeld(list);
+      if (keepsLength && !heldLength && spacerGeometry) holdLength(list.getBoundingClientRect().height);
       const stride = getStride();
+      // Read before a held list gives up its length: until its spacers are set below, the page would be too short.
       const place = readViewport();
+      if (!keepsLength && heldLength) {
+        holdLength(0);
+        spacerGeometry = '';
+      }
       const { offset, viewport } = place;
       const range = mountedRange(place);
       const beforeSize = range.start * stride;
       const afterSize = (items.length - range.end) * stride;
-      const dimension = horizontal ? 'width' : 'height';
       const visibleItems = items.slice(range.start, range.end);
       const keys = new Set(visibleItems.map((item) => String(item.key)));
       const focused = list.ownerDocument.activeElement;
-      const nextSpacerGeometry = `${dimension}:${beforeSize}:${afterSize}`;
+      const toEnd = Boolean(heldLength) && !afterSize && offset > 0;
+      const nextSpacerGeometry = `${beforeSize}:${afterSize}:${toEnd}`;
       if (spacerGeometry !== nextSpacerGeometry) {
-        before.style.cssText = `${dimension}:${beforeSize}px`;
-        after.style.cssText = `${dimension}:${afterSize}px`;
+        spaceRows(beforeSize, afterSize, toEnd);
         spacerGeometry = nextSpacerGeometry;
       }
       if (before.parentNode !== list) list.replaceChildren(before, after);
@@ -430,6 +481,7 @@
     const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false, pushes = true } = {}) => {
       if (ahead && mustWait(pushes)) {
         heldItems = nextItems;
+        heldTexts = [String(nextSelectedKey || ''), String(nextFooter || '')];
         heldPush = pushes;
         // The list still reads ahead as far as it would with them listed.
         schedule();
@@ -466,6 +518,7 @@
     const dispose = () => {
       if (disposed) return;
       disposed = true;
+      if (heldLength) holdLength(0);
       savedOffsets.set(list, {
         horizontal: Number(list.scrollLeft) || 0,
         vertical: Number(list.scrollTop) || 0,

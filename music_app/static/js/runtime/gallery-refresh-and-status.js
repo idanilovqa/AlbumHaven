@@ -503,6 +503,7 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;
+  if (typeof checkOpenTagEditorAlbumAfterLibraryChange === 'function') void checkOpenTagEditorAlbumAfterLibraryChange();
   pollStatusForLiveChange();
 }
 

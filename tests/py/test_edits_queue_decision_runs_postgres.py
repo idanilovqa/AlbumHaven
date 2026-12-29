@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from music_app.services import musicbrainz_correction_decision_runs as decision_runs_module
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decision_runs
@@ -66,6 +68,88 @@ def test_approve_all_and_its_unapprove_leave_automatic_changes_as_they_are(monke
     assert _states(service) == before
 
 
+_DECIDED_FROM = {"approve": ("pending",), "unapprove": ("approved",), "undo": ("pending", "approved", "applied")}
+
+
+def _with_some_decided(monkeypatch, action):
+    """The queue with a part of its changes approved and, where automatic ones are undone too, a part of those undone."""
+    setup_url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review", "applied"])
+    runs.fail(observed_at=NOW)
+    listed = service.edits_queue_sections()["sections"]
+    of = lambda section: [(album["album_key"], row) for page in listed[section]["pages"].values() for album in page["albums"]
+                          for row in album["rows"]]
+    assert _decide_by_hand(service, "approve", "review", *of("review")[0])
+    if action == "undo":
+        assert _decide_by_hand(service, "undo", "applied", *next(
+            entry for entry in of("applied") if entry[1]["state"] == "applied"))
+    return setup_url, service, runs
+
+
+def _decide_by_hand(service, action, section, album_key, row):
+    return service.decide_rows(action=action, section=section, actor_account_id=None, rows=[{"album_key": album_key, **{
+        field: row[field] for field in ("field", "disc_number", "track_number", "current_value", "proposed_value")}}])
+
+
+@pytest.mark.parametrize("action,sections", [
+    ("approve", ["review"]), ("unapprove", ["review"]), ("undo", ["review", "applied"])])
+def test_a_run_counts_and_passes_only_the_changes_it_decides(monkeypatch, action, sections):
+    setup_url, service, runs = _with_some_decided(monkeypatch, action)
+    before = _states(service)
+    to_decide = {key for key, state in before.items() if state in _DECIDED_FROM[action]}
+    assert to_decide and set(before) - to_decide, "some are decided already"
+    assert runs.states_ready()[0], "the run counts by the states"
+    with isolatedPostgres._connect(setup_url) as connection:
+        # An album's written change is not undone here: seven of them are in no run's total.
+        connection.execute("insert into library.musicbrainz_correction_state_counts"
+                           " (library_id, section, grouping, leaves_at, album_count, row_count)"
+                           " select library_id, 'state_written', 'case', 'infinity', 7, 7"
+                           " from library.local_albums where album_key = 'rel-cedar'")
+
+    assert runs.start(action=action, sections=sections, actor_account_id=None,
+                      observed_at=NOW)["total_changes"] == len(to_decide)
+    more, done = True, 0
+    while more:
+        more, decided, _undone_by = runs.decide_next(observed_at=NOW)
+        done += decided
+        run = runs.latest()
+        assert run["checked_changes"] == (done if run["completed_at"] is None else len(to_decide))
+    assert done == len(to_decide), "the progress reached its end by what was decided"
+    after = _states(service)
+    assert {key for key, state in before.items() if after.get(key) != state} == to_decide
+
+
+def test_with_nothing_left_to_decide_no_run_starts(monkeypatch):
+    _url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review", "applied"])
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+    assert _states(service), "what was undone is still listed"
+    last = runs.latest()
+
+    for action, sections in (("undo", ["review", "applied"]), ("approve", ["review"]), ("unapprove", ["review"])):
+        assert runs.start(action=action, sections=sections, actor_account_id=None, observed_at=NOW) is None, action
+    assert runs.latest() == last
+
+
+def test_a_change_decided_by_hand_while_the_run_goes_on_never_keeps_its_progress_from_the_end(monkeypatch):
+    setup_url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
+    runs.fail(observed_at=NOW)
+    _with_albums_alike(setup_url, service)
+    total = runs.start(action="approve", sections=["review"], actor_account_id=None, observed_at=NOW)["total_changes"]
+    assert runs.decide_next(observed_at=NOW)[0]
+    waiting = [(album["album_key"], row) for page in service.edits_queue_sections()["sections"]["review"]["pages"].values()
+               for album in page["albums"] for row in album["rows"] if row["state"] == "pending"]
+    assert waiting, "the run has more to do"
+    assert _decide_by_hand(service, "approve", "review", *waiting[-1])
+
+    more, done = True, runs.latest()["checked_changes"]
+    while more:
+        more, decided, _undone_by = runs.decide_next(observed_at=NOW)
+        done += decided
+        assert runs.latest()["checked_changes"] <= total
+    assert done < total, "one of them was not the run's"
+    assert runs.latest()["checked_changes"] == total and runs.latest()["completed_at"] is not None
+
+
 def test_a_change_compared_after_the_request_was_not_on_the_page_and_waits(monkeypatch):
     setup_url, service, runs, before, _started = _begun(monkeypatch, "approve", ["review"])
     with isolatedPostgres._connect(setup_url) as connection:
@@ -99,9 +183,11 @@ def test_a_run_over_a_kinds_rest_decides_what_follows_its_place_and_nothing_else
 
     started = service.start_decision_run(action="undo", section=None, actor_account_id=None, seen=queue["seen"], rests=[
         {"section": section, "kind": kind, "after": (albums[0]["sort_title"], albums[0]["album_key"]),
-         "before": len(albums[0]["rows"]), "changes": len(rest)}])
+         "before": sum(row["state"] in ("pending", "approved", "applied") for row in albums[0]["rows"]),
+         "changes": len(rest)}])
 
-    assert started["total"] == len(rest)
+    asked = [row for _key, row in rest if row["state"] in ("pending", "approved", "applied")]
+    assert started["total"] == len(asked)
     while runs.decide_next(observed_at=NOW)[0]:
         pass
     after = _states(service)
@@ -112,7 +198,7 @@ def test_a_run_over_a_kinds_rest_decides_what_follows_its_place_and_nothing_else
     # Beyond them only what is undone together with them: an album's title with its edition, its own fields, its order.
     assert {key[0] for key in changed} == {key[0] for key in asked}, "no other album"
     assert all(key[1] in ("album", "edition", "year", "album_artist") for key in changed - asked)
-    assert runs.latest()["checked_changes"] == len(rest)
+    assert runs.latest()["checked_changes"] == started["total"]
 
 
 def _with_albums_alike(setup_url, service):
@@ -141,7 +227,37 @@ def _unread_rest(service):
                        key=lambda entry: len(entry[1]))
     assert len(albums) > 2
     return {"section": "review", "kind": kind, "after": (albums[0]["sort_title"], albums[0]["album_key"]),
-            "before": len(albums[0]["rows"]), "changes": sum(len(album["rows"]) for album in albums[1:])}, albums[1:], queue["seen"]
+            "before": sum(row["state"] in ("pending", "approved") for row in albums[0]["rows"]),
+            "changes": sum(len(album["rows"]) for album in albums[1:])}, albums[1:], queue["seen"]
+
+
+def test_a_selections_rest_is_counted_whole_after_the_page_decided_a_part_of_the_read_rows(monkeypatch):
+    setup_url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
+    runs.fail(observed_at=NOW)
+    _with_albums_alike(setup_url, service)
+    queue = service.edits_queue_sections()
+    kind, albums = max(((kind, page["albums"]) for kind, page in queue["sections"]["review"]["pages"].items()),
+                       key=lambda entry: len(entry[1]))
+    # Two albums were read. The first is selected and approved by name, the second is not, the unread ones are.
+    picked, kept, unread = albums[0], albums[1], albums[2:]
+    assert unread and {row["state"] for album in albums for row in album["rows"]} == {"pending"}
+    for row in picked["rows"]:
+        assert _decide_by_hand(service, "approve", "review", picked["album_key"], row)
+    waiting = sum(len(album["rows"]) for album in unread)
+
+    started = service.start_decision_run(action="approve", section=None, actor_account_id=None, seen=queue["seen"], rests=[
+        {"section": "review", "kind": kind, "after": (kept["sort_title"], kept["album_key"]),
+         "before": len(kept["rows"]), "changes": waiting}])
+    more, done = True, 0
+    while more:
+        more, decided, _undone_by = runs.decide_next(observed_at=NOW)
+        done += decided
+
+    assert started["total"] == done == waiting, "the ones approved by name take nothing from the rest's total"
+    assert runs.latest()["checked_changes"] == waiting
+    now = {(album["album_key"], row["state"]) for album in service.edits_queue_sections()["sections"]["review"]["pages"][
+        kind]["albums"] for row in album["rows"]}
+    assert now == {(kept["album_key"], "pending"), *((album["album_key"], "approved") for album in (picked, *unread))}
 
 
 def test_a_change_that_came_after_the_page_was_read_is_not_decided_with_the_selection(monkeypatch):

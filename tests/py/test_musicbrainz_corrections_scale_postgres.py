@@ -32,7 +32,8 @@ _READS_SQL = """
     where relname in ('local_albums', 'local_tracks', 'local_album_musicbrainz_releases',
       'local_album_musicbrainz_corrections', 'local_album_musicbrainz_correction_rows',
       'local_album_musicbrainz_correction_decisions', 'local_album_musicbrainz_correction_groups',
-      'musicbrainz_correction_refresh_marks', 'musicbrainz_correction_group_counts', 'musicbrainz_releases');
+      'musicbrainz_correction_refresh_marks', 'musicbrainz_correction_group_counts',
+      'musicbrainz_correction_state_counts', 'musicbrainz_releases');
 """
 
 

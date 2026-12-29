@@ -211,6 +211,34 @@ export class UtilityEditsQueueActions {
     await expect(tab.tables).not.toHaveAttribute('inert', '', { timeout: 30000 });
   }
 
+  // Open the filter's menu once it offers its choices: while the changes are still being counted it says so instead.
+  async openFilter({ timeout = 120000 } = {}) {
+    const tab = this.utilityEditsQueueTab;
+    await expect(async () => {
+      if (await tab.filterMenu.isVisible()) await tab.filterButton.click();
+      await tab.filterButton.click();
+      await expect(tab.filterMenu.getByRole('option').first()).toBeVisible({ timeout: 3000 });
+    }).toPass({ timeout });
+  }
+
+  // Pick (or take away) a choice of the open menu; resolves once the list it leaves is drawn.
+  async pickFilter(name) {
+    const tab = this.utilityEditsQueueTab;
+    await tab.filterOption(name).click();
+    await expect(tab.tables).not.toHaveAttribute('inert', '', { timeout: 30000 });
+  }
+
+  // The number the open menu shows beside a choice.
+  async readFilterNumber(name) {
+    const shown = (await this.utilityEditsQueueTab.filterNumber(name).innerText()).replace(/\D/gu, '');
+    return shown ? Number(shown) : null;
+  }
+
+  async closeFilter() {
+    await this.utilityEditsQueueTab.page.keyboard.press('Escape');
+    await expect(this.utilityEditsQueueTab.filterMenu).toBeHidden();
+  }
+
   // The search box's own clear button: the box is empty and the whole queue is listed again.
   async clearSearch() {
     const tab = this.utilityEditsQueueTab;

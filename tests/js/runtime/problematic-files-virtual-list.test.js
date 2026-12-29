@@ -462,12 +462,12 @@ test('while its scroll bar is held a list takes in no rows read ahead, and lists
   assert.equal(pageListeners.has('pointermove'), false);
 
   pageListeners.get('pointerdown')({ target: list, clientX: 292, clientY: 50 });
-  virtualList.render(makeItems(150), '', { ahead: true, pushes: false });
+  virtualList.render(makeItems(150), 'album-0', { ahead: true, pushes: false, footer: 'Loading more results' });
   frames.splice(0).forEach((frame) => frame());
   assert.equal(spacerAfter(), before, 'the bar stays as long as it was');
-  // The pointer moves with the bar, and another area ends its scroll: still held.
+  // The pointer moves with the bar, and a script's own scroll of the area ends: still held.
   pageListeners.get('pointermove')({ type: 'pointermove', buttons: 1 });
-  pageListeners.get('scrollend')({ type: 'scrollend', target: {} });
+  pageListeners.get('scrollend')?.({ type: 'scrollend', target: list });
   frames.splice(0).forEach((frame) => frame());
   assert.equal(spacerAfter(), before);
 
@@ -476,7 +476,8 @@ test('while its scroll bar is held a list takes in no rows read ahead, and lists
   assert.equal(spacerAfter(), before);
   assert.equal(frames.length, 1);
   frames.splice(0).forEach((frame) => frame());
-  assert.notEqual(spacerAfter(), before, 'the rows read ahead are listed');
+  assert.equal(list.children.at(-1).textContent, 'Loading more results', 'with the status line that came with them');
+  assert.notEqual(list.children.at(-2).style.cssText, before, 'the rows read ahead are listed');
   assert.equal(pageListeners.has('pointermove'), false);
   virtualList.dispose();
 });

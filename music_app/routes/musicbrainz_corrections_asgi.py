@@ -25,6 +25,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
 )
 from music_app.routes.musicbrainz_correction_decisions_asgi import decision_runner
 from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, corrections_writer, file_writes_enabled
+from music_app.services.edits_queue_states import queue_filter
 from music_app.services.musicbrainz_corrections import (
     DATA_CORRECTION_LABEL,
     ROW_ACTIONS,
@@ -62,6 +63,7 @@ _PICKED_NUMBERS = ("disc_number", "track_number")
 _PICKED_LIMIT = 500
 # A decision names at most this many kinds whose changes the page has not read to their end.
 _RESTS_LIMIT = 100
+_NOT_READY = "The changes are still being counted by state. Try again in a moment."
 _REVIEW = "library.metadata_matches.review"
 _MOVE = "library.files.move"
 _WRITE_FILES = "library.files.edit_tags"
@@ -96,25 +98,59 @@ async def list_correction_albums(request: Request, offset: int = 0, limit: int =
     if not isinstance(result, Mapping):
         raise _unavailable()
     items = [_problematic_correction_item(row) for row in result.get("items") or () if isinstance(row, Mapping)]
+    # A search and a page after the first say themselves whether more follow, and such a page names no total.
     total = int(result.get("total") or 0)
-    more = bool(items) and (result.get("more") is True if holding else offset + len(items) < total)
-    return {"items": items, "total": total, "next_offset": offset + len(items) if more else None,
+    more = bool(items) and (result["more"] is True if "more" in result else offset + len(items) < total)
+    return {"items": items, **({"total": total} if "total" in result else {}),
+            "next_offset": offset + len(items) if more else None,
             **({"next_after": _cursor_text(result["last"])} if more and result.get("last") else {})}
 
 
+def _filtered(states: object, left: object, kinds: object) -> dict[str, object]:
+    """The filter a request names, each part comma-separated or a list, as the service's ``wanted``: the stored states
+    of the chosen choices, those of them listed also after they left the queue (``left``), and kinds. Empty with none."""
+    parts = [[name for name in value.split(",") if name] if isinstance(value, str) and len(value) <= 4096 else value
+             for value in (states, left, kinds)]
+    if not all(isinstance(part, list) and len(part) <= _RESTS_LIMIT and all(
+            isinstance(name, str) and 0 < len(name) <= 100 and "\x00" not in name for name in part) for part in parts):
+        raise HTTPException(400, "Invalid filter.")
+    try:
+        return {"wanted": queue_filter(*parts)} if any(parts) else {}
+    except ValueError:
+        raise HTTPException(400, "Invalid filter.") from None
+
+
+@router.get("/edits/filter")
+async def get_edits_queue_filter(request: Request):
+    """The Edits Queue's filter: its choices of state, each with the stored states it holds, and how many changes stand
+    in each stored state and kind (``left_rows``: that left the queue and are still to be written). No counts until
+    ``ready``."""
+    await _require_current_library_owner(request)
+    found = await _call(request, "queue_filter_counts")
+    return {"ready": found["ready"] is True, "choices": found["choices"],
+            "counts": [{field: row[field] for field in ("state", "kind", "rows", "left_rows")} for row in found["counts"]]}
+
+
 @router.get("/edits")
-async def get_edits_queue(request: Request, section: str = "applied", collapsed: str = "", query: str = ""):
+async def get_edits_queue(request: Request, section: str = "applied", collapsed: str = "", query: str = "",
+                          states: str = "", left: str = "", kinds: str = ""):
     """The Edits Queue's Data Correction tab in one read: each kind with its album and row counts, and the
     first page of each kind not ``collapsed`` (comma-separated kinds; those load when opened). With a ``query``
     (the search box), only the changes it finds, every one of them in this read whatever is ``collapsed``, and
-    ``partial`` when it found more than it reads."""
+    ``partial`` when it found more than it reads. With ``states`` or ``kinds`` (_filtered; the one-page queue
+    only), of all that only the filter's changes."""
     await _require_current_library_owner(request)
     hidden = frozenset(kind for kind in collapsed.split(",") if kind) if len(collapsed) <= 1024 else None
     if (section not in SECTIONS and section != "all") or hidden is None or not _is_query(query):
         raise HTTPException(400, "Invalid Edits Queue section.")
     searched = {"query": query} if query.strip() else {}
+    filtered = _filtered(states, left, kinds)
+    if filtered and section != "all":
+        raise HTTPException(400, "Invalid filter.")
     if section == "all":  # The one-page Edits Queue: both sections, waiting for approval first.
-        result = await _call(request, "edits_queue_sections", collapsed=hidden, **searched)
+        result = await _call(request, "edits_queue_sections", collapsed=hidden, **searched, **filtered)
+        if result is None:
+            raise HTTPException(409, _NOT_READY)
         body = {"sections": {name: _queue_section(part) for name, part in (result.get("sections") or {}).items()}}
     else:
         result = await _call(request, "edits_queue", section=section, collapsed=hidden, **searched)
@@ -124,7 +160,8 @@ async def get_edits_queue(request: Request, section: str = "applied", collapsed:
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
-            "flat_ready": result.get("flat_ready") is True,
+            "flat_ready": result.get("flat_ready") is True, "states_ready": result.get("states_ready") is True,
+            "choices": result.get("choices") or [],
             "refreshing": _queue_progress(result.get("refreshing")), "deciding": result.get("deciding"),
             **({"seen": _seen_text(result["seen"])} if result.get("seen") else {}), **_write_state(request)}
 
@@ -220,17 +257,19 @@ async def matcher_notice(request: Request) -> dict[str, object] | None:
 
 
 @router.get("/flat")
-async def get_edits_queue_flat_page(request: Request, after: str = "", limit: int = 50, through: str = ""):
+async def get_edits_queue_flat_page(request: Request, after: str = "", limit: int = 50, through: str = "",
+                                    states: str = "", left: str = "", kinds: str = ""):
     """A page of the Flat view: every kind's changes of at most ``limit`` albums and loose tracks (ending at about 50
     rows) in the stored order, each album once per section and kind; ``after`` is the previous page's ``next_after``.
     Read through an album (``through``, its key), the page says whether it ``reached`` it. Read only while the queue
-    says ``flat_ready``."""
+    says ``flat_ready``. With ``states`` or ``kinds``, only the filter's changes."""
     await _require_current_library_owner(request)
     cursor = _flat_cursor(after) if after else None
     if not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
             or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)):
         raise HTTPException(400, "Invalid page.")
-    page = await _call(request, "edits_queue_flat_page", after=cursor, limit=limit, through=through or None)
+    filtered = _filtered(states, left, kinds)
+    page = await _call(request, "edits_queue_flat_page", after=cursor, limit=limit, through=through or None, **filtered)
     after_page = page["next"]
     return {"albums": [{**shown, "section": album["section"]}
                        for album, shown in zip(page["albums"], _queue_page(page)["albums"], strict=True)],
@@ -254,18 +293,20 @@ def _flat_cursor(after: str) -> dict[str, object] | None:
 
 @router.get("/edits/{kind}")
 async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
-                               limit: int = 50, through: str = "", seen: str = ""):
+                               limit: int = 50, through: str = "", seen: str = "",
+                               states: str = "", left: str = "", kinds: str = ""):
     """A page of albums of one kind (at most ``limit``, ending at about 50 rows), each with its rows; ``after`` is
     the previous page's ``next_after``. Read through an album (``through``, its key: the queue opened at its row),
     the page says whether it ``reached`` it, so no read goes past it. With ``seen`` (the queue's own read), a change
-    stored after that read is marked ``late``."""
+    stored after that read is marked ``late``. With ``states`` or ``kinds``, only the filter's changes."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
     place = _seen_place(seen) if seen else None
     if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
             or (seen and place is None) or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)):
         raise HTTPException(400, "Invalid page.")
-    page = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit,
+    filtered = _filtered(states, left, kinds)
+    page = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit, **filtered,
                        **({"through": through} if through else {}), **({"seen": place} if place else {}))
     return {**_queue_page(page), **({"reached": page["reached"] is True} if through else {})}
 
@@ -316,15 +357,23 @@ async def decide_rows(action: str, request: Request):
     but for a Redo, every change of the queue this action is for ({"all": true}, or of one section with "section"), or a
     selection's changes the page has not read ({"rests": [{"section", "kind", "after", "before", "changes"}], "seen"}: of
     each kind what follows its last page read, a page's ``next_after`` or null for all of it, and how many of the kind the
-    page knows before and after that place; ``seen`` as the queue's read gave it, nothing newer is decided): 202 with the
-    run that decides them in the background, refused while one goes."""
+    page knows before that place that the action still decides, and how many after it;
+    ``seen`` as the queue's read gave it, nothing newer is decided): 202 with the run that decides them in the background, refused while one goes. Both also with the ``filter`` the page is read by
+    ({"states", "left", "kinds"}): only its changes."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
+    filtered = {}
+    if isinstance(body, Mapping) and "filter" in body and ("all" in body or "rests" in body):
+        named = body["filter"]
+        if not isinstance(named, Mapping) or set(named) != {"states", "left", "kinds"}:
+            raise HTTPException(400, "Invalid filter.")
+        filtered = _filtered(named["states"], named["left"], named["kinds"])
+        body = {key: value for key, value in body.items() if key != "filter"}
     if action in ROW_ACTIONS and isinstance(body, Mapping) and set(body) == {"rests", "seen"}:
         rests, seen = _selected_rests(body["rests"], ROW_ACTIONS[action][1]), _seen_place(body["seen"])
         if rests is None or seen is None:
             raise HTTPException(400, "Invalid data correction request.")
-        return await _start_decision_run(request, action, None, actor.account_id, rests=rests, seen=seen)
+        return await _start_decision_run(request, action, None, actor.account_id, rests=rests, seen=seen, **filtered)
     section = body.get("section") if isinstance(body, Mapping) and isinstance(body.get("section"), str) else None
     # An album in one file approved from its dialog also names the format the dialog showed ("split_format"); the
     # service keeps it only for a file that is converted, and only as one of the allowed formats.
@@ -337,7 +386,7 @@ async def decide_rows(action: str, request: Request):
             or (rows is None and not everything) or (everything and action == "redo"):
         raise HTTPException(400, "Invalid data correction request.")
     if everything:
-        return await _start_decision_run(request, action, section, actor.account_id)
+        return await _start_decision_run(request, action, section, actor.account_id, **filtered)
     # Approving a split (alone, from its dialog) moves files, and a CUE sheet writes one: only where that is allowed.
     if action == "approve" and any(row["field"] == SPLIT_FIELD for row in rows) \
             and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):

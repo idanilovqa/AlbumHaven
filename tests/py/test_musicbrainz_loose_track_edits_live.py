@@ -228,6 +228,74 @@ def test_live_applied_titles_leave_the_queue_when_cleared_and_after_their_days(w
     assert edits.counts(now=NOW + timedelta(days=400))[0] == {"review": (1, 1)}
 
 
+def test_live_the_time_of_a_loose_tracks_decisions_is_printed(watcher_repair_inventory, capsys):
+    """What one decision and one write's record take, for a comparison between commits; it asserts their effect only."""
+    import time
+
+    tracks = _seed(watcher_repair_inventory, *["review"] * 40)
+    edits = _edits(watcher_repair_inventory)
+    taken = []
+    for track in tracks:
+        started = time.perf_counter()
+        assert edits.decide(decision="approved", from_states=("pending",), picked=[_picked(track)],
+                            actor_account_id=None, now=NOW) == 1
+        taken.append(time.perf_counter() - started)
+    taken.sort()
+    with capsys.disabled():
+        print(f"\n[loose-decision] median {taken[len(taken) // 2] * 1000:.2f} ms, slowest {taken[-1] * 1000:.2f} ms"
+              f" over {len(taken)} decisions", flush=True)
+    assert edits.counts(now=NOW)[0] == {"review": (40, 40)}
+
+
+def _totals(fixture):
+    """The loose changes' stored totals by section (0961), as the filter's menu reads them."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return {row["section"]: int(row["rows"]) for row in connection.execute(
+            "select section, sum(row_count) as rows from library.musicbrainz_correction_state_counts"
+            " where grouping = 'loose_track' group by section having sum(row_count) <> 0").fetchall()}
+
+
+def _filtered(edits, states, left=(), section="review"):
+    from music_app.services.edits_queue_states import queue_filter
+
+    rows, _more = edits.page(section=section, after=None, limit=50, now=NOW + timedelta(seconds=1),
+                             queue_filter=queue_filter(states, left, ()))
+    return _shown(rows)
+
+
+def test_live_the_stored_totals_follow_every_change_and_a_filtered_page_lists_what_they_count(watcher_repair_inventory):
+    certain, kept, review, waiting = _seed(watcher_repair_inventory, "certain", "certain", "review", "review")
+    edits = _edits(watcher_repair_inventory)
+    assert _totals(watcher_repair_inventory) == {"state_applied": 2, "state_pending": 2}
+
+    decide = dict(actor_account_id=None, now=NOW)
+    assert edits.decide(decision="approved", from_states=("pending",), picked=[_picked(review)], **decide) == 1
+    assert edits.decide(decision="undone", from_states=("applied",), picked=[_picked(certain)], **decide) == 1
+    assert _totals(watcher_repair_inventory) == {
+        "state_applied": 1, "state_approved": 1, "state_pending": 1, "state_undone": 1}
+    assert _filtered(edits, ["state_approved"]) == [(review, [("title", "approved")])]
+    assert _filtered(edits, ["state_pending"]) == [(waiting, [("title", "pending")])]
+    assert sorted(_filtered(edits, ["state_applied", "state_undone"], section="applied")) == sorted([
+        (certain, [("title", "undone")]), (kept, [("title", "applied")])])
+
+    # Cleared, the applied ones leave the queue; the refresh then marks them, and the one still to be written stays
+    # counted and listed for a filter that lists those.
+    assert edits.clear_applied(now=NOW) == 2
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        MusicBrainzCorrectionsPostgresRepository._mark_left_loose(connection)
+        connection.commit()
+    assert _totals(watcher_repair_inventory) == {"state_approved": 1, "state_pending": 1, "state_left_applied": 1}
+    assert _filtered(edits, ["state_applied", "state_undone"], section="applied") == []
+    assert _filtered(edits, ["state_applied"], ["state_applied"], section="applied") == [(kept, [("title", "applied")])]
+
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        connection.execute("delete from library.local_track_musicbrainz_corrections")
+        connection.commit()
+    assert _totals(watcher_repair_inventory) == {}
+
+
 def test_live_a_run_over_the_loose_tracks_rest_leaves_those_already_read(watcher_repair_inventory):
     from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
 
@@ -258,6 +326,30 @@ def test_live_a_run_over_the_loose_tracks_rest_leaves_those_already_read(watcher
         [("title", "pending")], [("title", "approved")], [("title", "approved")]]
 
 
+def test_live_undo_all_counts_and_undoes_the_loose_tracks_written_changes_too(watcher_repair_inventory):
+    from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
+
+    written, _applied, undone = _seed(watcher_repair_inventory, "certain", "certain", "certain")
+    edits = _edits(watcher_repair_inventory)
+    assert edits.decide(decision="undone", from_states=("applied",), picked=[_picked(undone)], actor_account_id=None, now=NOW) == 1
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        connection.execute("update library.local_track_musicbrainz_corrections set written_at = %s where track_id = %s",
+                           (NOW, written))
+        connection.commit()
+    assert _totals(watcher_repair_inventory) == {"state_applied": 1, "state_written": 1, "state_undone": 1}
+    runs = MusicBrainzCorrectionDecisionRuns(watcher_repair_inventory.config, connect=isolatedPostgres._connect)
+
+    started = runs.start(action="undo", sections=["review", "applied"], actor_account_id=None, observed_at=NOW)
+    more, done = True, 0
+    while more:
+        more, decided, _undone_by = runs.decide_next(observed_at=NOW)
+        done += decided
+
+    assert started["total_changes"] == done == 2, "the written and the applied one, not the undone one"
+    assert _totals(watcher_repair_inventory) == {"state_undone": 3}
+    assert runs.start(action="undo", sections=["review", "applied"], actor_account_id=None, observed_at=NOW) is None
+
+
 def test_live_approve_all_and_undo_all_decide_the_loose_tracks_by_track_as_the_headings_count_them(
         watcher_repair_inventory, monkeypatch):
     from music_app.services import musicbrainz_correction_decision_runs as decision_runs
@@ -284,12 +376,18 @@ def test_live_approve_all_and_undo_all_decide_the_loose_tracks_by_track_as_the_h
     total, checked = decide("approve", ["review"])
 
     assert total == edits.counts(now=NOW)[0]["review"][1] == 4
-    assert checked == sorted(checked) and checked[1:4] == [2, 3, 4] and checked[-1] == 4
+    assert checked == sorted(checked) and checked[1:4] == [2, 3, 3] and checked[-1] == 4
     assert _shown(edits.page(section="review", after=None, limit=9, now=NOW)[0]) == [
         (first, [("title", "approved"), ("year", "approved")]), (second, [("title", "approved")]),
         (asked_again, [("title", "pending")])], "one compared after the request was not on the page"
 
-    assert decide("undo", ["review", "applied"])[0] == 5
+    assert decide("approve", ["review"])[0] == 1, "the approved ones are not counted again"
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        connection.execute("update library.local_track_musicbrainz_corrections set written_at = %s where track_id = %s",
+                           (NOW, second))
+        connection.commit()
+    total, checked = decide("undo", ["review", "applied"])
+    assert total == 5 and checked[-2:] == [4, 5], "a written one is undone, and counted, as an applied one"
     assert {state for _track, changes in _shown(edits.page(section="applied", after=None, limit=9, now=NOW)[0])
             for _field, state in changes} == {"undone"}
     assert certain in [row["track_id"] for row in edits.page(section="applied", after=None, limit=9, now=NOW)[0]]

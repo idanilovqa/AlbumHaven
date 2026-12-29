@@ -3437,9 +3437,9 @@ function syncTagEditorPendingChanges() {
     els.albumInput.removeAttribute('aria-describedby');
   }
   if (els.applyButton) {
-    els.applyButton.disabled = state.tagEditor.activeView === 'cue'
+    els.applyButton.disabled = Boolean(state.tagEditor.changedAlbum) || (state.tagEditor.activeView === 'cue'
       ? !state.tagEditor.cueDraft
-      : pendingPaths.size === 0 || !syncTagEditorCollectionFields();
+      : pendingPaths.size === 0 || !syncTagEditorCollectionFields());
   }
   els.list?.querySelectorAll('[data-tag-editor-track]').forEach((button) => {
     const path = String(button.getAttribute('data-tag-editor-track') || '');
@@ -4184,6 +4184,18 @@ function renderTagEditor(options = {}) {
         sourceRestoreAction,
       ].filter(Boolean).join(''),
     })}</div>` : '';
+    // An album that changed under the editor outranks the CUE note: nothing here can be applied until the reload.
+    if (state.tagEditor.changedAlbum) {
+      els.cueAlert.hidden = false;
+      els.cueAlert.innerHTML = buildOnPageAlertHtml({
+        severity: 'warning',
+        message: TAG_EDITOR_ALBUM_CHANGED_MESSAGE,
+        actionsPlacement: 'inline',
+        actionsHtml: ButtonComponent.renderButton({
+          label: 'Reload', size: 'small', quiet: true, attributes: { 'data-reload-changed-tag-editor-album': '1' },
+        }),
+      });
+    }
   }
   if (showCue) {
     const focusedIdentity = getTagEditorFocusedPath();
@@ -4222,6 +4234,7 @@ function renderTagEditor(options = {}) {
       els.applyButton.removeAttribute('data-apply-cue-metadata');
       els.applyButton.setAttribute('data-open-tag-edit-confirm', '1');
     }
+    if (state.tagEditor.changedAlbum) els.applyButton.disabled = true;
   }
 
   if (els.subtitle) {

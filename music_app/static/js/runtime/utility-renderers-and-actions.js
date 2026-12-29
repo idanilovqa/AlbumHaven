@@ -90,7 +90,9 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       });
     }
     if (problematicFilesVirtualList) {
-      problematicFilesVirtualList.render(items, selectedKey, { footer: listFooter });
+      // While its scroll bar is held the list stays as long as it is, so the bar does not move under the hand: a page
+      // that arrives meanwhile is listed once the bar is let go.
+      problematicFilesVirtualList.render(items, selectedKey, { footer: listFooter, ahead: true, pushes: false });
       // A refresh can move the track's album; keep it in view until the user scrolls.
       if (state.utility.focusedTrackPath) problematicFilesVirtualList.reveal(selectedKey);
     } else if (!retainTree) {

@@ -20,7 +20,8 @@ def use_made_up_song_files(monkeypatch) -> None:
 
     def read(repair_jobs, _workers):
         held.update({path: {field: _shown(entry, field) for field in repairs} for path, entry, repairs in repair_jobs})
-        return {path: HeldTags({}, dict(repairs)) for path, _entry, repairs in repair_jobs}
+        return edit_workflows.HeldTagsByPath(
+            {path: HeldTags({}, dict(repairs)) for path, _entry, repairs in repair_jobs})
 
     def write(apply_repairs_worker, *args):
         workers.append(apply_repairs_worker)

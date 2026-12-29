@@ -308,17 +308,50 @@ def test_a_file_held_for_a_moment_before_the_save_is_read_once_it_is_free(tmp_pa
     assert held == {str(path): HeldTags({"title": ["Old"]}, {"title": "New"})}
 
 
-def test_a_file_that_cannot_be_read_before_the_save_is_not_written(tmp_path, hold, writes, pauses):
-    """The save could not put it back. The page says what it says of any file that cannot be written."""
+def test_a_save_waits_no_longer_for_reading_and_writing_together_than_for_writing(tmp_path, hold, writes):
+    """Free after two pauses of the read, then held again: the write has only the rest of the three seconds."""
     path = _mp3(tmp_path / "01.mp3")
+    first = hold(path, _NOTHING)
+    waited = []
+
+    def pause(seconds):
+        waited.append(seconds)
+        if len(waited) == 2:
+            first.release()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(edit_workflows, "sleep", pause)
+        jobs = [(str(path), {"path": str(path), "title": "Old"}, {"title": "New"})]
+        held = edit_workflows.read_held_tags(jobs, 1)
+        assert held.wait_left == pytest.approx(3.0 - sum(waited)) and len(waited) == 2
+        hold(path, _READING)
+        patch.setattr(edit_workflows, "read_held_tags", lambda *_args: held)
+        _changed, failure = _save([path], writes.write, workers=1)
+
+    assert failure["failure_stage"] == "media_write" and _title(path) == "Old"
+    assert sum(waited) == pytest.approx(3.0)
+
+
+def test_a_file_that_cannot_be_read_before_the_save_is_neither_written_nor_put_back(
+    tmp_path, hold, writes, pauses, monkeypatch,
+):
+    """The save could not put it back. The page says what it says of any file that cannot be written."""
+    path, other = _mp3(tmp_path / "01.mp3"), _mp3(tmp_path / "02.mp3")
     size, modified = path.stat().st_size, path.stat().st_mtime
     held = hold(path, _NOTHING)
+    put_back, put_back_tags = [], edit_workflows.put_back_tags_worker
 
-    _changed, failure = _save([path], writes.write)
+    def noted(raw_path, tags):
+        put_back.append(raw_path)
+        put_back_tags(raw_path, tags)
+
+    monkeypatch.setattr(edit_workflows, "put_back_tags_worker", noted)
+    _changed, failure = _save([path, other], writes.write)
     held.release()
 
     assert (failure["edit_outcome"], failure["failure_stage"]) == ("failed_rolled_back", "media_write")
-    assert writes.tried == [] and _title(path) == "Old"
+    assert writes.tried == put_back == [str(other)]
+    assert _title(path) == _title(other) == "Old"
     assert (path.stat().st_size, path.stat().st_mtime) == (size, modified)
 
 

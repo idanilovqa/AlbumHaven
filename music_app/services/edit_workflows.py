@@ -58,8 +58,8 @@ class HeldFilePatience(local):
     """How long one save still waits for files other programs hold: about 3 s per writer thread, all its files
     together. A held file met after that gets one try, so an album of them never waits file after file."""
 
-    def __init__(self) -> None:
-        self.left = _HELD_FILES_WAIT_SECONDS
+    def __init__(self, left: float = _HELD_FILES_WAIT_SECONDS) -> None:
+        self.left = left
 
     def pause(self, seconds: float) -> bool:
         """Wait, no longer than what is left; False once nothing is."""
@@ -91,23 +91,33 @@ def put_back_media_tags(
     )
 
 
-def read_held_tags(
-    repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], workers: int,
-) -> dict[str, HeldTags | Exception]:
+class HeldTagsByPath(dict[str, "HeldTags | Exception"]):
+    """What `read_held_tags` found, and how long a writer may still wait for held files after it: one save waits no
+    longer for reading and writing together than for writing alone."""
+
+    wait_left = _HELD_FILES_WAIT_SECONDS
+
+
+def read_held_tags(repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], workers: int) -> HeldTagsByPath:
     """What each file holds of the tags its job writes, read on the save's own workers before the first write. Another
     program may hold a file for a moment, so the read waits as a write does. One that stays unreadable gives its
     error: the save does not write it, as it could not put it back."""
     patience = HeldFilePatience()
+    found = HeldTagsByPath()
 
-    def read(job: tuple[str, JsonDict, dict[str, str]]) -> HeldTags | Exception:
+    def read(job: tuple[str, JsonDict, dict[str, str]]) -> tuple[HeldTags | Exception, float]:
         path, _entry, repairs = job
         try:
-            return write_media_tags_retrying_transient_errors(read_file_tags, path, repairs, patience=patience)
+            held = write_media_tags_retrying_transient_errors(read_file_tags, path, repairs, patience=patience)
         except Exception as exc:
-            return exc
+            held = exc
+        return held, patience.left
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        return dict(zip((job[0] for job in repair_jobs), pool.map(read, repair_jobs)))
+        for (path, _entry, _repairs), (held, left) in zip(repair_jobs, pool.map(read, repair_jobs)):
+            found[path] = held
+            found.wait_left = min(found.wait_left, left)
+    return found
 
 
 def _error_chain(exc: BaseException) -> Iterator[BaseException]:
@@ -493,7 +503,7 @@ def _run_edit_jobs(
     failure_prefix: str,
     edit_write_workers: int,
     keep_saved_files: Callable[[BaseException], bool] | None = None,
-    held_tags: Mapping[str, HeldTags | Exception],
+    held_tags: HeldTagsByPath,
     verified_media_write: Callable[..., AbstractContextManager[None]] | None = None,
     file_stages: list[dict[str, float]] | None = None,
     left_alone: dict[str, str] | None = None,
@@ -510,7 +520,7 @@ def _run_edit_jobs(
     future_map = {}
     completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]] = []
     failures: list[tuple[int, str, Exception]] = []
-    patience = HeldFilePatience()
+    patience = HeldFilePatience(held_tags.wait_left)
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
             future = executor.submit(

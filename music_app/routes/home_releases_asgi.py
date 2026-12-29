@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 from datetime import date
+from functools import partial
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -25,6 +27,9 @@ _NO_STORE = {"Cache-Control": "no-store, max-age=0"}
 _IMAGE_CACHE = {"Cache-Control": "private, max-age=86400"}
 _REMOVE_ACTION = "library.releases.remove"
 _SITE_BODY_BYTES = 4096
+# A page of cards asks for its pictures at once and a site may take seconds for each: they share a few threads of
+# their own, so the app's other requests never wait for them.
+_IMAGE_THREADS = CapacityLimiter(8)
 
 
 def _catalog(request: Request) -> PostgresReleaseCatalog:
@@ -157,7 +162,7 @@ async def add_release_site(request: Request) -> JSONResponse:
         return _invalid("invalid_site_address")
     if site_host(address) in BUILT_IN_HOSTS:
         return _invalid("site_already_listed", 409)
-    user_agent = str(_policy_config(request).get("MUSICBRAINZ_USER_AGENT") or "AlbumHaven")
+    user_agent = str(request.app.state.config.get("MUSICBRAINZ_USER_AGENT") or "AlbumHaven")
     try:
         site = await run_in_threadpool(_add_site, _catalog(request), account_id, address, user_agent)
     except Exception as error:
@@ -228,15 +233,11 @@ async def _image(request: Request, source: str, *, preview: bool) -> Response:
     """A picture from the address the refresh stored (never one the client names)."""
     if not source:
         return Response(status_code=404, headers=_NO_STORE)
-    config = _policy_config(request)
-    if preview:
-        payload, mime_type = await run_in_threadpool(
-            remote_cover_card_preview, source, config=config, fetch=fetch_remote_cover_bytes,
-        )
-    else:
-        payload, mime_type = await run_in_threadpool(
-            fetch_remote_cover_bytes, source, config=config, user_agent=str(config["MUSICBRAINZ_USER_AGENT"]),
-        )
+    # The app's own settings: the sign-in ones (_policy_config) do not name the app to the picture's site.
+    config = request.app.state.config
+    read = (partial(remote_cover_card_preview, source, config=config, fetch=fetch_remote_cover_bytes) if preview
+            else partial(fetch_remote_cover_bytes, source, config=config))
+    payload, mime_type = await to_thread.run_sync(read, limiter=_IMAGE_THREADS)
     if payload is None:
         return Response(status_code=502, headers=_NO_STORE)
     return Response(payload, media_type=mime_type, headers=_IMAGE_CACHE)

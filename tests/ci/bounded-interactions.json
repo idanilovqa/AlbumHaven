@@ -5653,6 +5653,46 @@
       "rollback": "Remove showHomeRecentMenu; a Recent card then has no right-click menu."
     },
     {
+      "id": "js:runtime/home-releases.js#bindHomeReleaseWarmth",
+      "action": "A pointer entering a release's card reads that release's track list ahead of the click, once per card, two at a time; of a quick move over many cards only the last one is read after them",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/home-releases.js#bindHomeReleaseWarmth:event:pointerover"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/home-releases.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/home/releases/*"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 20,
+        "production": 600
+      },
+      "budgets": {
+        "requests": 3
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/added-release-cards.test.js",
+      "testIdentity": "request capture: a pointer over release cards reads each track list once, two at a time, before the click",
+      "performanceTargets": [],
+      "rollback": "Remove bindHomeReleaseWarmth; a release's track list is then read at the click."
+    },
+    {
       "id": "js:runtime/home-releases.js#ensureHomeReleaseMenu",
       "action": "Choose Add to Library or Remove from Library in a release card's menu",
       "entrypoints": [

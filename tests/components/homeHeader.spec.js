@@ -1,0 +1,135 @@
+// Home's header and Recent, drawn by the app's own scripts and stylesheets in the page's order: the shared dropdown fills
+// its row in a stylesheet that loads after Home's, so only the real order shows the width a user sees.
+const fs = require('node:fs');
+const path = require('node:path');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { expandTemplate } = require('./templateSource.js');
+
+const root = path.resolve(__dirname, '../../music_app');
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const stylesheets = [...expandTemplate('index.html').matchAll(/<link rel="stylesheet" href="[^"]*?(css\/[\w./-]+\.css)/g)].map(link => link[1]);
+const RUNTIME = ['alert-components.js', 'album-artbox.js', 'in-page-tabs.js', 'gallery-main-components.js', 'gallery-main-state.js',
+  'trigger-anchor.js', 'gallery-main-interactions.js', 'gallery-card-component.js', 'release-countdown.js', 'virtual-artist-grid.js',
+  'player-and-waveform.js', 'home-releases.js', 'mobile-home.js'];
+const album = (number, seconds) => ({ key: `local::${number}`, name: `Album ${number}`, album_artist: 'Gypsum Quay', year: 1993,
+  preview_only: true, track_count_preview: 35, total_duration_seconds: seconds, play_count: 20, rating: number % 2 ? 10 : null });
+
+async function openHome(page, { width, name = 'Listener' }) {
+  await page.setViewportSize({ width, height: 844 });
+  await page.route('http://home.test/home/shop-editions', route => route.fulfill({ json: { ok: true, albums: [
+    { artist: 'Gypsum Quay', title: 'Salt', date: '2027-01-20', image_url: '/gone.jpg', preorder: true, editions: [{ format: 'LP', name: 'LP', shops: [{ shop: 'Burning Shed', url: 'https://example.test/a' }] }] },
+    { artist: 'Gypsum Quay', title: 'Lime', date: '2027-01-21', image_url: '', preorder: true, editions: [{ format: 'CD', name: 'CD', shops: [{ shop: 'Just For Kicks', url: 'https://example.test/b' }] }] },
+  ] } }));
+  await page.route('http://home.test/gone.jpg', route => route.fulfill({ status: 502, body: '' }));
+  await page.route(/home\.test\/(?!gone|home\/shop)/, route => (route.request().url().includes('/home/recent-albums')
+    ? route.fulfill({ json: { ok: true, albums: [album(1, 7565), album(2, 2714), album(3, 4259)] } })
+    : route.fulfill({ contentType: 'text/html', body: `<!doctype html><html data-appearance-mode="dark"><body>
+      <main id="shell-main-surface" class="shell-main-surface"><header class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery" data-gallery-bar-layout="mobile-primary">
+        <button type="button" class="action-button action-button--bare mobile-bar-action" id="mobile-library-button" aria-label="Open library navigation"></button>
+        <div class="gallery-bar__context"><div class="gallery-bar__title"><span data-gallery-context-name></span><span data-gallery-context-metadata hidden></span></div><span class="gallery-bar__summary" data-gallery-context-summary></span></div>
+        <div class="gallery-bar__actions"></div></header>
+        <section id="mobile-home" class="mobile-home" data-account-name="${name}" hidden></section></main>
+      <div class="gallery-anchored-menu" id="home-recent-period-menu" data-trigger-anchor-context="content" role="group" aria-label="Recent period" hidden></div>
+      <div class="gallery-anchored-menu" id="home-shop-sort-menu" data-trigger-anchor-context="content" role="group" aria-label="Sort shop editions" hidden></div>
+      </body></html>` })));
+  await page.goto('http://home.test/');
+  for (const file of stylesheets) await page.addStyleTag({ content: read(`static/${file}`) });
+  await page.addScriptTag({ content: `
+    var state = { gallery: { mainState: { view: 'cards' } }, view: { query: '', selected_artist: '' }, ui: {} };
+    function escapeHtml(value) { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'); }
+    function usesMobilePageLayout() { return innerWidth <= 900; }
+    function albumHasDisplayCover() { return false; }
+    function getSurfaceFramedAlbumCardKey() { return ''; }
+    function showMobileGalleryPinchHint() {}
+    function buildAddReleaseSiteButtonHtml(id) { return '<button type="button" class="home-add-site" id="' + id + '">+</button>'; }
+    window.AlbumHavenCapabilities = { allows: () => true };` });
+  for (const file of RUNTIME) await page.addScriptTag({ content: read(`static/js/runtime/${file}`) });
+  await page.evaluate(() => { document.addEventListener('click', event => handleHomeReleasesClick(event)); syncMobileHome(); });
+  await expect(page.locator('#mobile-home .album-card')).toHaveCount(3);
+}
+
+for (const width of [1660, 390, 320]) {
+  test(`Home's Recent period is a small dropdown in the header at ${width} px`, async ({ page }) => {
+    await openHome(page, { width, name: 'The Improbable Orchestra of the Seventeen Quiet Harbours and Their Friends' });
+    const control = page.locator('.home-section-dropdown');
+    const field = page.getByRole('combobox', { name: 'Recent period' });
+    await expect(field).toHaveValue('Last 7 days');
+    const box = await control.boundingBox();
+    const bar = await page.locator('[data-gallery-bar]').boundingBox();
+    const title = await page.locator('[data-gallery-context-name]').boundingBox();
+    const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
+    expect(box.width).toBeCloseTo(142, 0);
+    expect(box.x + box.width).toBeCloseTo(bar.x + bar.width, 0);
+    expect(box.y, 'inside the header').toBeGreaterThanOrEqual(bar.y - 0.5);
+    // To the right of the tabs; on a phone, where the tabs fill their row, on the name line.
+    const [beside, line] = width > 900 ? [tabs, 'the tabs'] : [title, 'the name'];
+    expect(beside.x + beside.width, `beside ${line}`).toBeLessThanOrEqual(box.x);
+    expect(Math.abs((beside.y + beside.height / 2) - (box.y + box.height / 2)), `on the line of ${line}`).toBeLessThanOrEqual(6);
+    await expect(page.locator('#mobile-home').getByText(/Top (tracks|albums|artists)|Nothing to show yet/i)).toHaveCount(0);
+
+    await field.click();
+    const menu = page.locator('#home-recent-period-menu');
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole('button')).toHaveText(['Last 7 days', 'Last month', 'Last 6 months', 'Last year']);
+    const panel = await menu.boundingBox();
+    expect(Math.abs(panel.x + panel.width - box.x - box.width), 'the menu hangs from the dropdown').toBeLessThanOrEqual(1);
+    expect(Math.abs(panel.y - box.y - box.height)).toBeLessThanOrEqual(2);
+    expect(panel.x).toBeGreaterThanOrEqual(0);
+    await menu.getByRole('button', { name: 'Last month' }).click();
+    await expect(menu).toBeHidden();
+    await expect(field).toHaveValue('Last month');
+
+    await page.getByRole('tab', { name: 'Upcoming releases' }).click();
+    await expect(control).toBeHidden();
+    await page.getByRole('tab', { name: 'Recent', exact: true }).click();
+    await expect(control).toBeVisible();
+  });
+}
+
+for (const width of [1660, 1100, 390]) {
+  test(`Shop editions keeps its sort and filters in the header, small and beside each other, at ${width} px`, async ({ page }) => {
+    await openHome(page, { width });
+    await page.getByRole('tab', { name: 'Shop editions' }).click();
+    const sort = page.getByRole('combobox', { name: 'Sort shop editions' });
+    const vinyl = page.getByRole('button', { name: 'Vinyl' });
+    await expect(page.getByRole('combobox', { name: 'Recent period' })).toBeHidden();
+    const bar = await page.locator('[data-gallery-bar]').boundingBox();
+    const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
+    const sortBox = await page.locator('.home-shop-controls .home-section-dropdown').boundingBox();
+    const pill = await vinyl.boundingBox();
+    expect(sortBox.width).toBeCloseTo(168, 0);
+    expect(pill.width, 'a pill is as wide as its word').toBeLessThanOrEqual(80);
+    expect(Math.abs((pill.y + pill.height / 2) - (sortBox.y + sortBox.height / 2)), 'one line').toBeLessThanOrEqual(2);
+    expect(sortBox.y + sortBox.height, 'inside the header').toBeLessThanOrEqual(bar.y + bar.height + 0.5);
+    if (width === 1660) expect(sortBox.x, 'to the right of the tabs').toBeGreaterThanOrEqual(tabs.x + tabs.width);
+    else expect(sortBox.y, 'under the tabs').toBeGreaterThanOrEqual(tabs.y + tabs.height);
+
+    await vinyl.click();
+    await expect(vinyl).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.home-shop-album')).toHaveCount(1);
+    await expect(page.locator('.home-shop-tag')).toHaveText(['Burning Shed']);
+    const album = await page.locator('.home-shop-album').boundingBox();
+    const host = await page.locator('#mobile-home').boundingBox();
+    expect(album.width).toBeLessThanOrEqual(880);
+    expect(Math.abs((album.x + album.width / 2) - (host.x + host.width / 2)), 'centred').toBeLessThanOrEqual(8);
+    // A picture its shop no longer gives shows our own art, never the browser's broken image.
+    await expect(page.locator('.home-shop-album img')).toHaveCount(0);
+    await expect(page.locator('.home-shop-album__cover .album-artbox svg')).toBeVisible();
+  });
+}
+
+test('a Recent card shows its length in hours from one hour on, and its plays under a separator', async ({ page }) => {
+  await openHome(page, { width: 1660 });
+  await expect(page.locator('#mobile-home .album-length')).toHaveText(['2h 6m', '45:14', '1h 10m']);
+  const card = page.locator('#mobile-home .album-card').first();
+  const length = await card.locator('.album-length').boundingBox();
+  const line = await card.locator('.home-card-separator').boundingBox();
+  const plays = await card.locator('.home-recent-plays').boundingBox();
+  await expect(card.locator('.home-recent-plays')).toHaveText('20 plays');
+  expect(line.y).toBeGreaterThan(length.y + length.height);
+  expect(line.y - plays.y).toBeLessThanOrEqual(5);
+  // At the card's bottom, so the plays of a row's cards stand on one line whatever their titles take.
+  const cardBox = await card.boundingBox();
+  expect(cardBox.y + cardBox.height - plays.y - plays.height).toBeLessThanOrEqual(14);
+  expect(plays.height).toBeGreaterThan(line.height + 12);
+});

@@ -236,7 +236,7 @@ test('personal Home is distinct from the explicit All Artists route', () => {
   assert.equal(context.shouldShowMobileHome(), false);
 });
 
-test('phone Home renders Top albums and Top Artists disabled with Top tracks selected (NEW-001)', () => {
+test('Home shows Recent as its list alone, with its period for the header and no Top lists', () => {
   const host = { dataset: {}, innerHTML: '', querySelector: () => null };
   const context = load('mobile-home.js', {
     URL, usesMobilePageLayout: () => true, window: { location: { href: 'https://example.test/' } },
@@ -247,16 +247,10 @@ test('phone Home renders Top albums and Top Artists disabled with Top tracks sel
   vm.runInContext(fs.readFileSync(path.join(runtime, 'in-page-tabs.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'home-releases.js'), 'utf8'), context);
   context.renderMobileHome();
-  // Owner (2026-12-26): Recent is one flat list under its period dropdown, ahead of the Top lists.
-  assert.match(host.innerHTML, /^<div id="mobile-home-recent"[^>]*><div class="home-section-bar" data-home-recent-bar><div class="ui-dropdown-control ui-dropdown-control--small home-section-dropdown"><input id="home-recent-period" type="text" value="Last week" readonly role="combobox"/);
-  assert.ok(host.innerHTML.indexOf('data-home-recent-list') < host.innerHTML.indexOf('id="mobile-home-tabs"'));
-  const tab = key => host.innerHTML.match(new RegExp(`<button[^>]*data-in-page-tab="${key}"[^>]*>`))[0];
-  assert.match(tab('tracks'), /aria-selected="true"/);
-  assert.doesNotMatch(tab('tracks'), /disabled/);
-  for (const key of ['albums', 'artists']) {
-    assert.match(tab(key), / disabled aria-disabled="true"/);
-    assert.match(tab(key), /aria-selected="false"/);
-  }
+  // Owner (2026-12-29): the period stands in the header; the Top tabs and their "Nothing to show yet" are gone.
+  assert.match(host.innerHTML, /^<div id="mobile-home-recent"[^>]*><div class="home-section-body" data-home-recent-list><\/div><\/div>/);
+  assert.doesNotMatch(host.innerHTML, /Top (tracks|albums|artists)|Nothing to show yet|home-recent-period/i);
+  assert.match(context.buildHomeRecentPeriodHtml(), /<input id="home-recent-period" type="text" value="Last 7 days" readonly role="combobox"/);
 });
 
 test('mobile player metadata separates artist from track and album without changing desktop copy', () => {

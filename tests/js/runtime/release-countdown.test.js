@@ -110,28 +110,6 @@ test('shop editions sort pre-orders first then newest, filter by format and avai
   assert.deepEqual(Array.from(groups[1].albums[1].editions[0].shops, shop => shop.shop), ['insideout']);
 });
 
-test('a double click on a release asks for its details once, and a failed answer can be asked again', async () => {
-  const requests = [];
-  let answer;
-  const opened = [];
-  const context = load({
-    window: { AlbumHavenCapabilities: { allows: () => true }, addEventListener() {} }, document: { getElementById: () => null },
-    fetch: (url) => { requests.push(url); return new Promise((resolve) => { answer = resolve; }); },
-    openTrackModal: album => opened.push(album.name), showToast() {}, formatAlbumDuration: String,
-  }, 'home-releases.js');
-  vm.runInContext('homeReleasesState.shown = true;', context);
-  const both = [context.openHomeReleaseDetails(7), context.openHomeReleaseDetails(7)];
-  assert.equal(requests.length, 1);
-  answer({ ok: false, status: 503, json: async () => ({ ok: false }) });
-  await Promise.all(both);
-  assert.deepEqual(opened, []);
-  const again = context.openHomeReleaseDetails(7);
-  assert.equal(requests.length, 2);
-  answer({ ok: true, json: async () => ({ ok: true, release: { id: 7, title: 'Album', tracks: [] } }) });
-  await again;
-  assert.deepEqual(opened, ['Album']);
-});
-
 test('a Recent card opens the gallery card menu with the full album, and a later press drops a late answer', async () => {
   const listeners = {};
   const menus = [];
@@ -174,7 +152,7 @@ test('a review card shows the album, the verdict as written and a link to the re
       { id: 4, site: 'Voyager', url: 'https://voyager.example/x', artist: 'Mira Vale', title: 'Lanterns', verdict: '', date: '2026-12-20', image_url: '' },
     ] }) }; },
     buildAlbumArtboxHtml: ({ state, coverHtml }) => `<figure data-state="${state}">${coverHtml}</figure>`,
-    buildGalleryCardHtml: ({ title, artist, artboxHtml }) => `<section class="album-card">${artboxHtml}<h3>${title}</h3><p>${artist}</p><span class="track-count">0 tracks</span></section>`,
+    buildGalleryCardHtml: ({ title, artist, artboxHtml }) => `<section class="album-card">${artboxHtml}<div class="album-body"><h3>${title}</h3><p>${artist}</p><span class="track-count">0 tracks</span></div></section>`,
     ButtonComponent: { renderIconSvg: () => '<svg></svg>' },
     setTimeout: () => 1, clearTimeout() {},
   }, 'home-releases.js');
@@ -224,7 +202,8 @@ test('request capture: Home asks once for each section, release and library chan
       context.syncHomeReleases(host, true);
       for (const section of ['new', 'upcoming', 'shops', 'recent']) context.showHomeSection(section);
       await settle();
-      await context.openHomeReleaseDetails(7);
+      // Album Details' own loader keeps a release it read (track-modal-lightbox-helpers.test.js).
+      if (pass === 1) await context.loadHomeReleaseDetails(7);
       await context.setHomeReleaseInLibrary(7, true);
       context.syncHomeReleases(host, false);
       const requests = capture.requests.slice(before).map(({ url, options }) => ({ url, method: options.method }));

@@ -86,7 +86,6 @@ class PostgresRecentAlbums:
         for row in rows:
             metadata = row["metadata"] if isinstance(row["metadata"], Mapping) else {}
             seconds = float(row["total_duration_seconds"] or 0)
-            minutes, remaining = divmod(round(seconds), 60)
             result.append({
                 "key": str(row["album_key"]), "name": str(row["title"]),
                 "album_artist": str(metadata.get("album_artist") or row["artist_name"] or "Unknown artist"),
@@ -94,7 +93,7 @@ class PostgresRecentAlbums:
                 "cover_revision": str(metadata.get("cover_revision") or ""),
                 "edition": str(metadata.get("edition") or ""),
                 "preview_only": True, "track_count_preview": int(row["track_count"]),
-                "total_duration_seconds": seconds, "total_duration_display": f"{minutes}:{remaining:02d}",
+                "total_duration_seconds": seconds,
                 "last_played_at": row["last_played_at"].isoformat(),
                 "play_count": int(row["play_count"]), "rating": row["rating"],
                 "library_root_category": str(metadata.get("library_root_category") or "main_library"),

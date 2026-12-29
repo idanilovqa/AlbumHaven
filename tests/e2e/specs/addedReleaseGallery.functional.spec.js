@@ -34,7 +34,8 @@ test.describe('albums added from the release catalogue', () => {
       await homeCard.click({ button: 'right' });
       await menu.getByText('Add to Library', { exact: true }).click();
       await expect(page.getByText('Added to your library.')).toBeVisible();
-      await expect(homeCard.locator('.release-countdown')).toBeVisible();
+      // Owner (2026-12-29): on Home the date header says when; only the library's card counts down.
+      await expect(homeCard.locator('.release-countdown')).toHaveCount(0);
     });
 
     await stepLogger.step('Search finds its card, with the artist, tracks and countdown, and no warning or Play', async () => {

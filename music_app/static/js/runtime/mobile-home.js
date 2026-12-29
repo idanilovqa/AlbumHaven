@@ -15,13 +15,8 @@ function shouldShowMobileHome() {
 function renderMobileHome() {
   const host = document.getElementById('mobile-home');
   if (!host || !shouldShowMobileHome() || host.dataset.homeMounted === 'true') return;
-  // NEW-001 (owner, 11-04): Top albums and Top Artists stay disabled; only Top tracks is usable.
-  const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums', true], ['artists', 'Top Artists', true]]
-    .map(([key, label, disabled = false]) => ({ key, label, disabled, panelId: `mobile-home-${key}` }));
-  // Owner (2026-12-26): Recent is one flat list under its period dropdown; the Top lists follow it.
-  host.innerHTML = '<div id="mobile-home-recent" role="tabpanel" aria-labelledby="mobile-recents-navigation-recent">' + buildHomeRecentListHtml() + buildInPageTabsHtml({ id: 'mobile-home-tabs', label: 'Recent listening', tabs, selectedKey: 'tracks' })
-    + tabs.map(tab => `<section class="mobile-home-empty" id="${tab.panelId}" role="tabpanel" aria-labelledby="mobile-home-tabs-${tab.key}" tabindex="0"${tab.key === 'tracks' ? '' : ' hidden'}><p>Nothing to show yet. Work in progress.</p></section>`).join('') + '</div>' + buildHomeReleasePanelsHtml();
-  mountInPageTabs(host.querySelector('[role="tablist"]'));
+  // Owner (2026-12-29): Recent is its list alone; its period stands in the header and no Top lists follow it.
+  host.innerHTML = '<div id="mobile-home-recent" role="tabpanel" aria-labelledby="mobile-recents-navigation-recent">' + buildHomeRecentListHtml() + '</div>' + buildHomeReleasePanelsHtml();
   host.dataset.homeMounted = 'true';
 }
 function syncMobileHome() {
@@ -43,12 +38,18 @@ function syncMobileHome() {
       tabs.className = 'gallery-bar__home-tabs';
       tabs.innerHTML = buildInPageTabsHtml({ id: 'mobile-recents-navigation', label: 'Home sections', selectedKey: 'recent', tabs: homeSectionTabs() });
       // Owner (2026-12-28): adding a site is a "+" icon at the end of the tabs, without text.
+      tabs.insertAdjacentHTML('beforeend', `<div class="home-shop-controls">${buildHomeShopControlsHtml()}</div>`);
       if (homeReleasesAllowed('read')) tabs.insertAdjacentHTML('beforeend', buildAddReleaseSiteButtonHtml('home-add-site'));
-      bar.appendChild(tabs);
+      const period = document.createElement('div');
+      period.className = 'gallery-bar__home-period';
+      period.innerHTML = buildHomeRecentPeriodHtml();
+      bar.append(period, tabs);
       mountInPageTabs(tabs.querySelector('[role="tablist"]'));
       host.setAttribute('aria-label', 'Home');
     }
     if (tabs) tabs.hidden = !show;
+    const period = bar.querySelector('.gallery-bar__home-period');
+    if (period) period.hidden = !show;
     const actions = bar.querySelector('.gallery-bar__actions');
     if (actions) actions.hidden = show;
     if (show) {

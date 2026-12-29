@@ -36,7 +36,6 @@
 .mobile-home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
 .mobile-home-grid[data-view="list"] { grid-template-columns: 1fr; }
 .shell-main-surface.has-mobile-home > #albums-scroll { display: none !important; }
-.mobile-home-empty { padding: 32px 14px; text-align: center; }
 .mobile-preference-status { position: fixed; bottom: calc(var(--player-height) + 8px); left: 16px; right: 16px; z-index: 6500; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 13px; }
 /* File mutations are unsupported in the phone layout only (shown at 900 px and narrower, live with the
    window): a desktop or wide-tablet window keeps Edit Tags and the folder buttons, whatever its device. */
@@ -310,15 +309,31 @@
 .mobile-home > [data-gallery-bar-instance="gallery"] { flex-wrap: wrap; }
 .mobile-home > [data-gallery-bar-instance="gallery"] > .gallery-bar__actions, .gallery-bar__actions[hidden] { display: none !important; }
 .mobile-home .in-page-tabs { justify-content: flex-start; gap: 24px; overflow-x: auto; scrollbar-width: none; }
+/* Recent's period and Shop editions' sort and filters (owner, 2026-12-29) stand in the header, to the right of the
+   tabs, each only while its section is shown. On a phone the period takes the name line and Shop's a line of its own. */
+.gallery-bar__home-period { display: none; }
+.gallery-bar:has([data-in-page-tab="recent"][aria-selected="true"]) > .gallery-bar__home-period:not([hidden]) { display: flex; flex: 0 0 auto; align-items: center; }
+.home-shop-controls { display: none; }
+.gallery-bar__home-tabs:has([data-in-page-tab="shops"][aria-selected="true"]) > .home-shop-controls { display: flex; flex: 0 0 auto; align-items: center; gap: 18px; }
+@media (min-width: 901px) {
+  .mobile-home > .gallery-bar > .gallery-bar__context { flex-basis: 100%; }
+  .mobile-home > .gallery-bar > .gallery-bar__home-tabs:not([hidden]) { flex: 1 1 0; }
+  .mobile-home > .gallery-bar > .gallery-bar__home-period { order: 1; }
+}
+/* Too narrow for one row: Shop's controls take the next one, and scroll sideways on a phone. */
+.mobile-home .gallery-bar__home-tabs:not([hidden]) { flex-wrap: wrap; row-gap: 10px; container: home-tabs / inline-size; }
+.mobile-home .gallery-bar__home-tabs > .in-page-tabs { flex: 1 1 0; min-width: 0; }
+@container home-tabs (max-width: 1160px) {
+  .gallery-bar__home-tabs > .home-shop-controls { order: 1; flex: 0 0 100% !important; padding-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
+}
+@media (max-width: 900px) {
+  /* As the Gallery's buttons: on the title line, without making it taller. */
+  .mobile-home .gallery-bar__home-period { grid-column: actions; grid-row: 1; align-self: start; block-size: var(--gallery-bar-title-line); margin-block: 4px -4px; }
+}
 .mobile-home .in-page-tabs > [role="tab"] { flex: 0 0 auto; white-space: nowrap; }
 .mobile-home [hidden] { display: none !important; }
 @media (max-width: 900px) {
   .mobile-home .in-page-tabs { gap: 18px; }
-  .mobile-home #mobile-home-tabs { justify-content: space-between; gap: 12px; }
-  /* Owner (2026-11-30): Top tracks and the sections beside it line up under the Recent tab, at the bar's edge, so
-     this row leaves the 2 px inset Home gives its other content. */
-  .mobile-home #mobile-home-tabs { margin-inline-start: -2px; }
-  .mobile-home-empty { padding: 34px 12px; font-size: 14px; color: var(--muted, currentColor); }
   .mobile-album-identity:not([hidden]) { display: block; min-width: 0; }
   .mobile-album-identity[aria-hidden="true"] { visibility: hidden; }
   .mobile-album-identity .album-details-header { display: block; padding: 0; border: 0; }

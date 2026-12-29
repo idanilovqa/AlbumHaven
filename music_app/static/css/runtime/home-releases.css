@@ -1,16 +1,27 @@
 /* Home's sections (runtime/home-releases.js): Recent, New releases, Upcoming releases and Shop editions.
    Cards, pills, dropdowns, buttons and alerts are the shared components; only their arrangement is set here. */
+
+.mobile-home .gallery-bar__home-period > .home-section-dropdown { width: 142px; }
+.home-shop-controls__filters { display: flex; flex: 0 0 auto; gap: 6px; }
 .home-section-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 14px; }
-.home-section-dropdown { flex: 0 0 auto; width: 168px; }
-.home-recent-plays { margin: 6px 0 0; color: var(--muted, currentColor); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* The shared dropdown fills its row (button-component.css, loaded later); Home's have a size of their own. */
+.mobile-home .home-section-dropdown { flex: 0 0 auto; width: 168px; }
+.home-recent-plays { display: grid; gap: 8px; margin: auto 0 0; padding-top: 4px; color: var(--muted, currentColor); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* A hairline that fades at both ends, with a small diamond in its middle. */
+.home-card-separator { position: relative; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--muted, currentColor) 55%, transparent) 50%, transparent); }
+.home-card-separator::after { content: ''; position: absolute; top: 50%; left: 50%; width: 5px; height: 5px; background: var(--muted, currentColor); transform: translate(-50%, -50%) rotate(45deg); }
+
+/* The shared pill leaves its size and colours to the page it stands on. */
+.mobile-home .home-filter-pill { width: auto; min-height: 32px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--muted, currentColor); font-size: 13px; }
+.mobile-home .home-filter-pill.is-active { border-color: var(--appearance-selected-accent, currentColor); background: color-mix(in srgb, var(--text, currentColor) 10%, transparent); color: var(--text); }
 
 .home-release-group { margin: 0 0 22px; }
 .home-release-date { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; font-size: 13px; font-weight: 650; }
 .home-release-date > .gallery-divider__line { flex: 1 1 auto; min-width: 24px; }
-.home-release-card { min-height: var(--home-release-card-height, 0); cursor: pointer; }
+.home-release-card { cursor: pointer; }
 
-.home-shop-bar__filters { display: flex; flex-wrap: wrap; gap: 6px; }
-.home-shop-list { display: grid; gap: 10px; }
+/* Owner (2026-12-29): short facts stand close together in a centred column, not at the two ends of a wide window. */
+.home-shop-list { display: grid; gap: 10px; width: 100%; max-width: 880px; margin-inline: auto; }
 .home-shop-group { display: grid; gap: 10px; margin: 0 0 12px; }
 .home-shop-album { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
 .home-shop-album__identity { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
@@ -21,7 +32,19 @@
 .home-shop-album__artist, .home-shop-album__date { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted, currentColor); font-size: 12px; }
 .home-shop-album__editions { display: grid; gap: 6px; align-content: start; justify-items: start; min-width: 0; }
 .home-shop-album__editions > ul { display: grid; gap: 6px; width: 100%; margin: 0; padding: 0; list-style: none; }
-.home-shop-edition { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; align-items: center; gap: 10px; font-size: 12px; }
+.home-shop-edition { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 10px; font-size: 12px; }
+/* A shop's link is a price tag (owner, 2026-12-29): cut corners, a punched hole, the shop's name in print. */
+.home-shop-tag {
+  --shop-tag-paper: #cdb98f; --shop-tag-ink: #2b2214;
+  display: inline-block; padding: 5px 10px 5px 24px; background: linear-gradient(180deg, color-mix(in srgb, var(--shop-tag-paper) 92%, #fff), var(--shop-tag-paper));
+  clip-path: polygon(9px 0, 100% 0, 100% 100%, 9px 100%, 0 calc(100% - 8px), 0 8px);
+  -webkit-mask: radial-gradient(circle at 12px 50%, transparent 3px, #000 3.6px); mask: radial-gradient(circle at 12px 50%, transparent 3px, #000 3.6px);
+  color: var(--shop-tag-ink); font-size: 11.5px; font-weight: 700; line-height: 16px; letter-spacing: .02em; white-space: nowrap; text-decoration: none;
+  transform-origin: 12px 50%; transition: transform .16s ease;
+}
+.home-shop-tag:is(:hover, :focus-visible) { --shop-tag-paper: #e2d0a6; transform: rotate(-3deg); }
+.home-shop-tag:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .home-shop-tag { transition: none; } .home-shop-tag:is(:hover, :focus-visible) { transform: none; } }
 .home-shop-edition__format { color: var(--muted, currentColor); font-weight: 650; }
 .home-shop-edition__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-shop-edition__shops { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
@@ -39,10 +62,12 @@
 
 /* Reviews: the card's own lines under the album. */
 .home-review-card { cursor: pointer; }
-.home-review-foot { display: grid; justify-items: start; gap: 4px; padding-top: 6px; }
+.home-review-foot { display: grid; justify-items: start; gap: 5px; min-width: 0; margin-top: auto; padding-top: 4px; }
+.home-review-foot > .home-card-separator { justify-self: stretch; margin-bottom: 3px; }
 .home-review-verdict { margin: 0; color: var(--star-on); font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
-.home-review-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: inherit; font-size: 12px; text-underline-offset: 3px; }
-.home-review-link__icon { flex: 0 0 auto; width: 12px; height: 12px; }
+.home-review-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--muted, currentColor); font-size: 12px; text-decoration: none; }
+.home-review-link:is(:hover, :focus-visible) { color: var(--text, currentColor); text-decoration: underline; text-underline-offset: 3px; }
+.home-review-link__icon { flex: 0 0 auto; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* The one field of "Add a site" (FloatingWindow body). */
 .add-release-site { display: grid; gap: 8px; }
@@ -60,7 +85,11 @@
   .release-site__remove { grid-column: 3; }
   :root .release-site__switch { grid-column: 4; }
   .home-section-bar { margin: 10px 0 12px; }
-  .home-recent-plays { grid-column: 1 / -1; margin-top: 4px; font-size: 10px; }
+  .home-recent-plays { grid-column: 1 / -1; grid-row: 5; align-self: end; gap: 6px; font-size: 10px; }
+  .home-review-foot { grid-column: 1 / -1; grid-row: 5; align-self: end; }
+  .home-review-verdict { font-size: 12px; }
+  .home-review-link { font-size: 10.5px; white-space: nowrap; }
+  .album-body:has(> .home-recent-plays, > .home-review-foot) { grid-template-rows: auto auto auto auto 1fr; }
   .home-shop-album { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px; }
   .home-shop-album__cover { flex-basis: 56px; width: 56px; height: 56px; }
   .home-shop-edition { grid-template-columns: 64px minmax(0, 1fr); }

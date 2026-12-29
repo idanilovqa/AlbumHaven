@@ -64,6 +64,28 @@ test('an added album is an ordinary card with its cover, title, artist, year, tr
   assert.match(context.albumCardHtml(added({ track_count_preview: 0, release_type: 'EP' })), /<span class="track-count">EP<\/span>/);
 });
 
+test('a Recent card gives an album of an hour or more its length in hours and minutes', () => {
+  const player = fs.readFileSync(path.join(runtime, 'player-and-waveform.js'), 'utf8');
+  const [source] = player.match(/^function formatAlbumDuration\([\s\S]*?^\}/m);
+  const { context } = load({ formatAlbumDuration: vm.runInNewContext(`(${source})`) });
+  const card = seconds => context.buildHomeRecentCardHtml({
+    key: 'local::1', name: 'Best Songs', album_artist: 'The Artist', year: 1993, preview_only: true,
+    track_count_preview: 35, total_duration_seconds: seconds, play_count: 20, rating: 10,
+  }, 0);
+  assert.match(card(7565), />\s*2h 6m\s*</);
+  assert.doesNotMatch(card(7565), /126:05/);
+  assert.match(card(3600), />\s*1h 0m\s*</);
+  assert.match(card(2714), />\s*45:14\s*</);
+});
+
+test('a card on New or Upcoming releases never counts down, also once its album is in the library', () => {
+  const { context } = load();
+  const release = { id: 7, title: 'Wanted', artist: 'The Artist', date: day(40), date_precision: 'day', type: 'Album', added: true };
+  const html = context.buildHomeReleaseCardHtml(release);
+  assert.match(html, /home-release-card" data-home-release-id="7" data-home-release-added/);
+  assert.doesNotMatch(html, /countdown/);
+});
+
 test('the countdown stands on the card only for a day still to come, in the chosen place', () => {
   let saved = { style: 'f3', position: 'bottom' };
   const { context } = load();
@@ -80,6 +102,49 @@ test('the countdown stands on the card only for a day still to come, in the chos
   assert.doesNotMatch(context.albumCardHtml({ ...added(), key: 'artist::wanted', album_ref: '', inventory_status: 'active' }), /release-countdown/);
 });
 
+test('request capture: a pointer over release cards reads each track list once, two at a time, before the click', async () => {
+  const { measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/home-releases.js#bindHomeReleaseWarmth', {
+    setup(listed) {
+      const requests = [], waiting = [], read = new Map();
+      const { fire } = load({
+        // Album Details' own loader: one request per release, kept once read.
+        loadTrackModalAlbumDetails: (key) => {
+          if (!read.has(key)) {
+            requests.push(`/home/releases/${key.split(':')[1]}`);
+            read.set(key, new Promise((resolve) => { waiting.push(resolve); }));
+          }
+          return read.get(key);
+        },
+      });
+      const cards = Array.from({ length: listed }, (_unused, index) => ({ dataset: { homeReleaseId: String(index + 1) } }));
+      return { fire, cards, requests, waiting };
+    },
+    async act({ fire, cards, requests, waiting }, pass) {
+      const before = requests.length;
+      for (const card of [cards[0], cards[0], ...cards.slice(1)]) fire('pointerover', { target: { closest: () => card } });
+      if (pass === 1) assert.deepEqual(requests, ['/home/releases/1', '/home/releases/2'], 'two at a time');
+      await settle();
+      while (waiting.length) { waiting.shift()(null); await settle(); }
+      if (pass === 1) assert.deepEqual(requests.slice(2), [`/home/releases/${cards.length}`], 'then only the card the pointer stopped on');
+      return { requests: requests.slice(before) };
+    },
+  });
+});
+
+test('a click opens a release at once with all its card shows; only the track list follows', async () => {
+  const opened = [];
+  const { context } = load({ openTrackModal: (album, options) => opened.push([album, options]), fetch: async () => ({ ok: true, json: async () => ({ ok: true,
+    release: { id: 7, title: 'Wanted', artist: 'The Artist', date: '2027-03-05', type: 'EP', cover_url: '/c', tracks: [{ title: 'One', position: 1, length_seconds: 60 }] } }) }) });
+  vm.runInContext("homeReleasesState.upcoming.releases = [{ id: 7, title: 'Wanted', artist: 'The Artist', date: '2027-03-05', type: 'EP', track_count: 9, cover_url: '/c', cover_thumbnail_url: '/t' }]", context);
+  context.openHomeReleaseDetails('7');
+  const [album, options] = opened[0];
+  assert.deepEqual([album.key, album.name, album.album_artist, album.year, album.cover_preview_url, album.preview_only, album.tracks.length, options.originCardKey],
+    ['home-release:7', 'Wanted', 'The Artist', '2027', '/t', true, 0, 'home-release:7']);
+  const full = await context.loadHomeReleaseDetails('7');
+  assert.deepEqual([full.key, full.preview_only, full.tracks.map(track => track.title).join()], ['home-release:7', undefined, 'One']);
+});
+
 test('a click opens the release and right-click shows its own menu; a library album keeps the gallery handlers', async () => {
   const opened = [];
   const menus = [];
@@ -88,6 +153,7 @@ test('a click opens the release and right-click shows its own menu; a library al
     fetch: async (url) => { requests.push(url); return { ok: true, json: async () => ({ ok: true, release: { id: 7, title: 'Wanted', added: true, can_remove: true, tracks: [] } }) }; },
     openTrackModal: (album, options) => opened.push([album.name, options.originCardKey]),
   });
+  context.getIndexedAlbum = key => added({ key });
   context.showHomeReleaseMenu = (x, y, id, release) => menus.push([x, y, id, release.can_remove]);
   const click = pressOn('added-release::7');
   fire('click', click.event);
@@ -158,6 +224,7 @@ test('bounded interaction: every gesture on an added card does the same work how
         fetch: async () => { counter.count('requests'); return { ok: true, json: async () => ({ ok: true, release: { id: 7, added: true, tracks: [] } }) }; },
         openTrackModal() {}, hideAlbumCardContextMenu() {},
       });
+      context.getIndexedAlbum = key => added({ key });
       context.renderArtistGroups = () => counter.count('renderCommits');
       return counter.measure(async () => {
         for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click', 'contextmenu']) fire(type, pressOn('added-release::7').event);

@@ -4263,6 +4263,31 @@ test('request capture: Album Details opens fetch /album-details once per album',
   });
 });
 
+test('a release of Home opens at once, is read once however often it is asked for, and a failed read can be asked again', async () => {
+  const { context } = loadHelper({});
+  const answers = [];
+  context.HOME_RELEASE_KEY = /^home-release:(\d+)$/;
+  context.loadHomeReleaseDetails = id => new Promise((resolve, reject) => { answers.push({ id, resolve, reject }); });
+  const card = { key: 'home-release:7', name: 'Wanted', album_artist: 'The Artist', remote_release: true, preview_only: true, tracks: [] };
+  const elements = context.getTrackModalElements();
+
+  context.openTrackModal(card);
+  assert.equal(elements.overlay.hidden, false, 'open before any answer');
+  context.openTrackModal(card);
+  assert.deepEqual(answers.map(answer => answer.id), ['7']);
+  answers[0].reject(new Error('Request failed (503)'));
+  await flushMicrotasks();
+
+  context.openTrackModal(card);
+  assert.equal(answers.length, 2);
+  answers[1].resolve({ ...card, preview_only: undefined, tracks: [{ title: 'One' }], track_count: 1 });
+  await flushMicrotasks();
+  assert.equal(context.trackModalAlbumDetailsAtOnce('home-release:7').tracks.length, 1);
+  context.openTrackModal(card);
+  assert.equal(answers.length, 2, 'kept once read');
+  assert.equal(context.fetchCalls.filter(call => call.url.startsWith('/album-details')).length, 0);
+});
+
 // With the server down, Album Details kept "Loading album details..." forever.
 for (const [cause, fail] of [
   ['no answer at all', () => { throw new TypeError('Failed to fetch'); }],

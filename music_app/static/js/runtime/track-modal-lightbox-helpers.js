@@ -572,6 +572,9 @@ function attachGalleryPlaybackContextToAlbum(album) {
 async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
   const normalizedAlbumKey = String(albumKey || '').trim();
   if (!normalizedAlbumKey) return null;
+  // A release of Home's catalogue has its own address and no library album behind it.
+  const homeRelease = typeof HOME_RELEASE_KEY === 'undefined' ? null : HOME_RELEASE_KEY.exec(normalizedAlbumKey);
+  if (homeRelease) return loadHomeReleaseDetails(homeRelease[1]);
   const albumId = Number(options.albumId || 0);
   const albumIdQuery = Number.isInteger(albumId) && albumId > 0
     ? `&album_id=${encodeURIComponent(String(albumId))}`

@@ -1,11 +1,15 @@
 """Playlists and Album Tops: each account's own lists, and the import of a local playlist file."""
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+import json
+import logging
+import threading
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.api_read_asgi_routes import _project_album_payload_for_request
@@ -14,6 +18,7 @@ from music_app.services.log_history import history_scope_for_request
 from music_app.services.playlist_files import MAX_PLAYLIST_BYTES, PlaylistFileError
 from music_app.services.saved_lists import ALBUM_TOP, PLAYLIST, SavedListError
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 _GONE = "This list no longer exists."
 
@@ -22,25 +27,74 @@ class _NotFound(Exception):
     pass
 
 
-async def _answer(request: Request, work: Callable[[Any, int, int], dict[str, object]]) -> JSONResponse:
-    """Runs one piece of work on the reader's own lists in one transaction and answers with what it says."""
+class _ReaderLeft(Exception):
+    pass
+
+
+async def _own_work(request: Request, work: Callable[..., dict[str, object]]) -> Callable[..., dict[str, object]]:
+    """One piece of work on the reader's own lists, in one transaction. To be run on a thread, with what else the
+    work takes."""
     from music_app.services.postgres_connections import leased_connection
 
     scope = await history_scope_for_request(request)
     database_url = str(request.app.state.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
 
-    def run() -> dict[str, object]:
+    def run(*more: object) -> dict[str, object]:
         with leased_connection(database_url) as connection:
-            answer = work(connection, scope.account_id, scope.library_id)
+            answer = work(connection, scope.account_id, scope.library_id, *more)
             connection.commit()
             return answer
 
+    return run
+
+
+async def _answer(request: Request, work: Callable[[Any, int, int], dict[str, object]]) -> JSONResponse:
+    """Runs one piece of work on the reader's own lists and answers with what it says."""
+    run = await _own_work(request, work)
     try:
         return JSONResponse({"ok": True, **await run_in_threadpool(run)})
     except _NotFound:
         return JSONResponse({"ok": False, "error": _GONE}, status_code=404)
     except (SavedListError, PlaylistFileError) as error:
         return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+
+
+async def _progress_lines(run: Callable[[Callable[[float], None]], dict[str, object]]) -> AsyncIterator[bytes]:
+    """Runs the work on a thread. A JSON line for each percent reached, then one with the answer or the error: by
+    then the response's status is sent. Work whose reader has left stops at its next step and keeps nothing."""
+    loop = asyncio.get_running_loop()
+    lines: asyncio.Queue[dict[str, object] | None] = asyncio.Queue()
+    left = threading.Event()
+    reached = 0
+
+    def progress(done: float) -> None:
+        nonlocal reached
+        if left.is_set():
+            raise _ReaderLeft
+        percent = int(done * 100)
+        if percent > reached:
+            reached = percent
+            loop.call_soon_threadsafe(lines.put_nowait, {"progress": percent})
+
+    def work() -> None:
+        try:
+            last = {"ok": True, **run(progress)}
+        except _ReaderLeft:
+            return
+        except (SavedListError, PlaylistFileError) as error:
+            last = {"ok": False, "error": str(error)}
+        except Exception:
+            logger.exception("Reading a playlist file failed.")
+            last = {"ok": False, "error": "This file could not be read. Please try again."}
+        loop.call_soon_threadsafe(lines.put_nowait, last)
+
+    working = asyncio.create_task(run_in_threadpool(work))
+    working.add_done_callback(lambda _task: lines.put_nowait(None))
+    try:
+        while (line := await lines.get()) is not None:
+            yield (json.dumps(line) + "\n").encode()
+    finally:
+        left.set()
 
 
 async def _read_limited_body(request: Request, *, max_bytes: int) -> tuple[bytes, bool]:
@@ -218,14 +272,16 @@ async def list_search(request: Request, q: str = "", kind: str = PLAYLIST) -> JS
 
 
 @router.post("/utilities/imports/local-playlists/analyze")
-async def playlist_file_read(request: Request, filename: str = "") -> JSONResponse:
-    """Reads a playlist file (the request's body) for its preview. Nothing is added before it is imported."""
+async def playlist_file_read(request: Request, filename: str = "") -> Response:
+    """Reads a playlist file (the request's body) for its preview, telling how far it is. Nothing is added before it
+    is imported."""
     data, too_large = await _read_limited_body(request, max_bytes=MAX_PLAYLIST_BYTES)
     if too_large:
         return JSONResponse({"ok": False, "error": f"This playlist is larger than {MAX_PLAYLIST_BYTES >> 20} MB."},
                             status_code=413)
-    return await _answer(request, lambda connection, account, library: {
-        "preview": playlist_import.preview(connection, account, library, filename, data)})
+    run = await _own_work(request, lambda connection, account, library, progress: {
+        "preview": playlist_import.preview(connection, account, library, filename, data, progress)})
+    return StreamingResponse(_progress_lines(run), media_type="application/x-ndjson")
 
 
 @router.post("/utilities/imports/local-playlists/import")

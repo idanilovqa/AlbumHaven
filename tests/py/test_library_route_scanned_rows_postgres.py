@@ -728,7 +728,7 @@ def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published
             results[name] = counts
             print(f"{name} at {albums} albums: scanned_rows={counts.scanned_rows} "
                   f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
-            return _json(body)
+            return _json(body.splitlines()[-1])  # a file being read answers in lines, the last one whole
 
         songs = f"/playlists/{refs[saved_lists.PLAYLIST]}/songs"
         first = ask("playlist, first page", "GET", songs)

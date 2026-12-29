@@ -42,8 +42,9 @@ def _title(value: object) -> str:
 
 
 def read_lists(connection: Any, account_id: int, library_id: int, kind: str) -> list[dict[str, object]]:
+    """The account's lists by name. `changed` is new whenever a list's entries are, and not when it is renamed."""
     return [dict(row) for row in connection.execute(
-        """select ref::text, title, entry_count as count from app.saved_lists
+        """select ref::text, title, entry_count as count, updated_at::text as changed from app.saved_lists
            where account_id = %s and library_id = %s and kind = %s order by lower(title), id""",
         (account_id, library_id, kind))]
 
@@ -72,8 +73,7 @@ def create_list(connection: Any, account_id: int, library_id: int, kind: str, ti
 
 
 def rename_list(connection: Any, saved: Mapping[str, Any], title: object) -> None:
-    connection.execute("update app.saved_lists set title = %s, updated_at = now() where id = %s",
-                       (_title(title), saved["id"]))
+    connection.execute("update app.saved_lists set title = %s where id = %s", (_title(title), saved["id"]))
     _note(connection, saved, "updated")
 
 
@@ -229,7 +229,8 @@ def finish_import(connection: Any, account_id: int, library_id: int, ref: object
 
 
 def search_library(connection: Any, library_id: int, query: object, kind: str) -> list[dict[str, object]]:
-    """Library albums, or songs, whose title or artist holds the words, for adding to a list."""
+    """Library albums, or songs, whose title or artist holds the words, for adding to a list. An album is also found
+    by the songs on it and their artists; it then comes after the others, with the first such song."""
     words = " ".join(str(query or "").lower().split())
     if len(words) < 2:
         return []
@@ -239,19 +240,34 @@ def search_library(connection: Any, library_id: int, query: object, kind: str) -
     if kind == ALBUM_TOP:
         rows = connection.execute(
             """with found as (
-                 (select id from library.local_albums
+                 (select id, null::bigint as track_id from library.local_albums
                   where lower(btrim(coalesce(title, ''))) like %(pattern)s and library_id = %(library)s limit 400)
                  union
-                 (select albums.id from library.local_artists artists
+                 (select albums.id, null from library.local_artists artists
                   join library.local_albums albums on albums.artist_id = artists.id
                   where lower(btrim(coalesce(artists.name, ''))) like %(pattern)s
-                    and artists.library_id = %(library)s limit 400))
+                    and artists.library_id = %(library)s limit 400)
+                 union
+                 (select album_id, id from library.local_tracks
+                  where lower(btrim(coalesce(title, ''))) like %(pattern)s and library_id = %(library)s
+                    and album_id is not null
+                  order by lower(btrim(coalesce(title, ''))) <> %(words)s limit 400)
+                 union
+                 (select tracks.album_id, tracks.id from library.local_artists artists
+                  join library.local_tracks tracks on tracks.artist_id = artists.id
+                  where lower(btrim(coalesce(artists.name, ''))) like %(pattern)s
+                    and artists.library_id = %(library)s and tracks.album_id is not null limit 400)),
+               albums_found as (
+                 select id, case when bool_or(track_id is null) then null else min(track_id) end as track_id
+                 from found group by id)
                select albums.id, albums.title, coalesce(artists.name, '') as artist, albums.release_year as year,
-                      albums.cover_path
-               from found join library.local_albums albums on albums.id = found.id
+                      albums.cover_path, songs.title as song
+               from albums_found found join library.local_albums albums on albums.id = found.id
                left join library.local_artists artists on artists.id = albums.artist_id
+               left join library.local_tracks songs on songs.id = found.track_id
                where exists (select 1 from library.local_tracks tracks where tracks.album_id = albums.id)
-               order by lower(albums.title) <> %(words)s, lower(coalesce(artists.name, '')) <> %(words)s,
+               order by songs.id is not null, lower(coalesce(songs.title, '')) <> %(words)s,
+                        lower(albums.title) <> %(words)s, lower(coalesce(artists.name, '')) <> %(words)s,
                         lower(coalesce(artists.name, '')), albums.release_year nulls last, albums.id
                limit %(limit)s""", parameters)
     else:

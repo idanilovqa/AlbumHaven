@@ -119638,6 +119638,36 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/savedLists.spec.js",
+    "case": "a bar shows how far the reading of playlist files is, and closing the window ends the reading",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-bar-shows-how-far-the-reading-of-playlist-files-is-and-closing-the-window-ends-the-reading"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a rename redraws the name in the header and the side bar, and reads no songs or albums again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-rename-redraws-the-name-in-the-header-and-the-side-bar-and-reads-no-songs-or-albums-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
     "case": "playlist files show what was found, take the chosen kind and open once imported",
     "profile": null,
     "setupScope": "suite",

@@ -7,6 +7,12 @@ function getBrowserDialogTarget() {
 }
 
 let activeAppFormDialog = null;
+// A destructive answer uses the shared red button variant instead of the green primary.
+function setDialogAcceptDanger(button, danger) {
+  button.classList?.toggle?.('ui-button--primary', !danger);
+  button.classList?.toggle?.('ui-button--destructive', Boolean(danger));
+}
+
 function showAppFormDialog(options = {}) {
   if (activeAppFormDialog) {
     if (options.anchor && activeAppFormDialog.anchor === options.anchor) activeAppFormDialog.close?.();
@@ -51,7 +57,7 @@ function showAppFormDialog(options = {}) {
   title.textContent = options.title || 'Settings'; content.innerHTML = options.contentHtml || ''; error.textContent = '';
   const description = get('description');
   if (description) { description.textContent = options.description || ''; description.hidden = !options.description; }
-  submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); cancel.textContent = options.cancelLabel || 'Cancel';
+  submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); setDialogAcceptDanger(submit, options.danger); cancel.textContent = options.cancelLabel || 'Cancel';
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
@@ -103,16 +109,20 @@ function showAppFormDialog(options = {}) {
   const closeButton = get('close');
   if (closeButton) listen(closeButton, 'click', () => finish(null));
   listen(modal, 'keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!options.closesByButtonOnly) finish(null); return; }
     if (event.key !== 'Tab') return;
     const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   });
-  listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) finish(null); });
+  // A form that holds work already done (`closesByButtonOnly`) is not lost to a stray click or Escape.
+  if (!options.closesByButtonOnly) listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) finish(null); });
   options.onMount?.(content, controls);
-  (content.querySelectorAll('input, button, textarea, [tabindex="0"]')[0] || cancel).focus();
+  const first = content.querySelectorAll('input, button, textarea, [tabindex="0"]')[0] || cancel;
+  first.focus();
+  // A filled field is typed on from its end; focus alone puts the cursor before its first letter.
+  if (first.value && (first.type === 'text' || first.type === 'textarea')) first.setSelectionRange(first.value.length, first.value.length);
   return promise;
 }
 
@@ -190,9 +200,7 @@ function showAppConfirmDialog(options = {}) {
   text.textContent = String(options.message || 'Continue?');
   cancelButton.textContent = String(options.cancelLabel || 'Cancel');
   acceptButton.textContent = String(options.acceptLabel || 'Continue');
-  // A destructive confirmation uses the shared red button variant instead of the green primary.
-  acceptButton.classList?.toggle?.('ui-button--primary', !options.danger);
-  acceptButton.classList?.toggle?.('ui-button--destructive', Boolean(options.danger));
+  setDialogAcceptDanger(acceptButton, options.danger);
   modal.style.zIndex = '140';
   modal.hidden = false;
   document.body?.classList?.add?.('modal-open');

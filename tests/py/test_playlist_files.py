@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import struct
+import threading
 
 import pytest
 
+from music_app.routes import saved_lists_asgi
 from music_app.services.playlist_files import (
     SUPPORTED_EXTENSIONS, PlaylistEntry, PlaylistFileError, read_playlist,
 )
@@ -94,3 +98,49 @@ def test_a_file_that_is_no_playlist_says_so(name, data):
 def test_the_supported_types():
     assert SUPPORTED_EXTENSIONS == (
         ".fpl", ".fplite", ".m3u", ".m3u8", ".pls", ".xspf", ".wpl", ".zpl", ".asx")
+
+
+def _lines(run):
+    async def read():
+        return [json.loads(line) async for line in saved_lists_asgi._progress_lines(run)]
+    return asyncio.run(read())
+
+
+def test_a_file_being_read_says_how_far_it_is_and_then_its_answer():
+    def run(progress):
+        for done in (0.15, 0.151, 0.5):  # the same percent is said once
+            progress(done)
+        return {"preview": 1}
+    assert _lines(run) == [{"progress": 15}, {"progress": 50}, {"ok": True, "preview": 1}]
+
+
+def test_a_file_that_cannot_be_read_says_why_and_a_fault_says_nothing_private():
+    def damaged(_progress):
+        raise PlaylistFileError("This playlist is empty.")
+
+    def fault(_progress):
+        raise RuntimeError("secret")
+    assert _lines(damaged) == [{"ok": False, "error": "This playlist is empty."}]
+    assert _lines(fault) == [{"ok": False, "error": "This file could not be read. Please try again."}]
+
+
+def test_reading_ends_when_its_reader_leaves():
+    left, ended = threading.Event(), []
+
+    def run(progress):
+        progress(0.1)
+        left.wait(5)
+        try:
+            progress(0.2)
+        except BaseException:
+            ended.append(True)
+            raise
+        return {}
+
+    async def leave():
+        lines = saved_lists_asgi._progress_lines(run)
+        await anext(lines)
+        await lines.aclose()
+        left.set()
+    asyncio.run(leave())
+    assert ended == [True]

@@ -7,22 +7,39 @@ from __future__ import annotations
 
 import unicodedata
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePath, PureWindowsPath
 from typing import Any
 
 from music_app.services import lastfm_history_store, saved_lists
 from music_app.services.lastfm_play_matching import Play, PlayMatcher, name_key
+from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.playlist_files import PlaylistEntry, PlaylistFileError, read_playlist
 
 # A list whose albums are in it whole, most of them, is a list of albums. A one-song album says nothing.
 ALBUM_TOP_PART = 0.7
+# Audio files foobar2000 plays and this app's library does not read.
+_UNREAD_AUDIO = {".opus", ".ape", ".mpc", ".wma", ".aiff", ".aif", ".dsf", ".dff", ".mka", ".tak"} - set(LIBRARY_AUDIO_EXTENSIONS)
 # The preview names at most this many of the entries that were not found.
 MISSING_SHOWN = 200
 # Plays this far apart are never read as one sitting: a playlist's order says nothing about what was heard.
 _APART_SECONDS = 86400
+# A path given from the library's folder down, this long and equal to a file's end, is that file whatever its names.
+_WHOLE_PATH_PARTS = 4
+# An ID3v1 tag cuts a name at 30 characters; a space at the cut is lost as well.
+_CUT_NAME_LENGTH = 28
+# Entries looked up at once: between batches the reader hears how far it is.
+_FILES_AT_ONCE = 5000
+_NAMES_AT_ONCE = 1000
+
+# Told how much of the work is done, from 0 to 1. What it raises ends the work.
+Progress = Callable[[float], None]
+
+
+def _unheard(_done: float) -> None:
+    pass
 
 
 @dataclass(frozen=True)
@@ -33,35 +50,45 @@ class _File:
     album: str
 
 
-def preview(connection: Any, account_id: int, library_id: int, filename: str, data: bytes) -> dict[str, object]:
+def preview(connection: Any, account_id: int, library_id: int, filename: str, data: bytes,
+            progress: Progress = _unheard) -> dict[str, object]:
     """Reads the file, keeps what was found for the import, and says what the import would make."""
     entries = read_playlist(filename, data)
     if not entries:
         raise PlaylistFileError("This playlist is empty.")
-    found = find_songs(connection, library_id, entries)
+    # Each step's share is its part of the time the largest playlists take.
+    progress(0.15)
+    found = find_songs(connection, library_id, entries, lambda done: progress(0.15 + 0.75 * done))
     songs = list(dict.fromkeys(track_id for track_id in found if track_id is not None))
-    missing = [entry for entry, track_id in zip(entries, found) if track_id is None]
+    # A song listed twice is missing once, as it would be found once.
+    missing = list(dict.fromkeys(_shown(entry) for entry, track_id in zip(entries, found) if track_id is None))
     albums, whole, several = _albums(connection, songs)
     counts = {
         "entries": len(entries), "songs": len(songs), "albums": albums, "whole_albums": whole,
         "repeated": len(entries) - len(missing) - len(songs), "missing": len(missing),
         "kind": "album_top" if several and whole >= ALBUM_TOP_PART * several else "playlist",
     }
+    progress(0.97)
     title = saved_lists.clean_title(PurePath(filename).stem) or "Playlist"
     ref = saved_lists.keep_import(connection, account_id, library_id, title, counts, songs) if songs else None
-    return {**counts, "ref": ref, "title": title, "missing_names": [_shown(entry) for entry in missing[:MISSING_SHOWN]]}
+    return {**counts, "ref": ref, "title": title, "missing_names": missing[:MISSING_SHOWN]}
 
 
-def find_songs(connection: Any, library_id: int, entries: Sequence[PlaylistEntry]) -> list[int | None]:
+def find_songs(connection: Any, library_id: int, entries: Sequence[PlaylistEntry],
+               progress: Progress = _unheard) -> list[int | None]:
     """Each entry's library song, or None."""
     found: list[int | None] = [None] * len(entries)
     paths = {index: _parts(entry.path) for index, entry in enumerate(entries) if entry.path and not entry.subsong}
-    files = _files_by_name(connection, library_id, sorted({parts[-1] for parts in paths.values() if parts}))
+    names = sorted({parts[-1] for parts in paths.values() if parts})
+    files: dict[str, list[_File]] = {}
+    for start in range(0, len(names), _FILES_AT_ONCE):
+        files.update(_files_by_name(connection, library_id, names[start:start + _FILES_AT_ONCE]))
+        progress(0.35 * min(1, (start + _FILES_AT_ONCE) / len(names)))
     exact = {file.parts: file.track_id for named in files.values() for file in named}
     for index, parts in paths.items():
         if parts:
             found[index] = exact.get(parts) or _same_file(entries[index], parts, files.get(parts[-1], ()))
-    _find_by_names(connection, library_id, entries, found)
+    _find_by_names(connection, library_id, entries, found, lambda done: progress(0.4 + 0.6 * done))
     return found
 
 
@@ -103,7 +130,8 @@ def _same_file(entry: PlaylistEntry, parts: tuple[str, ...], files: Sequence[_Fi
     longest = max((length for length, _file in ends), default=0)
     if longest < 2:
         return None
-    songs = {file.track_id for length, file in ends if length == longest and _agrees(entry, file)}
+    whole = longest == len(parts) and longest >= _WHOLE_PATH_PARTS
+    songs = {file.track_id for length, file in ends if length == longest and (whole or _agrees(entry, file))}
     return songs.pop() if len(songs) == 1 else None
 
 
@@ -117,13 +145,20 @@ def _common_end(one: tuple[str, ...], other: tuple[str, ...]) -> int:
 
 
 def _agrees(entry: PlaylistEntry, file: _File) -> bool:
-    if not entry.title or entry.title == file.title:
+    return not entry.title or _same_name(entry.title, file.title) or bool(
+        entry.album and _same_name(entry.album, file.album))
+
+
+def _same_name(one: str, other: str) -> bool:
+    """The same name, also when one of them was cut short by its tag."""
+    if one == other or name_key(one) == name_key(other):
         return True
-    return name_key(entry.title) == name_key(file.title) or bool(
-        entry.album and name_key(entry.album) == name_key(file.album))
+    short, long = sorted((one.casefold().strip(), other.casefold().strip()), key=len)
+    return len(short) >= _CUT_NAME_LENGTH and long.startswith(short)
 
 
-def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistEntry], found: list[int | None]) -> None:
+def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistEntry], found: list[int | None],
+                   progress: Progress) -> None:
     waiting = [index for index, entry in enumerate(entries)
                if found[index] is None and entry.title and (entry.artist or entry.album_artist)]
     names = {local_inventory_identity_key(name) for index in waiting
@@ -135,11 +170,17 @@ def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistE
         return
     songs, _artists = lastfm_history_store.read_songs(connection, library_id, artist_ids)
     working = _with_files(connection, [song.id for song in songs])
-    matches = PlayMatcher([song for song in songs if song.id in working]).match_plays([
-        Play(order * _APART_SECONDS, entries[index].artist or entries[index].album_artist, entries[index].title,
-             entries[index].album) for order, index in enumerate(waiting)])
-    for index, match in zip(waiting, matches):
-        found[index] = match.song_id
+    progress(0.3)
+    matcher = PlayMatcher([song for song in songs if song.id in working])
+    progress(0.6)
+    for start in range(0, len(waiting), _NAMES_AT_ONCE):
+        batch = waiting[start:start + _NAMES_AT_ONCE]
+        matches = matcher.match_plays([
+            Play(order * _APART_SECONDS, entries[index].artist or entries[index].album_artist, entries[index].title,
+                 entries[index].album) for order, index in enumerate(batch, start)])
+        for index, match in zip(batch, matches):
+            found[index] = match.song_id
+        progress(0.6 + 0.4 * (start + len(batch)) / len(waiting))
 
 
 def _with_files(connection: Any, track_ids: Sequence[int]) -> set[int]:
@@ -164,8 +205,10 @@ def _albums(connection: Any, track_ids: Sequence[int]) -> tuple[int, int, int]:
 
 
 def _shown(entry: PlaylistEntry) -> str:
-    """How the preview names an entry that was not found: by its names, else its file's name, never a whole path."""
+    """How the preview names an entry that was not found: by its names, else its file's name, never a whole path. A
+    file of a type the library does not read says so: it is on the disk, and still not in the library."""
     artist = entry.artist or entry.album_artist
-    if entry.title:
-        return f"{artist} - {entry.title}" if artist else entry.title
-    return PureWindowsPath(entry.path.replace("/", "\\")).name or "Unnamed entry"
+    file = PureWindowsPath(entry.path.replace("/", "\\"))
+    name = (f"{artist} - {entry.title}" if artist else entry.title) if entry.title else file.name or "Unnamed entry"
+    kind = file.suffix.lower()
+    return f"{name} ({kind} files are not supported yet)" if kind in _UNREAD_AUDIO else name

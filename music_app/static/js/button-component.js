@@ -1,7 +1,7 @@
 /* Shared current-web Button primitive for dynamic surfaces. */
 (function (scope) {
   'use strict';
-  const variants = new Set(['primary', 'secondary', 'icon']);
+  const variants = new Set(['primary', 'secondary', 'destructive', 'icon']);
   const sizes = new Set(['medium', 'small']);
   const types = new Set(['button', 'submit', 'reset']);
   const actionButtonShapes = new Set(['default', 'round']);
@@ -19,6 +19,8 @@
     pause: 'M7.5 6.5h3.25v11H7.5v-11Zm5.75 0h3.25v11h-3.25v-11Z',
     edit: 'm6.5 16.6.55-3.15L15.9 4.6a1.65 1.65 0 0 1 2.35 0l1.15 1.15a1.65 1.65 0 0 1 0 2.35l-8.85 8.85-3.15.55-.9-.9Zm8.3-9.9 2.5 2.5',
     close: 'm7 7 10 10M17 7 7 17',
+    add: 'M12 6v12M6 12h12',
+    check: 'm6 12.5 4 4 8-9',
     more: 'M6.5 12h.01M12 12h.01M17.5 12h.01',
     delete: 'M8 8.5v9M12 8.5v9M16 8.5v9M5.5 6h13M9 6V4.5h6V6M7 6l.75 14h8.5L17 6',
     back: 'M19 12H5m7-7-7 7 7 7',
@@ -134,9 +136,9 @@
       + `<span class="ui-external-link__text">${escape(service.label)}</span></a>`;
   }
 
-  // Text Switch (owner 2026-11-18): one On/Off setting shown as text, On solid green.
-  // - full: both choices side by side; each button carries `attribute` with its value (`on`/`off` by default).
-  // - compact: one button naming the current state; it carries `attribute` with `value` and toggles on click.
+  // Text Switch (owner 2026-11-18): one setting of two states shown as text.
+  // - full: two equal choices side by side, the chosen one solid green whichever it is (owner 2026-12-29); each button carries `attribute` with its value (`on`/`off` by default).
+  // - compact: one button naming the current state, On solid green; it carries `attribute` with `value` and toggles on click.
   // Pages set the state with syncTextSwitch and never restyle the switch.
   function renderTextSwitch(options = {}) {
     const attribute = String(options.attribute || '');

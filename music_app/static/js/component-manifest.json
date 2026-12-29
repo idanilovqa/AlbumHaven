@@ -147,6 +147,7 @@
         "css/app-chrome.css",
         "css/button-component.css",
         "css/date-range-picker.css",
+        "css/dialog-component.css",
         "css/mobile-layout.css",
         "css/runtime/trigger-anchor.css"
       ],
@@ -321,6 +322,7 @@
       ],
       "css": [
         "css/appearance-backgrounds.css",
+        "css/dialog-component.css",
         "css/mobile-layout.css",
         "css/navigation-tree.css",
         "css/runtime/trigger-anchor.css",
@@ -1019,6 +1021,7 @@
         "js/runtime/album-artbox.js",
         "js/runtime/browser-dialog-helpers.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-interactions.js",
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",

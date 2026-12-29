@@ -14,13 +14,35 @@ function savedListAllowed(mode, action) {
   return typeof capabilities?.allows !== 'function' || capabilities.allows(`${SAVED_LIST_KINDS[mode].actions}.${action}`);
 }
 
-async function requestSavedLists(url, { method = 'GET', json, body } = {}) {
+// Long work answers in JSON lines: how far it is, in percent, then the answer. One cut short has no answer.
+async function readProgressAnswer(response, onProgress) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    text += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const lines = text.split('\n');
+    text = lines.pop();
+    for (const line of lines) {
+      const said = JSON.parse(line);
+      if (said.progress === undefined) return said;
+      onProgress?.(said.progress);
+    }
+    if (done) return { ok: false };
+  }
+}
+
+async function requestSavedLists(url, { method = 'GET', json, body, signal, onProgress } = {}) {
   const response = await fetch(url, {
     method,
     headers: { Accept: 'application/json', ...(json ? { 'Content-Type': 'application/json' } : {}) },
     ...(json ? { body: JSON.stringify(json) } : body ? { body } : {}),
+    ...(signal ? { signal } : {}),
   });
-  const answer = await response.json().catch(() => ({}));
+  const answer = String(response.headers?.get?.('content-type') || '').includes('ndjson')
+    ? await readProgressAnswer(response, onProgress)
+    : await response.json().catch(() => ({}));
   if (!response.ok || answer.ok === false) {
     throw Object.assign(new Error(answer.error || 'This could not be done. Please try again.'), { gone: response.status === 404 });
   }
@@ -197,10 +219,34 @@ function observePlaylistPageEnd(table, plan, pageKey) {
 
 // ---- Changes: this tab's own and those the live feed reports
 
-// `changed`, when known, names the lists that did: the open one is read again only when it is among them.
-function refreshSavedLists(mode, changed = null) {
-  if (savedLists.lists[mode] || state.ui.libraryNavigationMode === mode) void loadSavedLists(mode, { fresh: true });
+// A renamed list keeps its entries on screen; only its name is drawn anew.
+function showSavedListTitle(mode, title) {
+  if (mode === 'playlists') {
+    const held = openPlaylist(state.ui.nonAlbumCollectionName);
+    if (!held || held.title === title) return;
+    held.title = title;
+    refreshOpenLooseTracksPage();
+  } else if (state.view.album_top && state.view.album_top.title !== title) {
+    state.view.album_top = { ...state.view.album_top, title };
+    updateGalleryMainChrome();
+  }
+}
+
+// `changed`, when known, names the lists that did: the open one is read again only when it is among them and its
+// entries are not the ones already read.
+async function refreshSavedLists(mode, changed = null) {
   const ref = openSavedListRef(mode);
+  const listed = () => savedLists.lists[mode]?.find((item) => item.ref === ref);
+  const before = listed()?.changed;
+  const reading = savedLists.lists[mode] || state.ui.libraryNavigationMode === mode ? loadSavedLists(mode, { fresh: true }) : null;
+  if (changed?.has(ref) && before) {
+    await reading;
+    if (openSavedListRef(mode) !== ref) return;
+    if (listed()?.changed === before) {
+      showSavedListTitle(mode, listed().title);
+      return;
+    }
+  }
   if (!ref) {
     if (mode === 'playlists') savedLists.playlist = null;
     return;
@@ -223,20 +269,38 @@ function savedListRemoved(mode, ref) {
 
 // ---- The dialog
 
-function savedListEntryHtml(mode, item, action) {
-  const id = item.id;
-  const detail = [item.artist, mode === 'playlists' ? item.album : item.year].filter(Boolean).join(' · ');
-  const button = action === 'add'
-    ? ButtonComponent.renderButton({ label: 'Add', size: 'small', ariaLabel: `Add ${item.title}`, attributes: { 'data-saved-list-add': id } })
-    : ButtonComponent.renderActionButton({ icon: 'close', presentation: 'bare', ariaLabel: `Remove ${item.title}`, attributes: { 'data-saved-list-drop': id } });
-  return `<li class="saved-list-entry">${buildUtilityAlbumArtbox({ cover_ref: item.cover_ref }, { label: '' })}<span class="saved-list-entry__text"><span>${escapeHtml(item.title || '')}</span><small>${escapeHtml(detail)}</small></span>${button}</li>`;
+// The whole row adds or removes its song or album. Its mark, drawn as an ActionButton: add, added, or remove.
+function savedListEntryHtml(mode, item, { chosen, selected }) {
+  const [icon, mark] = selected ? ['check', 'Added'] : chosen ? ['close', 'Remove'] : ['add', 'Add'];
+  return window.NavigationTree.renderItem({
+    variant: 'wide',
+    action: true,
+    key: String(item.id),
+    label: item.title || '',
+    selected,
+    // An album found by a song on it names that song.
+    subtitle: [item.artist, mode === 'playlists' ? item.album : item.song && `“${item.song}”`].filter(Boolean).join(' · '),
+    year: mode === 'playlists' ? '' : String(item.year || ''),
+    artworkHtml: buildUtilityAlbumArtbox({ cover_ref: item.cover_ref }, { label: '' }),
+    trailingHtml: `<span class="ui-button ui-button--icon action-button action-button--round" role="img" aria-label="${mark}">${ButtonComponent.renderIconSvg(icon, { className: 'action-button__icon' })}</span>`,
+    attributes: { 'data-saved-list-entry': String(item.id) },
+  });
+}
+
+function savedListCountText(mode, held, chosen) {
+  const unit = mode === 'playlists' ? 'song' : 'album';
+  const added = [...chosen.keys()].filter((id) => !held.has(id)).length;
+  const removed = [...held].filter((id) => !chosen.has(id)).length;
+  return [[added, 'added'], [removed, 'removed']].filter(([number]) => number)
+    .map(([number, what]) => `${number.toLocaleString('en-US')} ${unit}${number === 1 ? '' : 's'} ${what}`).join(' · ');
 }
 
 function savedListDialogHtml(title) {
   return `<div class="saved-list-form">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(title)}" data-saved-list-title></label>
     ${document.getElementById('saved-list-search-field').innerHTML}
-    <ul class="saved-list-entries" data-saved-list-entries aria-live="polite"></ul>
+    <p class="saved-list-form__count" role="status" data-saved-list-count></p>
+    <div class="navigation-tree navigation-tree--choice" data-saved-list-entries aria-live="polite"></div>
     <input type="file" accept="${PLAYLIST_FILE_TYPES}" multiple hidden data-saved-list-files></div>`;
 }
 
@@ -252,6 +316,8 @@ function openSavedListDialog(mode, saved = null, entries = []) {
   let files = null;
   let remove = false;
   let extra = null;
+  // What Save compares to tell a rename from new entries.
+  if (saved && !savedLists.lists[mode]) void loadSavedLists(mode);
   // The list this dialog works on: a new one is made once, also when adding its entries has to be tried again.
   let list = saved;
   const finished = showAppFormDialog({
@@ -264,8 +330,14 @@ function openSavedListDialog(mode, saved = null, entries = []) {
       Object.assign(field('search'), { placeholder: find, ariaLabel: find });
       const draw = () => {
         const items = found || [...chosen.values()];
-        field('entries').innerHTML = items.map((item) => savedListEntryHtml(mode, item, chosen.has(item.id) ? 'drop' : 'add')).join('')
-          || (found ? '<li class="utility-empty-state compact">No match found</li>' : '');
+        field('entries').innerHTML = items.map((item) => savedListEntryHtml(mode, item,
+          { chosen: chosen.has(item.id), selected: Boolean(found) && chosen.has(item.id) })).join('')
+          || (found ? window.NavigationTree.renderEmpty({ text: 'No match found' }) : '');
+        // During a search the count leads to the entries themselves, which show when nothing is searched.
+        const count = savedListCountText(mode, held, chosen);
+        field('count').innerHTML = found && chosen.size
+          ? ButtonComponent.renderButton({ label: count || 'Show all', size: 'small', attributes: { 'data-saved-list-show': true } })
+          : escapeHtml(count);
       };
       const submit = document.getElementById('app-form-submit');
       const leave = (action) => { action(); document.getElementById('app-form-cancel').click(); };
@@ -284,12 +356,17 @@ function openSavedListDialog(mode, saved = null, entries = []) {
         }, SAVED_LIST_SEARCH_DELAY_MS);
       });
       field('entries').addEventListener('click', (event) => {
-        const add = event.target.closest('[data-saved-list-add]');
-        const drop = event.target.closest('[data-saved-list-drop]');
-        if (add) { const id = Number(add.dataset.savedListAdd); chosen.set(id, found.find((item) => item.id === id)); }
-        else if (drop) chosen.delete([...chosen.keys()].find((id) => String(id) === drop.dataset.savedListDrop));
-        else return;
+        const row = event.target.closest('[data-saved-list-entry]');
+        if (!row) return;
+        const { id } = (found || [...chosen.values()]).find((item) => String(item.id) === row.dataset.savedListEntry);
+        if (!chosen.delete(id)) chosen.set(id, found.find((item) => item.id === id));
         draw();
+        field('search').focus();
+      });
+      field('count').addEventListener('click', (event) => {
+        if (!event.target.closest('[data-saved-list-show]')) return;
+        field('search').value = '';
+        field('search').dispatchEvent(new Event('input', { bubbles: true }));
         field('search').focus();
       });
       field('files').addEventListener('change', (event) => {
@@ -298,13 +375,12 @@ function openSavedListDialog(mode, saved = null, entries = []) {
       const canImport = window.AlbumHavenCapabilities?.allows?.('integration.local_playlists.analyze') !== false;
       if (saved || canImport) {
         const holder = document.createElement('div');
-        holder.innerHTML = ButtonComponent.renderButton({ label: saved ? 'Delete' : 'Import file', className: 'saved-list-form__extra' });
+        holder.innerHTML = ButtonComponent.renderButton({ label: saved ? 'Delete' : 'Import file', variant: saved ? 'destructive' : 'secondary', className: 'saved-list-form__extra' });
         extra = holder.firstElementChild;
         extra.addEventListener('click', () => (saved ? leave(() => { remove = true; }) : field('files').click()));
         document.getElementById('app-form-cancel').before(extra);
       }
       draw();
-      field('title').focus();
     },
     onClose() { clearTimeout(timer); generation += 1; extra?.remove(); },
     async onSubmit(content) {
@@ -327,7 +403,7 @@ function openSavedListDialog(mode, saved = null, entries = []) {
       return null;
     }
     if (saved) {
-      refreshSavedLists(mode);
+      void refreshSavedLists(mode, new Set([saved.ref]));
     } else {
       await loadSavedLists(mode, { fresh: true });
       openSavedList(mode, list.ref);
@@ -351,7 +427,7 @@ async function editSavedList(mode) {
 }
 
 async function deleteSavedList(mode, saved) {
-  const confirmed = await showAppFormDialog({ title: `Delete ${saved.title}?`, submitLabel: 'Delete',
+  const confirmed = await showAppFormDialog({ title: `Delete ${saved.title}?`, submitLabel: 'Delete', danger: true,
     description: 'Your music files stay.',
     onSubmit: () => changeSavedList(mode, 'DELETE', saved.ref) });
   if (confirmed) savedListRemoved(mode, saved.ref);
@@ -463,7 +539,7 @@ function playlistImportSummary(item, kind) {
   const count = (number, unit) => `${number.toLocaleString('en-US')} ${unit}${number === 1 ? '' : 's'}`;
   return [
     kind === 'album_top' ? `${count(item.albums, 'album')} found` : `${count(item.songs, 'song')} found`,
-    item.repeated && kind === 'playlist' ? `${count(item.repeated, 'repeat')} removed` : '',
+    item.repeated ? `${count(item.repeated, 'repeated song')} removed` : '',
     item.missing ? `${count(item.missing, 'song')} not in your library` : '',
   ].filter(Boolean).join(' · ');
 }
@@ -472,24 +548,47 @@ function playlistImportRowHtml(entry, index) {
   if (entry.error) return `<li class="saved-list-import"><strong>${escapeHtml(entry.file)}</strong><small role="alert">${escapeHtml(entry.error)}</small></li>`;
   const { preview } = entry;
   const missing = preview.missing_names?.length
-    ? `<details><summary>Not found</summary><ul>${preview.missing_names.map((name) => `<li>${escapeHtml(name)}</li>`).join('')}</ul></details>` : '';
+    ? `<details><summary>Not found (${preview.missing.toLocaleString('en-US')})</summary><ul>${preview.missing_names.map((name) => `<li>${escapeHtml(name)}</li>`).join('')}${
+      preview.missing > preview.missing_names.length ? `<li>and ${(preview.missing - preview.missing_names.length).toLocaleString('en-US')} more</li>` : ''}</ul></details>` : '';
+  const suggestion = preview.kind === 'album_top'
+    ? '<small>This looks like an Album Top: most of its albums are complete. We suggest importing it as one.</small>' : '';
   return `<li class="saved-list-import" data-playlist-import="${index}">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
     ${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}
-    <small data-playlist-import-summary></small>${missing}</li>`;
+    ${suggestion}<small data-playlist-import-summary></small>${missing}</li>`;
+}
+
+// What the import is doing. The bar shows only for work that says how far it is; without a text nothing shows.
+function showPlaylistImportProgress(content, text, percent = null) {
+  const progress = content.querySelector('[data-playlist-import-progress]');
+  if (!progress) return;
+  const status = progress.querySelector('[role="status"]');
+  const bar = progress.querySelector('[role="progressbar"]');
+  const number = bar.previousElementSibling;
+  progress.hidden = !text;
+  // Said once per file, not at every percent.
+  if (status.textContent !== text) status.textContent = text;
+  bar.hidden = number.hidden = percent === null;
+  if (percent === null) return;
+  const shown = Math.min(100, Math.floor(percent));
+  number.textContent = `${shown}%`;
+  bar.setAttribute('aria-valuenow', String(shown));
+  bar.firstElementChild.style.width = `${shown}%`;
 }
 
 // Every file is read first, one at a time, and nothing is added before Import.
 async function openPlaylistImport(files) {
   const entries = [];
-  let closed = false;
+  const reading = new AbortController();
+  const total = files.reduce((sum, file) => sum + file.size, 0) || 1;
   const imported = await showAppFormDialog({
     title: files.length === 1 ? 'Import playlist' : 'Import playlists',
-    submitLabel: 'Import', submitEnabled: false,
-    contentHtml: '<ul class="saved-list-entries saved-list-imports" data-playlist-imports></ul><p role="status" data-playlist-import-progress></p>',
+    submitLabel: 'Import', submitEnabled: false, closesByButtonOnly: true,
+    contentHtml: '<ul class="saved-list-entries saved-list-imports" data-playlist-imports></ul>'
+      + '<div class="saved-list-progress" data-playlist-import-progress><p role="status"></p><span aria-hidden="true"></span>'
+      + '<div class="progress-bar" role="progressbar" aria-label="Playlist files" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-fill"></div></div></div>',
     onMount(content, controls) {
       const list = content.querySelector('[data-playlist-imports]');
-      const progress = content.querySelector('[data-playlist-import-progress]');
       const show = (index) => {
         const row = list.querySelector(`[data-playlist-import="${index}"]`);
         const entry = entries[index];
@@ -505,32 +604,42 @@ async function openPlaylistImport(files) {
         show(index);
       });
       void (async () => {
+        let read = 0;
         for (const [index, file] of files.entries()) {
-          if (closed) return;
-          progress.textContent = `Reading ${file.name}…`;
+          const showRead = (percent) => showPlaylistImportProgress(content, `Reading ${file.name}…`, (read * 100 + file.size * percent) / total);
+          showRead(0);
           const entry = { file: file.name };
           try {
             entry.preview = (await requestSavedLists(`/utilities/imports/local-playlists/analyze?${new URLSearchParams({ filename: file.name })}`,
-              { method: 'POST', body: file })).preview;
+              { method: 'POST', body: file, signal: reading.signal, onProgress: showRead })).preview;
             entry.kind = entry.preview.kind;
           } catch (error) { entry.error = error.message; }
-          if (closed) return;
+          if (reading.signal.aborted) return;
+          read += file.size;
           entries.push(entry);
           list.insertAdjacentHTML('beforeend', playlistImportRowHtml(entry, index));
           show(index);
         }
-        progress.remove();
+        showPlaylistImportProgress(content, '');
         controls.setSubmitEnabled(entries.some((entry) => entry.preview?.ref));
       })();
     },
-    onClose() { closed = true; },
+    onClose() { reading.abort(); },
     async onSubmit(content) {
       let last = null;
-      for (const [index, entry] of entries.entries()) {
-        if (!entry.preview?.ref || entry.done) continue;
+      let added = 0;
+      const waiting = entries.filter((entry) => entry.preview?.ref && !entry.done);
+      const songs = waiting.reduce((sum, entry) => sum + entry.preview.songs, 0);
+      for (const entry of waiting) {
+        if (reading.signal.aborted) break;
+        const index = entries.indexOf(entry);
+        // One list is added in one step, which cannot say how far it is.
+        showPlaylistImportProgress(content, `Adding ${entry.preview.title}…`, waiting.length > 1 ? added * 100 / songs : null);
+        added += entry.preview.songs;
         const title = content.querySelector(`[data-playlist-import="${index}"] [data-playlist-import-title]`).value;
         entry.done = last = await requestSavedLists('/utilities/imports/local-playlists/import',
-          { method: 'POST', json: { ref: entry.preview.ref, kind: entry.kind, title } });
+          { method: 'POST', json: { ref: entry.preview.ref, kind: entry.kind, title } })
+          .finally(() => showPlaylistImportProgress(content, ''));
       }
       return last || entries.findLast((entry) => entry.done)?.done;
     },

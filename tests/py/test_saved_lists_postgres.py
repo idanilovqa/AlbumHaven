@@ -93,6 +93,30 @@ def test_a_same_named_file_of_another_song_is_not_taken(db, music):
     assert preview["missing"] == 1 and preview["ref"] is None
 
 
+def test_a_file_whose_tag_cut_its_title_short_is_still_found(db, music):
+    """Owner, 2026-12-29: two songs of an album were said to be missing: their ID3v1 tags hold 30 characters."""
+    arrival, harbour, _lanterns = music.albums["Dawn"]
+    full = "A Rather Ordinary Evening Out By The Quiet Harbour"
+    db.execute("update library.local_tracks set title = %s where id = any(%s)", (full[:29].strip(), [arrival, harbour]))
+    # Moved to another folder: its names decide. Given from the library's folder down: its path does.
+    preview = read(db, music, entry("X:\\Old\\Dawn\\01 Arrival.flac", "Northern Lights", "Another", full),
+                   entry("Music\\Northern Lights\\Dawn\\02 Harbour.flac", "Someone", "Other", "Renamed Since"))
+    assert (preview["songs"], preview["missing"]) == (2, 0)
+    assert songs(db, imported(db, music, preview, PLAYLIST)) == [arrival, harbour]
+    # The start of a short title says nothing.
+    other = read(db, music, entry("X:\\Dawn\\03 Lanterns.flac", "Someone", "Other", "Lanterns And More"))
+    assert other["missing"] == 1
+
+
+def test_a_missing_song_is_counted_once_and_a_file_type_the_library_does_not_read_is_named(db, music):
+    """Owner, 2026-12-29: an album of .opus files, listed twice, read as twice as many songs, with no reason."""
+    preview = read(db, music, entry(f"{ROOT}\\Orlo\\Static Bloom\\02 Rooftops.flac"),
+                   entry("Music\\Kest\\Dusk\\01 Low.opus", "Kest", "Dusk", "Low"),
+                   entry("D:\\New\\Dusk\\01 Low.opus", "Kest", "Dusk", "Low"), entry("X:\\gone.mp3", "Kest", "Dusk", "High"))
+    assert preview["missing_names"] == ["Kest - Low (.opus files are not supported yet)", "Kest - High"]
+    assert (preview["songs"], preview["missing"], preview["repeated"]) == (1, 2, 1)
+
+
 def test_a_deleted_file_is_not_found(db, music):
     db.execute("""update library.local_track_files set metadata = '{"scan_cache": {"stale": true}}' where track_id = %s""",
                (music.albums["Dawn"][0],))
@@ -125,8 +149,15 @@ def test_adding_again_changes_nothing_and_removing_a_song_takes_its_album_off_a_
     assert saved_lists.add_songs(db, top, [dawn[1], dawn[0], letters[0]]) == 2
     assert saved_lists.add_songs(db, top, [dawn[2]]) == 0
     assert saved_lists.remove_songs(db, top, [dawn[2]]) == 1
-    assert saved_lists.read_lists(db, music.account, music.id, ALBUM_TOP) == [
-        {"ref": top["ref"], "title": "Best of", "count": 1}]
+    # What the page compares to tell a rename from new entries.
+    db.execute("update app.saved_lists set updated_at = '2026-01-01' where id = %s", (top["id"],))
+    [before] = saved_lists.read_lists(db, music.account, music.id, ALBUM_TOP)
+    saved_lists.rename_list(db, top, "Best yet")
+    [renamed] = saved_lists.read_lists(db, music.account, music.id, ALBUM_TOP)
+    assert before == {"ref": top["ref"], "title": "Best of", "count": 1, "changed": renamed["changed"]}
+    assert renamed["title"] == "Best yet"
+    saved_lists.add_songs(db, top, dawn)
+    assert saved_lists.read_lists(db, music.account, music.id, ALBUM_TOP)[0]["changed"] != renamed["changed"]
 
 
 def test_a_playlist_is_read_in_pages(db, music):
@@ -162,6 +193,12 @@ def test_another_account_has_no_such_list(db, music):
 def test_the_library_search_finds_albums_and_songs_by_title_and_artist(db, music):
     assert [row["title"] for row in saved_lists.search_library(db, music.id, "quill", ALBUM_TOP)] == ["Letters Home"]
     assert [row["title"] for row in saved_lists.search_library(db, music.id, "roof", PLAYLIST)] == ["Rooftops"]
+    # Owner, 2026-12-29: a band and a song find the albums too. A band's own albums come first.
+    found = lambda words: [(row["title"], row["song"]) for row in saved_lists.search_library(db, music.id, words, ALBUM_TOP)]
+    assert found("rooftops") == [("Static Bloom", "Rooftops")]
+    assert found("orlo") == [("Static Bloom", None)]
+    db.execute("update library.local_albums set title = 'Rooftops' where title = 'Letters Home'")
+    assert found("rooftops") == [("Rooftops", None), ("Static Bloom", "Rooftops")]
     assert saved_lists.search_library(db, music.id, "100%", PLAYLIST) == []
 
 

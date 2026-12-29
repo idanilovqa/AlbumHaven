@@ -213,11 +213,11 @@ test('a list that could not be read says so in the side bar, and an account that
   assert.equal(elements['sidebar-list'].innerHTML, '[The library is offline.]');
 });
 
-test('an import names repeats for a playlist only, since an Album Top holds each album once', () => {
+test('an import says how many repeated songs were removed, whichever kind is chosen', () => {
   const { context } = load();
   const preview = { songs: 1, albums: 31, repeated: 2, missing: 4 };
-  assert.equal(context.playlistImportSummary(preview, 'playlist'), '1 song found · 2 repeats removed · 4 songs not in your library');
-  assert.equal(context.playlistImportSummary(preview, 'album_top'), '31 albums found · 4 songs not in your library');
+  assert.equal(context.playlistImportSummary(preview, 'playlist'), '1 song found · 2 repeated songs removed · 4 songs not in your library');
+  assert.equal(context.playlistImportSummary(preview, 'album_top'), '31 albums found · 2 repeated songs removed · 4 songs not in your library');
 });
 
 test('a slow answer for the playlist that was left never replaces the one opened since', async () => {

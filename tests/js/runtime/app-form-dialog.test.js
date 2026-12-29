@@ -183,3 +183,19 @@ test('anchored form owns cleanup before positioning and same-trigger dismissal s
   pending = h.context.showAppFormDialog({ anchor });
   events.get('pointerdown')({ target: {} }); assert.equal(await pending, null);
 });
+
+test('a form that holds work already done closes by its buttons alone', async () => {
+  const h = setup();
+  h.context.overlayClickStartedOnOverlay = () => true;
+  const press = () => h.nodes.get('app-form-modal').listeners.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  for (const close of [press, () => h.fire('app-form-modal', 'click')]) {
+    const kept = h.context.showAppFormDialog({ closesByButtonOnly: true });
+    close();
+    assert.equal(h.nodes.get('app-form-modal').hidden, false);
+    h.fire('app-form-cancel', 'click');
+    assert.equal(await kept, null);
+    const usual = h.context.showAppFormDialog({});
+    close();
+    assert.equal(await usual, null);
+  }
+});

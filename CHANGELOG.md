@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.238 - 2026-12-29
+
+- Phone: after a return to the app on a slow phone, the player shows the time the song is at now, not the time it was at a second or two before. This needs the new version of the Android app.
+- Phone and tablet: a tap no longer flashes the browser's own highlight colour on any control, on the sign-in and password pages too.
+- Album details: the buttons at the top stay in place while the window refreshes after a save, so a click on Close no longer misses.
+- Edit Tags: an Album Rating can now be saved on an album that is one file with a CUE sheet.
+- Gallery: albums found by a quick scan no longer stay missing when something is saved at the same moment.
+
+## 0.12.237 - 2026-12-29
+
+- Tests only, no change to the app: a local test run on Windows no longer shows an empty white panel over the screen. Chrome's hidden test windows open off the screen; CI, headed and debug runs are unchanged. The check that cover lookup diagnostics run side by side no longer depends on how fast the machine is.
+
 ## 0.12.236 - 2026-12-29
 
 - Edit Tags: when files were renamed or replaced after the editor was opened, a save no longer writes into another song. The app says that nothing was saved and reads the files again.

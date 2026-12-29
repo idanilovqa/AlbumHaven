@@ -164,10 +164,13 @@ def log_published_albums(
                        change_log_params(library_id, generation, album_ids, album_keys))
 
 
-def catch_up_lagging_headers(connection: Any, config: Mapping[str, object]) -> dict[str, object]:
+def catch_up_lagging_headers(connection: Any, config: Mapping[str, object], *,
+                             read_current_keys: bool = False) -> dict[str, object]:
     """In the caller's transaction: patch each header behind the current generation with the albums logged above
     its own generation. Headers whose gap the log does not cover are handed to the background catch-up, which
-    the caller starts after its commit (``start_queued_catch_up``). Returns the scope keys of each kind."""
+    the caller starts after its commit (``start_queued_catch_up``). Returns the scope keys of each kind; a refused
+    one is as it was. ``read_current_keys``, for a try after a refused one: beside the keys the log names, the key each
+    logged album has now, which the save that got in between may have changed."""
     from music_app.services import gallery_projection_postgres as gallery
 
     if not gallery._membership_installed(connection):
@@ -188,15 +191,19 @@ def catch_up_lagging_headers(connection: Any, config: Mapping[str, object]) -> d
     refused: list[str] = []
     if covered:
         oldest = min(int(header["source_generation"]) for header in covered)
+        keys = """log.album_keys || array(
+            select albums.album_key from library.local_albums albums where albums.id = log.album_id
+          ) as album_keys""" if read_current_keys else "log.album_keys"
         logged = connection.execute(
-            """select album_id, album_keys from library.gallery_membership_change_log
-               where library_id = %s and generation > %s""",
+            f"""select log.album_id, {keys} from library.gallery_membership_change_log log
+               where log.library_id = %s and log.generation > %s""",
             (library_id, oldest),
         ).fetchall()
         album_ids = sorted({int(row["album_id"]) for row in logged} - {0})
         album_keys = sorted({str(key) for row in logged for key in row["album_keys"] or ()})
         publish_all = gallery._header_membership_publisher(connection, config, context, album_keys, album_ids, {})
-        refused = publish_all([(header, int(header["source_generation"])) for header in covered])
+        refused = publish_all([(header, int(header["source_generation"])) for header in covered],
+                              refuse_other_keys=True)
     if uncovered:
         _queue_catch_up(connection, library_id, [str(header["scope_key"]) for header in uncovered])
     return {

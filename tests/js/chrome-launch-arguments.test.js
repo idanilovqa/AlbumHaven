@@ -9,7 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const root = path.join(__dirname, '..', '..');
-const { CHROME_LAUNCH_ARGS } = require('../../scripts/playwright-runtime-flags.cjs');
+const { CHROME_LAUNCH_ARGS, offscreenHeadlessArgs } = require('../../scripts/playwright-runtime-flags.cjs');
 const tracked = execFileSync('git', ['ls-files', '--', '*.js', '*.cjs', '*.mjs'], { cwd: root, encoding: 'utf8' })
   .split('\n').filter(Boolean);
 const configs = tracked.filter((file) => /^playwright\..*config\.c?js$/u.test(file));
@@ -30,7 +30,7 @@ function launchedWith(config, browser) {
 }
 
 test('every Playwright config launches Chrome without its stack profiler', () => {
-  assert.deepEqual([...CHROME_LAUNCH_ARGS], ['--disable-stack-profiler']);
+  assert.deepEqual([...CHROME_LAUNCH_ARGS], ['--disable-stack-profiler', ...offscreenHeadlessArgs()]);
   assert.ok(configs.length >= 16, `found ${configs.length} configs`);
   for (const config of configs) {
     for (const [index, args] of launchedWith(config, 'chrome').entries()) {

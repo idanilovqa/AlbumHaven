@@ -154,6 +154,7 @@ export class TagEditor extends BasePage {
     this.genreInput = this.overlay.locator('input[data-tag-field="genre"]');
     this.yearInput = this.overlay.locator('input[data-tag-field="year"]');
     this.editionInput = this.overlay.locator('input[data-tag-field="edition"]');
+    this.albumRatingInput = this.overlay.locator('input[data-tag-field="album_rating"]');
     this.albumTypeInput = this.overlay.locator('input[data-tag-field="album_type"]');
     this.title = this.overlay.locator('#tag-editor-title');
     this.trackNumberInput = this.overlay.locator('input[data-tag-field="track_number"]');

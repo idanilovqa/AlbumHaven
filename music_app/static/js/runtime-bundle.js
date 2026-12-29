@@ -61973,6 +61973,7 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
 }
 
 
+
 let editsQueueRowStride = 0;
 
 
@@ -62550,7 +62551,10 @@ function renderUtilityEditsQueue() {
     mountEditsQueueList('flat');
     keepEditsQueueFlatPlace(place);
   }
-  else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
+  else {
+    (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
+    sampleEditsQueueRow(tables);
+  }
   watchEditsQueueUnreadKinds(tables);
   flashEditsQueueFoundRow();
 }
@@ -62626,6 +62630,35 @@ function loadEditsQueueKindMore(kind, { ahead = false } = {}) {
 
 
 
+function measureEditsQueueItem(body, html) {
+  const before = body.children?.length || 0;
+  body.insertAdjacentHTML('beforeend', html + html);
+  const probes = [...(body.children || [])].slice(before);
+  const height = probes.slice(probes.length / 2).reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
+  return { height, remove: () => probes.forEach((node) => node.remove()) };
+}
+
+
+
+function sampleEditsQueueRow(tables) {
+  const loading = [...(tables.querySelectorAll?.('[data-edits-queue-kind-loading]') || [])]
+    .find((node) => node.getBoundingClientRect?.().width);
+  if (!loading || Math.abs(loading.parentElement.getBoundingClientRect().width - editsQueueMeasuredWidth) < 1) return;
+  const id = 'edits-queue-sample';
+  const table = editsQueueElement(buildEditsQueueTableHtml(id, '', []));
+  loading.before(table);
+  const body = table.querySelector('.compact-data-table-body');
+  const row = { id, section: 'applied', state: 'applied', kind: 'case', field: 'title', artist_name: 'a', album_title: 'a',
+    track_number: 1, track_title: 'a', current_value: 'a', proposed_value: 'A', members: [] };
+  const item = measureEditsQueueItem(body, buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id, rows: editsQueueTableRows(row) }));
+  editsQueueRowStride = item.height;
+  editsQueueTableRoom = table.getBoundingClientRect().height - body.getBoundingClientRect().height;
+  table.remove();
+  holdEditsQueueUnreadRooms();
+}
+
+
+
 function mountEditsQueueList(key) {
   const api = editsQueueVirtualList();
   const group = key === 'flat' ? null : editsQueueGroup(key);
@@ -62638,20 +62671,15 @@ function mountEditsQueueList(key) {
 
   const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: editsQueueTableRows(row) });
 
-
-  const before = body.children?.length || 0;
-  const itemHtml = items.length ? renderRow(items[0]) : '';
-  body.insertAdjacentHTML('beforeend', itemHtml + itemHtml);
-  const probes = [...(body.children || [])].slice(before);
-  const rowStride = probes.slice(probes.length / 2)
-    .reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
+  const item = measureEditsQueueItem(body, items.length ? renderRow(items[0]) : '');
+  const rowStride = item.height || undefined;
   const shown = table.getBoundingClientRect();
   const measures = key !== 'flat' && rowStride && Math.abs(shown.width - editsQueueMeasuredWidth) >= 1;
   if (measures) {
     editsQueueMeasuredWidth = shown.width;
     editsQueueTableRoom = shown.height - body.getBoundingClientRect().height;
   }
-  probes.forEach((node) => node.remove());
+  item.remove();
   if (measures) {
     editsQueueRowStride = rowStride;
     holdEditsQueueUnreadRooms();

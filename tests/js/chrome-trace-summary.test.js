@@ -11,16 +11,16 @@ const TRACE = JSON.stringify({
   traceEvents: [
     { ph: 'M', pid: 1, tid: 7, name: 'thread_name', args: { name: 'CrBrowserMain' } },
     { ph: 'M', pid: 2, tid: 9, name: 'thread_name', args: { name: 'CrRendererMain' } },
-    { ph: 'X', pid: 1, tid: 7, ts: 1000, dur: 1525000, cat: 'toplevel', name: 'ThreadPool_RunTask', args: { src_file: 'a/secret/place.cc', url: 'https://example.invalid/page?who=someone' } },
-    { ph: 'X', pid: 2, tid: 9, ts: 2000, dur: 4000, cat: 'devtools.timeline', name: 'ParseHTML', args: { data: { url: 'https://example.invalid/' } } },
-    { ph: 'X', pid: 2, tid: 9, ts: 9000, dur: 6000, cat: 'devtools.timeline', name: 'ParseHTML' },
+    { ph: 'X', pid: 1, tid: 7, ts: 1000, dur: 1525000, cat: 'toplevel', name: 'ThreadPool_RunTask', args: { src_file: 'components/some/database_service.cc', src_func: 'LoadDatabase', url: 'https://example.invalid/page?who=someone' } },
+    { ph: 'X', pid: 2, tid: 9, ts: 2000, dur: 4000, cat: 'devtools.timeline', name: 'ParseHTML', args: { src_file: 'C:\\Users\\secret\\place.cc', src_func: 'secret call', data: { url: 'https://example.invalid/' } } },
+    { ph: 'X', pid: 2, tid: 9, ts: 9000, dur: 6000, cat: 'devtools.timeline', name: 'ParseHTML', args: { chrome_mojo_event_info: { mojo_interface_tag: 'storage.mojom.Directory', data_num_bytes: 328 } } },
     { ph: 'B', pid: 2, tid: 9, ts: 20000, cat: 'v8', name: 'V8.GC' },
     { ph: 'E', pid: 2, tid: 9, ts: 23500 },
     { ph: 'I', pid: 2, tid: 9, ts: 30000, cat: 'loading', name: 'firstPaint' },
   ],
 });
 
-test('the summary keeps names, counts and durations, the longest events with their thread, and no argument', async () => {
+test('the summary keeps names, counts and durations, the longest events with their thread and Chrome source, and no other argument', async () => {
   const { summarizeChromeTrace } = await load();
   const summary = summarizeChromeTrace(Buffer.from(TRACE));
   assert.deepEqual(summary, {
@@ -33,8 +33,8 @@ test('the summary keeps names, counts and durations, the longest events with the
       { name: 'V8.GC', category: 'v8', count: 1, totalMs: 3.5, longestMs: 3.5 },
     ],
     longest: [
-      { name: 'ThreadPool_RunTask', category: 'toplevel', thread: 'CrBrowserMain', startedMs: 0, durationMs: 1525 },
-      { name: 'ParseHTML', category: 'devtools.timeline', thread: 'CrRendererMain', startedMs: 8, durationMs: 6 },
+      { name: 'ThreadPool_RunTask', category: 'toplevel', thread: 'CrBrowserMain', startedMs: 0, durationMs: 1525, source: 'components/some/database_service.cc LoadDatabase' },
+      { name: 'ParseHTML', category: 'devtools.timeline', thread: 'CrRendererMain', startedMs: 8, durationMs: 6, source: 'storage.mojom.Directory' },
       { name: 'ParseHTML', category: 'devtools.timeline', thread: 'CrRendererMain', startedMs: 1, durationMs: 4 },
       { name: 'V8.GC', category: 'v8', thread: 'CrRendererMain', startedMs: 19, durationMs: 3.5 },
     ],

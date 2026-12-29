@@ -1156,7 +1156,8 @@ test('FTC-MBID-069 the open artist panel stays open at its "i", unscrolled and u
 
   await stepLogger.step('The wheel over the panel stops at the ends of its text; the gallery scrolls only with the pointer over the gallery', async () => {
     const place = () => galleryActions.readArtistInfoPlace();
-    await galleryActions.wheelArtistInfoText(4000);
+    await galleryActions.wheelArtistInfoTextPastItsEnd(4000);
+    expect((await place()).gallery, 'the wheel turned past the end of the text scrolled the gallery behind the panel').toBe(0);
     await expect.poll(async () => (await place()).read, 'the text is at its end').toBe(opened.readable);
     await galleryActions.wheelArtistInfoTextPastItsEnd(400);
     expect((await place()).gallery, 'the wheel at the end of the text scrolled the gallery behind the panel').toBe(0);

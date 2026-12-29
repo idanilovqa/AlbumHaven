@@ -290,14 +290,23 @@ for (const [change, size] of [['shorter', { width: 1200, height: 560 }], ['narro
     await settle();
     const body = page.locator('.artist-info-overlay__body');
     await body.evaluate((node) => { node.scrollTop = 120; });
-    const before = { gallery: await page.locator('#albums-scroll').evaluate(scroll => scroll.scrollTop), read: await body.evaluate(node => node.scrollTop) };
+    // The gallery's place is the album at its top: a narrower gallery has other rows, so another scroll position.
+    const place = async () => ({
+      gallery: await page.locator('#albums-scroll').evaluate((scroll) => {
+        const { top } = scroll.getBoundingClientRect();
+        const card = [...scroll.querySelectorAll('.album-card')].find(node => node.getBoundingClientRect().bottom >= top + 1);
+        return [card.dataset.galleryCardKey, Math.round(card.getBoundingClientRect().top - top)];
+      }),
+      read: await body.evaluate(node => node.scrollTop),
+    });
+    const before = await place();
     expect(before.read, 'the panel is scrolled into its text').toBe(120);
 
     await page.setViewportSize(size);
     await settle();
 
     expect(await readPanel(page)).toMatchObject({ open: true, panelArtist: ARTISTS[1], anchorArtist: ARTISTS[1], joined: true });
-    expect({ gallery: await page.locator('#albums-scroll').evaluate(scroll => scroll.scrollTop), read: await body.evaluate(node => node.scrollTop) },
+    expect(await place(),
       'neither the gallery nor the panel was scrolled').toEqual(before);
     const geometry = await page.evaluate(() => {
       const panel = document.querySelector('[data-artist-info-overlay]');

@@ -5,6 +5,7 @@ import {
   listOneFileSplitFolder,
   matchOneFileSplitFixture,
   readOneFileAudio,
+  readOneFileSheet,
   readOneFileSplitSongFiles,
   removeOneFileSplitFixture,
 } from '../helpers/oneFileSplitFixture.js';
@@ -129,14 +130,25 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: YEAR });
     await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: ONE_FILE_SONGS });
     await trackModalActions.close();
-    await tagEditorActions.openForAlbum({ artist: fixture.artist, album: fixture.album, year: YEAR,
+    const sheet = await readOneFileSheet(fixture);
+    const openEditor = () => tagEditorActions.openForAlbum({ artist: fixture.artist, album: fixture.album, year: YEAR,
       expectedTrackCount: ONE_FILE_SONGS.length, galleryActions, trackModalActions });
+    const cardShowsTheRating = (when) => expect.poll(
+      async () => (rating = await galleryActions.readAlbumRatingSurface(fixture.artist, fixture.album)).ariaLabel,
+      { message: `the card shows the rating ${when}`, timeout: 15000 }).toBe('Album rating 4/10');
+    await openEditor();
     await tagEditorActions.setAlbumRating(4);
-    await tagEditorActions.applyAndWaitForSavedFiles();
+    await tagEditorActions.applyCueTagsAndWaitForSave();
+    await tagEditorActions.close();
+    await cardShowsTheRating('at once');
     expect((await readOneFileAudio(fixture)).equals(original), 'the rating is the listener\'s own, never a file tag').toBe(true);
+    expect((await readOneFileSheet(fixture)).equals(sheet), 'nor is it written into the sheet').toBe(true);
     await openArtist(galleryActions);
-    await expect.poll(async () => (rating = await galleryActions.readAlbumRatingSurface(fixture.artist, fixture.album)).ariaLabel,
-      { message: 'the card shows the rating', timeout: 15000 }).toBe('Album rating 4/10');
+    await cardShowsTheRating('after a reload');
+    await openEditor();
+    await expect(tagEditorActions.tagEditor.albumRatingInput, 'Edit Tags reads it back').toHaveValue('4');
+    await tagEditorActions.close();
+    await trackModalActions.close();
   });
 
   await stepLogger.step('Approved in its Split dialog, Write to files writes it with no album left unwritten', async () => {

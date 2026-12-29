@@ -756,3 +756,24 @@ def test_a_boundary_move_locks_the_program_then_reads_its_tracks_once():
     assert "over (" not in target, "the target lookup must not window every program in the library"
     lock = next(index for index, sql in enumerate(connection.statements) if "cue_lock_program" in sql)
     assert lock < connection.statements.index(reads[0])
+
+
+def test_a_rating_the_database_refuses_says_so_and_writes_no_sheet():
+    import psycopg
+
+    class Refusing(Connection):
+        def execute(self, sql, params=()):
+            if "app.album_ratings" in sql:
+                raise psycopg.OperationalError("unavailable")
+            return super().execute(sql, params)
+
+    service = CueCorrectionService(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=lambda _url: Refusing(),
+        write_enabled=lambda _library_id: True,
+        external_writer=SimpleNamespace(write_program=lambda **_options: pytest.fail("the sheet was written")),
+    )
+    with pytest.raises(CueCorrectionError, match="The album rating could not be saved. Try again."):
+        service.apply(actor=actor(owner=False), payload={
+            "kind": "metadata", "cue_segment_ref": "cue:track-2", "base_revision_sha256": REVISION,
+            "fields": {"title": "New title"}, "album_rating": "4",
+        })

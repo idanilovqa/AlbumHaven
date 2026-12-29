@@ -992,6 +992,19 @@ export class TagEditorActions {
     };
   }
 
+  // Apply for an album a CUE sheet plays: saved without the confirm of a file album, the editor staying open.
+  async applyCueTagsAndWaitForSave({ timeout = 60000 } = {}) {
+    const saved = this.tagEditor.page.waitForResponse((response) => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/cue-corrections'
+    ), { timeout });
+    await this.tagEditor.applyButton.click();
+    const response = await saved;
+    expect(await response.json(), 'the CUE album is saved').toMatchObject({ ok: true });
+    await expect(this.tagEditor.cueAlert).not.toContainText('CUE change not applied');
+    await expect(this.tagEditor.applyButton).toBeDisabled({ timeout });
+  }
+
   async applyAndWaitForSavedFiles(options = {}) {
     const timeout = options.timeout || 60000;
     if (options.savedNotificationDelivery && !['current-view', 'where-shown'].includes(options.savedNotificationDelivery)) {

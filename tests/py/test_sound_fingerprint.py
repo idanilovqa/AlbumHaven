@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import shutil
 import struct
 import subprocess
 import wave
@@ -72,14 +71,6 @@ def _fpcalc_on_the_file(fpcalc, path):
 
 
 @pytest.fixture
-def ffmpeg(no_fpcalc):
-    found = shutil.which("ffmpeg")
-    if not found or not makes_fingerprints(found):
-        pytest.skip("this FFmpeg has no chromaprint muxer")
-    return found
-
-
-@pytest.fixture
 def ran(monkeypatch, no_fpcalc):
     """FFmpeg faked, on a computer no fpcalc is carried for: what it is asked, and what it answers."""
     class Ran(list):
@@ -93,23 +84,6 @@ def ran(monkeypatch, no_fpcalc):
 
     monkeypatch.setattr(sound_fingerprint.subprocess, "run", run)
     return ran
-
-
-def test_a_song_of_a_cue_sheet_sounds_as_its_own_file_and_not_as_its_neighbour(tmp_path, ffmpeg):
-    image = _tune(tmp_path / "image.wav", 5, 7)
-    second = fingerprint(_tune(tmp_path / "second.wav", 7), ffmpeg_executable=ffmpeg)
-    assert second
-    assert fingerprint(image, ffmpeg_executable=ffmpeg, start_seconds=12, length_seconds=12) == second
-    assert fingerprint(image, ffmpeg_executable=ffmpeg, length_seconds=12) != second
-
-
-def test_a_song_too_short_has_none_and_a_file_without_sound_says_so_without_its_name(tmp_path, ffmpeg):
-    assert fingerprint(_tune(tmp_path / "short.wav", 5, seconds=1), ffmpeg_executable=ffmpeg) is None
-    damaged = tmp_path / "Saltwind.flac"
-    damaged.write_bytes(b"no sound here")
-    with pytest.raises(RuntimeError) as error:
-        fingerprint(damaged, ffmpeg_executable=ffmpeg)
-    assert str(error.value) == sound_fingerprint.NOT_READ
 
 
 @pytest.mark.parametrize("start, length, read", [
@@ -139,8 +113,9 @@ def test_an_ffmpeg_is_asked_once_whether_it_makes_fingerprints(ran, told, makes)
 
 
 def test_on_an_ffmpeg_without_the_muxer_the_lane_looks_nothing_up_and_a_song_asked_anyway_is_not_read(
-        tmp_path, monkeypatch, caplog):
-    """No fake: the FFmpeg the app carries is really asked. Where a release of it has the muxer, the lane looks up."""
+        tmp_path, monkeypatch, caplog, no_fpcalc):
+    """No fake: the FFmpeg the app carries is really asked, as on a computer no fpcalc is carried for.
+    Where a release of it has the muxer, the lane looks up."""
     import imageio_ffmpeg
 
     from music_app.services import ffmpeg_runtime

@@ -80,9 +80,10 @@ _STORE_FOLDER_SQL = """
         asked_signature = %(signature)s, matcher_version = %(matcher_version)s, observed_at = %(observed_at)s
     where id = %(id)s
 """
-# Before the folder's row: the stored matches and then the changes of its songs, those it had and those it has. In one
-# order for all: a loose track's store takes its match first, and a decision its changes (loose_track_states) and then
-# the folder (take_untagged_folder_decision, 0952). So the two wait for each other in turn, never both at once.
+# After the folder's row (_UNCHANGED_SQL): the stored matches and then the changes of its songs, those it had and those
+# it has. In one order for all: a decision takes the folder and then its changes (hold_folders_sql), a loose track's
+# store its match and then its changes, and a file's removal marks its folder (0952) and then drops its song's match and
+# changes. So one waits for the other, never both at once.
 _HOLD_SONGS_SQL = f"""
     with songs as materialized (
       select matches.library_id, matches.track_id from library.local_track_musicbrainz_matches matches
@@ -329,9 +330,9 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         placed = [song for song in decision["songs"] if song["track_file_id"] in songs]
         folder_key = _folder_key(folder)
         with self._connect(self._database_url) as connection, connection.transaction():
-            connection.execute(_HOLD_SONGS_SQL, folder_key)
             if not connection.execute(_UNCHANGED_SQL, folder_key).fetchone():
                 return
+            connection.execute(_HOLD_SONGS_SQL, folder_key)
             held = _one(connection, _HELD_ALBUM_SQL, {
                 "library_id": folder["library_id"], "release_group_mbid": decision["release_group_mbid"],
                 "release_mbid": decision["release_mbid"], "file_ids": list(songs)}) if placed else {}
@@ -457,8 +458,8 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         for folder_id in moved_to:
             self.load(folder_id)
         with self._connect(self._database_url) as connection, connection.transaction():
-            connection.execute(_HOLD_SONGS_SQL, _folder_key(folder))
             if connection.execute(_UNCHANGED_SQL, _folder_key(folder)).fetchone():
+                connection.execute(_HOLD_SONGS_SQL, _folder_key(folder))
                 connection.execute(_LEAVE_FOLDER_SQL, {"id": folder["id"], "track_ids": []})
                 connection.execute("delete from library.untagged_folder_matches where id = %(id)s",
                                    {"id": folder["id"]})

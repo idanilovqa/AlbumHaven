@@ -13,7 +13,8 @@ from psycopg.rows import dict_row
 
 from music_app.services.edits_queue_states import QueueFilter
 from music_app.services.loose_track_states import (
-    CHANGES as _CHANGES, HELD_SQL, HOLD_TRACK_SQL, keys_of, listed_keys, many_changes_sql, write_many)
+    CHANGES as _CHANGES, HELD_FOLDERS_SQL, HELD_SQL, HOLD_TRACK_SQL, hold_folders_sql, keys_of, listed_keys,
+    many_changes_sql, write_many)
 from music_app.services.musicbrainz_corrections_postgres import _WRITES_AUTOMATIC_SQL, leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_track_edits import KIND, album_written
@@ -99,8 +100,10 @@ _DECIDE = f"""
         decision = %(decision)s, decided_at = %(now)s, decided_by_account_id = %(account_id)s,
         leaves_at = case when %(decision)s = 'undone' then {_LEAVES} else changes.leaves_at end
 """
+_HOLD_PICKED_FOLDERS_SQL = _active_library_cte() + ", " + hold_folders_sql(
+    "unnest(%(track_ids)s::bigint[], %(fields)s::text[])")
 # The picked rows are a page at most, computed once and each joined by the table's key; a single one is named itself.
-_PICKED_SQL = _active_library_cte() + """,
+_PICKED_SQL = _HOLD_PICKED_FOLDERS_SQL + """,
     picked as materialized (
       select * from unnest(%(track_ids)s::bigint[], %(fields)s::text[], %(current_values)s::text[],
                            %(proposed_values)s::text[])
@@ -119,7 +122,8 @@ _IS_THE_ONE_SQL = _IS_CHANGE_SQL.format(track_id="(%(track_ids)s::bigint[])[1]",
 def _picked_writes(sets: str, *, only: str = "true") -> tuple[str, str]:
     """The update that ``sets`` the picked changes which meet ``only``: of one, and of many for write_many. Each tells
     how many were ``written``."""
-    return (f"""{_active_library_cte()}, written as (
+    only = f"{only} and {HELD_FOLDERS_SQL}"
+    return (f"""{_HOLD_PICKED_FOLDERS_SQL}, written as (
       update {_CHANGES} changes set {sets}
       from active_library where {_IS_THE_ONE_SQL} and {only}
       returning 1
@@ -146,7 +150,7 @@ _IN_RESTS_SQL = f"""(%(rests)s::jsonb is null or exists (
 # Their next tracks after ``after``, by the table's key: what they list is decided where its state allows
 # and the track was not asked again after ``started_at``, nor, of a selection's rest, decided after it.
 DECIDE_NEXT_TRACKS_SQL = many_changes_sql(f"""
-    with page as materialized (
+    with active_library as (select %(library_id)s::bigint as library_id), page as materialized (
       select changes.track_id from {_CHANGES} changes
       where changes.library_id = %(library_id)s and changes.track_id > %(after)s
         and changes.queue_section = any(%(sections)s::text[]) and {_LISTED_NOW}
@@ -169,9 +173,9 @@ DECIDE_NEXT_TRACKS_SQL = many_changes_sql(f"""
           and changes.queue_section = any(%(sections)s::text[]) and {_LISTED_NOW}
           and {_IN_RESTS_SQL} offset 0
       ) own
-    )""", sets=_DECIDE, source="listed",
+    ), {hold_folders_sql("(select track_id, field from listed where decidable)")}""", sets=_DECIDE, source="listed",
     where=f"""listed.decidable and changes.library_id = %(library_id)s and changes.track_id = listed.track_id
-        and changes.field = listed.field and {_STATE_SQL} = any(%(from_states)s::text[])""",
+        and changes.field = listed.field and {_STATE_SQL} = any(%(from_states)s::text[]) and {HELD_FOLDERS_SQL}""",
     result="""select (select max(track_id) from page) as last_track_id, (select count(*) from page) as tracks,
            (select count(*) from written) as decided""")
 # The album and artist of every song of the folders the picked changes, as they are stored, are of (0952).
@@ -364,10 +368,11 @@ class LooseTrackEdits:
         """The file has the tags it was owed: one keyed update of the changes as they were listed."""
         changes = due["changes"]
         with self._connect(self._database_url) as connection:
+            # The file first: it marks its folder (0952), which a decision takes before the changes.
+            if album_written(due, put_back=True) is not None:
+                connection.execute(_KEEP_LOOSE_NO_MORE_SQL, {"file_id": int(due["file_id"])})
             connection.execute(_WRITTEN_SQL, {
                 "library_id": int(due["library_id"]), "track_id": int(due["track_id"]), "now": now,
                 "fields": [change["field"] for change in changes],
                 "proposed_values": [change["proposed_value"] for change in changes],
                 "put_backs": [bool(change["put_back"]) for change in changes]})
-            if album_written(due, put_back=True) is not None:
-                connection.execute(_KEEP_LOOSE_NO_MORE_SQL, {"file_id": int(due["file_id"])})

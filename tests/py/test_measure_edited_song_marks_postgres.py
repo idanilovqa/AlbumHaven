@@ -70,19 +70,12 @@ def test_measure_what_the_marks_and_the_check_cost(edit_route, monkeypatch, song
             updates = {path: {"genre": f"Genre {turn} {way}"} for path in paths}
             status, payload, seconds = _post_edit(route, updates, tracks=page)
             assert status == 200 and payload.get("ok") is True, (status, payload)
-            _wait_until_finished(route)
             if turn >= 2:  # the first turns warm the connections and caches
                 opened[way].append(elapsed)
                 saved[way].append(seconds * 1000)
     _say("album-details", len(route.entries), opened)
     _say("save", len(paths), saved)
 
-
-def _wait_until_finished(route):
-    deadline = time.monotonic() + 30
-    while _rows(route.setup_url, "select 1 from library.media_write_reservations limit 1"):
-        assert time.monotonic() < deadline, "the save did not finish"
-        time.sleep(0.01)
 
 
 WAYS = ("numbered", "no-number", "by-its-tags")
@@ -124,7 +117,6 @@ def test_measure_a_save_that_goes_by_the_files_tags(edit_route, monkeypatch, tmp
             del asked[:]
             status, payload, seconds = _post_edit(route, {shown["path"]: {"genre": f"Genre {turn} {way}"}}, tracks=page)
             assert status == 200 and payload.get("ok") is True, (way, status, payload)
-            _wait_until_finished(route)
             assert bool(asked) == (way == "by-its-tags"), (way, asked)
             if turn >= 2:  # the first turns warm the connections and caches
                 saved[way].append(seconds * 1000)

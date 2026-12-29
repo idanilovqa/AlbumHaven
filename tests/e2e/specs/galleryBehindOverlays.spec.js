@@ -269,8 +269,8 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
 
   await stepLogger.step('Album Details takes the focus, Tab stays in it and the player, and closing gives it back to the card', async () => {
     await page.setViewportSize({ width: 1400, height: 760 });
-    await openGallery('/?surface=albums&all_artists=1', 700);
     for (const [name, close] of [['the close button', () => trackModalActions.close()], ['Escape', () => trackModalActions.closeForegroundWithEscape()]]) {
+      await openGallery('/?surface=albums&all_artists=1', 700);
       const top = await galleryTop();
       expect(top).toBeGreaterThan(300);
       const index = await galleryActions.clickFirstAlbumDetailsInView();
@@ -285,7 +285,7 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
     expect.soft(Object.values(walked).some(({ visited }) => visited.player > 0), 'the player was reached').toBe(true);
   });
 
-  await stepLogger.step('Page Down, End, Home and the arrows scroll the songs of Album Details; Space pauses and plays and presses nothing', async () => {
+  await stepLogger.step('Page Down, End, Home and the arrows scroll the songs of Album Details', async () => {
     await page.setViewportSize({ width: 1400, height: 560 });
     await galleryActions.goto(`/albums?artist=${encodeURIComponent(LONG_ALBUM.artist)}`);
     await galleryActions.waitForGalleryReady();
@@ -303,17 +303,6 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
     walked['Album Details scrolled to'] = places;
     expect.soft([places.ArrowDown > 0, places.End > places.ArrowDown, places.Home === 0, places.PageDown > places.ArrowDown], `the songs after each key: ${JSON.stringify(places)}`).toEqual([true, true, true, true]);
     expect.soft(await galleryTop(), 'the gallery behind').toBe(top);
-
-    await trackModalActions.playTrackAt(0);
-    await globalPlayerActions.waitForPlaybackState({ paused: false });
-    await trackModalActions.close();
-    await galleryActions.clickAlbumDetailsByAlbumName(LONG_ALBUM.name);
-    await trackModalActions.waitForInteractiveSummary();
-    for (const paused of [true, false, true]) {
-      await page.keyboard.press('Space');
-      await globalPlayerActions.waitForPlaybackState({ paused }, { timeout: 10_000 });
-      await expect(albumDetails).toBeVisible();
-    }
   });
 
   await stepLogger.step('A window over Album Details has the round for itself, and closing it gives the focus back to Album Details', async () => {
@@ -357,5 +346,22 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
 
   testArtifacts.queueJsonAttachment('where-tab-went', walked);
   console.log(`[window-focus] ${JSON.stringify(walked)}`);
+
+  await stepLogger.step('Space with the focus on the window pauses and plays, and presses nothing', async () => {
+    await galleryActions.goto(`/albums?artist=${encodeURIComponent(LONG_ALBUM.artist)}`);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.clickAlbumDetailsByAlbumName(LONG_ALBUM.name);
+    await trackModalActions.waitForInteractiveSummary();
+    await trackModalActions.playTrackAt(0);
+    await globalPlayerActions.waitForPlaybackState({ paused: false });
+    await trackModalActions.close();
+    await galleryActions.clickAlbumDetailsByAlbumName(LONG_ALBUM.name);
+    await trackModalActions.waitForInteractiveSummary();
+    for (const paused of [true, false, true]) {
+      await page.keyboard.press('Space');
+      await globalPlayerActions.waitForPlaybackState({ paused }, { timeout: 10_000 });
+      await expect(albumDetails).toBeVisible();
+    }
+  });
   expect(errors).toEqual([]);
 });

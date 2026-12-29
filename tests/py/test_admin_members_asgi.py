@@ -584,7 +584,7 @@ def test_only_the_owner_is_offered_changes_to_another_administrator(actor, offer
     roster_status, _headers, roster = _get(app, "/admin/members")
 
     assert (status, roster_status) == (200, 200)
-    for control in ("Save changes", 'data-admin-action="revoke"', 'data-admin-action="reset-two-step"'):
+    for control in ("Save changes", 'data-admin-action="revoke"', 'data-admin-action="reset-two-step"', "Account settings"):
         assert (control in body) is offered, control
     assert ("Only the owner can change an administrator's account." in unescape(body)) is not offered
     for control in ('data-copy-invitation="41"', 'data-send-invitation="41"', 'href="/admin/accounts/41"'):

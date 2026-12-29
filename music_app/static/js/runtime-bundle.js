@@ -61403,40 +61403,10 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
 }
 
 
-let editsQueueRowStride = 0;
-
-
-
-function editsQueueKindRoom(group) {
-  const albums = Number(group?.albums) || 0;
-  const rows = Number(group?.rows) || 0;
-  if (!editsQueueRowStride || !albums || !rows) return 0;
-  const read = Math.min(albums, EDITS_QUEUE_PAGE_SIZE * Math.max(1, group.sections?.length || 1));
-  return Math.round(read * (rows / albums) * editsQueueRowStride);
-}
-
-
-
-function holdEditsQueueUnreadRooms() {
-  const api = editsQueueVirtualList();
-  const tables = editsQueue.drawn?.tables;
-  const hold = () => (editsQueue.kinds || []).forEach((group) => {
-    const loading = getUtilityModalElements().detail
-      ?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(group.kind)}"] > [data-edits-queue-kind-loading]`);
-    const room = editsQueueKindRoom(group);
-    if (loading?.style && room) loading.style.minHeight = `${room}px`;
-  });
-  if (api?.barHeld?.(tables)) api.afterBarReleased(hold);
-  else hold();
-}
-
-
 function buildEditsQueueKindTableHtml(group) {
-  const room = editsQueueKindRoom(group);
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
     MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
-    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}${
-      room ? ` style="min-height: ${room}px"` : ''}>Loading…</div>`;
+    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}>Loading…</div>`;
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
 
@@ -62055,10 +62025,6 @@ function mountEditsQueueList(key) {
   const rowStride = probes.slice(probes.length / 2)
     .reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
   probes.forEach((node) => node.remove());
-  if (key !== 'flat' && rowStride && !editsQueueRowStride) {
-    editsQueueRowStride = rowStride;
-    holdEditsQueueUnreadRooms();
-  }
   const list = api.create({
     list: body,
     rowStride,
@@ -62151,64 +62117,18 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     return;
   }
 
-
   if (api.barHeld?.(slot) && !editsQueueKindInView(kind)) {
-    listEditsQueueKindOnceReached(kind, slot, api);
+    api.afterBarReleased(() => renderEditsQueueKind(kind));
     return;
   }
-
-
-  const room = api.barHeld?.(slot) ? slot.getBoundingClientRect().height : 0;
 
   api.keepPlaceBelow(slot.closest('[data-edits-queue-kind-group]'), () => {
     slot.outerHTML = buildEditsQueueKindTableHtml(group);
     mountEditsQueueList(kind);
-    if (room) keepEditsQueueKindRoom(kind, room, api);
   }, { visibleTop: editsQueueVisibleTop() });
   moveEditsQueueLists(editsQueue.lists.get(kind));
   editsQueue.selection?.refreshRows();
   flashEditsQueueFoundRow();
-}
-
-function keepEditsQueueKindRoom(kind, room, api) {
-  const body = getUtilityModalElements().detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
-  if (!body?.style) return;
-  body.style.height = `${room}px`;
-  body.style.overflow = 'clip';
-  api.afterBarReleased(() => {
-    if (!body.isConnected) return;
-    api.keepPlaceBelow(body.closest('[data-edits-queue-kind-group]'), () => {
-      body.style.height = '';
-      body.style.overflow = '';
-    }, { visibleTop: editsQueueVisibleTop() });
-  });
-}
-
-
-
-const editsQueueKindsWaiting = new Map();
-function listEditsQueueKindOnceReached(kind, slot, api) {
-  const before = editsQueueKindsWaiting.get(kind);
-  if (before) {
-
-    before.disconnect?.();
-    before.observe?.(slot);
-    return;
-  }
-  const list = () => {
-    const waiting = editsQueueKindsWaiting.get(kind);
-    if (!waiting) return;
-    editsQueueKindsWaiting.delete(kind);
-    waiting.disconnect?.();
-    renderEditsQueueKind(kind);
-  };
-
-  const reached = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
-    if (entries.some((entry) => entry.isIntersecting) && editsQueueKindInView(kind)) list();
-  }, { rootMargin: `-${Math.max(0, Math.round(editsQueueVisibleTop()))}px 0px 0px 0px` }) : {};
-  editsQueueKindsWaiting.set(kind, reached);
-  reached.observe?.(slot);
-  api.afterBarReleased(list);
 }
 
 

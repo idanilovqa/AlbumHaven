@@ -1355,7 +1355,7 @@ test('the desktop side bar waits for an open modal to close before its idle coll
 
 test('the gallery is held behind big overlays until the last is closed, and its scroll bar is measured once', () => {
   const { context } = loadHelper({ isMobile: false });
-  const overlays = Object.fromEntries(['track-modal', 'image-lightbox', 'app-form-modal', 'non-album-modal'].map(id => [id, { hidden: true, classList: createClassList() }]));
+  const overlays = Object.fromEntries(['track-modal', 'image-lightbox', 'app-form-modal', 'non-album-modal', 'app-confirm-modal'].map(id => [id, { hidden: true, classList: createClassList() }]));
   let measured = 0;
   const gallery = { classList: createClassList(), clientWidth: 990, get offsetWidth() { measured += 1; return 1000; } };
   const getElementById = context.document.getElementById;
@@ -1377,7 +1377,10 @@ test('the gallery is held behind big overlays until the last is closed, and its 
   show('image-lightbox', false);
   assert.equal(held(), true, 'Album Details is still open');
   assert.equal(measured, 1, 'an overlay over another one measures nothing');
+  show('app-confirm-modal', true);
   show('track-modal', false);
+  assert.equal(held(), true, 'Album Details closed under a confirmation that is still up');
+  show('app-confirm-modal', false);
   assert.equal(held(), false);
   assert.equal(measured, 1, 'closing measures nothing');
 

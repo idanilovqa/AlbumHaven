@@ -165,7 +165,7 @@ const CUE_SHEET_FIELDS = ['album', 'album_artist', 'year', 'genre'];
 function applyCueSheetEditsToGallery(tagEditor, updates) {
   const album = tagEditor?.album;
   const sheet = Object.assign({}, ...Object.values(updates).map(fields => Object.fromEntries(
-    CUE_SHEET_FIELDS.filter(field => Object.prototype.hasOwnProperty.call(fields, field))
+    [...CUE_SHEET_FIELDS, 'album_rating'].filter(field => Object.prototype.hasOwnProperty.call(fields, field))
       .map(field => [field, fields[field]]),
   )));
   if (!album || !Object.keys(sheet).length) return false;
@@ -210,13 +210,20 @@ async function applyCueMetadataDrafts() {
     tagEditor.tracks || [],
     tagEditor.values || {},
   );
-  const corrections = Object.entries(updates).map(([identity, fields]) => {
+  // The Album Rating is the album's and the listener's own: sent once, beside the sheet's fields.
+  const ratings = Object.values(updates).filter(fields => Object.hasOwn(fields, 'album_rating'));
+  const rating = ratings.at(-1)?.album_rating;
+  const sheetUpdates = Object.entries(updates)
+    .map(([identity, { album_rating: _rating, ...fields }]) => [identity, fields]);
+  const changed = sheetUpdates.filter(([, fields]) => Object.keys(fields).length);
+  const corrections = (changed.length ? changed : sheetUpdates.slice(0, 1)).map(([identity, fields], index) => {
     const track = tagEditor.tracks.find(item => cueEditorTrackIdentity(item) === identity);
     return {
       cue_segment_ref: identity,
       base_revision_sha256: track?.cue_structure?.base_revision_sha256
         || tagEditor.cueBaseRevision,
       fields,
+      ...(ratings.length && index === 0 ? { album_rating: rating } : {}),
     };
   });
   if (!corrections.length) return false;

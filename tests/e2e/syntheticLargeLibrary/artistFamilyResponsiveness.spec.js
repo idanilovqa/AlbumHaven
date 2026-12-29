@@ -1,3 +1,9 @@
+import { spawn } from 'node:child_process';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
 import { expect, test } from '../support/performanceFixtures.js';
 
 import {
@@ -17,6 +23,45 @@ import {
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-SEARCH-NAV-005A';
+
+// Evidence only, never merged: the paired redraw (probePairedRedraw.cjs) against this running app, before the case.
+async function runPairedRedraw(page) {
+  const top = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+  const results = path.join(top, 'test-results', 'regression-gates');
+  const main = path.join(results, 'redraw-main');
+  const full = 'f7972a8d0b71e848c5aca51627e422854b9caa18';
+  const step = (command, args, options = {}) => new Promise((resolve) => {
+    const child = spawn(command, args, { cwd: top, stdio: ['ignore', 'pipe', 'pipe'], ...options });
+    child.on('error', (error) => { console.log(`[paired] ${command} ${error.message}`); resolve(-1); });
+    for (const stream of [child.stdout, child.stderr]) {
+      createInterface({ input: stream }).on('line', (line) => console.log(`[paired] ${line}`));
+    }
+    child.on('close', resolve);
+  });
+  mkdirSync(main, { recursive: true });
+  const { launchOptions = {}, channel, baseURL } = test.info().project.use;
+  const settings = path.join(results, 'redraw-settings.json');
+  writeFileSync(settings, JSON.stringify({
+    main, ours: top, base: baseURL, storage: await page.context().storageState(),
+    out: path.join(results, 'paired-redraw.json'), launch: { ...launchOptions, ...(channel ? { channel } : {}) },
+  }));
+  try {
+    const packed = path.join(results, 'redraw-main.tar');
+    const codes = [
+      await step('git', ['fetch', '--depth', '1', 'origin', full]),
+      await step('git', ['archive', '-o', packed, full, 'music_app/static/js', 'music_app/static/css',
+        'music_app/static/app.js', 'music_app/static/styles.css', 'scripts/build-runtime-bundle.cjs']),
+      await step('tar', ['-xf', 'redraw-main.tar', '-C', 'redraw-main'], { cwd: results }),
+      await step(process.execPath, [path.join(main, 'scripts', 'build-runtime-bundle.cjs')]),
+      await step(process.execPath, [path.join(top, 'tests/e2e/syntheticLargeLibrary/probePairedRedraw.cjs')], {
+        env: { ...process.env, PROBE_SETTINGS: settings },
+      }),
+    ];
+    console.log(`[paired] exit codes ${codes.join(' ')}`);
+  } finally {
+    rmSync(settings, { force: true });
+  }
+}
 
 // A timed close of Album Details: the Close click, then the dialog gone.
 //
@@ -246,7 +291,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     stepLogger,
     trackModalActions,
   }) => {
-    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
+    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS) + 45 * 60000);
 
     requirePostgresRuntimeEnv('the Neal Morse artist-family benchmark');
     await galleryActions.goto();
@@ -263,6 +308,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
         { timeout: 120000 },
       );
     });
+    await runPairedRedraw(page);
 
     const numericArtistSelectionMs = await stepLogger.step('Select artist 3 and verify its Emerson/Lake family gallery renders from real Postgres data', async () => (
       measureActionTime(

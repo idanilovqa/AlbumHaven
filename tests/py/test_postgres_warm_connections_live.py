@@ -156,6 +156,15 @@ def test_live_the_start_page_and_home_leave_the_kept_plans_of_every_gallery_conn
         assert all(plans <= after.get(backend, set()) for backend, plans in before.items()), (name, before, after)
 
 
+def test_live_a_read_that_ends_with_a_rollback_loses_the_kept_plans(warm_app, monkeypatch):
+    # The proof that the test above can fail: with the rollback back, the start page's read already empties them.
+    from music_app.services import library_browse_postgres
+
+    monkeypatch.setattr(library_browse_postgres, "end_read", lambda connection: connection.rollback())
+    with pytest.raises(AssertionError, match="start page"):
+        test_live_the_start_page_and_home_leave_the_kept_plans_of_every_gallery_connection(warm_app)
+
+
 def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_before_the_first_request(
     warm_app, monkeypatch, caplog,
 ):

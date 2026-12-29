@@ -210,6 +210,10 @@ def _again(library):
                  / "0962_give_stored_songs_the_artist_beside_them.sql").read_text(encoding="utf-8").replace("%", "%%"))
 
 
+def _not_on_harbour(library):
+    return {name for name, album in library.grouped().items() if album != NAMED}
+
+
 def test_live_songs_stored_without_an_artist_take_the_one_beside_them_once(library, monkeypatch):
     nobody = {"artist": "Unknown Artist", "album_artist": "Unknown Artist", "artists": ["Unknown Artist"]}
     library.add("OST/Amberline/2004 - Harbour", HARBOUR, **AMBERLINE, year=2004)
@@ -221,13 +225,15 @@ def test_live_songs_stored_without_an_artist_take_the_one_beside_them_once(libra
         earlier.setattr(album_local_membership, "_album_artist_beside", lambda *_album: (None, []))
         library.scan()
     before = _tracks(library)
-    without = {name for name, album in library.grouped().items() if album != NAMED}
-    assert len(without) >= 5, "two songs without an artist, one with a wrong tag, and a folder no one names"
+    nobodys = {"Quay Songs/01 - Paper Coat.flac", "Quay Songs/02 - Late Mill.flac"}
+    assert _not_on_harbour(library) == {
+        "2004 - Harbour/02 - Lantern Street.flac", "2004 - Harbour/03 - Salt and Timber.flac", *nobodys}, (
+        "a wrong tag alone keeps no song off its album")
 
     _again(library)
     library.match()
 
-    assert list(library.grouped().values()).count(NAMED) == len(HARBOUR) - 1, "all but the wrong tag"
+    assert _not_on_harbour(library) == nobodys, "no one names the artist of these"
     assert {name: track[0] for name, track in _tracks(library).items()} == {
         name: track[0] for name, track in before.items()}, "the same songs"
     stored = library.run("select metadata #>> '{scan_cache,file_entry,artist}' as artist from library.local_track_files"
@@ -235,7 +241,7 @@ def test_live_songs_stored_without_an_artist_take_the_one_beside_them_once(libra
     assert [row["artist"] for row in stored] == ["Unknown Artist"] * 2, "no tag is changed"
     assert not library.jobs().regroup_songs_without_artist(), "once"
     library.scan()
-    assert list(library.grouped().values()).count(NAMED) == len(HARBOUR) - 1, "a scan keeps it"
+    assert _not_on_harbour(library) == nobodys, "a scan keeps it"
 
 
 def test_live_a_loose_song_never_answered_is_asked_about_and_one_answered_is_not(library):

@@ -155,14 +155,18 @@ def test_live_a_row_is_decided_only_by_the_change_it_showed(watcher_repair_inven
 
 
 def test_live_a_certain_title_is_written_only_where_the_library_writes_automatic_changes(watcher_repair_inventory):
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
     (track,) = _seed(watcher_repair_inventory, "certain")
     edits = _edits(watcher_repair_inventory)
+    queue = MusicBrainzCorrectionsPostgresRepository(watcher_repair_inventory.config, connect=isolatedPostgres._connect)
 
-    assert edits.due(limit=10) == [] and edits.counts(now=NOW)[1] == 0
+    assert edits.due(limit=10) == [] and edits.counts(now=NOW)[1] == queue.rows_to_write() == 0
 
     _write_tags(watcher_repair_inventory)
 
-    assert [row["track_id"] for row in edits.due(limit=10)] == [track] and edits.counts(now=NOW)[1] == 1
+    assert [row["track_id"] for row in edits.due(limit=10)] == [track]
+    assert edits.counts(now=NOW)[1] == queue.rows_to_write() == 1, "the hourly run starts for a loose track alone"
     browse_only = _edits(watcher_repair_inventory, SHARED_LIBRARY_BROWSE_ONLY=True)
     assert browse_only.due(limit=10) == []
 

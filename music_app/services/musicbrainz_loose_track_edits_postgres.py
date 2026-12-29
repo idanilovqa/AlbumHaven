@@ -15,7 +15,7 @@ from music_app.services.edits_queue_states import QueueFilter
 from music_app.services.loose_track_states import (
     CHANGES as _CHANGES, HELD_FOLDERS_SQL, HELD_SQL, HOLD_TRACK_SQL, hold_folders_sql, keys_of, listed_keys,
     many_changes_sql, write_many)
-from music_app.services.musicbrainz_corrections_postgres import _WRITES_AUTOMATIC_SQL, leaving_hour_sql
+from music_app.services.musicbrainz_corrections_postgres import LOOSE_WRITTEN_NOW_SQL, leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_track_edits import KIND, album_written
 from music_app.services.postgres_connections import leased_connection
@@ -65,14 +65,12 @@ def match_of_sql(source: str) -> str:
     ) matches"""
 
 
-# What Write to files writes: an approved change, and a certain one where the library writes automatic changes.
-_WRITTEN_NOW = f"(changes.pending_write = 'approved' or (changes.pending_write = 'auto' and {_WRITES_AUTOMATIC_SQL}))"
 _COUNTS_SQL = _active_library_cte() + f"""
     select changes.queue_section as section,
            count(distinct changes.track_id) filter (where changes.leaves_at > %(now)s) as tracks,
            count(*) filter (where changes.leaves_at > %(now)s) as rows,
            -- Also those that left the queue: the writer's list holds them.
-           count(*) filter (where {_WRITTEN_NOW}) as due
+           count(*) filter (where {LOOSE_WRITTEN_NOW_SQL}) as due
     from active_library
     join {_CHANGES} changes on changes.library_id = active_library.library_id
     where changes.leaves_at > %(now)s or changes.pending_write in ('approved', 'auto')
@@ -220,7 +218,7 @@ _DUE_SQL = _active_library_cte() + f"""
       from active_library
       join {_CHANGES} changes on changes.library_id = active_library.library_id
       where changes.pending_write is not null and changes.track_id > %(after)s
-        and (changes.pending_write = 'put_back' or (not %(put_backs_only)s and {_WRITTEN_NOW}))
+        and (changes.pending_write = 'put_back' or (not %(put_backs_only)s and {LOOSE_WRITTEN_NOW_SQL}))
         and (%(track_ids)s::bigint[] is null or changes.track_id = any(%(track_ids)s::bigint[]) and exists (
               select 1 from unnest(%(track_ids)s::bigint[], %(fields)s::text[]) as picked(track_id, field)
               where picked.track_id = changes.track_id and picked.field = changes.field))

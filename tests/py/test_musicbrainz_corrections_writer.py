@@ -7,6 +7,7 @@ written rows leave the queue once the save completes. Fixture files only.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -312,8 +313,8 @@ class Repository:
     def auto_submit(self):
         return self.settings
 
-    def kinds(self, *, sections):
-        return {section: [] for section in sections}, self.total
+    def rows_to_write(self):
+        return self.total
 
     # The CUE sheets' catch-up (test_musicbrainz_one_file_sheets): none here.
     def sheet_catch_up(self):
@@ -540,9 +541,9 @@ SWITCHED_ON = {"library_id": 1, "auto_submit_bulks": True, "changed_at": NOW - t
                "changed_by_account_id": 7, "changed_by_owner": True}
 
 
-def _hourly(monkeypatch, settings, *, enabled=True):
+def _hourly(monkeypatch, settings, *, enabled=True, **stored):
     clock = {"now": NOW}
-    repository = Repository(settings=settings)
+    repository = Repository(settings=settings, **stored)
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
     writer = MusicBrainzCorrectionsWriter(_app(enabled=enabled), now=lambda: clock["now"])
     return writer, clock
@@ -563,6 +564,36 @@ def test_auto_submit_runs_every_hour_as_whoever_switched_it_on(monkeypatch, save
     run = asyncio.run(scenario())
     assert run["origin"] == "auto_submit" and run["rows"] == 4
     assert [scope.account_id for _payload, scope in saves] == [7]
+
+
+def test_auto_submit_writes_loose_tracks_when_no_album_has_a_row_to_write(monkeypatch, loose_edits):
+    # The count holds them too; with nothing at all to write, no run starts.
+    writer, clock = _hourly(monkeypatch, SWITCHED_ON, albums={}, total=0)
+
+    async def scenario():
+        await writer.auto_submit_if_due()
+        clock["now"] = NOW + timedelta(hours=1)
+        nothing = await writer.auto_submit_if_due()
+        loose_edits.owed.append(_loose_due())
+        writer_module._repository(None).total = 1
+        clock["now"] = NOW + timedelta(hours=2)
+        run = await writer.auto_submit_if_due()
+        await _finish(writer)
+        return nothing, run
+
+    nothing, run = asyncio.run(scenario())
+    assert nothing is None
+    assert run["origin"] == "auto_submit" and run["rows"] == 1
+    assert (0, None, False) in loose_edits.reads, "every loose change that is owed"
+
+
+@pytest.mark.parametrize("name", ("auto_submit", "rows_to_write"))
+def test_the_stand_in_answers_the_hourly_run_as_the_stored_queue_does(name):
+    # A read whose arguments change fails here, and not only in the app.
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository as Stored
+
+    assert inspect.signature(getattr(Repository, name)).parameters.keys() == inspect.signature(
+        getattr(Stored, name)).parameters.keys()
 
 
 def test_picked_rows_are_written_whatever_the_setting_and_a_run_leaves_it_to_the_rows_read(monkeypatch, saves):

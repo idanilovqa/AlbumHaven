@@ -19,12 +19,13 @@ const menuListeners = bootstrap.slice(bootstrap.indexOf("document.addEventListen
 const viewCluster = read('templates/index.html').match(/<div class="gallery-view-cluster[^]*?<\/div>/)[0]
   .replace(/{% for value, label[^]*?%}([^]*?){% endfor %}/, (_, button) => [['1', 'Rated'], ['0', 'Not rated']]
     .map(([value, label]) => button.replace(/{%[^]*?%}/g, '').replaceAll('{{ value }}', value).replaceAll('{{ label }}', label)).join(''));
-// The player's text and its button back to the playing list.
-const player = `<div class="global-player" data-player-seekbar-presentation="regular"><div class="player-shell"><div class="player-main">
+// The player's text and its button back to the playing list; only its buttons take a click here, where nothing makes
+// room for it.
+const player = `<style>.global-player { pointer-events: none; } .global-player button { pointer-events: auto; }</style><div class="global-player" data-player-seekbar-presentation="regular"><div class="player-shell"><div class="player-main">
   <button type="button" class="ui-button ui-button--icon action-button player-saved-list" id="player-saved-list" hidden><span class="ui-button__content"></span></button>
   ${read('templates/index.html').match(/<div class="player-meta">[^]*?<\/button>\s*<\/div>\s*<\/div>/)[0]}</div></div></div>`;
 const treeItem = read('templates/components/navigation-tree-item.html');
-const mode = (label, key) => `<button data-library-navigation-mode="${key}" aria-pressed="false">${label}<svg data-icon="${key}"></svg></button>`;
+const mode = (label, key) => `<button data-library-navigation-mode="${key}" aria-pressed="false">${label}<svg data-icon="${key}" width="24" height="24"></svg></button>`;
 const pageHtml = `<!doctype html><html><body><div id="app-shell">
   <aside id="shell-navigation-rail"><div class="sidebar-top shell-navigation-rail-header"><h2 id="library-navigation-heading">Artists</h2>
     <span class="library-navigation-header-action" id="library-navigation-header-action"></span></div>
@@ -33,7 +34,7 @@ const pageHtml = `<!doctype html><html><body><div id="app-shell">
   <script id="navigation-tree-item-template" type="text/plain">${treeItem}</script>
   <template id="saved-list-search-field">${searchField}</template><form id="search-form"></form>
   ${player}
-  <main><div class="gallery-bar" data-gallery-bar-instance="gallery"><strong data-gallery-context-name></strong><span data-gallery-context-summary></span>
+  <main><div class="gallery-bar" data-gallery-bar-instance="gallery"><div class="gallery-bar__context"><div class="gallery-bar__title"><span data-gallery-context-name></span></div><span class="gallery-bar__summary" data-gallery-context-summary></span></div>
     <div class="gallery-bar__actions">${viewCluster}</div></div>
     <div id="albums-scroll"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div></main>
   </div>${modals}</body></html>`;
@@ -161,7 +162,7 @@ async function openLibrary(page, { albumsOfTop = albums } = {}) {
   }
   for (const file of runtimeModules) await page.addScriptTag({ path: path.join(root, 'music_app/static', file) });
   await page.addScriptTag({ content: `${menuListeners}\nattachModalEvents();` });
-  for (const file of ['base.css', 'button-component.css', 'unfolding-action-button.css', 'dialog-component.css', 'navigation-tree.css', 'runtime/compact-data-table.css',
+  for (const file of ['base.css', 'scrollbar.css', 'button-component.css', 'unfolding-action-button.css', 'dialog-component.css', 'navigation-tree.css', 'runtime/compact-data-table.css',
     'runtime/album-track-table.css', 'runtime/album-artbox-and-gallery-card.css', 'runtime/utilities.css', 'gallery-main.css', 'runtime/trigger-anchor.css', 'mobile-layout.css',
     // The gallery's cards; the same sheet would lay the Loose Tracks page over the side bar here.
     ...(albumsOfTop === albums ? [] : ['runtime/non-album-and-player.css'])]) {

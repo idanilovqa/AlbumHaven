@@ -48,7 +48,7 @@ test('the sort button orders the top and shows the rated or the unrated albums, 
   await sort.click();
   await expect(row('Rated')).toHaveAttribute('aria-checked', 'true');
   await row('Rated').click();
-  await expect(summary(page)).toHaveText('40 albums • 1 hour 30 minutes', { useInnerText: true });
+  await expect(summary(page)).toHaveText('40 albums 1 hour 30 minutes', { useInnerText: true });
   expect(patches(writes)).toEqual([]);
 
   await sort.click();
@@ -157,7 +157,7 @@ test('the Edit window drags an album by its number, and keeps the settings of th
   // Every album of the top, whatever part of the gallery has been read.
   const numbers = dialog(page).locator('[data-move-album]');
   await expect(numbers).toHaveCount(40);
-  await expect(chosenOrder(page)).toHaveText('Original order');
+  await expect(chosenOrder(page)).toHaveAccessibleName('Original order');
   const from = await centre(numbers.nth(2));
   const to = await centre(numbers.nth(0));
   await page.mouse.move(from.x, from.y);
@@ -165,7 +165,7 @@ test('the Edit window drags an album by its number, and keeps the settings of th
   await page.mouse.move(to.x, to.y, { steps: 5 });
   await expect(dialog(page).locator('.utility-list-item-title').first()).toHaveText('Album 3');
   await page.mouse.up();
-  await expect(chosenOrder(page)).toHaveText('By hand');
+  await expect(chosenOrder(page)).toHaveAccessibleName('By hand');
   await dialog(page).getByRole('switch', { name: 'Show position numbers in the gallery' }).click();
   // Turning the loading on adds what the top's artists released since, to be seen before Save; off takes it out.
   const loading = dialog(page).getByRole('switch', { name: /Automatically load new albums/ });
@@ -188,7 +188,7 @@ test('the Edit window drags an album by its number, and keeps the settings of th
   await page.getByRole('button', { name: 'Edit Album Top' }).click();
   await expect(dialog(page).getByRole('button', { name: 'Reorder' })).toHaveCount(0);
   await orderNamed(page, 'Year').click();
-  await expect(chosenOrder(page)).toHaveText('Year');
+  await expect(chosenOrder(page)).toHaveAccessibleName('Year');
   await expect(dialog(page).locator('.utility-list-item-title').first()).toHaveText('Album 40');
   await dialog(page).getByRole('button', { name: 'Save' }).click();
   await expect.poll(() => patches(writes).at(-1)).toEqual({ order: 'year' });
@@ -199,7 +199,7 @@ test('an imported relisten is suggested by year, and only an Album Top has an or
   await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
   await page.getByRole('button', { name: 'New Album Top' }).click();
   await page.locator('[data-saved-list-files]').setInputFiles([{ name: 'top relisten.fpl', mimeType: 'application/octet-stream', buffer: Buffer.from('a') }]);
-  await expect(chosenOrder(page)).toHaveText('Year');
+  await expect(chosenOrder(page)).toHaveAccessibleName('Year');
   await expect(orderNamed(page, 'By hand')).toBeHidden();
   await expect(dialog(page)).toContainText('Suggested: relisten by year');
   await dialog(page).getByRole('button', { name: 'Playlist', exact: true }).click();
@@ -324,7 +324,7 @@ test('a row dragged in the Edit window stays under the pointer, and the list scr
   // Held below the list: what is scrolled in the second stretch of time is more than in the first.
   await page.mouse.move(from.x, 596);
   const scrolled = await page.evaluate(() => new Promise((done) => {
-    const list = document.getElementById('app-form-content');
+    const list = document.querySelector('#app-form-content [data-saved-list-entries]');
     const start = performance.now();
     const tops = [list.scrollTop];
     const read = () => {

@@ -15,7 +15,7 @@ test('a playlist opens from the side bar with every song, and Edit renames it an
   await tree(page).getByText('Late night').click();
   await expect(songTitles(page)).toHaveCount(100);
   await expect(songTitles(page).first()).toContainText('Song 1');
-  await expect(page.locator('#non-album-modal .gallery-bar__summary')).toHaveText('130 songs • 7 hours 13 minutes', { useInnerText: true });
+  await expect(page.locator('#non-album-modal .gallery-bar__summary')).toHaveText('130 songs 7 hours 13 minutes', { useInnerText: true });
   await songTitles(page).last().scrollIntoViewIfNeeded();
   await expect(songTitles(page)).toHaveCount(130);
   await expect(songTitles(page).last()).toContainText('Song 130');
@@ -52,7 +52,7 @@ test('a rename redraws the name in the header and the side bar, and reads no son
   await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
   await tree(page).getByText('Best of 2024').click();
   await expect(page.locator('[data-gallery-context-name]')).toHaveText('Best of 2024');
-  await expect(page.locator('[data-gallery-context-summary]')).toHaveText('2 albums • 1 hour 30 minutes', { useInnerText: true });
+  await expect(page.locator('[data-gallery-context-summary]')).toHaveText('2 albums 1 hour 30 minutes', { useInnerText: true });
   expect(await rename('Album Top', 'Best of all')).toEqual(['/album-tops']);
   await expect(page.locator('[data-gallery-context-name]')).toHaveText('Best of all');
   // The live feed's own word of the same rename reads no albums either; one of new albums does.
@@ -168,8 +168,7 @@ test('a bar shows how far the reading of playlist files is, and closing the wind
       const reading = {};
       const body = new ReadableStream({ start(controller) {
         reading.say = line => controller.enqueue(new TextEncoder().encode(line));
-        init.signal.addEventListener('abort', () => { reading.ended = true; controller.error(init.signal.reason); });
-      } });
+      }, cancel() { reading.ended = true; } });
       window.readings.push(reading);
       return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'application/x-ndjson' } }));
     };
@@ -282,12 +281,13 @@ test('the full-size art of a song: a spinner under the preview, no blink the sec
   await art.evaluate((button) => { button.dataset.coverSrc = '/art-full'; button.querySelector('img').src = '/art-small'; return button.querySelector('img').decode(); });
   const viewer = page.locator('#image-lightbox');
   const shown = viewer.locator('.image-lightbox-image');
-  const waiting = viewer.locator('.image-lightbox-waiting');
+  // Its own box has no height, so that the picture does not move.
+  const waiting = viewer.locator('.image-lightbox-waiting > .ui-spinner');
   await art.click();
   await expect(shown).toHaveAttribute('src', /art-small/);
   await expect(waiting).toBeVisible();
-  await expect(waiting).toHaveCSS('opacity', '1');
-  const [preview, spinner] = [await shown.boundingBox(), await waiting.locator('.ui-spinner').boundingBox()];
+  await expect(viewer.locator('.image-lightbox-waiting')).toHaveCSS('opacity', '1');
+  const [preview, spinner] = [await shown.boundingBox(), await waiting.boundingBox()];
   expect(spinner.y, 'the spinner is under the preview, never over it').toBeGreaterThanOrEqual(preview.y + preview.height);
   await expect(viewer.locator('.image-lightbox-close')).not.toBeFocused();
   arrive();
@@ -341,7 +341,7 @@ test('selected songs are removed from the open playlist by the right-click menu,
   await expect(songTitles(page)).toHaveCount(98);
   await expect(title(40)).toContainText('Song 43');
   await expect(songTitles(page).nth(40).locator('.album-track-table__number')).toHaveText('41');
-  await expect(page.locator('#non-album-modal .gallery-bar__summary')).toHaveText('128 songs • 7 hours 6 minutes', { useInnerText: true });
+  await expect(page.locator('#non-album-modal .gallery-bar__summary')).toHaveText('128 songs 7 hours 6 minutes', { useInnerText: true });
   await expect(tree(page).locator('[data-open-saved-list="p1"]')).toContainText('128');
   expect(writes).toEqual([['DELETE', '/playlists/p1/items', { track_ids: [41, 42].map(fileRef) }]]);
   // The live feed's own word of it reads no songs again either.
@@ -518,10 +518,10 @@ test('a single imported Album Top is changed before the import like one made by 
   await expect.poll(titles).toEqual(['Ashes', 'Meadow', 'Dawn']);
   await dialog(page).getByRole('button', { name: 'Remove Ashes', exact: true }).click();
   await expect(summary).toContainText('30 albums will be imported');
-  await dialog(page).getByRole('searchbox').fill('orchard');
+  await dialog(page).getByRole('combobox').fill('orchard');
   await entryRow(page, 'Orchard').click();
   await expect(summary).toContainText('31 albums will be imported');
-  await dialog(page).getByRole('searchbox').fill('');
+  await dialog(page).getByRole('combobox').fill('');
   await expect.poll(titles).toEqual(['Orchard', 'Meadow', 'Dawn']);
 
   // Moved by hand, then added to and taken from again.
@@ -536,7 +536,7 @@ test('a single imported Album Top is changed before the import like one made by 
   await expect.poll(titles).toEqual(['Dawn', 'Orchard', 'Meadow']);
   await dialog(page).getByRole('button', { name: 'Remove Orchard', exact: true }).click();
   await expect.poll(titles).toEqual(['Dawn', 'Meadow']);
-  await dialog(page).getByRole('searchbox').fill('orchard');
+  await dialog(page).getByRole('combobox').fill('orchard');
   await entryRow(page, 'Harvest').click();
   await dialog(page).getByRole('button', { name: 'Import', exact: true }).click();
   await expect.poll(() => writes.at(-1)).toEqual(['POST', '/utilities/imports/local-playlists/import',
@@ -665,7 +665,7 @@ test('a narrow playlist table gives each song three lines: title, album and year
   await tree(page).getByText('Late night').click();
   const first = songTitles(page).first();
   const [album, artist] = [first.locator('.album-track-table__secondary-album'), first.locator('.album-track-table__secondary').getByText('Orlo', { exact: true })];
-  await expect(album).toHaveText('Static Bloom • 1998');
+  await expect(album).toHaveText('Static Bloom • 1998', { useInnerText: true });
   await expect(first.locator('.album-track-table__secondary-mark')).toBeHidden();
   const [top, middle, bottom] = [await first.locator('.album-track-table__title').boundingBox(), await album.boundingBox(), await artist.boundingBox()];
   expect(middle.y).toBeGreaterThan(top.y + 10);
@@ -752,7 +752,7 @@ test('a playing playlist is marked in the side bar, and the player goes back to 
   // On the list's row and on its section's button, nowhere else.
   await expect(marks(page)).toHaveCount(2);
   await expect(tree(page).getByRole('img', { name: 'Playing' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Playlists', exact: true }).locator('.playing-mark')).toBeVisible();
+  await expect(page.locator('[data-library-navigation-mode="playlists"] .playing-mark')).toBeVisible();
   await expect(back(page)).toHaveAttribute('title', 'Back to Late night');
   await expect(back(page).locator('svg')).toHaveAttribute('data-icon', 'playlists');
   const animated = () => marks(page).first().locator('i').first().evaluate(bar => getComputedStyle(bar).animationName);
@@ -818,20 +818,46 @@ test('a playing Album Top is marked, and the player and the marked list go to th
   await expect(marks(page)).toHaveCount(0);
 });
 
-test('the listen time is in words, and short where the words do not fit', async ({ page }) => {
+test('the listen time stands beside the buttons with its clock, short where the words do not fit, and after the count on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openLibrary(page);
   await page.getByRole('button', { name: 'Playlists', exact: true }).click();
   await tree(page).getByText('Late night').click();
   const summary = page.locator('#non-album-modal .gallery-bar__summary');
-  await expect(summary).toHaveText('130 songs • 7 hours 13 minutes', { useInnerText: true });
-  await summary.evaluate((line) => { line.style.width = '170px'; });
-  await expect(summary).toHaveText('130 songs • 7h 13m', { useInnerText: true });
+  const header = page.locator('#non-album-modal .gallery-bar__context');
+  const box = async (part) => page.locator(`#non-album-modal ${part}`).first().boundingBox();
+  await expect(summary).toHaveText('130 songs 7 hours 13 minutes', { useInnerText: true });
+  const [title, count, clock, time, edit] = [await box('.gallery-bar__title'), await box('.gallery-bar__summary > span'),
+    await box('.listen-time__clock'), await box('.listen-time'), await box('[data-edit-saved-list]')];
+  expect(count.y, 'the count is under the title').toBeGreaterThanOrEqual(title.y + title.height - 1);
+  expect(clock.x).toBeGreaterThan(count.x + count.width);
+  expect(time.x).toBeGreaterThanOrEqual(clock.x + clock.width);
+  expect(edit.x, 'the time stands left of the buttons').toBeGreaterThanOrEqual(time.x + time.width);
+  expect(Math.abs(clock.y + clock.height / 2 - edit.y - edit.height / 2)).toBeLessThanOrEqual(2);
+  // 7 h 13 min 20 s are three tenths of a day, and so is the ring.
+  await expect(page.locator('#non-album-modal .listen-time__filled')).toHaveAttribute('stroke-dasharray', '30.1 100');
+  // From a day on it also says how many days.
+  await summary.evaluate((line) => { line.innerHTML = savedListSummaryHtml('playlists', 1596, 200000); });
+  await expect(summary).toHaveText('1,596 songs 55 hours 33 minutes 2 days and 7 hours without a break', { useInnerText: true });
+  await header.evaluate((line) => { line.style.width = '400px'; });
+  await expect(summary).toHaveText('1,596 songs 55h 33m', { useInnerText: true });
+  await header.evaluate((line) => { line.style.width = ''; });
   expect(await page.evaluate(() => [3660, 60, 45, 7200, 0].map((seconds) => {
     const line = document.createElement('p');
     line.innerHTML = listenTimeHtml(seconds);
     return line.querySelector('.listen-time__words')?.textContent || '';
   }))).toEqual(['1 hour 1 minute', '1 minute', '45 seconds', '2 hours', '']);
+  expect(await page.evaluate(() => [86400, 90000, 86399].map((seconds) => {
+    const line = document.createElement('p');
+    line.innerHTML = listenTimeHtml(seconds);
+    return line.querySelector('.listen-time__days')?.textContent || '';
+  }))).toEqual(['1 day without a break', '1 day and 1 hour without a break', '']);
+  // A phone's line has the room of the title between the menu and four buttons: every letter shows.
+  await page.setViewportSize({ width: 390, height: 780 });
+  const line = page.locator('[data-gallery-context-summary]');
+  await line.evaluate((node) => { node.innerHTML = savedListSummaryHtml('album-tops', 236, 987660); node.style.width = '148px'; });
+  await expect(line).toHaveText('236 albums 274h 21m', { useInnerText: true });
+  expect(await line.locator('.listen-time').evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 });
 
 for (const width of [1280, 390]) {

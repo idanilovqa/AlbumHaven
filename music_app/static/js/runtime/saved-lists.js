@@ -18,21 +18,30 @@ function savedListAllowed(mode, action) {
 }
 
 // Long work answers in JSON lines: how far it is, in percent, then the answer. One cut short has no answer.
-async function readProgressAnswer(response, onProgress) {
+async function readProgressAnswer(response, onProgress, signal) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let text = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    text += decoder.decode(value || new Uint8Array(), { stream: !done });
-    const lines = text.split('\n');
-    text = lines.pop();
-    for (const line of lines) {
-      const said = JSON.parse(line);
-      if (said.progress === undefined) return said;
-      onProgress?.(said.progress);
+  // The request heeds the signal only until its answer begins.
+  const stop = () => { reader.cancel().catch(() => {}); };
+  signal?.addEventListener('abort', stop, { once: true });
+  if (signal?.aborted) stop();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      text += decoder.decode(value || new Uint8Array(), { stream: !done });
+      const lines = text.split('\n');
+      text = lines.pop();
+      for (const line of lines) {
+        const said = JSON.parse(line);
+        if (said.progress === undefined) return said;
+        onProgress?.(said.progress);
+      }
+      if (done) return { ok: false };
     }
-    if (done) return { ok: false };
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    stop();
   }
 }
 
@@ -45,7 +54,7 @@ async function requestSavedLists(url, { method = 'GET', json, body, signal, onPr
     ...(signal ? { signal } : {}),
   });
   const answer = String(response.headers?.get?.('content-type') || '').includes('ndjson')
-    ? await readProgressAnswer(response, onProgress)
+    ? await readProgressAnswer(response, onProgress, signal)
     : await response.json().catch(() => ({}));
   if (!response.ok || answer.ok === false) {
     throw Object.assign(new Error(answer.error || 'This could not be done. Please try again.'), { gone: response.status === 404 });
@@ -63,7 +72,8 @@ function savedListCount(mode, count) {
   return `${Number(count || 0).toLocaleString('en-US')} ${unit}${Number(count) === 1 ? '' : 's'}`;
 }
 
-// How long a list plays, in words where the header has the room and short where it has not (owner 2026-12-29).
+// How long a list plays (owner 2026-12-29, design B of list-listen-time): a clock whose ring fills once a day, the
+// time in words where the header has the room and short where it has not, and from a day on what it is in days.
 function listenTimeHtml(seconds) {
   const total = Math.floor(Number(seconds) || 0);
   if (total <= 0) return '';
@@ -71,9 +81,16 @@ function listenTimeHtml(seconds) {
     : [[Math.floor(total / 60), 'minute'], [total % 60, 'second']];
   const text = (unit) => parts.filter(([number]) => number)
     .map(([number, name]) => `<b>${number.toLocaleString('en-US')}</b>${unit(name, number)}`).join(' ');
-  return `<span aria-hidden="true">•</span><svg class="listen-time__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 7v5l3.5 2"></path></svg>`
-    + `<span class="listen-time"><span class="listen-time__words">${text((name, number) => ` ${name}${number === 1 ? '' : 's'}`)}</span>`
-    + `<span class="listen-time__short">${text((name) => name[0])}</span></span>`;
+  const words = (name, number) => ` ${name}${number === 1 ? '' : 's'}`;
+  const [days, hours] = [Math.floor(total / 86400), Math.floor(total / 3600) % 24];
+  const inDays = [[days, 'day'], [hours, 'hour']].filter(([number]) => number)
+    .map(([number, name]) => `${number.toLocaleString('en-US')}${words(name, number)}`).join(' and ');
+  const filled = ((total % 86400) / 864 || 100).toFixed(1);
+  return `<span class="listen-time__dot" aria-hidden="true">•</span><svg class="listen-time__clock" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16"></circle>`
+    + `<circle class="listen-time__filled" cx="18" cy="18" r="16" pathLength="100" stroke-dasharray="${filled} 100" transform="rotate(-90 18 18)"></circle><path d="M18 9.5V18l5.5 3.5"></path></svg>`
+    + `<span class="listen-time"><span class="listen-time__words">${text(words)}</span>`
+    + `<span class="listen-time__short">${text((name) => name[0])}</span>`
+    + `${days ? `<span class="listen-time__days">${inDays} without a break</span>` : ''}</span>`;
 }
 
 // What the header says under a list's name: its size and how long it plays.

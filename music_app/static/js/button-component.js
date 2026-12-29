@@ -37,7 +37,7 @@
   // closing window gives the focus back to, or a clicked button once any key is pressed (owner 2026-12-29).
   function outlineKeyboardFocusOnly(page) {
     const root = page.documentElement;
-    const pressed = new WeakSet();
+    let pressed = new WeakSet();
     let byKeyboard = null;
     let moving = false;
     const show = (visible) => { if (visible) delete root.dataset.focusRing; else root.dataset.focusRing = 'off'; };
@@ -50,6 +50,8 @@
     page.addEventListener('keydown', (event) => {
       const inWidget = event.key.startsWith('Arrow') && event.target.closest?.('[role^="menu"], [role="option"], [role="tab"], [role="slider"], [role="radio"], [role="row"], [role="treeitem"]');
       if (event.key !== 'Tab' && !inWidget) return;
+      // Tab takes over from the pointer, so what was clicked before is outlined again.
+      if (event.key === 'Tab') pressed = new WeakSet();
       byKeyboard = true;
       moving = true;
       show(true);

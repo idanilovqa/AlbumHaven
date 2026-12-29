@@ -71,6 +71,12 @@ def tag_updates(due: Mapping[str, object]) -> dict[str, dict[str, str]]:
     return {str(due["path"]): {change["field"]: _written(change)[1] for change in due["changes"]}}
 
 
+def held_tags(due: Mapping[str, object]) -> dict[str, str]:
+    """The tags the track's file held when its changes were found or, of an Undo, written: what a write goes over."""
+    return {change["field"]: str(change["proposed_value" if change["put_back"] else "current_value"])
+            for change in due["changes"]}
+
+
 def album_written(due: Mapping[str, object], *, put_back: bool) -> str | None:
     """The album the app writes into the track (``put_back``: takes out of it), None where it does not."""
     return next((str(change["proposed_value"]) for change in due["changes"]

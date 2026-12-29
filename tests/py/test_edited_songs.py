@@ -159,3 +159,32 @@ def test_without_a_reservation_only_marked_songs_are_compared_and_every_number_i
 def test_a_track_of_a_cue_sheet_shows_its_own_length_not_its_files(disk):
     disk["identity"] = (7, 200)
     assert _check(_shown("7:100", duration_seconds=30, cue_segment_ref="made-up"))
+
+
+READ = {"title": "Harbour Glass", "artist": "Copper Tide", "album": "Low Water", "year": 1998,
+        "release_date": "1998-05-01", "track_number": 3, "disc_subtitle": None}
+
+
+@pytest.mark.parametrize("held,written,changed", [
+    ({}, {"title": "Harbor Glass"}, False),
+    ({"title": "Harbor Glass"}, {"title": "Harbor Glass"}, False),
+    ({"title": "Harbour Glass (Live)"}, {"title": "Harbor Glass"}, True),
+    ({"title": "harbour glass"}, {"title": "Harbor Glass"}, True),
+    ({"title": "Harbour Glass (Live)"}, {"artist": "Copper Tides"}, False),
+    ({"disc_subtitle": "Night"}, {"disc_subtitle": "Day"}, True),
+    ({"track_number": 4}, {"track_number": "5"}, True),
+    ({"track_number": 5}, {"track_number": "05"}, False),
+    ({"year": 1999, "release_date": "1999"}, {"year": "2001"}, True),
+    ({"release_date": "1998-06-02"}, {"year": "2001"}, True),
+    ({"year": 2001, "release_date": "2001"}, {"year": "2001"}, False),
+    ({"year": 2001, "release_date": "2001-06-02"}, {"year": "2001"}, True),
+    ({"title": ""}, {"title": "Harbor Glass"}, True),
+    # A file without an album tag is listed under the name its folder gives it: nothing stands there to lose.
+    ({"album": ""}, {"album": "High Water"}, False),
+], ids=str)
+def test_a_tag_changed_since_it_was_read_is_told_by_its_value(held, written, changed):
+    assert edited_songs.tags_changed({**READ, **held}, READ, written) is changed
+
+
+def test_a_field_whose_reading_is_not_known_is_not_compared():
+    assert not edited_songs.tags_changed({"title": "Other"}, {}, {"title": "Harbor Glass"})

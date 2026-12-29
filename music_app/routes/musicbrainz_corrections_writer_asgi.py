@@ -36,7 +36,8 @@ from music_app.services.musicbrainz_corrections_write import (
 from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.musicbrainz_file_steps import replaced_file
 from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record, scope
-from music_app.services.musicbrainz_loose_track_edits import history_entries, part_picked, tag_updates
+from music_app.services.musicbrainz_loose_track_edits import (
+    held_tags, history_entries, part_picked, tag_updates)
 from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
 from music_app.services.musicbrainz_history_undo import (
     album_lock, read_fields, record_tag_write, record_write_rows, ref, tag_write_fields)
@@ -437,7 +438,8 @@ class MusicBrainzCorrectionsWriter:
                     return
                 if due["path"]:
                     await run_in_threadpool(edits.keep_loose, due)
-                saved = bool(due["path"]) and await self._write_tags(due, "", tag_updates(due), [], actor_account_id)
+                saved = bool(due["path"]) and await self._write_tags(
+                    due, "", tag_updates(due), [], actor_account_id, approved_over={due["path"]: held_tags(due)})
                 if saved:
                     for entry in history_entries(due):
                         await run_in_threadpool(append_log_history, self._config, entry, scope=scope(
@@ -591,6 +593,7 @@ class MusicBrainzCorrectionsWriter:
             if await self._write_tags(album, album_key, updates, renames, actor_account_id, track_ids=track_ids,
                                       recorded=renamed_steps, all_or_nothing=any(
                                           row.get("kind") == TRACK_ORDER_KIND for row in tag_rows),
+                                      approved_over={str(file["path"]): file["tags"] for file in known if file.get("tags")},
                                       refused=refused) is False:
                 return await failed(refused[0] if refused else "Its tags or file names were not saved.")
             after = await run_in_threadpool(read_fields, {renamed.get(path, path): fields
@@ -820,11 +823,14 @@ class MusicBrainzCorrectionsWriter:
         except AlbumNotWritable as error:
             _LOGGER.warning("A MusicBrainz bonus disc was not added to its album: %s", error)
             return False
-        if not await self._write_tags(album, album_key, writes["main_updates"], [], actor_account_id):
+        held = {str(track["path"]): track["tags"] for side in ("main", "bonus") for track in item[side]["tracks"]
+                if track.get("tags")}
+        if not await self._write_tags(album, album_key, writes["main_updates"], [], actor_account_id,
+                                      approved_over=held):
             return False
         moved_steps: list[int] = []
         if not await self._write_tags(album, bonus_key, writes["bonus_updates"], writes["moves"], actor_account_id,
-                                      kind="move", recorded=moved_steps):
+                                      kind="move", recorded=moved_steps, approved_over=held):
             return False
         moves_ref = ref("steps", moved_steps)
         await run_in_threadpool(record, self._config, "file_move", library_id=int(album["library_id"]),
@@ -841,9 +847,11 @@ class MusicBrainzCorrectionsWriter:
     async def _write_tags(self, album, album_key: str, updates, renames, actor_account_id: int, *,
                           kind: str = "rename", track_ids: Mapping[str, int] | None = None,
                           recorded: list[int] | None = None, all_or_nothing: bool = False,
-                          refused: list[str] | None = None) -> bool:
+                          refused: list[str] | None = None,
+                          approved_over: Mapping[str, Mapping[str, object]] | None = None) -> bool:
         """Save the album's tag updates as one Edit Tags save (``all_or_nothing``: one file that fails leaves every
-        file as it was), then make its renames (or a bonus disc's moves, ``kind`` "move"); False when either failed.
+        file as it was; ``approved_over``: the tags each file held when its changes were approved, so none changed
+        since is written over), then make its renames (or a bonus disc's moves, ``kind`` "move"); False when either failed.
         The renames' step is added to ``recorded``, each move with its file's track (``track_ids`` by new path) so an
         Undo finds the file again after a later move. That files left the album, or that another file lies where a song
         was, is told in ``refused``, in the save's own words; a file that could not be written has its own Log
@@ -869,7 +877,7 @@ class MusicBrainzCorrectionsWriter:
                            "headers": [], "query_string": b""})
         result = await run_edit_tags_payload(request, payload, history_scope=HistoryScope(
             library_id=int(album["library_id"]), account_id=actor_account_id, origin_kind="background"),
-            all_or_nothing=all_or_nothing)
+            all_or_nothing=all_or_nothing, approved_over=approved_over)
         response = result[0] if isinstance(result, tuple) else result
         saved = isinstance(response, Mapping) and response.get("ok")
         if not saved or not await self._save_completed(response):
@@ -880,7 +888,7 @@ class MusicBrainzCorrectionsWriter:
                 await run_in_threadpool(steps.finish, step, "cancelled")
             if refused is not None and isinstance(response, Mapping) \
                     and (response.get("error_code") == "tag_edit_files_moved"
-                         or response.get("code") == "file_replaced"):
+                         or response.get("code") in ("file_replaced", "tags_changed")):
                 refused.append(str(response["error"]))
             return False
         if step is not None:

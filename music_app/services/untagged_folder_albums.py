@@ -15,6 +15,8 @@ from typing import Any
 from music_app.services.folder_named_albums import album_folder, folder_named_songs
 
 BY_NAMES, BY_MATCH = "album_from_names", "album_from_folder"
+# In a song's BY_NAMES: the artist is that of the songs beside it (``_artist_beside``), not its folder's names' album.
+BESIDE = "from_songs_beside"
 _ROOTS_SQL = "select root_path from library.library_roots where root_path is not null"
 
 # Each file by its path, then its folder's match by the folder's key: the folder it is in, or the one around its disc
@@ -59,7 +61,7 @@ def in_its_folders_album(entry: Mapping[str, object]) -> Mapping[str, object]:
     if not held:
         return entry
     if entry.get(BY_NAMES):
-        names = _where_missing(entry, held)
+        names = {field: value for field, value in _where_missing(entry, held).items() if field != BESIDE}
         return {**entry, **names, **({"artists": [names["artist"]]} if "artist" in names else {})}
     if untagged(entry):
         return {**entry, **held, "artists": [held["artist"]]}
@@ -88,17 +90,23 @@ def in_their_folders_albums(file_cache: dict[str, dict[str, object]]) -> dict[st
 def with_folder_albums(connection: Any, file_cache: dict[str, dict[str, object]], *,
                        stored: Mapping[str, Mapping[str, object]] | None = None) -> dict[str, dict[str, object]]:
     """The entries with the album each untagged song's folder gives it now, and without one that no longer does. A song
-    that has its folder's album in its own tags stays with it. Nothing is asked where no entry is such a song.
+    that has its folder's album in its own tags stays with it, and one that lacks only the artist takes the one the
+    songs beside it and its folders name (``folder_album_identities``). Nothing is asked where no entry is such a song.
     ``stored``: the entries as they were, where ``file_cache`` holds some just read again."""
-    from music_app.services.album_local_membership import untagged
+    from music_app.services.album_local_membership import folder_album_identities, identity_tags_missing, untagged
     from music_app.services.filename_evidence import title_missing
     from music_app.services.metadata import normalize_exception_value
 
     before = file_cache if stored is None else stored
     asked = [key for key, entry in file_cache.items() if isinstance(entry, dict)
-             and (held_album(entry) or untagged(entry) or (before.get(key) or {}).get(BY_NAMES))
+             and (held_album(entry) or identity_tags_missing(entry)[0] or (before.get(key) or {}).get(BY_NAMES))
              and not normalize_exception_value(entry.get("exception_type"))]
     named = names_from_folders(connection, file_cache, among=asked, stored=before) if asked else {}
+    lacking = [key for key in asked if key not in named and identity_tags_missing(file_cache[key]) == (True, False)]
+    beside = folder_album_identities(file_cache.values()) if lacking else {}
+    for key in lacking:
+        if found := beside.get(str(file_cache[key].get("path") or key)):
+            named[key] = _artist_beside(file_cache[key], found)
     paths = {str(file_cache[key].get("path") or key): key for key in asked if key not in named}
     found = {}
     for row in connection.execute(_FOLDER_ALBUMS_SQL, {"paths": sorted(paths)}).fetchall() if paths else ():
@@ -110,6 +118,12 @@ def with_folder_albums(connection: Any, file_cache: dict[str, dict[str, object]]
                       **({"title": row["title"]} if title_missing(entry.get("title"), row["private_path"]) else {})}
     return {key: _held(entry, {BY_NAMES: named.get(key), BY_MATCH: found.get(key)}) if isinstance(entry, dict) else entry
             for key, entry in file_cache.items()} if asked else file_cache
+
+
+def _artist_beside(entry: Mapping[str, object], album: Mapping[str, object]) -> dict[str, object]:
+    """What a song that lacks its artist tag takes from its album: the artist, and the year where its own differs."""
+    fields = ("album_artist", "artist", *(("year", "release_date") if entry.get("year") != album["year"] else ()))
+    return {**{field: album[field] for field in fields if album[field]}, BESIDE: True}
 
 
 def _held(entry: dict[str, object], albums: Mapping[str, dict[str, object] | None]) -> dict[str, object]:
@@ -135,7 +149,7 @@ def names_from_folders(connection: Any, file_cache: Mapping[str, Mapping[str, ob
         if not isinstance(entry, dict) or not float(entry.get("duration_seconds") or 0) > 0:
             continue
         missing = identity_tags_missing(entry)
-        if (all(missing) or any(missing) and (stored.get(key) or {}).get(BY_NAMES)) \
+        if (all(missing) or any(missing) and _named_before(stored.get(key))) \
                 and not normalize_exception_value(entry.get("exception_type")):
             folders[album_folder(_directory(entry, key))][key] = entry
     if not folders:
@@ -155,9 +169,15 @@ def names_from_folders(connection: Any, file_cache: Mapping[str, Mapping[str, ob
         names = folder_named_songs(folder[len(root) + 1:], files[folder])
         if not names:
             continue
-        if len(songs) * 2 > len(files[folder]) or any((stored.get(key) or {}).get(BY_NAMES) for key in songs):
+        if len(songs) * 2 > len(files[folder]) or any(_named_before(stored.get(key)) for key in songs):
             found.update((key, _where_missing(entry, names[str(entry.get("path") or key)])) for key, entry in songs.items())
     return found
+
+
+def _named_before(entry: Mapping[str, object] | None) -> bool:
+    """Whether the song's folder and file names gave it its album; the artist of the songs beside it is none of theirs."""
+    names = (entry or {}).get(BY_NAMES)
+    return bool(names) and BESIDE not in names
 
 
 def _directory(entry: Mapping[str, object], key: str) -> str:

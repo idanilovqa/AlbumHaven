@@ -212,6 +212,27 @@ _PLACEHOLDER_PASSED_SQL = """
     set after_album_id = coalesce(%(after)s, after_album_id), finished_at = case when %(finished)s then now() end
     where library_id = %(library_id)s
 """
+# The same for the songs stored without an artist: the next ones by id, each read by its artist (0962).
+_UNNAMED_SONGS_SQL = _active_library_cte() + """
+    select active_library.library_id, songs.id, songs.private_path
+    from active_library
+    join library.placeholder_album_passes passes
+      on passes.library_id = active_library.library_id and passes.songs_finished_at is null
+    left join lateral (
+      select tracks.id, files.private_path
+      from library.local_artists artists
+      join library.local_tracks tracks
+        on tracks.library_id = artists.library_id and tracks.artist_id = artists.id and tracks.id > passes.after_track_id
+      join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+      where artists.library_id = passes.library_id and artists.artist_key = 'unknown artist'
+      order by tracks.id, files.id limit %(limit)s) songs on true
+    order by songs.id
+"""
+_UNNAMED_SONGS_PASSED_SQL = """
+    update library.placeholder_album_passes
+    set after_track_id = coalesce(%(after)s, after_track_id), songs_finished_at = case when %(finished)s then now() end
+    where library_id = %(library_id)s
+"""
 
 _PROGRESS_SQL = _active_library_cte() + """
     select count(*) filter (where folders.state <> 'waiting')::integer as compared,
@@ -399,6 +420,22 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         self._run_with(_PLACEHOLDER_PASSED_SQL, {
             "library_id": rows[0]["library_id"], "after": albums[-1]["id"] if albums else None,
             "finished": len(albums) < _PLACEHOLDER_STEP})
+        return True
+
+    def regroup_songs_without_artist(self) -> bool:
+        """One step of the one-time pass over the songs stored without an artist: published again, each takes the one
+        its folder or the songs beside it name. False with nothing left to do, or while a scan runs."""
+        with self._connect(self._database_url) as connection:
+            rows = [dict(row) for row in connection.execute(
+                _UNNAMED_SONGS_SQL, {"limit": _PLACEHOLDER_STEP}).fetchall()]
+        songs = [row for row in rows if row["id"] is not None]
+        if not rows or songs and self._scan_running(self._config):
+            return False
+        if songs:
+            self._regroup(self._config, {row["private_path"] for row in songs})
+        self._run_with(_UNNAMED_SONGS_PASSED_SQL, {
+            "library_id": rows[0]["library_id"], "after": songs[-1]["id"] if songs else None,
+            "finished": len(rows) < _PLACEHOLDER_STEP})
         return True
 
     def group_later(self, folder: Mapping[str, object]) -> None:

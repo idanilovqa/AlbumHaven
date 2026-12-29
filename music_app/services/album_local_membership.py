@@ -254,15 +254,16 @@ NO_ALBUM_ARTIST = frozenset({None, "", "Unknown Artist"})
 
 def folder_album_identities(entries: Collection[object]) -> dict[str, dict[str, object]]:
     """The artist and year its folder's album gives each file that lacks only its artist tag, by path: the files of
-    its folder with its album tag name one album artist, at most one year and one edition, its own, and its disc and
-    number are free among them. The other files are left out. Without such a file this is one look at each file's album
-    artist; with one, only the files with its album tag are looked at further."""
+    its folder with its album tag name one album artist (``_album_artist_beside``), that artist's at most one year and
+    one edition, its own, and its disc and number are free among them all. The other files are left out. Without such a
+    file this is one look at each file's album artist; with one, only the files with its album tag are looked at
+    further."""
     from music_app.services.utils import safe_int
 
     lacking: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
     for entry in [entry for entry in entries
                   if isinstance(entry, dict) and entry.get("album_artist") in NO_ALBUM_ARTIST]:
-        if entry.get("path") and missing_album_identity_tags(entry) == "Missing artist" and _of_an_album(entry):
+        if entry.get("path") and identity_tags_missing(entry) == (True, False) and _of_an_album(entry):
             lacking[_folder(entry["path"]), _text(entry["album"])].append(entry)
     if not lacking:
         return {}
@@ -272,18 +273,17 @@ def folder_album_identities(entries: Collection[object]) -> dict[str, dict[str, 
     tags = {tag: album for tag, album in tags.items() if album in albums}
     for entry in [entry for entry in entries if isinstance(entry, dict) and entry.get("album") in tags]:
         key = (_folder(entry.get("path")), tags[entry.get("album")])
-        if key in lacking and not missing_album_identity_tags(entry) and _of_an_album(entry):
+        if key in lacking and not any(identity_tags_missing(entry)) and _of_an_album(entry):
             named[key].append(entry)
     found: dict[str, dict[str, object]] = {}
     for key, album in named.items():
-        artists = {_text(entry.get("album_artist") or entry.get("artist")) for entry in album}
-        editions = {_text(entry.get("edition")) for entry in album}
-        years = {year: entry for entry in album if (year := safe_int(entry.get("year")))}
-        if len(artists) != 1 or len(editions) != 1 or len(years) > 1:
+        artist, own = _album_artist_beside(*key, album)
+        editions = {_text(entry.get("edition")) for entry in own}
+        years = {year: entry for entry in own if (year := safe_int(entry.get("year")))}
+        if not artist or len(editions) != 1 or len(years) > 1:
             continue
         places = Counter(_place(entry) for entry in (*album, *lacking[key]))
-        source = next(iter(years.values()), album[0])
-        artist = str(source.get("album_artist") or source.get("artist"))
+        source = next(iter(years.values()), own[0])
         for entry in lacking[key]:
             place = _place(entry)
             if place is not None and places[place] == 1 and _text(entry.get("edition")) in editions:
@@ -291,6 +291,61 @@ def folder_album_identities(entries: Collection[object]) -> dict[str, dict[str, 
                     "album_artist": artist, "artist": artist, "artists": [artist],
                     "year": source.get("year"), "release_date": source.get("release_date")}
     return found
+
+
+def _album_artist_beside(folder: str, title: str, album: list[Mapping[str, object]]
+                         ) -> tuple[str | None, list[Mapping[str, object]]]:
+    """The one artist the tagged songs of ``folder`` with the album tag ``title`` name, and that artist's songs. One
+    name spelled otherwise in some tags is one artist, spelled as most have it. Where a tag names somebody else, the
+    artist counts only as that of more than half of the songs and by a folder around them too; the name always comes
+    from a tag."""
+    by_name: dict[str, list[Mapping[str, object]]] = defaultdict(list)
+    for entry in album:
+        by_name[_text(entry.get("album_artist") or entry.get("artist"))].append(entry)
+    if len(by_name) == 1:
+        [name] = by_name
+        return _as_tagged(by_name[name]), album
+    most = max(map(len, by_name.values()))
+    leading = [name for name, songs in by_name.items() if len(songs) == most]
+    around = _names_around(folder, title)
+    in_folder = [name for name in by_name if name in around]
+    name = leading[0] if len(leading) == 1 else next((name for name in leading if name in in_folder), None)
+    if name is None:
+        return None, []
+    spellings = {name, *(other for other in by_name if other != name and _one_spelling(name, other))}
+    own = [entry for spelling in spellings for entry in by_name[spelling]]
+    if len(own) != len(album) and not (len(own) * 2 > len(album) and spellings & set(in_folder)):
+        return None, []
+    return _as_tagged(by_name[name]), own
+
+
+def _as_tagged(songs: list[Mapping[str, object]]) -> str:
+    """The artist as most of the songs write it."""
+    return Counter(str(entry.get("album_artist") or entry.get("artist")) for entry in songs).most_common(1)[0][0]
+
+
+def _names_around(folder: str, title: str) -> set[str]:
+    """What the folders of an album may name as its artist: "Artist", or a part of "Artist - 1999 - Album". The drive,
+    the album's own name, a genre, a collection and a disc name none."""
+    from music_app.services.filename_evidence import names_genre, names_no_artist_folder
+
+    parts = [part.strip() for part in re.split(r"[\\/]", folder) if part.strip() and not part.strip().endswith(":")]
+    names = {name for part in parts for name in (part, *re.split(r"\s+[-–—]\s+", part))}
+    return {_text(name) for name in names
+            if _text(name) != title and not names_genre(name) and not names_no_artist_folder(name)}
+
+
+# The letters a name needs for one of another spelling to be the same name.
+_SPELLED_LETTERS = 6
+
+
+def _one_spelling(name: str, other: str) -> bool:
+    """Whether two artist tags are one name: written without accents, or with one letter wrong, missing or too many."""
+    from music_app.services.musicbrainz_correction_kinds import edit_distance, plain_letters
+
+    left, right = plain_letters(name), plain_letters(other)
+    return bool(left) and (left == right or min(len(left), len(right)) >= _SPELLED_LETTERS
+                           and edit_distance(left, right, limit=1) <= 1)
 
 
 def _folder(path: object) -> str:

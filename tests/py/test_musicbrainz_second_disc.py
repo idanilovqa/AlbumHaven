@@ -13,6 +13,7 @@ MAIN = [(f"Harbour Song {word}", 200 + 7 * n) for n, word in enumerate(WORDS)]
 BONUS = [(f"Night Tale {word}", 111 + 13 * n) for n, word in enumerate("Ash Bay Coal Dew Elm Frost Gale Hail".split())]
 AGAIN = [(title, seconds + 40) for title, seconds in MAIN[:8]]
 RETITLED = [(f"Bonus {n}", seconds) for n, (_title, seconds) in enumerate(BONUS, 1)]
+HALF_RETITLED = BONUS[:4] + RETITLED[4:]
 
 
 def _release(*discs):
@@ -33,7 +34,7 @@ def _places(pairing):
     return {entry["local_track_id"]: (entry["release_disc"], entry["release_position"]) for entry in pairing}
 
 
-@pytest.mark.parametrize("second", [BONUS, RETITLED, AGAIN])
+@pytest.mark.parametrize("second", [BONUS, HALF_RETITLED, AGAIN])
 def test_a_second_run_of_numbers_is_the_release_s_second_disc(second):
     listed = AGAIN if second is AGAIN else BONUS
     files, release = _files(MAIN, second), _release(MAIN, listed)
@@ -52,6 +53,9 @@ def test_a_second_run_of_numbers_is_the_release_s_second_disc(second):
 @pytest.mark.parametrize("files", [
     _files(MAIN, [(title, seconds + 60) for title, seconds in RETITLED]),  # no disc of the release has these songs
     _files(MAIN, MAIN[:8]),  # a second copy of disc 1
+    _files(MAIN, RETITLED),  # disc 2's lengths alone, whole
+    _files(MAIN, RETITLED[:3]),  # or a few files of it
+    _files(MAIN, BONUS[:3] + RETITLED[3:]),  # more than half by length only
     _files(MAIN, BONUS, discs=(1, 2)),  # the tags already say
     _files(MAIN + BONUS),  # numbered on: no second run
 ])

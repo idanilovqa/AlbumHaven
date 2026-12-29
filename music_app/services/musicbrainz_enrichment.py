@@ -1472,9 +1472,11 @@ _NAMED_YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 
 
 def named_years(album: Mapping[str, object]) -> set[int]:
-    """The years an album says it is from: its year tag's and those in its files' own folder names."""
+    """The years an album says it is from: its year tag's and those in its files' own folder names, but for the
+    years its title holds ("1984" in the folder "1984" is no year; "1998 - 1984" is from 1998)."""
+    titled = Counter(_NAMED_YEAR.findall(str(album.get("title") or "")))
     folders = {str(track.get("folder") or "").rpartition("/")[2] for track in album.get("tracks") or ()}
-    return {int(year) for folder in folders for year in _NAMED_YEAR.findall(folder)} | (
+    return {int(year) for folder in folders for year in Counter(_NAMED_YEAR.findall(folder)) - titled} | (
         {year_of(album.get("year"))} - {None})
 
 

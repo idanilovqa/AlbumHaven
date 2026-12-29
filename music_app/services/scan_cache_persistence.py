@@ -1520,7 +1520,8 @@ class PostgresScanCacheAdapter:
             lap("targeted.user_covers")
         with self._connect_to_database() as connection, ExitStack() as publication_stack:
             lap("targeted.connect")
-            connection.execute(_inventory_publication_advisory_lock_sql(caller=caller, with_relations=True))
+            connection.execute(_inventory_publication_advisory_lock_sql(caller=caller))
+            connection.execute(relation_projection_advisory_lock_sql())
             publication_stack.enter_context(foreground_requests.holding_a_lock())
             if still_deleted is not None:
                 stale_paths = stale_by_root[normalized_root_id]["paths"]

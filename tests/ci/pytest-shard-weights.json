@@ -1105,6 +1105,7 @@
   "tests/py/test_track_transliteration.py": 1.2,
   "tests/py/test_track_transliteration_postgres.py": 69.4,
   "tests/py/test_tracklist_sections.py": 0.2,
+  "tests/py/test_two_song_sets_in_one_folder_postgres.py": 20.0,
   "tests/py/test_unbound_cue_reread.py": 0.3,
   "tests/py/test_unbound_cue_reread_live.py": 25.0,
   "tests/py/test_undone_field_follows_written_title_postgres.py": 20.0,

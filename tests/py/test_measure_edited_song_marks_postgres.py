@@ -5,6 +5,7 @@ Album Details and a save, for an album of one song and of 24, in one process: wi
 from __future__ import annotations
 
 import statistics
+from pathlib import Path
 import sys
 import time
 
@@ -14,7 +15,7 @@ from tests.py.asgi_testing import run_asgi_request
 from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live fixture)
     ALBUM, ARTIST, _post_edit, _rows, _write_mp3, edit_route,
 )
-from tests.py.test_queued_tag_save_of_renamed_songs_postgres import _publish, _shown_tracks
+from tests.py.test_queued_tag_save_of_renamed_songs_postgres import _nine_seconds, _publish, _shown_tracks
 
 ROUNDS = 30
 
@@ -52,7 +53,7 @@ def test_measure_what_the_marks_and_the_check_cost(edit_route, monkeypatch, song
         on = way == "with"
         monkeypatch.setattr(library_browse_postgres, "shown_file_mark", mark if on else lambda _row, _path: {})
         monkeypatch.setattr(edit_workflows, "check_edited_songs",
-                            check if on else lambda *_args, **_options: ({}, []))
+                            check if on else lambda *_args, **_options: ({}, [], []))
 
     opened, saved = {"without": [], "with": []}, {"without": [], "with": []}
     for turn in range(ROUNDS + 2):
@@ -79,3 +80,54 @@ def _wait_until_finished(route):
     while _rows(route.setup_url, "select 1 from library.media_write_reservations limit 1"):
         assert time.monotonic() < deadline, "the save did not finish"
         time.sleep(0.01)
+
+
+WAYS = ("numbered", "no-number", "by-its-tags")
+
+
+def test_measure_a_save_that_goes_by_the_files_tags(edit_route, monkeypatch, tmp_path):  # noqa: F811
+    """One song, saved in turn in three states of the library: known by its file number; known by path alone with
+    its real length stored; known by path alone with a wrong length stored, so that the file's own tags decide."""
+    from music_app.services import save_tasks
+
+    monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "a made-up key of a test, long enough to sign with")
+    route = edit_route
+    first = next(iter(route.entries))
+    _write_mp3(_nine_seconds(tmp_path), Path(first), title=route.entries[first]["title"], number=1)
+    _publish(route, *route.entries)
+    asked = []
+    monkeypatch.setattr(save_tasks, "_media_write_reconcile", asked.append)
+
+    def prepare(way):
+        _publish(route, first)  # stands for the read of the file: stores its number and its real length
+        if way != "numbered":
+            _rows(route.setup_url, "update library.local_track_files set file_volume_id = null, "
+                                   "file_object_id = null where private_path = %s", (first,))
+        if way == "by-its-tags":
+            _rows(route.setup_url, "update library.local_tracks set duration_seconds = 90 where id = "
+                                   "(select track_id from library.local_track_files where private_path = %s)",
+                  (first,))
+        page = _shown_tracks(route)
+        shown = next(track for track in page if track["file_name"] == Path(first).name)
+        assert bool(shown.get("file_mark")) and round(float(shown["duration_seconds"])) == (
+            90 if way == "by-its-tags" else 9), (way, shown)
+        return page, shown
+
+    saved = {way: [] for way in WAYS}
+    for turn in range(ROUNDS + 2):
+        for step in range(len(WAYS)):
+            way = WAYS[(turn + step) % len(WAYS)]
+            page, shown = prepare(way)
+            del asked[:]
+            status, payload, seconds = _post_edit(route, {shown["path"]: {"genre": f"Genre {turn} {way}"}}, tracks=page)
+            assert status == 200 and payload.get("ok") is True, (way, status, payload)
+            _wait_until_finished(route)
+            assert bool(asked) == (way == "by-its-tags"), (way, asked)
+            if turn >= 2:  # the first turns warm the connections and caches
+                saved[way].append(seconds * 1000)
+    for way in WAYS:
+        spread = statistics.quantiles(saved[way], n=4)
+        pairs = statistics.median(b - a for a, b in zip(saved["numbered"], saved[way]))
+        print(f"[song-marks] save {way} rounds={ROUNDS} middle={statistics.median(saved[way]):.2f}ms "
+              f"against-numbered={pairs:+.2f}ms quarter-spread={spread[2] - spread[0]:.2f}",
+              file=sys.__stderr__, flush=True)

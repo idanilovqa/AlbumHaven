@@ -2,6 +2,9 @@
   const DEFAULT_ROW_STRIDE = 68;
   const DEFAULT_OVERSCAN = 6;
   const savedOffsets = new WeakMap();
+  // A held list shown at its end (see spaceRows): its first child takes the room its other ones leave.
+  const HELD_AT_END = { display: 'grid', gridTemplate: 'minmax(0, 1fr) / minmax(0, 1fr)', gridAutoRows: 'max-content', alignContent: 'end' };
+  const NOT_AT_END = { display: '', gridTemplate: '', gridAutoRows: '', alignContent: '' };
 
   function clamp(value, minimum, maximum) {
     return Math.min(Math.max(value, minimum), maximum);
@@ -296,17 +299,18 @@
     // The spacers count every row alike, and rows differ (a long title takes two lines): as its window moves, a list
     // grows or shrinks by the difference. While the bar it scrolls by is held it stays as long as it was: it has a
     // fixed height and clips the rest, without scrolling itself. Once its last rows are mounted (`toEnd`) they stand
-    // at its end, and the spacer before them takes what they leave.
+    // at its end at their own heights: the spacer before them takes what they leave, and what they are taller than the
+    // list is clipped at its top.
     const spaceRows = (beforeSize, afterSize, toEnd) => {
       const dimension = horizontal ? 'width' : 'height';
-      if (heldLength) Object.assign(list.style, toEnd ? { display: 'flex', flexDirection: 'column' } : { display: '', flexDirection: '' });
-      before.style.cssText = toEnd ? 'flex:1 1 0px' : `${dimension}:${beforeSize}px`;
+      if (heldLength) Object.assign(list.style, toEnd ? HELD_AT_END : NOT_AT_END);
+      before.style.cssText = `${dimension}:${toEnd ? 0 : beforeSize}px`;
       after.style.cssText = `${dimension}:${afterSize}px`;
     };
     const holdLength = (length) => {
       heldLength = length;
       Object.assign(list.style, length ? { boxSizing: 'border-box', height: `${length}px`, overflow: 'clip' }
-        : { boxSizing: '', height: '', overflow: '', display: '', flexDirection: '' });
+        : { boxSizing: '', height: '', overflow: '', ...NOT_AT_END });
     };
     // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
     // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.

@@ -1139,6 +1139,11 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   const search = await box(detail.getByRole('searchbox', { name: 'Search changes' }));
   expect(Math.abs(write.left - controls.left), 'Write to files flush left').toBeLessThanOrEqual(1);
   expect(Math.abs(controls.right - auto.right), 'Auto submit flush right').toBeLessThanOrEqual(1);
+  expect(await detail.locator('#edits-queue-auto-submit').evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node.querySelector('span:not([class])'));
+    return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+  }), 'its text on one line').toBe(1);
   expect(written.left - write.right, 'what it would write, right beside it').toBeGreaterThanOrEqual(0);
   expect(written.left - write.right, 'what it would write, right beside it').toBeLessThanOrEqual(24);
   expect(Math.abs((written.top + written.bottom) / 2 - (write.top + write.bottom) / 2)).toBeLessThanOrEqual(1);

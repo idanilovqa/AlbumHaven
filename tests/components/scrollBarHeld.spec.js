@@ -169,3 +169,37 @@ test('SCROLL-BAR-HELD: rows that came above the screen while the bar was held ar
   expect(await seen(), 'let go, the seven rows are listed above and the same row stands where it stood')
     .toEqual({ ...held, length: held.length + 7 * 68 });
 });
+
+test('SCROLL-BAR-HELD: last rows taller than the held list are clipped at its top, and none of them is squeezed', async ({ page }) => {
+  await page.setContent(`<!doctype html><html><body style="margin:0">
+    <div id="scroller" style="width:600px;height:500px;overflow-y:scroll"><div id="list"></div></div></body></html>`);
+  await page.addScriptTag({ path: LIST });
+  const bar = await page.evaluate(() => {
+    const scroller = document.getElementById('scroller');
+    // The list is measured by its first, low rows; its last ones are four times as tall, and hide what they cannot show.
+    const items = Array.from({ length: 36 }, (_, index) => ({ key: `row-${index}`, height: index < 20 ? 37 : 150 }));
+    const list = ProblematicFilesVirtualList.create({ list: document.getElementById('list'), rowStride: 37,
+      renderRow: (item) => `<div data-row="${item.key}" data-height="${item.height}" style="overflow:hidden"><div style="height:${item.height}px">${item.key}</div></div>` });
+    list.render(items, '');
+    const box = scroller.getBoundingClientRect();
+    return { width: scroller.offsetWidth - scroller.clientWidth, right: box.right, top: box.top, height: box.height };
+  });
+  const x = bar.right - bar.width / 2;
+  await page.mouse.move(x, bar.top + 30);
+  await page.mouse.down();
+  await page.mouse.move(x, bar.top + bar.height + 10, { steps: 8 });
+  await page.waitForTimeout(150);
+  const seen = await page.evaluate(() => {
+    const list = document.getElementById('list').getBoundingClientRect();
+    const rows = [...document.querySelectorAll('[data-row]')].map((row) => ({ name: row.dataset.row,
+      own: Number(row.dataset.height), box: row.getBoundingClientRect() }));
+    return { list: list.height, together: rows.reduce((sum, { own }) => sum + own, 0), last: rows.at(-1).name,
+      squeezed: rows.filter(({ own, box }) => Math.abs(box.height - own) > 0.5).map(({ name, box }) => [name, box.height]),
+      end: rows.at(-1).box.bottom - document.getElementById('scroller').getBoundingClientRect().bottom };
+  });
+  await page.mouse.up();
+  expect(seen.last).toBe('row-35');
+  expect(seen.together, 'the mounted rows are taller than the list').toBeGreaterThan(seen.list);
+  expect(seen.squeezed, 'every row keeps its own height').toEqual([]);
+  expect(Math.abs(seen.end), 'and the last one ends the area').toBeLessThanOrEqual(1);
+});

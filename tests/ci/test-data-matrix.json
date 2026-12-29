@@ -127180,6 +127180,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: last rows taller than the held list are clipped at its top, and none of them is squeezed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-rows-never-squeezed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "EQ-READS: a long kind keeps the room of the page the server brings, so the held bar pulled anywhere over it shows rows",
     "profile": null,

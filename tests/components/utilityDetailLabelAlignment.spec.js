@@ -33,6 +33,7 @@ async function mountDetail(page, { width, modalAttributes }) {
     'music_app/static/js/runtime/alert-components.js',
     'music_app/static/js/runtime/album-artbox.js',
     'music_app/static/js/runtime/compact-data-table.js',
+    'music_app/static/js/runtime/problematic-album-helpers.js',
     'music_app/static/js/runtime/utility-list-builders.js',
   ]) {
     await page.addScriptTag({ path: path.join(root, file) });

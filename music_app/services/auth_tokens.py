@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import hashlib
 import hmac
@@ -137,6 +137,13 @@ def keyed_bucket_digest(
 
     digest = hmac.new(secret, message, hashlib.sha256).digest()
     return KeyedBucketDigest(key_version=key_version, digest=digest)
+
+
+def accepted_hmac_configs(config: Mapping[str, object] | None) -> list[Mapping[str, object]]:
+    """The policy that signs, then the one before it while the operator still accepts what that one signed."""
+    policy = config.get("hmac") if isinstance(config, Mapping) else None
+    previous = policy.get("previous") if isinstance(policy, Mapping) else None
+    return [{"hmac": policy}, *([{"hmac": previous}] if previous else [])]
 
 
 def normalize_login_identifier(entered: object) -> str:

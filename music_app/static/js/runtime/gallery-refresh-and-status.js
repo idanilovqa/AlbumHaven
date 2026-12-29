@@ -29,6 +29,16 @@ function cancelRootGalleryPageRequest() {
   rootGalleryPageRequest = null;
 }
 
+// Ends a page request that is still the one under way. When the view changed under it and nothing replaced or
+// cancelled it (another gallery view chosen while the page was on its way), its answer was dropped, and every ask
+// made meanwhile was refused for the request under way: the page is asked for once more, as the view is now, or
+// the gallery stays on what it has until a scroll.
+function releaseRootGalleryPageRequest(request, answeredForAnotherView, askAgain) {
+  if (rootGalleryPageRequest !== request) return;
+  rootGalleryPageRequest = null;
+  if (answeredForAnotherView && !request.controller.signal.aborted) void askAgain();
+}
+
 function mergeRootGalleryPageGroups(existing, incoming) {
   const groups = (existing || []).map(group => ({ ...group, albums: [...(group.albums || [])] }));
   const byArtist = new Map(groups.map(group => [rootGalleryGroupKey(group), group]));
@@ -246,6 +256,7 @@ async function loadNextRootGalleryPage() {
   url.searchParams.set('gallery_page_size', '50');
   url.searchParams.set('gallery_cursor', request.cursor);
   url.searchParams.set('omit_sidebar', '1');
+  let answeredForAnotherView = false;
   try {
     let response = await fetchGalleryViewResponse(`${url.pathname}${url.search}`, request.controller.signal);
     let restarted = false;
@@ -265,7 +276,10 @@ async function loadNextRootGalleryPage() {
     }
     const ownsDataResponse = restarted ? ownsRootBrowseIdentity : ownsResponse;
     const data = await readGalleryResponse(response, ownsDataResponse);
-    if (!ownsDataResponse()) return false;
+    if (!ownsDataResponse()) {
+      answeredForAnotherView = true;
+      return false;
+    }
     rootGalleryContinuationRetry.delayMs = 0;
     setGalleryEndOffline('');
     if (!data.gallery_page || !data.gallery_page.revision
@@ -328,7 +342,7 @@ async function loadNextRootGalleryPage() {
     }
     return false;
   } finally {
-    if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
+    releaseRootGalleryPageRequest(request, answeredForAnotherView, loadNextRootGalleryPage);
   }
 }
 
@@ -389,6 +403,7 @@ async function loadPreviousRootGalleryPage() {
     && state.view.gallery_page?.revision === request.revision
   );
 
+  let answeredForAnotherView = false;
   try {
     const url = new URL(request.url, window.location.href);
     url.searchParams.set('gallery_page_size', '50');
@@ -396,9 +411,11 @@ async function loadPreviousRootGalleryPage() {
     url.searchParams.set('gallery_page_direction', 'previous');
     url.searchParams.set('omit_sidebar', '1');
     const response = await fetchGalleryViewResponse(`${url.pathname}${url.search}`, request.controller.signal);
-    if (response.status === 409 || !ownsResponse()) return false;
+    answeredForAnotherView = !ownsResponse();
+    if (response.status === 409 || answeredForAnotherView) return false;
     const data = await readGalleryResponse(response, ownsResponse);
-    if (!ownsResponse() || !Array.isArray(data.artist_groups)
+    answeredForAnotherView = !ownsResponse();
+    if (answeredForAnotherView || !Array.isArray(data.artist_groups)
       || data.gallery_page?.revision !== request.revision
       || (data.gallery_page?.has_previous && !data.gallery_page.previous_cursor)
       || data.gallery_page?.previous_cursor === request.cursor) return false;
@@ -438,7 +455,7 @@ async function loadPreviousRootGalleryPage() {
     }
     return false;
   } finally {
-    if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
+    releaseRootGalleryPageRequest(request, answeredForAnotherView, loadPreviousRootGalleryPage);
   }
 }
 
@@ -557,13 +574,15 @@ const albumCoverReads = new Map();
 // Covers changed, here or on another page or device, and the change named its albums: only those the page holds
 // are read again. Whatever this cannot settle for certain loads the view, as a change that names nothing does.
 async function refreshAlbumsAfterCoverSave(albumKeys) {
-  const accepted = galleryAcceptsNamedCovers();
-  if (accepted && state.status?.covers_in_progress) {
+  const { covers_in_progress: searching, scan_in_progress: scanning, relations_in_progress: relating } = state.status || {};
+  // Whatever the page shows or does meanwhile: a cover the search found never loads the view by itself.
+  if (searching && !scanning && !relating) {
     albumKeys.forEach((key) => coverRunAlbumKeys.add(key));
     invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
     pollStatusForLiveChange();
     return;
   }
+  const accepted = galleryAcceptsNamedCovers();
   const openAlbum = getTrackModalElements().overlay?.hidden === false
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
   const openKey = openAlbum ? getAlbumRequestKey(openAlbum) : '';
@@ -3235,7 +3254,8 @@ async function pollStatus() {
     if (
       state.ui.pendingInventoryMutationViewRefresh
       && inventoryRefreshAllowed
-      && !coverBusyNow
+      // A cover search alone holds nothing back: a reload left pending would refuse the covers the search names.
+      && !(coverBusyNow && busyNow)
       && !state.busy
       && !hasPendingSidebarNavigation()
     ) {

@@ -2727,6 +2727,7 @@ def configure_isolated_environment(
         # HTTP reads on loopback without adding an application test branch.
         "HTTP_PROXY": f"http://127.0.0.1:{provider_port}",
         "http_proxy": f"http://127.0.0.1:{provider_port}",
+        "ALBUM_HAVEN_OUTBOUND_PRIVATE_HOSTS": f"127.0.0.1:{provider_port}",
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
         "TMP": str(temp_dir),

@@ -49,8 +49,8 @@ def test_cover_requests_build_the_ssl_context_once_per_process(monkeypatch, cont
             raise urllib.error.URLError("offline")
         return _Response()
 
-    # Both modules call the one urllib.request module, so one fake serves them both.
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", urlopen)
+    for module in (cover_provider_http, cover_remote_image_downloads):
+        monkeypatch.setattr(module, "open_public_url", urlopen)
 
     def search() -> None:
         for _ in range(5):

@@ -19511,6 +19511,8 @@ function sendAndroidBridgeCommand(name, payload = {}) {
 
 function acknowledgeAndroidForeground(token) {
   if (!isAndroidShell() || !Number.isSafeInteger(token) || token <= 0) return false;
+
+  resyncAndroidNativePlayback();
   const deadline = Date.now() + 4000;
   const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => {
     if (document.visibilityState !== 'hidden') {
@@ -19702,6 +19704,9 @@ const androidNativePlayback = {
   ownerIntent: false,
 
   seekHold: null,
+
+  resyncPending: 0,
+  resyncSequence: 0,
   refs: new Map(),
   snapshot: { currentTime: 0, duration: 0, paused: true, ended: false, src: '', readyState: 0 },
 };
@@ -20073,7 +20078,10 @@ async function adoptAndroidNativePlayback(persistedState) {
 
 function sendAndroidNativeTransport(name, payload = {}) {
   if (!androidNativePlayback.appliedRevision) return Promise.resolve(false);
-  return sendAndroidBridgeCommand(name, payload).then(() => true);
+  const sent = sendAndroidBridgeCommand(name, payload).then(() => true);
+
+  if (androidNativePlayback.resyncPending) resyncAndroidNativePlayback();
+  return sent;
 }
 
 
@@ -20367,6 +20375,38 @@ function catchUpAndroidNativeItem(payload, cause) {
   return true;
 }
 
+
+
+
+
+
+
+
+const ANDROID_NATIVE_RESYNC_DROPPED_EVENTS = new Set([
+  'playback.state', 'playback.position', 'playback.currentItem', 'playback.loopWrapped',
+]);
+
+function resyncAndroidNativePlayback() {
+  const native = androidNativePlayback;
+  if (!isAndroidNativePlayback() || !native.appliedRevision) return false;
+  native.resyncSequence += 1;
+  const token = native.resyncSequence;
+  native.resyncPending = token;
+  sendAndroidBridgeCommand('playback.snapshot').then((payload) => {
+    if (native.resyncPending !== token) return;
+    native.resyncPending = 0;
+
+    if (payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision) return;
+    noteAndroidNativeSampleRate(payload);
+    catchUpAndroidNativeItem(payload, 'return');
+    handleAndroidNativeState({ ...payload, initiator: 'system' });
+  }, () => {
+
+    if (native.resyncPending === token) native.resyncPending = 0;
+  });
+  return true;
+}
+
 function handleAndroidNativeState(payload) {
   const native = androidNativePlayback;
   const snapshot = native.snapshot;
@@ -20419,6 +20459,10 @@ function handleAndroidNativePosition(payload) {
   catchUpAndroidNativeItem(payload, 'position');
   const trackPath = String(native.items[native.index]?.path || '');
   native.snapshot.currentTime = androidNativeReportedSeconds(payload);
+
+
+
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   if (typeof handleStreamingPlaybackPosition === 'function' && trackPath) {
     observeAndroidNativeFacade(handleStreamingPlaybackPosition({
       generation: native.generation, streamId: native.streamId, trackPath,
@@ -20558,6 +20602,14 @@ function registerAndroidNativePlaybackEvents() {
         }
         return;
       }
+
+      if (androidNativePlayback.resyncPending && ANDROID_NATIVE_RESYNC_DROPPED_EVENTS.has(name)) return;
+
+
+
+      if ((name === 'playback.state' || name === 'playback.currentItem')
+          && typeof document !== 'undefined' && document.visibilityState === 'hidden'
+          && resyncAndroidNativePlayback()) return;
       noteAndroidNativeSampleRate(payload);
       handler(payload);
     });
@@ -26525,6 +26577,25 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
   return true;
 }
 
+let trackModalPrewarmsHeldBy = null;
+
+
+
+
+function trackModalPrewarmsAreHeld() {
+  const listLoad = state?.utility?.loading ? state.utility.loadPromise : null;
+  if (!listLoad) return false;
+  if (trackModalPrewarmsHeldBy !== listLoad) {
+    trackModalPrewarmsHeldBy = listLoad;
+    const release = () => {
+      if (trackModalPrewarmsHeldBy === listLoad) trackModalPrewarmsHeldBy = null;
+      drainQueuedTrackModalAlbumDetailsPrewarms();
+    };
+    listLoad.then(release, release);
+  }
+  return true;
+}
+
 function queueTrackModalAlbumDetailsPrewarm(albumKey) {
   const normalizedAlbumKey = String(albumKey || '').trim();
   if (!normalizedAlbumKey) return;
@@ -26548,7 +26619,7 @@ function queueTrackModalAlbumDetailsPrewarm(albumKey) {
     existingLoad.catch(() => {});
     return;
   }
-  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT) {
+  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT || trackModalPrewarmsAreHeld()) {
 
     trackModalQueuedPrewarmKeys = [normalizedAlbumKey, ...trackModalQueuedPrewarmKeys.filter(
       (key) => key !== normalizedAlbumKey,
@@ -26576,6 +26647,7 @@ function drainQueuedTrackModalAlbumDetailsPrewarms() {
   while (
     trackModalQueuedPrewarmKeys.length
     && trackModalActiveSpeculativePrewarms < TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT
+    && !trackModalPrewarmsAreHeld()
   ) {
     queueTrackModalAlbumDetailsPrewarm(trackModalQueuedPrewarmKeys.shift());
   }
@@ -29265,6 +29337,16 @@ function cancelRootGalleryPageRequest() {
   rootGalleryPageRequest = null;
 }
 
+
+
+
+
+function releaseRootGalleryPageRequest(request, answeredForAnotherView, askAgain) {
+  if (rootGalleryPageRequest !== request) return;
+  rootGalleryPageRequest = null;
+  if (answeredForAnotherView && !request.controller.signal.aborted) void askAgain();
+}
+
 function mergeRootGalleryPageGroups(existing, incoming) {
   const groups = (existing || []).map(group => ({ ...group, albums: [...(group.albums || [])] }));
   const byArtist = new Map(groups.map(group => [rootGalleryGroupKey(group), group]));
@@ -29482,6 +29564,7 @@ async function loadNextRootGalleryPage() {
   url.searchParams.set('gallery_page_size', '50');
   url.searchParams.set('gallery_cursor', request.cursor);
   url.searchParams.set('omit_sidebar', '1');
+  let answeredForAnotherView = false;
   try {
     let response = await fetchGalleryViewResponse(`${url.pathname}${url.search}`, request.controller.signal);
     let restarted = false;
@@ -29501,7 +29584,10 @@ async function loadNextRootGalleryPage() {
     }
     const ownsDataResponse = restarted ? ownsRootBrowseIdentity : ownsResponse;
     const data = await readGalleryResponse(response, ownsDataResponse);
-    if (!ownsDataResponse()) return false;
+    if (!ownsDataResponse()) {
+      answeredForAnotherView = true;
+      return false;
+    }
     rootGalleryContinuationRetry.delayMs = 0;
     setGalleryEndOffline('');
     if (!data.gallery_page || !data.gallery_page.revision
@@ -29564,7 +29650,7 @@ async function loadNextRootGalleryPage() {
     }
     return false;
   } finally {
-    if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
+    releaseRootGalleryPageRequest(request, answeredForAnotherView, loadNextRootGalleryPage);
   }
 }
 
@@ -29625,6 +29711,7 @@ async function loadPreviousRootGalleryPage() {
     && state.view.gallery_page?.revision === request.revision
   );
 
+  let answeredForAnotherView = false;
   try {
     const url = new URL(request.url, window.location.href);
     url.searchParams.set('gallery_page_size', '50');
@@ -29632,9 +29719,11 @@ async function loadPreviousRootGalleryPage() {
     url.searchParams.set('gallery_page_direction', 'previous');
     url.searchParams.set('omit_sidebar', '1');
     const response = await fetchGalleryViewResponse(`${url.pathname}${url.search}`, request.controller.signal);
-    if (response.status === 409 || !ownsResponse()) return false;
+    answeredForAnotherView = !ownsResponse();
+    if (response.status === 409 || answeredForAnotherView) return false;
     const data = await readGalleryResponse(response, ownsResponse);
-    if (!ownsResponse() || !Array.isArray(data.artist_groups)
+    answeredForAnotherView = !ownsResponse();
+    if (answeredForAnotherView || !Array.isArray(data.artist_groups)
       || data.gallery_page?.revision !== request.revision
       || (data.gallery_page?.has_previous && !data.gallery_page.previous_cursor)
       || data.gallery_page?.previous_cursor === request.cursor) return false;
@@ -29674,7 +29763,7 @@ async function loadPreviousRootGalleryPage() {
     }
     return false;
   } finally {
-    if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
+    releaseRootGalleryPageRequest(request, answeredForAnotherView, loadPreviousRootGalleryPage);
   }
 }
 
@@ -29793,13 +29882,15 @@ const albumCoverReads = new Map();
 
 
 async function refreshAlbumsAfterCoverSave(albumKeys) {
-  const accepted = galleryAcceptsNamedCovers();
-  if (accepted && state.status?.covers_in_progress) {
+  const { covers_in_progress: searching, scan_in_progress: scanning, relations_in_progress: relating } = state.status || {};
+
+  if (searching && !scanning && !relating) {
     albumKeys.forEach((key) => coverRunAlbumKeys.add(key));
     invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
     pollStatusForLiveChange();
     return;
   }
+  const accepted = galleryAcceptsNamedCovers();
   const openAlbum = getTrackModalElements().overlay?.hidden === false
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
   const openKey = openAlbum ? getAlbumRequestKey(openAlbum) : '';
@@ -32471,7 +32562,8 @@ async function pollStatus() {
     if (
       state.ui.pendingInventoryMutationViewRefresh
       && inventoryRefreshAllowed
-      && !coverBusyNow
+
+      && !(coverBusyNow && busyNow)
       && !state.busy
       && !hasPendingSidebarNavigation()
     ) {
@@ -57974,7 +58066,8 @@ async function confirmManualTagEdit() {
       failedUnfinishedTracks = Array.isArray(data.unfinished_tracks) ? data.unfinished_tracks : [];
 
 
-      if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
+
+      if (['tracks_not_in_library', 'file_replaced'].includes(data.code)) failedRefusalText = String(data.error || '').trim();
       throw new Error(data.error || 'Failed to apply tag edits');
     }
     const updatedAlbums = Array.isArray(data.updated_albums)
@@ -77805,6 +77898,8 @@ window.addEventListener('focus', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+
+    if (typeof resyncAndroidNativePlayback === 'function') resyncAndroidNativePlayback();
     if (typeof reconcileBrowserPlaybackOnForeground === 'function') {
       void Promise.resolve(reconcileBrowserPlaybackOnForeground()).catch((error) => {
         console.warn('[AlbumHaven][Playback] Foreground recovery failed.', error);

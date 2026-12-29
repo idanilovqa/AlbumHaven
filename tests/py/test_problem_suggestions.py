@@ -221,6 +221,7 @@ def test_multiple_reversible_plausible_candidates_are_not_resolved_by_enumeratio
     original = 'Ã©'
     candidates = ['é', original.encode('latin-1').decode('cp1251')]
     assert len(set(candidates)) == 2
+    monkeypatch.setattr(suggestions, 'misread_text_reading', lambda text: None)
     monkeypatch.setattr(suggestions, '_repair_text_candidates', lambda text: candidates)
     monkeypatch.setattr(suggestions, 'looks_like_mojibake', lambda text, **_options: text == original)
     monkeypatch.setattr(suggestions, '_text_readability_score', lambda text: 0 if text == original else 20)

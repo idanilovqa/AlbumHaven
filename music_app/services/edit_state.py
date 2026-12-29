@@ -43,13 +43,7 @@ def find_album_dicts_by_track_paths(albums: list, track_paths: set[str]) -> list
     return matches
 
 
-def update_cache_entry_after_repairs(
-    path: Path,
-    entry: dict[str, object],
-    repairs: dict[str, str],
-    *,
-    logger: object | None = None,
-) -> dict[str, object]:
+def entry_with_repairs(entry: Mapping[str, object], repairs: Mapping[str, str]) -> dict[str, object]:
     updated_entry = dict(entry)
     for field, value in repairs.items():
         updated_entry[field] = normalize_exception_value(value) if field == "exception_type" else value
@@ -60,6 +54,17 @@ def update_cache_entry_after_repairs(
         # A written field now holds what the tags say; nothing is left to correct.
         remaining = {field: correction for field, correction in corrections.items() if field not in repairs}
         updated_entry["text_corrections"] = remaining or None
+    return updated_entry
+
+
+def update_cache_entry_after_repairs(
+    path: Path,
+    entry: dict[str, object],
+    repairs: dict[str, str],
+    *,
+    logger: object | None = None,
+) -> dict[str, object]:
+    updated_entry = entry_with_repairs(entry, repairs)
     try:
         stat = path.stat()
         updated_entry["mtime"] = stat.st_mtime

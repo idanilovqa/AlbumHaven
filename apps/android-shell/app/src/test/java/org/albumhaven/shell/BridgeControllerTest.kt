@@ -469,6 +469,31 @@ class BridgeControllerTest {
         ).forEach { assertEquals("unsupported_command", errorCode(send(sandbox, it))) }
     }
 
+    // Owner report, 2026-12-23 (stable 31): songs played with the app away; the returned page worked
+    // through every position sent meanwhile, froze, and was loaded again. A page that is not shown
+    // is sent no positions; song and state changes still reach it, and positions again once shown.
+    @Test
+    fun aPageThatIsNotShownIsSentNoPositions() {
+        val sent = mutableListOf<String>()
+        val snapshot = NativePlaybackSnapshot(playback.controller.clientId, NativePlaybackState.PLAYING, 4, 1, 250, 180_000)
+        sandbox.handle(handshake(), ORIGIN, true) { sent += it }
+        sent.clear()
+        fun names() = sent.map { BridgeCodec.parse(it).name }.also { sent.clear() }
+
+        sandbox.emit(NativePlaybackEvent.Position(snapshot))
+        assertEquals(listOf("playback.position"), names())
+
+        sandbox.pageShown = false
+        repeat(1_000) { sandbox.emit(NativePlaybackEvent.Position(snapshot)) }
+        sandbox.emit(NativePlaybackEvent.CurrentItem(snapshot, CurrentItemReason.ADVANCE))
+        sandbox.emit(NativePlaybackEvent.State(snapshot))
+        assertEquals(listOf("playback.currentItem", "playback.state"), names())
+
+        sandbox.pageShown = true
+        sandbox.emit(NativePlaybackEvent.Position(snapshot))
+        assertEquals(listOf("playback.position"), names())
+    }
+
     @Test
     fun stateEventMatchesTheSharedFixture() {
         val expected = fixture.getJSONObject("stateEvent")

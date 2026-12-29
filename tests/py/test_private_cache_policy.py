@@ -239,4 +239,5 @@ def test_every_storable_policy_in_the_source_is_a_listed_decision():
         ("web_asgi.py", ", immutable"),  # added to it for a versioned cover
         ("web_asgi.py", "public, max-age=86400"),  # the empty favicon
         ("web_asgi.py", "no-cache"),  # the worker script, public
+        ("response_protection.py", "max-age={seconds}"),  # how long to use HTTPS only, not a cache policy
     }

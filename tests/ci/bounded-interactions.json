@@ -13332,14 +13332,31 @@
         "py:music_app/routes/api_wave_a_asgi_routes.py#library_settings_write:route:POST /library-settings"
       ],
       "owners": [
-        "music_app/routes/api_wave_a_asgi_routes.py"
+        "music_app/routes/api_wave_a_asgi_routes.py",
+        "music_app/services/library_roots.py"
       ],
       "rules": [
         "BI-04",
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "path_resolves": 2,
+        "open_calls": 0
+      },
+      "growth": {
+        "metric": "path_resolves",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_settings_host_root_authority.py::test_saving_roots_contract_checks_only_the_submitted_folders_at_production_library_size",
+      "testIdentity": "test_saving_roots_contract_checks_only_the_submitted_folders_at_production_library_size",
+      "rollback": "Reverting lets a signed-in manager add any folder the server can read as a library root. Listing the folders instead of comparing paths makes filesystem_enumerations grow with the library."
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#mark_album_version",
@@ -16783,22 +16800,6 @@
       "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_open_album_location_contract_probes_only_the_posted_album_at_production_library_size",
       "testIdentity": "test_open_album_location_contract_probes_only_the_posted_album_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
-    },
-    {
-      "id": "py:routes/web_asgi.py#refresh",
-      "action": "Serve GET /refresh",
-      "entrypoints": [
-        "py:music_app/routes/web_asgi.py#refresh:route:GET /refresh"
-      ],
-      "owners": [
-        "music_app/routes/web_asgi.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-13"
-      ],
-      "workClass": "page",
-      "proof": "static"
     },
     {
       "id": "py:routes/web_asgi.py#refresh_api",
@@ -21184,6 +21185,38 @@
       "command": "python -m pytest tests/py/test_projection_rebuild_bounded_contracts.py::test_in_memory_relation_build_contract_runs_once_across_production_hydration_triggers",
       "testIdentity": "test_in_memory_relation_build_contract_runs_once_across_production_hydration_triggers",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:services/request_shape_guard.py#RequestShapeGuard.__call__",
+      "action": "Refuse a request whose Host header is not one plain name or address, and drop an overlong Range list, reading only the request's headers",
+      "entrypoints": [
+        "py:music_app/services/request_shape_guard.py#RequestShapeGuard.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/request_shape_guard.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/response_protection.py#ResponseProtection.__call__",
+      "action": "Add the browser protection headers to each answer from its content type and address, reading no body",
+      "entrypoints": [
+        "py:music_app/services/response_protection.py#ResponseProtection.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/response_protection.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "py:services/root_change_reconciliation.py#reconcile_root_changes",

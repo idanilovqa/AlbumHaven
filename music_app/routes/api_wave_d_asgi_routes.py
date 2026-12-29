@@ -3899,7 +3899,11 @@ async def utilities_cover_lookup_remote_image(request: Request) -> Response:
                 remember_remote_cover_image(image_url, payload, mime_type)
     if payload is None:
         return _json_response(({"ok": False, "error": "Failed to load remote image"}, 502))
-    return Response(payload, media_type=mime_type, headers={"Cache-Control": "private, max-age=3600"})
+    return Response(payload, media_type=mime_type, headers={
+        "Cache-Control": "private, max-age=3600",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.post("/utilities/fetch-cover")

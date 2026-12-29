@@ -1176,6 +1176,18 @@ def refresh_library(library_state):
     assert scans == [("refresh_library:refresh:name", "rejected")]
 
 
+def test_an_open_with_a_timeout_is_a_network_opener_and_not_a_file(tmp_path: Path):
+    _write(tmp_path, "music_app/services/remote.py", """
+def refresh_remote(opener, requests):
+    return [opener.open(request, timeout=5) for request in requests]
+
+def refresh_local(paths):
+    return [path.open("rb") for path in paths]
+""")
+    hazards = discovery.analyze_python_repository(tmp_path)["hazards"]
+    assert [(hazard["function"], hazard["operation"]) for hazard in hazards] == [("refresh_local", "Path.open")]
+
+
 def test_a_receiver_built_by_a_third_party_call_is_not_an_app_method(tmp_path: Path):
     _write(tmp_path, "music_app/services/images.py", """
 from PIL import Image

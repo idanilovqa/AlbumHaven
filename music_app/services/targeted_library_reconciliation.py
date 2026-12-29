@@ -1046,12 +1046,14 @@ def _without_later_publications(
     latest: Mapping[str, dict[str, object]],
 ) -> dict[str, dict[str, object]]:
     """Under the inventory lock: the entries but those a full scan stored a newer reading of, and those of files
-    moved away, since ``stored`` was loaded. A file put back from a copy is older than its unchanged stored entry."""
+    moved away, since ``stored`` was loaded; at equal file times, a tag saved since then wins. A file put back
+    from a copy is older than its unchanged stored entry."""
     from music_app.services.scan_state import _published_entry_is_newer
 
     return {
         path: entry for path, entry in entries.items()
-        if (latest.get(path) == stored.get(path) or not _published_entry_is_newer(latest.get(path), entry))
+        if (latest.get(path) == stored.get(path)
+            or not _published_entry_is_newer(latest.get(path), entry, stored.get(path)))
         and (path in latest or stored.get(path) is None or os.path.lexists(path))
     }
 

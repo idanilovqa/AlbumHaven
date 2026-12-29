@@ -74,6 +74,7 @@ from music_app.services.ordered_cover_references import (
 )
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
 from music_app.services.edit_tag_timings import collect_persistence_stages, persistence_lap, persistence_stage
+from music_app.services.reread_album_names import rename_reread_albums
 from music_app.services.relation_projection_postgres import (
     RELATION_PROJECTION_BUILDER_VERSION,
     RELATION_PROJECTION_METADATA_KEY,
@@ -1698,6 +1699,13 @@ class PostgresScanCacheAdapter:
                     album_rows=album_rows,
                     featured_artist_rows=featured_artist_rows,
                     track_rows=track_rows,
+                )
+                rename_reread_albums(
+                    connection, album_rows, track_rows, file_cache,
+                    store_artists=lambda keys: _execute_pipeline_batches(
+                        connection, _upsert_local_artist_sql(preserve_existing_identity=True),
+                        [row for row in artist_rows if row["artist_key"] in keys],
+                    ),
                 )
                 _execute_semantic_local_album_key_adoptions(
                     connection,
@@ -3892,6 +3900,7 @@ class PostgresScanCacheAdapter:
             cancellation.check()
             for part in statistics.parts(artist_rows):
                 _execute_pipeline_batches(connection, _upsert_local_artist_sql(), part)
+            rename_reread_albums(connection, album_rows, track_rows, file_cache)
             _execute_semantic_local_album_key_adoptions(
                 connection,
                 album_rows,

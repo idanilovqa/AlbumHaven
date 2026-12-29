@@ -51,6 +51,7 @@ test.beforeEach(async ({ page }) => {
     document.getElementById('tag-editor-modal').hidden = false;
     renderTagEditor();
     attachModalEvents();
+    document.addEventListener('click', (event) => handleUtilityBootstrapClick(event));
   }, { oneFile: ONE_FILE, songs: SONGS });
 });
 

@@ -3069,12 +3069,13 @@ async function pollStatus() {
     } else if (statusTreeRevision ? statusTreeRevision !== state.ui.appliedArtistTreeRevision : inventoryAdvanced) {
       state.ui.pendingArtistTreeRefresh = true;
     }
-    // A republished gallery (a MusicBrainz label for a split name, say) reloads the tree once.
+    // A republished gallery (a MusicBrainz label for a split name, say) asks for the tree, never for the view:
+    // a scan and a cover run publish too, and a pending view reload would refuse the read of their named covers.
     // Any change counts: the server's count restarts with its process.
     if (Number.isSafeInteger(knownGalleryProcessRevision)
       && Number.isSafeInteger(normalizedStatus.gallery_process_revision)
       && normalizedStatus.gallery_process_revision !== knownGalleryProcessRevision) {
-      state.ui.pendingInventoryMutationViewRefresh = true;
+      state.ui.pendingArtistTreeRefresh = true;
     }
     // A tree read answered pending asks again only now that a later publication is reported: the deferred root tree
     // and the inventory tree from this poll's own calls below, a view's tree through its resume.

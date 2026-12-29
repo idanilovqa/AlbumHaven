@@ -171,4 +171,17 @@ def test_the_queries_ask_for_any_word_misspelt_and_for_a_length():
     assert client.search_recordings("Harbour Glass", [], seconds=200)["truncated"]
     client.search_artists("Copper AND Tide", fuzzy=True)
     assert asked == [f"recording:(harbour~ OR glass~) AND (arid:{TIDE})",
-                     'recording:"Harbour Glass" AND dur:[197000 TO 203000]', "(copper~ OR and~ OR tide~)"]
+                     'recording:"Harbour Glass" AND dur:[197000 TO 203000]', "(copper~ OR and OR tide~)"]
+
+
+@pytest.mark.parametrize("name, asked", [
+    ("In a Glass Boat", "(in OR a OR glass~ OR boat~)"),
+    ("Low Sun", "(low OR sun)"),
+    ("Main Love That Song Harbour Orchestra", "(main OR love OR that OR song OR harbour~ OR orchestra~)"),
+])
+def test_a_search_for_any_word_stays_one_musicbrainz_answers(name, asked):
+    """Every misspelling of a word is a term of the search, and it refuses one with too many: a short word stands for
+    thousands, and so do many words together. Such a song would be asked about again and again without an answer."""
+    from music_app.services.musicbrainz_client import _any_words
+
+    assert _any_words(name) == asked

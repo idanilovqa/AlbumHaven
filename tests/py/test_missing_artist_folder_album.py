@@ -165,8 +165,8 @@ def test_a_folder_without_such_songs_is_read_once_and_changes_nothing():
 def test_only_the_folders_that_hold_such_a_song_are_looked_at(monkeypatch):
     """Whether 200 or 20,000 other albums stand beside it, the same files have their tags compared."""
     looked = []
-    missing = membership.missing_album_identity_tags
-    monkeypatch.setattr(membership, "missing_album_identity_tags", lambda entry: looked.append(entry) or missing(entry))
+    missing = membership.identity_tags_missing
+    monkeypatch.setattr(membership, "identity_tags_missing", lambda entry: looked.append(entry) or missing(entry))
     counts = []
     for albums in (200, 20_000):
         entries = dict([*_two_discs(), *(_song(rf"C:\Music\Album {number}", 1, 1) for number in range(albums))])

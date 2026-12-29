@@ -13,6 +13,8 @@ import unicodedata
 from dataclasses import dataclass, replace
 from typing import Iterable, Literal
 
+from music_app.services.filename_evidence import TRACK_WORDS
+
 IndexKind = Literal["word", "roman", "arabic", "letter", "part"]
 Numeral = Literal["word", "roman", "arabic"]
 
@@ -44,8 +46,6 @@ _ARABIC = re.compile(
     rf"^(?P<name>.*?[^\s\d,(])[\s,]*\(?(?P<index>\d{{1,2}})\)?\s*(?:{_SEPARATOR}\s*(?P<song>.*))?$")
 # A name ending in "Part" or a catalogue word holds no suite name: "Part 2" alone, "Symphony No. 2".
 _NOT_A_NAME_END = re.compile(r"(?:^|\s)(?:part|pt|no|nr|op|opus|vol|bwv|kv|hob)\.?$", re.IGNORECASE)
-# Generic numbered titles name no suite: "Track 3", "Song 3", "Untitled 2".
-_GENERIC_NAMES = frozenset({"track", "song", "untitled", "unknown", "audio track"})
 # The separator a song follows: a title written "X A) Song" takes " - ".
 _SONG_SEPARATOR = re.compile(rf"^\s*{_SEPARATOR}")
 
@@ -148,6 +148,10 @@ def fold(text: object) -> str:
     decomposed = unicodedata.normalize("NFKD", str(text or ""))
     letters = "".join(char if char.isalnum() else " " for char in decomposed if not unicodedata.combining(char))
     return " ".join(letters.casefold().split())
+
+
+# Generic numbered titles name no suite: "Track 3", in any language a ripping program writes it, "Song 3", "Untitled 2".
+_GENERIC_NAMES = frozenset({"song", "untitled", "unknown", "audio track", *map(fold, TRACK_WORDS.split("|"))})
 
 
 def suite_key(part: SuitePart) -> tuple[str, int]:

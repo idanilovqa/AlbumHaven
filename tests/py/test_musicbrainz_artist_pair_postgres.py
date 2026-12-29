@@ -39,7 +39,7 @@ def _renamed(monkeypatch, *, last_artist="Amberlyne"):
 
 
 def _counted(repository):
-    return {kind["kind"]: (kind["albums"], kind["rows"]) for kind in repository.kinds(section="applied")[0]}
+    return {kind["kind"]: (kind["albums"], kind["rows"]) for kind in repository.kinds(sections=("applied",))[0]["applied"]}
 
 
 def _listed(service, kind):

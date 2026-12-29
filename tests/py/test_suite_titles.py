@@ -71,6 +71,7 @@ def test_a_suite_holds_two_or_more_titles_sharing_its_name_with_ascending_indexe
     ["Lantern Field 2", "Lantern Field 3"],  # a suite is numbered from its first part
     ["Symphony No. 1", "Symphony No. 2"],  # a catalogue number is no suite index
     ["Track 1", "Track 2"], ["Song 1", "Song 2"], ["Untitled 1", "Untitled 2"],  # generic numbered titles are no suite
+    ["Pista 1", "Pista 2"], ["Spår 1", "Spår 2"], ["Дорожка 1", "Дорожка 2"],  # nor what a ripping program writes
     ["Two: Glass Harbor", "Three: Salt Road"],
 ])
 def test_titles_that_only_look_numbered_hold_no_suite(titles):

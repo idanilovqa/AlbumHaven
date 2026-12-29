@@ -69,8 +69,8 @@ class Repository:
     def settings(self):
         return {"auto_submit_bulks": True, "changed_at": NOW - timedelta(minutes=30), "newest_row_id": 31}
 
-    def kinds(self, *, section):
-        return [{"kind": "case", "albums": 1, "rows": 2}], 4
+    def kinds(self, *, sections):
+        return {section: [{"kind": "case", "albums": 1, "rows": 2}] for section in sections}, 4
 
     def album_rows(self, *, album_key):
         # Each row carries the library's Data Corrections setting, read in the same statement.
@@ -1034,10 +1034,11 @@ def test_the_edits_queue_opens_with_the_pages_of_its_first_screen_only_and_every
 
         def __init__(self):
             super().__init__()
-            self.read = []
+            self.read, self.counts_read = [], []
 
-        def kinds(self, *, section):
-            return self.counted[section], 12
+        def kinds(self, *, sections):
+            self.counts_read.append(sections)
+            return {section: self.counted[section] for section in sections}, 12
 
         def kind_pages(self, **kwargs):
             self.read.append((kwargs["section"], kwargs["kinds"]))
@@ -1049,6 +1050,7 @@ def test_the_edits_queue_opens_with_the_pages_of_its_first_screen_only_and_every
     # "accents" has 3 rows waiting: the screen also shows the kind after it. The applied section's own kinds start
     # below that; each is read when it comes into view.
     assert repository.read == [("review", ["accents", "case"]), ("applied", ["accents", "case"])]
+    assert repository.counts_read == [("review", "applied")], "both sections' counts in one read"
     assert {section: list(part["pages"]) for section, part in queue["sections"].items()} == {
         "review": ["accents", "case"], "applied": ["accents", "case"]}
     assert {section: part["kinds"] for section, part in queue["sections"].items()} == Queue.counted

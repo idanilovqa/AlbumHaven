@@ -3,6 +3,7 @@ and through every later change of their files. Names and MusicBrainz invented.""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -177,18 +178,110 @@ def test_live_albums_of_placeholder_tags_are_regrouped_once(library, monkeypatch
                     "artists": ["Artista desconocido"],
                     "album": "Álbum desconocido (12/03/2009 10:15:22)"}
     library.add("New/Amberline - Harbour", HARBOUR, **placeholders)
+    library.add("Odds", ["Paper Coat", "Late Mill"], artist="Amberline", album_artist="Amberline", album="Album inconnu")
     with monkeypatch.context() as earlier:
-        earlier.setattr(album_local_membership, "_names_nothing", lambda _field, _value: False)
+        _only_english_placeholders(earlier)
         library.scan()
-    assert {artist for _album, artist in library.grouped().values()} == {"Artista desconocido"}
+    assert {artist for _album, artist in library.grouped().values()} == {"Artista desconocido", "Amberline"}
     library.run("insert into library.placeholder_album_passes (library_id) select id from library.libraries"
                 " on conflict (library_id) do update set after_album_id = 0, finished_at = null")
 
     library.match()
 
-    assert set(library.grouped().values()) == {NAMED} and _artists(library) == {"Amberline"}
+    assert library.albums_of("Amberline - Harbour") == {NAMED} and _artists(library) == {"Amberline"}
+    assert library.albums_of("Odds") == {None}, "songs of an unnamed album are loose tracks"
     assert library.run("select finished_at is not null as done from library.placeholder_album_passes")[0]["done"]
     assert not library.jobs().regroup_placeholder_albums(), "once"
+
+
+def _only_english_placeholders(earlier):
+    """The rule before a ripping program's placeholder of another language counted beside a tag that names something."""
+    earlier.setattr(album_local_membership, "artist_tag_missing", lambda artist: artist in (None, "", "Unknown Artist"))
+    earlier.setattr(album_local_membership, "_album_tag_missing",
+                    lambda album, _artist_missing: album in (None, "", "Unknown Album"))
+
+
+def _again(library):
+    """The one-time passes as migration 0962 leaves them for a library stored before it."""
+    library.run("insert into library.placeholder_album_passes (library_id) select id from library.libraries"
+                " on conflict (library_id) do nothing")
+    library.run((Path(__file__).parents[2] / "migrations/postgres"
+                 / "0962_give_stored_songs_the_artist_beside_them.sql").read_text(encoding="utf-8").replace("%", "%%"))
+
+
+def test_live_songs_stored_without_an_artist_take_the_one_beside_them_once(library, monkeypatch):
+    folder, tags = "OST/Amberline/2004 - Harbour", {"album": "Harbour", "year": 2004}
+    library.add(folder, HARBOUR, **AMBERLINE, year=2004)
+    for entry in library.entries[1:3]:
+        entry.update(artist="Artista desconocido", album_artist="Artista desconocido", artists=["Artista desconocido"])
+    library.entries[-1].update(artist="harbour", album_artist="harbour", artists=["harbour"])
+    library.add("Mixed/Harbour", HARBOUR[:2], artist="Unknown Artist", album_artist="Unknown Artist", **tags)
+    with monkeypatch.context() as earlier:
+        _only_english_placeholders(earlier)
+        earlier.setattr(album_local_membership, "_album_artist_beside", lambda *_album: (None, []))
+        library.scan()
+    before = _tracks(library)
+    held = {name: album for name, album in library.grouped().items() if album != NAMED}
+    assert len(held) == 5, "two songs without an artist, one with a wrong tag, and a folder no one names"
+
+    _again(library)
+    library.match()
+
+    assert list(library.grouped().values()).count(NAMED) == len(HARBOUR) - 1, "all but the wrong tag"
+    assert {name: track[0] for name, track in _tracks(library).items()} == {
+        name: track[0] for name, track in before.items()}, "the same songs"
+    stored = library.run("select metadata #>> '{scan_cache,file_entry,artist}' as artist from library.local_track_files"
+                         " where metadata #> '{scan_cache,file_entry,album_from_names}' is not null")
+    assert [row["artist"] for row in stored] == ["Artista desconocido"] * 2, "no tag is changed"
+    assert not library.jobs().regroup_songs_without_artist(), "once"
+    library.scan()
+    assert list(library.grouped().values()).count(NAMED) == len(HARBOUR) - 1, "a scan keeps it"
+
+
+def test_live_a_loose_song_never_answered_is_asked_about_and_one_answered_is_not(library):
+    library.add("Mixed", HARBOUR[:3], artist="Amberline", album_artist="Amberline", album="")
+    library.scan()
+    rows = library.run("select library_id, track_id from library.non_album_track_rows order by track_id")
+    assert len(rows) == 3
+    library.run("delete from ops.metadata_enrichment_jobs where job_kind = 'musicbrainz_loose_track'")
+    library.run("insert into library.local_track_musicbrainz_matches (library_id, track_id, state, reason,"
+                " compared_title, compared_artist, compared_album, compared_seconds, matcher_version, observed_at)"
+                " values (%s, %s, 'none', 'no_certain_song', '', '', '', 0, 3, now())",
+                (rows[0]["library_id"], rows[0]["track_id"]))
+    for _twice in range(2):
+        _again(library)
+        assert [row["track_id"] for row in library.run(
+            "select files.track_id from ops.metadata_enrichment_jobs jobs join library.local_track_files files"
+            " on files.id = jobs.local_track_file_id where jobs.job_kind = 'musicbrainz_loose_track'"
+            " order by files.track_id")] == [row["track_id"] for row in rows[1:]]
+
+
+def test_live_discogs_is_asked_about_a_folder_s_album_musicbrainz_has_nothing_for(library):
+    """The album is looked up as every other: with the names its folder and files give."""
+    from datetime import timedelta
+
+    from music_app.services.musicbrainz_album_discogs_lookup_postgres import AlbumDiscogsLookupPostgresRepository
+
+    library.add("New/Amberline - Harbour", HARBOUR, track_number=None)
+    library.scan()
+    (album,) = library.run("select albums.id, albums.library_id, albums.album_key, albums.artist_id"
+                           " from library.local_albums albums where albums.title = 'Harbour'")
+    library.run("insert into integration.musicbrainz_artists (mbid, canonical_name, sort_name, artist_kind, refreshed_at)"
+                " values (%s, 'Amberline', 'Amberline', 'Group', now())", (_mbid(900),))
+    library.run("insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, state, artist_mbid,"
+                " decision_source, confidence, evidence_summary, matcher_version, first_observed_at, last_observed_at,"
+                " created_at, updated_at) values (%s, %s, 'matched', %s, 'automatic', 1, 'x', 5, now(), now(), now(), now())",
+                (album["library_id"], album["artist_id"], _mbid(900)))
+    library.run("insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
+                " matcher_version, observed_at) values (%s, %s, 'unresolved', 'no_title_match', 19, now())",
+                (album["library_id"], album["album_key"]))
+    lookups = AlbumDiscogsLookupPostgresRepository(library.fixture.config, connect=isolatedPostgres._connect)
+    assert lookups.enqueue(local_artist_id=album["artist_id"], reason="test", observed_at=library.now)
+    job = lookups.claim_due_job(worker_id="worker", now=library.now, lease_duration=timedelta(minutes=10))
+    (asked,) = lookups.load_albums(job_id=job["id"], worker_id="worker", limit=20, observed_at=library.now)
+    assert (asked["id"], asked["title"], asked["local_name"], asked["reason"]) == (
+        album["id"], "Harbour", "Amberline", "no_title_match")
+    assert [(track["track_number"], track["title"]) for track in asked["tracks"]] == list(enumerate(HARBOUR, start=1))
 
 
 def test_live_the_works_of_a_cycle_are_albums_of_their_composer_disc_by_disc(library):

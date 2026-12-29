@@ -62449,8 +62449,6 @@ function updateEditsQueueAfterRelease() {
 }
 
 
-
-
 function updateEditsQueueKindsInPlace(tables) {
   const rows = () => new Map([...tables.querySelectorAll('[data-edits-queue-row]')]
     .map((row) => [row.getAttribute('data-edits-queue-row'), row]));
@@ -62461,6 +62459,8 @@ function updateEditsQueueKindsInPlace(tables) {
       return Boolean(list);
     } });
 }
+
+
 
 function updateEditsQueueInPlace() {
   const tables = editsQueueDrawnTables();
@@ -63735,7 +63735,9 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
 
 
-  const moved = (action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto')))
+
+  const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
+    || (action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto')))
     || (action === 'undo' && editsQueue.filter.states.includes('undone') && rows.some((row) => row.section === 'review'));
   if (moved || editsQueueRegroups(rows, ids)) {
     await readEditsQueueAgain();

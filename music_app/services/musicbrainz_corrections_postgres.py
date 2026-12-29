@@ -554,20 +554,27 @@ _EDITION_TITLES_SQL = """(select json_agg(json_build_object('disc_number', nulli
             join library.local_tracks tracks on tracks.id = (placed ->> 'track_id')::bigint
             where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
               and leftovers.outcome = 'other_edition')"""
-# What names each bonus disc joined to the album (album_bonus_joins, applied) that MusicBrainz has a title for, with
-# its songs, by the joins' main album index. Null without one.
+# Each disc joined to the album (album_bonus_joins, applied) with its songs and what names it, by the joins' main album
+# index. A disc whose own album is matched to the release the album is matched to brings that match's pairing: its
+# songs are corrected as before the join. Null without a joined disc.
 _JOINED_DISCS_SQL = f"""(select json_agg(json_build_object(
               'track_ids', joins.bonus_track_ids, 'disc_title', medium.title, 'bonus_title', bonus.title,
-              'main_title', albums.title, 'joined_under', joins.main_title,
+              'main_title', albums.title, 'joined_under', joins.main_title, 'pairing', own.track_pairing,
               'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
               order by joins.id)
             from library.album_bonus_joins joins
             {joined_disc_titles_sql()}
             left join library.local_albums bonus
               on bonus.library_id = joins.library_id and bonus.album_key = joins.bonus_album_key
+            left join library.local_album_musicbrainz_releases main_match
+              on main_match.library_id = joins.library_id and main_match.album_key = joins.main_album_key
+             and main_match.state = 'release'
+            left join library.local_album_musicbrainz_releases own
+              on own.library_id = joins.library_id and own.album_key = joins.bonus_album_key
+             and own.state = 'release' and own.release_mbid = main_match.release_mbid
+             and own.match_quality in ('order_exact', 'reordered')
             where joins.library_id = albums.library_id and joins.main_album_key = albums.album_key
-              and joins.state = 'joined' and joins.applied_at is not null and joins.bonus_disc is not null
-              and medium.title is not null)"""
+              and joins.state = 'joined' and joins.applied_at is not null and joins.bonus_disc is not null)"""
 
 # The given albums' signatures: everything a comparison reads. A new input needs a mark in 0260's
 # (MusicBrainz) or 0404's (Discogs) triggers. Null parts are skipped, so a MusicBrainz album's holds.
@@ -597,7 +604,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                   then concat_ws(E'\\x1e', 'discogs-disc:' || {_DISCOGS_DISC_SQL}, {_DISCOGS_QUALITY_SQL},
                                  {_DISCOGS_PAIRING_SQL}::text) end,
              {_EDITION_TITLES_SQL}::text,
-             -- Null without a joined disc MusicBrainz names, so other signatures hold.
+             -- Null without a joined disc, so other signatures hold.
              'joined-discs:' || {_JOINED_DISCS_SQL}::text,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
                                           track_artists.name, tracks.metadata ->> 'disc_subtitle',
@@ -1411,13 +1418,13 @@ _UPKEEP_DUE_SQL = _active_library_cte() + f"""
                    group by library_id, section, grouping, leaves_at
                    having count(*) > 1 or sum(row_count) = 0) as state_counts;
 """
-# One section's groups, and the rows Write to files writes (the 'write' group the setting names).
+# The sections' groups, and the rows Write to files writes (the 'write' group the setting names).
 _KIND_COUNTS_SQL = _active_library_cte() + f"""
     select counts.section, counts.grouping as kind, sum(counts.album_count)::integer as albums,
            sum(counts.row_count)::integer as rows
     from library.musicbrainz_correction_group_counts counts
     join active_library on active_library.library_id = counts.library_id
-    where (counts.section = %(section)s or (counts.section = '{WRITE_SECTION}' and counts.grouping = {_WRITE_GROUP_SQL}))
+    where (counts.section = any(%(sections)s::text[]) or (counts.section = '{WRITE_SECTION}' and counts.grouping = {_WRITE_GROUP_SQL}))
       and counts.leaves_at > %(now)s
     group by counts.section, counts.grouping
     having sum(counts.album_count) > 0
@@ -2666,17 +2673,19 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "release_group_title": row.get("release_group_title"), "media": _json(row.get("media"))}
+        discs = _json(row.get("joined_discs")) or []
         local = {"artist_chosen": bool(row.get("artist_chosen")),
                  "disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
                  "edition_titles": _json(row.get("edition_titles")) or [],
-                 "joined_discs": _json(row.get("joined_discs")) or [],
+                 "joined_discs": discs,
                  "pairing": parse_track_pairing(row),
                  # The matcher's own certainty decides the album's fields: a release it holds back on has a tier.
                  "certain_match": row.get("state") == "release" and row.get("certainty_tier") is None,
                  # Held back for another artist ("owner_check"), it proves no song.
                  "partial_match": ("closest" if row.get("closest_edition") else "partial")
                  if row.get("state") == "release" and row.get("certainty_tier") == "cautious" else None,
-                 "pairing_entries": _json(row.get("track_pairing")) or [],
+                 "pairing_entries": [*(_json(row.get("track_pairing")) or []),
+                                     *(entry for disc in discs for entry in disc.get("pairing") or [])],
                  "discogs_titles": discogs_titles(_json(row.get("richer_discogs_tracks")) or [],
                                                   _json(row.get("richer_discogs_pairing")) or []),
                  "proposals": _json(row.get("proposals")) or [], "bonus_discs": _json(row.get("bonus_discs")) or [],
@@ -2992,14 +3001,14 @@ class MusicBrainzCorrectionsPostgresRepository:
                     "folder_name_custom": bool(folder_name_custom), "account_id": actor_account_id,
                     "observed_at": _aware_utc(observed_at)}).fetchone()).get("found"))
 
-    def kinds(self, *, section: str) -> tuple[list[dict[str, object]], int]:
-        """One section's groups with their album and row counts, and how many rows Write to files writes: the
+    def kinds(self, *, sections: tuple[str, ...]) -> tuple[dict[str, list[dict[str, object]]], int]:
+        """Each section's groups with their album and row counts, and how many rows Write to files writes: the
         approved ones, and with "Write in tags" those applied automatically."""
         with self._connect_for_page(self._database_url) as connection:
             counted = [_row_mapping(row) for row in connection.execute(
-                _KIND_COUNTS_SQL, {"section": section, "may_write": self._may_write, "now": _utc_now()}).fetchall()]
-        return ([{field: row[field] for field in ("kind", "albums", "rows")} for row in counted
-                 if row["section"] == section],
+                _KIND_COUNTS_SQL, {"sections": list(sections), "may_write": self._may_write, "now": _utc_now()}).fetchall()]
+        return ({section: [{field: row[field] for field in ("kind", "albums", "rows")} for row in counted
+                           if row["section"] == section] for section in sections},
                 sum(int(row["rows"]) for row in counted if row["section"] == WRITE_SECTION))
 
     def states_ready(self) -> tuple[bool, bool]:
@@ -3415,7 +3424,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                             _MARKS_SQL, {"after": after, "limit": REFRESH_BATCH_MARKS}).fetchall()]
                         later = [_row_mapping(row) for row in connection.execute(_ALBUMS_LATER_MARKS_SQL, {
                             "album_ids": sorted({int(mark["album_id"]) for mark in marks}),
-                            "after": marks[-1]["id"]}).fetchall()] if marks else []
+                            # Fewer than a batch are all there are: none follows them.
+                            "after": marks[-1]["id"]}).fetchall()] if len(marks) == REFRESH_BATCH_MARKS else []
                     if marks:
                         compared, changed = self._refresh_marked(connection, marks + later, now)
                         total += compared

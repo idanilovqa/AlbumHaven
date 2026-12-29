@@ -8,7 +8,8 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from music_app.services.album_local_membership import physical_album_folder_sql, untagged
-from music_app.services.filename_evidence import is_placeholder
+from music_app.services.filename_evidence import UNKNOWN_ARTISTS, is_placeholder, names_no_album
+from music_app.services.loose_track_states import CHANGES
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_tracks import JOB_KIND as LOOSE_TRACK_JOB_KIND
@@ -78,6 +79,20 @@ _STORE_FOLDER_SQL = """
         decided_release_mbid = %(decided_release_mbid)s,
         asked_signature = %(signature)s, matcher_version = %(matcher_version)s, observed_at = %(observed_at)s
     where id = %(id)s
+"""
+# Before the folder's row: the stored matches and then the changes of its songs, those it had and those it has. In one
+# order for all: a loose track's store takes its match first, and a decision its changes (loose_track_states) and then
+# the folder (take_untagged_folder_decision, 0952). So the two wait for each other in turn, never both at once.
+_HOLD_SONGS_SQL = f"""
+    with songs as materialized (
+      select matches.library_id, matches.track_id from library.local_track_musicbrainz_matches matches
+      where matches.library_id = %(library_id)s
+        and (matches.untagged_folder_id = %(id)s or matches.track_id = any(%(track_ids)s::bigint[]))
+      order by matches.track_id for update
+    )
+    select 1 from songs
+    join {CHANGES} changes on changes.library_id = songs.library_id and changes.track_id = songs.track_id
+    order by changes.track_id, changes.field for update of changes
 """
 _UNCHANGED_SQL = """
     select 1 from library.untagged_folder_matches
@@ -197,6 +212,27 @@ _PLACEHOLDER_PASSED_SQL = """
     set after_album_id = coalesce(%(after)s, after_album_id), finished_at = case when %(finished)s then now() end
     where library_id = %(library_id)s
 """
+# The same for the songs stored without an artist: the next ones by id, each read by its artist (0962).
+_UNNAMED_SONGS_SQL = _active_library_cte() + """
+    select active_library.library_id, songs.id, songs.private_path
+    from active_library
+    join library.placeholder_album_passes passes
+      on passes.library_id = active_library.library_id and passes.songs_finished_at is null
+    left join lateral (
+      select tracks.id, files.private_path
+      from library.local_artists artists
+      join library.local_tracks tracks
+        on tracks.library_id = artists.library_id and tracks.artist_id = artists.id and tracks.id > passes.after_track_id
+      join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+      where artists.library_id = passes.library_id and artists.artist_key = any(%(unknown)s)
+      order by tracks.id, files.id limit %(limit)s) songs on true
+    order by songs.id
+"""
+_UNNAMED_SONGS_PASSED_SQL = """
+    update library.placeholder_album_passes
+    set after_track_id = coalesce(%(after)s, after_track_id), songs_finished_at = case when %(finished)s then now() end
+    where library_id = %(library_id)s
+"""
 
 _PROGRESS_SQL = _active_library_cte() + """
     select count(*) filter (where folders.state <> 'waiting')::integer as compared,
@@ -291,8 +327,9 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         songs = {song["track_file_id"]: song for song in folder["songs"]}
         decision = _as_approved(folder, decision, songs)
         placed = [song for song in decision["songs"] if song["track_file_id"] in songs]
-        folder_key = {"id": folder["id"], "mark": folder["mark"]}
+        folder_key = _folder_key(folder)
         with self._connect(self._database_url) as connection, connection.transaction():
+            connection.execute(_HOLD_SONGS_SQL, folder_key)
             if not connection.execute(_UNCHANGED_SQL, folder_key).fetchone():
                 return
             held = _one(connection, _HELD_ALBUM_SQL, {
@@ -364,7 +401,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         return True
 
     def regroup_placeholder_albums(self) -> bool:
-        """One step of the one-time pass: the next albums by id, the songs of those named by placeholders alone
+        """One step of the one-time pass: the next albums by id, the songs of those named by placeholders
         published again. False with nothing left to do, or while a scan runs."""
         with self._connect(self._database_url) as connection:
             rows = [dict(row) for row in connection.execute(
@@ -373,7 +410,8 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
                 return False
             albums = [row for row in rows if row["id"] is not None]
             unnamed = [row["id"] for row in albums
-                       if is_placeholder("album", row["title"]) and is_placeholder("artist", row["artist"])]
+                       if names_no_album(row["title"])
+                       or is_placeholder("album", row["title"]) and is_placeholder("artist", row["artist"])]
             paths = {row["private_path"] for row in connection.execute(
                 _ALBUM_PATHS_SQL, {"album_ids": unnamed}).fetchall()} if unnamed else set()
         if paths:
@@ -383,6 +421,22 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         self._run_with(_PLACEHOLDER_PASSED_SQL, {
             "library_id": rows[0]["library_id"], "after": albums[-1]["id"] if albums else None,
             "finished": len(albums) < _PLACEHOLDER_STEP})
+        return True
+
+    def regroup_songs_without_artist(self) -> bool:
+        """One step of the one-time pass over the songs stored without an artist: published again, each takes the one
+        its folder or the songs beside it name. False with nothing left to do, or while a scan runs."""
+        with self._connect(self._database_url) as connection:
+            rows = [dict(row) for row in connection.execute(
+                _UNNAMED_SONGS_SQL, {"limit": _PLACEHOLDER_STEP, "unknown": ["unknown", *UNKNOWN_ARTISTS]}).fetchall()]
+        songs = [row for row in rows if row["id"] is not None]
+        if not rows or songs and self._scan_running(self._config):
+            return False
+        if songs:
+            self._regroup(self._config, {row["private_path"] for row in songs})
+        self._run_with(_UNNAMED_SONGS_PASSED_SQL, {
+            "library_id": rows[0]["library_id"], "after": songs[-1]["id"] if songs else None,
+            "finished": len(rows) < _PLACEHOLDER_STEP})
         return True
 
     def group_later(self, folder: Mapping[str, object]) -> None:
@@ -403,7 +457,8 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         for folder_id in moved_to:
             self.load(folder_id)
         with self._connect(self._database_url) as connection, connection.transaction():
-            if connection.execute(_UNCHANGED_SQL, {"id": folder["id"], "mark": folder["mark"]}).fetchone():
+            connection.execute(_HOLD_SONGS_SQL, _folder_key(folder))
+            if connection.execute(_UNCHANGED_SQL, _folder_key(folder)).fetchone():
                 connection.execute(_LEAVE_FOLDER_SQL, {"id": folder["id"], "track_ids": []})
                 connection.execute("delete from library.untagged_folder_matches where id = %(id)s",
                                    {"id": folder["id"]})
@@ -428,6 +483,11 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
     def _run_with(self, sql: str, params: Mapping[str, object]) -> None:
         with self._connect(self._database_url) as connection:
             connection.execute(sql, params)
+
+
+def _folder_key(folder: Mapping[str, object]) -> dict[str, object]:
+    return {"id": folder["id"], "mark": folder["mark"], "library_id": folder["library_id"],
+            "track_ids": [song["track_id"] for song in folder["songs"]]}
 
 
 def _as_approved(folder: Mapping[str, object], decision: Mapping[str, object],

@@ -7358,7 +7358,7 @@ def _inventory_rows_from_albums(
     list[dict[str, object]],
 ]:
     from music_app.services.album_local_membership import (
-        NO_ALBUM_ARTIST, missing_album_identity_tags, rejected_local_album_paths)
+        artist_tag_missing, missing_album_identity_tags, rejected_local_album_paths)
 
     # A blank-Album track its album holds by sibling inference
     # (_file_cache_with_inferred_blank_album_memberships) is that album's member, never "Missing album":
@@ -7374,7 +7374,7 @@ def _inventory_rows_from_albums(
     lacking = {
         str(Path(str(entry.get("path") or key))) for key, entry in file_cache.items()
         if isinstance(entry, dict) and (
-            entry.get("album_artist") in NO_ALBUM_ARTIST
+            artist_tag_missing(entry.get("album_artist"))
             and (held_album(entry) or missing_album_identity_tags(entry) == "Missing artist")
             # A placeholder a ripping program wrote in another language, which its folder's album replaces.
             or held_album(entry) and in_its_folders_album(entry).get("album_artist") != entry.get("album_artist"))

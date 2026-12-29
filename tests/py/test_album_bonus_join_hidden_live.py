@@ -28,11 +28,11 @@ def _connect(fixture):
     return lambda _url: isolatedPostgres._connect(fixture.runtime_url)
 
 
-def _undo_join(fixture, library_id):
+def _undo_join(fixture, library_id, event_type="album_bonus_join"):
     from music_app.services.musicbrainz_history_undo import HistoryUndo
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        (joined,) = _logged(connection, library_id, event_type)
     undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
     assert asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None)) == {"undone": True}
 

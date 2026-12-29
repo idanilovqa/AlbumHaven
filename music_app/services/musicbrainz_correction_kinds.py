@@ -26,7 +26,7 @@ from music_app.services.musicbrainz_evidence import (
     collaboration_participants, mojibake_repair, name_keys, near_title, part_numbers)
 from music_app.services.musicbrainz_file_conversion import conversion_rows
 from music_app.services.musicbrainz_one_file import one_file_rows
-from music_app.services.musicbrainz_release_identity import credit_text
+from music_app.services.musicbrainz_release_identity import credit_text, names_no_artist
 from music_app.services.musicbrainz_track_order import lengths_agree_in_place, same_track_title, track_length_agrees
 from music_app.services.musicbrainz_waiting_values import shows_waiting
 from music_app.services.release_versions import (
@@ -760,7 +760,8 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
     the release song's pairs, when exactly one is (copies of one song spelled differently all pair); their rows
     name their tracks (``shared_places``). An
     untagged track is disc 1, or disc 0 beside a tagged disc, as the matcher's pairing addresses it. A pairing
-    entry naming the track's file pairs it, at the entry's place (an untagged file's, read from its name)."""
+    entry naming the track's file pairs it, at the entry's place (an untagged file's, read from its name). A joined
+    disc's songs (``joined_songs``) pair by such an entry alone and leave the album's own songs' places to them."""
     pairing = album.get("pairing")
     quality = (pairing or {}).get("match_quality")
     if quality == "ambiguous":
@@ -773,10 +774,11 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
     untagged = untagged_disc(disc_tags)
     addressed = [(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0), local)
                  for local in album.get("tracks") or []]
+    by_file, joined = pairing_by_file(album), joined_songs(album)
     titles: dict[tuple[int, int], set[str]] = {}
     for disc, number, local in addressed:
-        titles.setdefault((disc, number), set()).add(comparable(local.get("title")).casefold())
-    by_file = pairing_by_file(album)
+        if int(local.get("track_id") or 0) not in joined:
+            titles.setdefault((disc, number), set()).add(comparable(local.get("title")).casefold())
     pairs = []
     for disc, number, local in addressed:
         # A pairing that names the track's file pairs it at the place it gives (an untagged file's, from its name).
@@ -784,19 +786,27 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
         if (entry := by_file.get(int(local.get("track_id") or 0))) is not None:
             place = (int(entry["disc_number"]), int(entry["track_number"]))
             remote = by_position.get((int(entry["release_disc"]), int(entry["release_position"])))
+        elif int(local.get("track_id") or 0) in joined:
+            remote = None
         elif quality == "reordered" or stored:
             remote = by_position.get(stored.get((disc, number)))
         else:
             remote = by_position.get((first_medium + local_medium(disc, disc_tags), number))
             if remote is not None and pairing is None and not same_track_title(local.get("title"), remote.get("title")):
                 remote = None
-        if remote is not None and number and len(titles[(disc, number)]) > 1 and not _one_song(titles[(disc, number)]):
+        if remote is not None and number and int(local.get("track_id") or 0) not in joined \
+                and len(titles[(disc, number)]) > 1 and not _one_song(titles[(disc, number)]):
             release_song = {title for title in titles[(disc, number)] if same_track_title(title, remote.get("title"))}
             if len(release_song) != 1 or comparable(local.get("title")).casefold() not in release_song:
                 remote = None
         if remote is not None:
             pairs.append((*place, local, remote))
     return pairs
+
+
+def joined_songs(album: Mapping[str, object]) -> set[int]:
+    """The local tracks of the discs joined to the album (album_bonus_joins), each a disc of its own."""
+    return {int(track_id) for disc in album.get("joined_discs") or () for track_id in disc.get("track_ids") or ()}
 
 
 def pairing_by_file(album: Mapping[str, object]) -> dict[int, Mapping[str, object]]:
@@ -1466,20 +1476,26 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 add("disc_subtitle", *place, local.get("disc_subtitle") or "", name, "disc_split", track_id=own(local))
     # The album's own songs (on no release) numbered past a gap after the release's last song follow it: 7, then
     # 12, is 7, then 8. Only with a certain pairing, and never where a release song is missing (it holds no file).
+    # A joined disc keeps its own numbers, from 1 again: its songs follow no song of the album.
+    disc_songs = joined_songs(album)
+    own_songs = {**album, "tracks": [local for local in album.get("tracks") or ()
+                                     if int(local.get("track_id") or 0) not in disc_songs]}
+    own_pairs = [pair for pair in pairs if int(pair[2].get("track_id") or 0) not in disc_songs]
     if quality in ("order_exact", "reordered"):
-        for disc, renumbered in _gap_renumbers(album, {(disc, number) for disc, number, _local, _remote in pairs}):
+        for disc, renumbered in _gap_renumbers(own_songs, {(disc, number) for disc, number, _local, _remote in own_pairs}):
             for number, proposed in renumbered:
                 if ("track_number", disc, number) not in proposed_places:
                     add("track_number", disc, number, str(number), str(proposed), "disc_track_number")
     # The album's own songs numbered again at a release song's place (1, 2 after the last track) follow the last
         # track; only with a certain pairing.
     if quality in ("order_exact", "reordered"):
-        by_file = pairing_by_file(album)
-        paired_ids = {int(local.get("track_id") or 0) for _disc, _number, local, _remote in pairs} | set(by_file)
+        # The album's own songs alone: a joined disc's entry names no place of theirs.
+        by_file = {track_id: entry for track_id, entry in pairing_by_file(album).items() if track_id not in disc_songs}
+        paired_ids = {int(local.get("track_id") or 0) for _disc, _number, local, _remote in own_pairs} | set(by_file)
         # A release song's place also where only the stored pairing names its files (copies titled apart).
-        held = shared & ({(disc, number) for disc, number, _local, _remote in pairs} | {
+        held = shared & ({(disc, number) for disc, number, _local, _remote in own_pairs} | {
             (int(entry["disc_number"]), int(entry["track_number"])) for entry in by_file.values()})
-        for disc, number, proposed, track_id in _shared_renumbers(album, paired_ids, held):
+        for disc, number, proposed, track_id in _shared_renumbers(own_songs, paired_ids, held):
             add("track_number", disc, number, str(number), str(proposed), "disc_track_number", track_id=track_id)
     # A proposal at a place no single tagged track holds (an untagged file's, from its name) names its file.
     tagged = {}
@@ -1506,6 +1522,15 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         row["field"] in ("album", "album_artist") and row["kind"] != "placeholder"
         and is_drastic(row["current_value"], row["proposed_value"]) for row in rows))
     partial = album.get("partial_match")
+    # A song tagged "Various" names nobody: it takes its own artist as an empty tag does, where its pair is in no
+    # doubt, whatever another song of the album is called.
+    nameless = [row for row in rows if row["field"] == "artist" and names_no_artist(row["current_value"])]
+    if nameless:
+        proven = _proven_places(quality, pairs, own, partial == "closest")
+        whole = _proves_new_names(album, quality, pairs)
+        for row in nameless:
+            if whole or (row["disc_number"], row["track_number"], int(row.get("local_track_id") or 0)) in proven:
+                row["kind"] = "placeholder"
     automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if perfect or partial and _every_pair_agrees(quality, pairs)
                               else frozenset())
     if partial and not review_whole:
@@ -1542,7 +1567,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             if row["field"] == "artist" and all(map(_same_name, (row["current_value"], row["proposed_value"]), replaced_by)):
                 row["mode"] = "review"
     _hold_crossed_titles(rows, pairs)
-    _hold_taken_numbers(rows, album, pairs)
+    # A joined disc is a disc of its own, whatever number its files are tagged with: it takes none of the album's.
+    _hold_taken_numbers(rows, own_songs, own_pairs)
     # Where every new title only stands on another's song, the album is listed by that one track order change, however
     # many titles it moves; any other new title keeps it whole. What the guard held back above still waits.
     if quality != "ambiguous" and rewritten <= {(row["disc_number"], row["track_number"], row["current_value"])

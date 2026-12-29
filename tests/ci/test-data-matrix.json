@@ -126568,6 +126568,37 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-070 two folders that are the two discs of one release are one album under its title, with both discs named, at PC width and at 390 px",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-two-discs-of-one-release"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "two-cut-titled-folders-one-card-under-the-release-title",
+      "both-discs-headed-by-their-musicbrainz-names",
+      "second-disc-songs-numbered-from-one-and-corrected",
+      "rescan-brings-no-second-card",
+      "log-history-names-the-joined-disc",
+      "title-correction-has-undo"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-070",
+      "filesystemCopy": "media/cases/ftc-mbid-070"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
     "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then \"…\" opening the rest over the page",
     "profile": "functional-core",

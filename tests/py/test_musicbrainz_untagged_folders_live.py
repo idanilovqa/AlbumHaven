@@ -2,6 +2,8 @@
 songs become that release's album, and an Undo makes them loose tracks again. Names and MusicBrainz invented."""
 from __future__ import annotations
 
+import threading
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -101,12 +103,12 @@ class Library:
                         " library.local_track_musicbrainz_corrections where field = any(%s) order by track_id, field",
                         (list(fields),))
 
-    def decide(self, decision, from_state):
+    def decide(self, decision, from_state, connect=isolatedPostgres._connect):
         """As the Edits Queue does with one song's artist row."""
         from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
 
         row = self.changes("artist")[0]
-        decided = LooseTrackEdits(self.fixture.config, connect=isolatedPostgres._connect).decide(
+        decided = LooseTrackEdits(self.fixture.config, connect=connect).decide(
             decision=decision, from_states=(from_state,), actor_account_id=None, now=self.now, picked=[
                 {key: row[key] for key in ("track_id", "field", "current_value", "proposed_value")}])
         assert decided, f"no {from_state} change was decided"
@@ -316,6 +318,46 @@ def test_live_a_decision_made_while_the_folder_is_compared_is_kept(library):
     jobs.store(folder, {**NOTHING, "reason": "no_release"}, observed_at=library.now)
 
     assert library.folder() == ("certain", "whole_release", "undone", False)
+
+
+@pytest.mark.parametrize("work", ["store", "forget"])
+def test_live_a_decision_that_meets_the_folders_background_work_ends_and_is_kept(library, work):
+    """The decision has a song's change when the background work comes, and then takes the folder: both take the changes
+    before the folder, so the background waits, and neither for the other."""
+    library.add("New/Harbour rip", HARBOUR, step=10)
+    library.scan()
+    library.match()
+    folder_id = library.run("select id from library.untagged_folder_matches")[0]["id"]
+    jobs = library.jobs()
+    folder = jobs.load(folder_id)
+    ended = []
+
+    def background():
+        try:
+            if work == "store":
+                jobs.store(folder, {**NOTHING, "reason": "no_release"}, observed_at=library.now)
+            else:
+                jobs.forget(folder)
+            ended.append("done")
+        except Exception as error:  # noqa: BLE001 - the case says what the background's work failed with
+            ended.append(type(error).__name__)
+
+    click = isolatedPostgres._connect(library.fixture.setup_url)
+    try:
+        click.execute("select 1 from library.local_track_musicbrainz_corrections where track_id = %s for update",
+                      (library.changes("artist")[-1]["track_id"],))
+        thread = threading.Thread(target=background)
+        thread.start()
+        thread.join(1.0)
+        assert thread.is_alive(), "the background waits for the decision"
+        assert library.decide("undone", "applied", connect=lambda _url: nullcontext(click)) == 2 * len(HARBOUR)
+        click.commit()
+        thread.join(30)
+    finally:
+        click.close()
+    assert ended == ["done"]
+    assert library.folder() == ("certain", "whole_release", "undone", False)
+    assert {row["decision"] for row in library.changes("album", "artist")} == {"undone"}
 
 
 def test_live_folders_of_one_box_are_each_its_discs_once_all_were_asked(library):

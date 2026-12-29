@@ -6,6 +6,8 @@ to their own album unless their album tag names the album they are on;
 the songs of a join the user took apart go back."""
 from __future__ import annotations
 
+import pytest
+
 from music_app.services.album_bonus_join_apply import Step, bonus_join_steps, songs_text
 from music_app.services.album_bonus_joins import set_joined_aside, songs_signature
 
@@ -283,6 +285,29 @@ def _line(record):
 
 
 _NAMES = {"id": 7, "bonus_title": "Solenium Extras", "main_title": "Solenium", "main_shown": None}
+
+
+@pytest.mark.parametrize("title, edition, disc_of_release, joined, ended, songs", [
+    ("Solenium (CD 2)", None, True, "Disc joined to album", "Disc no longer joined", "songs"),
+    ("Solenium Extras", None, False, "Bonus songs joined to album", "Bonus songs no longer joined", "bonus songs"),
+    # A disc of the release that its own title or edition tag calls a bonus stays the album's bonus songs.
+    ("Solenium (Bonus Disc)", None, True, "Bonus songs joined to album", "Bonus songs no longer joined", "bonus songs"),
+    ("Solenium", "Bonus Disc", True, "Bonus songs joined to album", "Bonus songs no longer joined", "bonus songs"),
+    # Without a bonus name, songs that are no whole disc of the release are bonus songs too.
+    ("Solenium (CD 2)", None, False, "Bonus songs joined to album", "Bonus songs no longer joined", "bonus songs"),
+], ids=["a full disc", "bonus songs", "a bonus disc by its title", "a bonus disc by its edition", "part of a disc"])
+def test_log_history_calls_a_full_disc_a_disc_and_bonus_songs_bonus_songs(
+        title, edition, disc_of_release, joined, ended, songs):
+    from music_app.services.musicbrainz_history_undo import _taken_apart_message
+
+    names = {**_NAMES, "bonus_title": title, "bonus_edition": edition, "disc_of_release": disc_of_release}
+    _step, entry = _line(_record(**names))
+    assert (entry["action"], entry["message"]) == (joined, f"2 {songs} of {title} joined Solenium. No file was moved.")
+    _step, entry = _line(_applied(on=BONUS, row=8, main_exists=False, main_songs=[], main_own_live=False, **names))
+    assert entry["action"] == ended
+    assert entry["message"].startswith(f"The {songs} of {title} are on their own album again")
+    undone = _taken_apart_message(title, 2, "Solenium", full_disc=songs == "songs")
+    assert undone.startswith(f"2 {songs} are on {title} again")
 
 
 def test_the_files_of_a_join_are_named_in_the_order_of_their_songs():

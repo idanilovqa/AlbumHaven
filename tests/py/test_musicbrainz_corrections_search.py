@@ -116,8 +116,9 @@ class Repository:
     def settings(self):
         return {"auto_submit_bulks": False, "changed_at": NOW - timedelta(minutes=30)}
 
-    def kinds(self, *, section):
-        return [{"kind": "case", "albums": 40, "rows": 90}, {"kind": "spacing", "albums": 2, "rows": 2}], 17
+    def kinds(self, *, sections):
+        return {section: [{"kind": "case", "albums": 40, "rows": 90}, {"kind": "spacing", "albums": 2, "rows": 2}]
+                for section in sections}, 17
 
     def kind_pages(self, **kwargs):
         raise AssertionError("a search reads no page of the whole queue")

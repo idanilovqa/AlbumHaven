@@ -156,6 +156,7 @@ def _as_decided(record: Mapping[str, object], songs: list[Mapping[str, object]])
 # Keyed: the given albums by id, their records by the primary key and by album_bonus_joins_main_album_idx (one arm
 # each), then each record's albums and their tracks.
 def _records_sql() -> str:
+    from music_app.services.album_bonus_joins import disc_of_release_sql
     from music_app.services.album_part_carry_over import CHOICES_DIFFER_SQL
     from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
 
@@ -174,11 +175,12 @@ with given as materialized (
 )
 select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins.reason, joins.bonus_track_ids,
   joins.bonus_signature, joins.main_signature, joins.applied_at is not null as applied,
-  joins.bonus_disc, joins.main_track_ids,
+  joins.bonus_disc, joins.main_track_ids, {disc_of_release_sql()} as disc_of_release,
   main.id as main_album_id, main.id is not null as main_exists, main.title as main_title,
   coalesce(joins.main_album_id, main.id) as joined_row_id,
   {shown_rows_column_sql("main")} as main_shown,
   bonus.id as bonus_album_id, bonus.id is not null as bonus_exists, bonus.title as bonus_title,
+  bonus.metadata ->> 'edition' as bonus_edition,
   artists.name as artist_name, editions.title as edition_title,
   -- A song of its own that is compared (COMPARED_TRACK_SQL's first rule): one with a file not gone, or with none.
   exists (select 1 from library.local_tracks own
@@ -499,8 +501,9 @@ def _left_empty(record: Mapping[str, object], step: Step) -> list[tuple[int, int
     return vacated
 
 
-def songs_text(count: int) -> str:
-    return "1 bonus song" if count == 1 else f"{count} bonus songs"
+def songs_text(count: int, *, full_disc: bool = False) -> str:
+    songs = "song" if full_disc else "bonus song"
+    return f"1 {songs}" if count == 1 else f"{count} {songs}s"
 
 
 def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object] | None:
@@ -508,6 +511,7 @@ def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object
     whose songs are gone with their files, songs put on their main album again, and the user's Undo, which writes
     its own. The files are named in the order of their songs."""
     from music_app.services import musicbrainz_history as history
+    from music_app.services.album_bonus_joins import is_full_disc
     from music_app.services.musicbrainz_history_undo import ref
 
     songs = sorted(record.get("bonus_songs") or [], key=lambda song: (
@@ -516,13 +520,16 @@ def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object
         return None
     main_title = history.shown_album_title(record.get("main_title"), record.get("main_shown"))
     bonus_title = str(record.get("bonus_title") or "")
+    full_disc = is_full_disc(record.get("disc_of_release"), bonus_title, record.get("bonus_edition"))
+    event, the_songs = ("album_disc_join", "The songs") if full_disc else ("album_bonus_join", "The bonus songs")
     files = [song.get("path") for song in songs]
     if step.kind == "join":
         edition = f" (edition: {record['edition_title']})" if record.get("edition_title") else ""
         return history.entry(
-            "album_bonus_join", album={"album_title": main_title, "artist_name": record.get("artist_name")},
+            event, album={"album_title": main_title, "artist_name": record.get("artist_name")},
             files=files, count=len(songs), undo_ref=ref("bonus_join", [record["id"]]),
-            message=f"{songs_text(len(songs))} of {bonus_title} joined {main_title}{edition}. No file was moved.")
+            message=f"{songs_text(len(songs), full_disc=full_disc)} of {bonus_title} joined {main_title}{edition}."
+                    " No file was moved.")
     album = {"album_title": bonus_title, "artist_name": record.get("artist_name")}
     stayed = [song for song in songs if song.get("current_key") != record["bonus_album_key"]
               and int(song["track_id"]) not in step.track_ids]
@@ -534,18 +541,18 @@ def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object
         why = (f"the files of {main_title} are gone" if record.get("main_exists") and record.get("main_songs") and not record.get("main_own_live")
                else f"{main_title or 'its main album'} was renamed or removed")
         if not stayed:
-            message = f"The bonus songs of {bonus_title} are on their own album again: {why}."
+            message = f"{the_songs} of {bonus_title} are on their own album again: {why}."
         else:
             verb = "is on its" if len(back) == 1 else "are on their"
-            message = (f"{songs_text(len(back))} of {bonus_title} {verb} own album again: {why}. The other songs "
-                       f"are songs of {names} now.")
+            message = (f"{songs_text(len(back), full_disc=full_disc)} of {bonus_title} {verb} own album again: {why}."
+                       f" The other songs are songs of {names} now.")
     elif not record.get("bonus_exists") and len(on_joined) == len(stayed):
-        message = f"The bonus songs of {bonus_title} stay songs of {names}: {bonus_title} is no longer in the library."
+        message = f"{the_songs} of {bonus_title} stay songs of {names}: {bonus_title} is no longer in the library."
     elif all(song.get("tag_names_album") for song in stayed):
-        message = f"The bonus songs of {bonus_title} now belong to {names}, where you moved them."
+        message = f"{the_songs} of {bonus_title} now belong to {names}, where you moved them."
     else:
         left = "" if on_joined else f", no longer of {main_title}"
-        message = f"The bonus songs of {bonus_title} are songs of {names} now{left}."
+        message = f"{the_songs} of {bonus_title} are songs of {names} now{left}."
     moved = back or stayed
-    return history.entry("album_bonus_join_ended", album=album, files=[song.get("path") for song in moved],
+    return history.entry(f"{event}_ended", album=album, files=[song.get("path") for song in moved],
                          count=len(moved), message=f"{message} No file was moved.")

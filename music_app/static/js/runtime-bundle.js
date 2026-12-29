@@ -44344,6 +44344,19 @@ function mountAlertsAppearanceEditor(detail) {
     let heldPush = false;
 
     let compareRows = false;
+
+
+    const countRowsAbove = (change) => {
+      const at = scrollsItself && !horizontal ? Math.floor(Number(list.scrollTop) / getStride()) : -1;
+      const first = at > 0 ? items[at] : null;
+      const listed = items.length;
+      change();
+      if (!first) return 0;
+      for (let came = 0; came <= items.length - listed; came += 1) {
+        if (items[at + came]?.key === first.key) return came;
+      }
+      return 0;
+    };
     const releaseHeld = () => {
       if (heldItems) {
         items = heldItems;
@@ -44434,19 +44447,10 @@ function mountAlertsAppearanceEditor(detail) {
     const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && endInView());
 
 
-    const renderNow = () => {
+
+    const renderNow = (above = 0) => {
       trimKeptRoom();
-
-      let above = 0;
-      if (heldItems && !mustWait(heldPush)) {
-        const at = scrollsItself && !horizontal ? Math.floor(Number(list.scrollTop) / getStride()) : -1;
-        const first = at > 0 ? items[at] : null;
-        releaseHeld();
-
-        let now = at;
-        while (first && now < items.length && items[now].key !== first.key) now += 1;
-        if (first && now < items.length) above = now - at;
-      }
+      if (heldItems && !mustWait(heldPush)) above = countRowsAbove(releaseHeld);
       if (scrollsItself || forcedOffset !== null) {
         renderPass(2, false);
         if (above) {
@@ -44585,7 +44589,7 @@ function mountAlertsAppearanceEditor(detail) {
     const schedule = (event) => {
       if (event?.type === 'scroll') scrolledSincePass = true;
       if (disposed || frame) return;
-      frame = global.requestAnimationFrame(renderNow);
+      frame = global.requestAnimationFrame(() => renderNow());
     };
 
 
@@ -44636,11 +44640,11 @@ function mountAlertsAppearanceEditor(detail) {
       }
       heldItems = null;
       const previousSelectedKey = selectedKey;
-      items = Array.isArray(nextItems) ? nextItems : [];
+      const above = countRowsAbove(() => { items = Array.isArray(nextItems) ? nextItems : []; });
       compareRows = Boolean(rowVersion);
       selectedKey = String(nextSelectedKey || '');
       footerText = String(nextFooter || '');
-      renderNow();
+      renderNow(above);
       if (selectedKey !== previousSelectedKey) {
         reveal(selectedKey);
         renderNow();

@@ -117,10 +117,6 @@ _CHOICES = {
         "insert into library.ignored_versions (library_id, version_key) values (%(library_id)s, %(album_key)s)",
         """select 1 from library.ignored_versions where library_id = %(library_id)s
            and version_key = %(album_key)s"""),
-    "separate release": (
-        "insert into library.separate_releases (library_id, release_key) values (%(library_id)s, %(album_key)s)",
-        """select 1 from library.separate_releases where library_id = %(library_id)s
-           and release_key = %(album_key)s"""),
     "ignored problem": (
         """insert into library.ignored_repairs (library_id, repair_key, metadata)
            values (%(library_id)s, %(album_key)s::text || '::problem-album::missing-year',
@@ -300,6 +296,107 @@ def test_live_every_choice_goes_along_when_edit_tags_renames_the_album(
     )
 
     _assert_all_followed(fixture, songs, album, kinds)
+
+
+@sets
+def test_live_every_choice_goes_along_when_the_album_becomes_a_separate_release(
+        watcher_repair_inventory, held):  # noqa: F811
+    """The mark names the album without its year, and the next scan puts the year in the album's key."""
+    fixture = watcher_repair_inventory
+    songs, album, kinds = _with_choices(fixture, held)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("insert into library.separate_releases (library_id, release_key) values (%s, %s)",
+                           (album["library_id"], album["album_key"]))
+
+    fixture.seed(*songs)
+
+    _assert_all_followed(fixture, songs, album, kinds)
+
+
+def _own(fixture, held):
+    """The songs' album with a set's choices, and beside it the album they are about to join, one song of its own."""
+    songs, album, kinds = _with_choices(fixture, held)
+    third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
+    fixture.seed(*songs, third)
+    return songs, album, kinds, third, _album_of(fixture, third["path"])
+
+
+# The kinds an album holds one of: the successor's own, made different from the choice that arrives.
+_ONE_OF = {
+    "album rating": "update app.album_ratings set rating = 3 where {key}",
+    "disc rating": "update app.album_disc_ratings set rating = 3 where {key}",
+    "artist picked by hand": """update library.local_album_artist_identities
+        set artist_mbid = '00000000-0000-4000-8000-0000000000a2' where {key}""",
+    "release picked by hand": """update library.local_album_musicbrainz_releases
+        set state = 'release_group', release_mbid = null where {key}""",
+    "additional artwork": """update library.local_album_additional_artworks
+        set remote_url = 'https://covers.example/own-back.jpg' where album_id = %(album_id)s""",
+    "cover from the web": """update library.local_albums set metadata = metadata
+        || '{{"remote_cover_url": "https://covers.example/own.jpg", "cover_revision": "web-2"}}'
+        where id = %(album_id)s""",
+}
+_VALUES = """select
+    (select rating from app.album_ratings where {key}) as rating,
+    (select rating from app.album_disc_ratings where {key}) as disc,
+    (select artist_mbid::text from library.local_album_artist_identities where {key}) as artist,
+    (select state from library.local_album_musicbrainz_releases where {key}) as release,
+    (select remote_url from library.local_album_additional_artworks where album_id = %(album_id)s) as artwork,
+    (select metadata ->> 'remote_cover_url' from library.local_albums where id = %(album_id)s) as cover"""
+
+
+def test_live_the_successors_own_choice_stays_and_log_history_names_the_one_dropped(
+        watcher_repair_inventory):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs, _album, _kinds, third, successor = _own(fixture, "matched")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                           " values ('00000000-0000-4000-8000-0000000000a2', 'Own Artist', now())")
+        for kind, change in _ONE_OF.items():
+            connection.execute(_CHOICES[kind][0], successor)
+            connection.execute(change.format(key=_BY_KEY), successor)
+        own = connection.execute(_VALUES.format(key=_BY_KEY), successor).fetchone()
+
+    fixture.seed(*_retagged(songs, TITLES["title"]), third)
+
+    assert _album_of(fixture, songs[0]["path"])["album_id"] == successor["album_id"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(_VALUES.format(key=_BY_KEY), successor).fetchone() == own
+        logged = " ".join(row["message"] for row in connection.execute(
+            """select payload ->> 'message' as message from ops.log_history_events
+               where payload ->> 'album' = 'Quiet Harbour'""").fetchall()).casefold()
+    assert [word for word in ("rating 8", "disc 1 rating 6", "artist", "release", "artwork", "cover")
+            if word not in logged] == [], "choices dropped without a word"
+
+
+def test_live_an_automatic_result_gives_way_to_what_a_person_decided(watcher_repair_inventory):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs, _album, _kinds, third, successor = _own(fixture, "matched")
+    decided = ["artist picked by hand", "release picked by hand"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for kind, table in zip(decided, ("local_album_artist_identities", "local_album_musicbrainz_releases")):
+            connection.execute(_CHOICES[kind][0], successor)
+            connection.execute(f"update library.{table} set decision_source = 'automatic' where {_BY_KEY}", successor)
+
+    fixture.seed(*_retagged(songs, TITLES["title"]), third)
+
+    assert _lost(fixture, successor, decided) == [], "an automatic result stood in the way"
+
+
+@sets
+def test_live_where_every_choice_is_when_the_songs_go_to_two_albums(
+        watcher_repair_inventory, held):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs, album, kinds = _with_choices(fixture, held)
+    first, second = _retagged(songs, {})
+
+    fixture.seed({**first, "album": "Lantern Fields"}, {**second, "album": "Harbour Lights"})
+
+    one, other = _album_of(fixture, first["path"]), _album_of(fixture, second["path"])
+    assert len({album["album_id"], one["album_id"], other["album_id"]}) == 3
+    # The choices on song 1 are "with song 1"; the album's own are with both, or not carried.
+    left = _where(fixture, [("on the album the songs left", album), ("with song 2 only", other), ("with song 1", one)],
+                  kinds)
+    assert left == {}
 
 
 @sets

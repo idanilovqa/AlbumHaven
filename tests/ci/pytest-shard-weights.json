@@ -31,7 +31,7 @@
   "tests/py/test_album_bonus_joins.py": 1.3,
   "tests/py/test_album_box_folders.py": 0.0,
   "tests/py/test_album_boxset_parts.py": 0.0,
-  "tests/py/test_album_choices_follow_songs_postgres.py": 200.0,
+  "tests/py/test_album_choices_follow_songs_postgres.py": 190.0,
   "tests/py/test_album_chooser_shown_artist.py": 0.0,
   "tests/py/test_album_completeness.py": 0.0,
   "tests/py/test_album_copies_in_searches.py": 0.0,

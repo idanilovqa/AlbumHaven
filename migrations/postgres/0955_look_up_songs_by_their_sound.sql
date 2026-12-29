@@ -11,8 +11,9 @@
 -- An album's is an Edits Queue row of kind 'sound_release', field 'release', whose value is the release group's id. The
 -- trigger on the look-ups marks the album for its comparison when its suggestion comes, changes or goes; the one on the
 -- decisions notes its approval on the look-up, where the lane finds it.
--- Rollback: drop the trigger on the decisions, the three tables, the two trigger functions, the index and the column, delete the rows, decisions and
--- exceptions of field 'release', and put back the constraints of 0488 with 'edition' (0760).
+-- Rollback: drop the two triggers on the decisions, the three tables, the two trigger functions, the index and the
+-- column, and delete the rows of kind 'sound_release' with their decisions and exceptions. The three checks may keep
+-- the values added here: other changes add values of their own, and one of them uses field 'release' too.
 
 create table if not exists library.track_sounds (
   library_id bigint not null references library.libraries(id) on delete cascade,
@@ -139,25 +140,29 @@ create index if not exists local_album_musicbrainz_releases_not_certain_idx
 alter table library.local_track_musicbrainz_corrections
   add column if not exists found_by text not null default 'names' check (found_by in ('names', 'sound'));
 
-alter table library.local_album_musicbrainz_correction_rows
-  drop constraint if exists local_album_musicbrainz_correction_rows_kind_check,
-  add constraint local_album_musicbrainz_correction_rows_kind_check check (kind in (
-    'case', 'spacing', 'case_spacing', 'punctuation', 'accents', 'small_edit', 'edition_suffix',
-    'track_title', 'album_title', 'track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
-    'album_artist_joined', 'leading_the', 'placeholder', 'sequence_title', 'disc_split', 'bonus_disc',
-    'original_year', 'track_order', 'part_number', 'disc_track_number', 'broken_file', 'bonus_disc_of_album',
-    'suite_part', 'artist_rename', 'release_folder', 'album_folder', 'one_file_cue', 'one_file_split',
-    'files_convert', 'sound_release')),
-  drop constraint if exists local_album_musicbrainz_correction_rows_field_check,
-  add constraint local_album_musicbrainz_correction_rows_field_check check (field in (
-    'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'disc_subtitle',
-    'file', 'bonus_disc', 'folder', 'cue', 'cue_replace', 'split', 'convert', 'edition', 'release'));
-
-alter table library.local_album_tag_exceptions
-  drop constraint if exists local_album_tag_exceptions_field_check,
-  add constraint local_album_tag_exceptions_field_check check (field in (
-    'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'file',
-    'bonus_disc', 'folder', 'cue', 'cue_replace', 'split', 'convert', 'edition', 'release'));
+-- Each check keeps what it already allows, whichever migrations ran before, and allows this value too.
+do $$
+declare wanted record; present text;
+begin
+  for wanted in select * from (values
+      ('library.local_album_musicbrainz_correction_rows', 'local_album_musicbrainz_correction_rows_kind_check',
+       'kind', 'sound_release'),
+      ('library.local_album_musicbrainz_correction_rows', 'local_album_musicbrainz_correction_rows_field_check',
+       'field', 'release'),
+      ('library.local_album_tag_exceptions', 'local_album_tag_exceptions_field_check', 'field', 'release')
+    ) as checks(relation, constraint_name, column_name, added)
+  loop
+    select pg_get_expr(conbin, conrelid) into present from pg_constraint
+    where conrelid = wanted.relation::regclass and conname = wanted.constraint_name;
+    if present is null then
+      raise exception '% is missing', wanted.constraint_name;
+    end if;
+    if position(quote_literal(wanted.added) in present) = 0 then
+      execute format('alter table %s drop constraint %I, add constraint %I check ((%s) or %I = %L)',
+                     wanted.relation, wanted.constraint_name, wanted.constraint_name, present, wanted.column_name, wanted.added);
+    end if;
+  end loop;
+end $$;
 
 comment on table library.track_sounds is 'How a song without a certain match sounds, and which recordings that is.';
 comment on table library.sound_lookups is 'The loose tracks and albums looked up by sound, and what was found: suggestions only.';

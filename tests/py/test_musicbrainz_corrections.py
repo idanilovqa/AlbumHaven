@@ -26,8 +26,8 @@ def test_every_field_a_stored_row_may_hold_has_a_label():
     named = [found.group(1) for migration in sorted(Path("migrations/postgres").glob("[0-9]*.sql"))
              if (found := re.search(r"correction_rows_field_check check \(field in \(([^)]*)\)",
                                     migration.read_text(encoding="utf-8")))]
-    # A later migration adds a field to the list it finds (0760's edition).
-    fields = [*re.findall(r"'(\w+)'", named[-1]), "edition"]
+    # Later migrations add a field to the list they find (0760's edition, 0955's release).
+    fields = [*re.findall(r"'(\w+)'", named[-1]), "edition", "release"]
     assert {"file", "folder", "cue", "cue_replace", "split", "bonus_disc"} <= set(fields)
     labels = {field: label_rows([{"field": field, "kind": "other", "disc_number": 0, "track_number": 0}])[0]["label"]
               for field in fields}

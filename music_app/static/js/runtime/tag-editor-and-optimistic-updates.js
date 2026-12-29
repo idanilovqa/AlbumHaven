@@ -2682,8 +2682,6 @@ function buildAlbumDetailsLocalCoverSourceBadge(slot, context = {}) {
   return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl });
 }
 
-const renderedTrackModalHeaderHtml = new WeakMap();
-
 // The Album Details header in the chosen layout. The loading state renders it too, so the dialog takes
 // that layout at once instead of after the details arrive (INT-040).
 function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false } = {}) {
@@ -2837,18 +2835,8 @@ function renderTrackModalRelease(album) {
   const coverSourceBeneathHtml = coverSourceBadgeBeneath
     ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
   if (!coverOnly && els.header) {
-    const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
-    // The summary render and the hydrated details usually build the same header;
-    // rewriting it replaced Close and the header actions under the pointer
-    // (a close click then waited ~500 ms for the new button). Other owners edit
-    // the header in place (closing clears the title), so the live DOM must
-    // still be exactly what this render wrote.
-    const rendered = renderedTrackModalHeaderHtml.get(els.header);
-    if (!rendered || rendered.built !== headerHtml || rendered.dom !== els.header.innerHTML) {
-      els.header.innerHTML = headerHtml;
-      renderedTrackModalHeaderHtml.set(els.header, { built: headerHtml, dom: els.header.innerHTML });
-      els = getTrackModalElements();
-    }
+    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing }));
+    els = getTrackModalElements();
   }
   if (!coverOnly && els.folder) {
     els.folder.dataset.album = '';

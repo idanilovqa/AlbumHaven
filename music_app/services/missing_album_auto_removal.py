@@ -7,9 +7,10 @@ confirmation": New Arrivals files added by mistake and deleted again leave no tr
    "Files missing" until the owner confirms its removal.
 2. Every file is missing with reason "deleted". An "unreachable" file, or any file still
    present, keeps it. A dropped drive or share can never remove anything.
-3. Nothing user-owned refers to it: no user rating, play, play preference, loop, scrobble or love,
-   MusicBrainz/Discogs link, tag edit or text correction, version/split/merge marking, Problematic
-   Files ignore, or "Keep" of a missing album. Artwork never counts: neither the cover, found in the folder
+3. Nothing user-owned refers to it: no user rating of the album or a disc, play, play preference, loop, scrobble
+   or love, MusicBrainz/Discogs link, tag edit or text correction, version/split/merge marking, Problematic
+   Files ignore, or "Keep" of a missing album, and nothing else a person can decide about an album
+   (emptied_album_choices.KINDS: an artist or release picked or unlinked, tag exceptions, Edits Queue decisions). Artwork never counts: neither the cover, found in the folder
    or chosen in the app, nor Additional Artwork.
 
 A touched New Arrivals album stays "Files missing" like any other source.
@@ -23,6 +24,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import Any, NamedTuple
+
+from music_app.services.emptied_album_choices import KINDS
 
 
 class AutoRemoval(NamedTuple):
@@ -76,6 +79,10 @@ def _value(row: object, key: str) -> object:
 # (year-split and separate-release keys append "::..." to the album key).
 _KEY_RELATED = "({key} = albums.album_key or starts_with({key}, albums.album_key || '::') " \
                "or starts_with(albums.album_key, {key} || '::'))"
+
+# What a person decided about the album (alias `album`), pictures left out: a cover never counts.
+_DECIDED_SQL = " or ".join(f"exists (select 1 from {kind.held})" for kind in KINDS
+                           if kind.holds not in {"holds_additional_artwork", "holds_chosen_cover"})
 
 # The candidates are every track of an album with a deleted file, and each loose track with one, read once.
 # A track is touched when any of its files is present or not "deleted" (an unreachable file never removes
@@ -148,6 +155,10 @@ _UNTOUCHED_DELETED_SQL = f"""
         and not exists (select 1 from app.album_ratings r
                         where r.library_id = albums.library_id and r.album_key = albums.album_key
                           and r.provenance is distinct from 'file_tag_scan')
+        and not exists (select 1 from app.album_disc_ratings r
+                        where r.library_id = albums.library_id and r.album_key = albums.album_key
+                          and r.provenance is distinct from 'file_tag_scan')
+        and not exists (select 1 from library.local_albums album where album.id = albums.id and ({_DECIDED_SQL}))
         and not exists (select 1 from library.local_mbid_assertions m where m.album_id = albums.id)
         and not exists (select 1 from library.separate_releases s
                         where s.library_id = albums.library_id and {_KEY_RELATED.format(key='s.release_key')})

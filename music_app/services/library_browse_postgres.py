@@ -13278,6 +13278,15 @@ def _search_preview_sql(
         if normalized_limit
         else ""
     )
+    title_finds_artist_sql = """library.local_album_featured_artists.featured_kind = 'featured_member'
+               or (
+                 (
+                   library.local_albums.metadata ->> 'is_compilation' is distinct from 'true'
+                   or library.local_albums.artist_id is not null
+                 )
+                 and lower(btrim(coalesce(library.local_albums.metadata ->> 'album_artist', '')))
+                   not in ('various artists', 'various')
+               )"""
     if use_search_index:
         # The stored rows (music_app/services/search_index.py, migration 0902) answer what is costly to read live:
         # which tracks count and what their titles and file names are, per album and track artist, and each
@@ -13328,30 +13337,90 @@ def _search_preview_sql(
             like lower(%(query_like)s) escape ''
         ),
 """
-        eligibility_ctes_sql = """        visible_album_ids as materialized (
+        # What the search found out about each album, gathered in one list and grouped once, then read by key where
+        # it is shown. Joining the lists to each other instead compared them pair by pair whenever the planner
+        # expected a single row, as it does while the stored rows have no statistics yet.
+        matched_albums_ctes_sql = f"""        found_albums as materialized (
           select
-            search_candidate_album_ids.library_id,
-            search_candidate_album_ids.album_id
-          from search_candidate_album_ids
-          join library.search_index_albums
-            on library.search_index_albums.library_id = search_candidate_album_ids.library_id
-           and library.search_index_albums.album_id = search_candidate_album_ids.album_id
-           and library.search_index_albums.is_active
+            found.library_id,
+            found.album_id,
+            bool_or(found.title_match) as title_match,
+            array_agg(distinct found.track_artist_id)
+              filter (where found.track_artist_id is not null) as matched_artist_ids,
+            array_agg(distinct found.found_artist_id)
+              filter (where found.found_artist_id is not null) as found_artist_ids
+          from (
+            select
+              album_title_matches.library_id,
+              album_title_matches.album_id,
+              true as title_match,
+              null::bigint as track_artist_id,
+              null::bigint as found_artist_id
+            from album_title_matches
+            union all
+            select
+              library.local_album_featured_artists.library_id,
+              library.local_album_featured_artists.album_id,
+              false, null, library.local_album_featured_artists.artist_id
+            from display_artist_matches
+            join library.local_album_featured_artists
+              on library.local_album_featured_artists.library_id = display_artist_matches.library_id
+             and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
+            union all
+            select credited_album_artist_matches.library_id, credited_album_artist_matches.album_id, false, null, null
+            from credited_album_artist_matches
+            union all
+            select credited_raw_artist_matches.library_id, credited_raw_artist_matches.album_id, false, null, null
+            from credited_raw_artist_matches
+            union all
+            select
+              index_text_matches.library_id,
+              index_text_matches.album_id,
+              false, nullif(index_text_matches.artist_id, 0), nullif(index_text_matches.artist_id, 0)
+            from index_text_matches
+            where index_text_matches.kind = 'track'
+            union all
+            select
+              library.local_album_featured_artists.library_id,
+              library.local_album_featured_artists.album_id,
+              false, null, library.local_album_featured_artists.artist_id
+            from album_title_matches
+            join library.local_album_featured_artists
+              on library.local_album_featured_artists.library_id = album_title_matches.library_id
+             and library.local_album_featured_artists.album_id = album_title_matches.album_id
+            join library.local_albums
+              on library.local_albums.id = album_title_matches.album_id
+            where {title_finds_artist_sql}
+          ) as found
+          group by found.library_id, found.album_id
         ),
-        eligible_matched_track_album_ids as materialized (
+        matched_album_ids as materialized (
           select
-            index_text_matches.library_id,
-            index_text_matches.album_id,
-            array_agg(distinct index_text_matches.artist_id)
-              filter (where index_text_matches.artist_id <> 0) as matched_artist_ids
-          from index_text_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = index_text_matches.library_id
-           and visible_album_ids.album_id = index_text_matches.album_id
-          where index_text_matches.kind = 'track'
-          group by index_text_matches.library_id, index_text_matches.album_id
+            found_albums.album_id,
+            found_albums.title_match,
+            found_albums.matched_artist_ids,
+            found_albums.found_artist_ids
+          from found_albums
+          join bootstrap_context
+            on bootstrap_context.library_id = found_albums.library_id
+          join library.search_index_albums
+            on library.search_index_albums.library_id = found_albums.library_id
+           and library.search_index_albums.album_id = found_albums.album_id
+           and library.search_index_albums.is_active
+          join library.local_albums
+            on library.local_albums.library_id = found_albums.library_id
+           and library.local_albums.id = found_albums.album_id
+          where ({_visible_album_clause("library.local_albums")})
         ),
 """
+        found_artists_join_sql = ""
+        found_artist_ids_sql = "matched_album_ids.found_artist_ids"
+        found_columns_sql = """,
+            matched_album_ids.title_match,
+            matched_album_ids.matched_artist_ids"""
+        title_match_sql = "matched_album_rows.title_match"
+        matched_artist_ids_sql = "matched_album_rows.matched_artist_ids"
+        matched_artists_join_sql = ""
         track_rollups_sql = ""
         # Read by its key for each shown album. As a list of its own, joined by the album alone, the planner
         # expected one row and compared every matching album with every stored one (over 100 million pairs on a
@@ -13436,7 +13505,7 @@ def _search_preview_sql(
           where file_name_matches.scan_cache_stale is false
         ),
 """
-        eligibility_ctes_sql = f"""        {_eligible_album_tracks_cte_sql(
+        matched_albums_ctes_sql = f"""        {_eligible_album_tracks_cte_sql(
             candidate_albums_only=True,
             include_track_override_defaults=not normalized_limit,
         )},
@@ -13464,7 +13533,82 @@ def _search_preview_sql(
            and library.local_tracks.id = matched_track_album_ids.track_id
           group by matched_track_album_ids.library_id, matched_track_album_ids.album_id
         ),
+        matched_album_ids as materialized (
+          select album_title_matches.album_id
+          from album_title_matches
+          join visible_album_ids
+            on visible_album_ids.library_id = album_title_matches.library_id
+           and visible_album_ids.album_id = album_title_matches.album_id
+          union
+          select library.local_album_featured_artists.album_id
+          from display_artist_matches
+          join library.local_album_featured_artists
+            on library.local_album_featured_artists.library_id = display_artist_matches.library_id
+           and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
+          join visible_album_ids
+            on visible_album_ids.library_id = library.local_album_featured_artists.library_id
+           and visible_album_ids.album_id = library.local_album_featured_artists.album_id
+          union
+          select credited_album_artist_matches.album_id
+          from credited_album_artist_matches
+          join visible_album_ids
+            on visible_album_ids.library_id = credited_album_artist_matches.library_id
+           and visible_album_ids.album_id = credited_album_artist_matches.album_id
+          union
+          select credited_raw_artist_matches.album_id
+          from credited_raw_artist_matches
+          join visible_album_ids
+            on visible_album_ids.library_id = credited_raw_artist_matches.library_id
+           and visible_album_ids.album_id = credited_raw_artist_matches.album_id
+          union
+          -- Already visible: an eligible track belongs to a visible search candidate. Joining
+          -- visible_album_ids again compared every pair of the two lists ("love": 2.8 M pairs).
+          select eligible_matched_track_album_ids.album_id
+          from eligible_matched_track_album_ids
+        ),
+        -- Who the search found on each album. An album's other artists are not found by sharing it; its owner
+        -- always is, since the album is theirs.
+        search_found_artists as materialized (
+          select found.album_id, array_agg(found.artist_id) as artist_ids
+          from (
+            select library.local_album_featured_artists.album_id, library.local_album_featured_artists.artist_id
+            from display_artist_matches
+            join library.local_album_featured_artists
+              on library.local_album_featured_artists.library_id = display_artist_matches.library_id
+             and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
+            union
+            select eligible_matched_track_album_ids.album_id, matched_artist.artist_id
+            from eligible_matched_track_album_ids
+            cross join lateral unnest(eligible_matched_track_album_ids.matched_artist_ids) as matched_artist(artist_id)
+            union
+            select library.local_album_featured_artists.album_id, library.local_album_featured_artists.artist_id
+            from album_title_matches
+            join library.local_album_featured_artists
+              on library.local_album_featured_artists.library_id = album_title_matches.library_id
+             and library.local_album_featured_artists.album_id = album_title_matches.album_id
+            join library.local_albums
+              on library.local_albums.id = album_title_matches.album_id
+            -- A shared release's title finds its performers (FTC-ARTIST-FAMILY-015), also an owned soundtrack
+            -- the scan inferred to be a compilation (FTC-SEARCH-NAV-031); an unowned compilation's title finds
+            -- only its members, never everyone who has a track on it.
+            where {title_finds_artist_sql}
+          ) as found
+          group by found.album_id
+        ),
 """
+        found_artists_join_sql = """left join search_found_artists
+            on search_found_artists.album_id = library.local_albums.id"""
+        found_artist_ids_sql = "search_found_artists.artist_ids"
+        found_columns_sql = ""
+        title_match_sql = """exists (
+                select 1 from album_title_matches
+                where album_title_matches.library_id = matched_album_rows.library_id
+                  and album_title_matches.album_id = matched_album_rows.album_id
+              )"""
+        matched_artist_ids_sql = "eligible_matched_track_album_ids.matched_artist_ids"
+        matched_artists_join_sql = """left join eligible_matched_track_album_ids
+              on eligible_matched_track_album_ids.library_id = matched_album_rows.library_id
+             and eligible_matched_track_album_ids.album_id = matched_album_rows.album_id"""
         track_rollups_join_sql = """left join track_rollups
               on track_rollups.album_id = matched_album_rows.album_id"""
         track_rollups_sql = f"""        track_rollups as (
@@ -13643,77 +13787,7 @@ def _search_preview_sql(
             library.local_albums.album_key
           {candidate_limit_sql}
         ),
-{eligibility_ctes_sql}        matched_album_ids as materialized (
-          select album_title_matches.album_id
-          from album_title_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = album_title_matches.library_id
-           and visible_album_ids.album_id = album_title_matches.album_id
-          union
-          select library.local_album_featured_artists.album_id
-          from display_artist_matches
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.library_id = display_artist_matches.library_id
-           and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
-          join visible_album_ids
-            on visible_album_ids.library_id = library.local_album_featured_artists.library_id
-           and visible_album_ids.album_id = library.local_album_featured_artists.album_id
-          union
-          select credited_album_artist_matches.album_id
-          from credited_album_artist_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = credited_album_artist_matches.library_id
-           and visible_album_ids.album_id = credited_album_artist_matches.album_id
-          union
-          select credited_raw_artist_matches.album_id
-          from credited_raw_artist_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = credited_raw_artist_matches.library_id
-           and visible_album_ids.album_id = credited_raw_artist_matches.album_id
-          union
-          -- Already visible: an eligible track belongs to a visible search candidate. Joining
-          -- visible_album_ids again compared every pair of the two lists ("love": 2.8 M pairs).
-          select eligible_matched_track_album_ids.album_id
-          from eligible_matched_track_album_ids
-        ),
-        -- Who the search found on each album. An album's other artists are not found by sharing it; its owner
-        -- always is, since the album is theirs.
-        search_found_artists as materialized (
-          select found.album_id, array_agg(found.artist_id) as artist_ids
-          from (
-            select library.local_album_featured_artists.album_id, library.local_album_featured_artists.artist_id
-            from display_artist_matches
-            join library.local_album_featured_artists
-              on library.local_album_featured_artists.library_id = display_artist_matches.library_id
-             and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
-            union
-            select eligible_matched_track_album_ids.album_id, matched_artist.artist_id
-            from eligible_matched_track_album_ids
-            cross join lateral unnest(eligible_matched_track_album_ids.matched_artist_ids) as matched_artist(artist_id)
-            union
-            select library.local_album_featured_artists.album_id, library.local_album_featured_artists.artist_id
-            from album_title_matches
-            join library.local_album_featured_artists
-              on library.local_album_featured_artists.library_id = album_title_matches.library_id
-             and library.local_album_featured_artists.album_id = album_title_matches.album_id
-            join library.local_albums
-              on library.local_albums.id = album_title_matches.album_id
-            -- A shared release's title finds its performers (FTC-ARTIST-FAMILY-015), also an owned soundtrack
-            -- the scan inferred to be a compilation (FTC-SEARCH-NAV-031); an unowned compilation's title finds
-            -- only its members, never everyone who has a track on it.
-            where library.local_album_featured_artists.featured_kind = 'featured_member'
-               or (
-                 (
-                   library.local_albums.metadata ->> 'is_compilation' is distinct from 'true'
-                   or library.local_albums.artist_id is not null
-                 )
-                 and lower(btrim(coalesce(library.local_albums.metadata ->> 'album_artist', '')))
-                   not in ('various artists', 'various')
-               )
-          ) as found
-          group by found.album_id
-        ),
-        matched_album_rows as (
+{matched_albums_ctes_sql}        matched_album_rows as (
           select
             coalesce(
               library.local_artists.id,
@@ -13736,15 +13810,14 @@ def _search_preview_sql(
             library.local_albums.cover_path as album_cover_path,
             library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata,
-            featured_credits.album_featured_artists
+            featured_credits.album_featured_artists{found_columns_sql}
           from matched_album_ids
           join library.local_albums
             on library.local_albums.id = matched_album_ids.album_id
           left join library.local_artists
             on library.local_artists.library_id = library.local_albums.library_id
            and library.local_artists.id = library.local_albums.artist_id
-          left join search_found_artists
-            on search_found_artists.album_id = library.local_albums.id
+          {found_artists_join_sql}
           left join lateral (
             select
               jsonb_agg(
@@ -13755,7 +13828,7 @@ def _search_preview_sql(
                    'featured_kind', library.local_album_featured_artists.featured_kind,
                    'found_by_search', (
                      library.local_album_featured_artists.featured_kind = 'owner'
-                     or coalesce(credited_artists.id = any(search_found_artists.artist_ids), false)
+                     or coalesce(credited_artists.id = any({found_artist_ids_sql}), false)
                    ),
                    'artist_mbid', artist_match.artist_mbid::text,
                    'artist_canonical_name', musicbrainz_artist.canonical_name,
@@ -13831,12 +13904,8 @@ def _search_preview_sql(
           active_preview_rows as (
             select
               'active'::text as search_partition,
-              exists (
-                select 1 from album_title_matches
-                where album_title_matches.library_id = matched_album_rows.library_id
-                  and album_title_matches.album_id = matched_album_rows.album_id
-              ) as search_album_title_match,
-              coalesce(eligible_matched_track_album_ids.matched_artist_ids, array[]::bigint[])
+              {title_match_sql} as search_album_title_match,
+              coalesce({matched_artist_ids_sql}, array[]::bigint[])
                 as search_matched_track_artist_ids,
               matched_album_rows.artist_id,
               matched_album_rows.display_artist as artist_name,
@@ -13867,9 +13936,7 @@ def _search_preview_sql(
                 library_id="matched_album_rows.library_id",
                 artist_id="matched_album_rows.artist_id",
             )}
-            left join eligible_matched_track_album_ids
-              on eligible_matched_track_album_ids.library_id = matched_album_rows.library_id
-             and eligible_matched_track_album_ids.album_id = matched_album_rows.album_id
+            {matched_artists_join_sql}
             {track_rollups_join_sql}
           ),
           missing_preview_rows as (

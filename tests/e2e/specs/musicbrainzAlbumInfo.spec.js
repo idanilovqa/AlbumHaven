@@ -22,7 +22,8 @@ async function openArtist({ galleryActions, searchToolbarActions }, artist) {
 }
 
 test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or none, and a pasted release moves the album to its band', { tag: '@area:album-details' }, async ({
-  galleryActions, musicBrainzInfoActions, searchToolbarActions, stepLogger, utilityEditsQueueActions,
+  galleryActions, musicBrainzInfoActions, searchToolbarActions, settingsModalAppBarActions, stepLogger,
+  utilityEditsQueueActions, utilityTabBarActions,
 }) => {
   await openArtist({ galleryActions, searchToolbarActions }, band.name);
 
@@ -103,8 +104,9 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
   });
 
   await stepLogger.step('The Edits Queue lists what the saved release corrects, with no other save, scan or restart', async () => {
-    await galleryActions.goto('/?mobile_page=utilities&utility_tab=edits-queue');
-    await utilityEditsQueueActions.openKindFirstPage('case');
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('edits-queue');
+    await utilityEditsQueueActions.waitForUsable('case');
     await utilityEditsQueueActions.expectChangeState('case', scenes.pasted, pasted.misspelt.shown, 'Applied');
   });
 });

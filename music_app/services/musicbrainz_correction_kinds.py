@@ -111,12 +111,23 @@ _LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
 _YEAR = re.compile(r"^\d{4}$")
 # MusicBrainz's special purpose values ("[untitled]", "[silence]", "[unknown]", "[data track]"): no real value.
 _SPECIAL_PURPOSE = re.compile(r"^\[[^\[\]]+\]$")
+# What a release calls a spoken bit between its songs. A song titled with its own number alone ("[03]", "03") shows
+# SPOKEN_TITLE there; its file keeps the number.
+_SPOKEN_BIT = re.compile(r"^\[(?:dialog(?:ue)?|диалог|конферанс)\]$", re.IGNORECASE)
+_OWN_NUMBER = re.compile(r"^(?:\[0*(\d{1,3})\]|0*(\d{1,3}))$")
+SPOKEN_TITLE = "[dialogue]"
 
 
 def is_year_change(current: object, proposed: object) -> bool:
     """An original year: a 4-digit year replacing another, or filling a missing one."""
     current, proposed = str(current or "").strip(), str(proposed or "").strip()
     return bool(_YEAR.match(proposed)) and (current == "" or bool(_YEAR.match(current))) and current != proposed
+
+
+def _shows_spoken_title(number: int, current: object, proposed: object) -> bool:
+    """Whether a song titled with nothing but its number is a spoken bit on the release."""
+    own = _OWN_NUMBER.match(str(current or "").strip())
+    return bool(own and int(own[1] or own[2]) == number and _SPOKEN_BIT.match(str(proposed or "").strip()))
 
 
 def _latin_only(text: str) -> bool:
@@ -1292,8 +1303,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     rewritten = set()
 
     def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, track_id=None, suite=False,
-            trusted=source != "discogs", read=None):
+            trusted=source != "discogs", read=None, shown_only=False):
         # ``read``: the tag as it is compared, where that is not the whole of it (an album title without its edition).
+        # ``shown_only``: never written to the file.
         if (field, disc, track, track_id) in unnamed:
             current = read = ""
         read = current if read is None else read
@@ -1327,7 +1339,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 change = (field, disc, track, str(current or ""), proposed)
         # Copies with different titles can still share an artist change: it is one change.
         if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
-                and (is_proposable(field, current, proposed) or change in exceptions or change in approved)
+                and (shown_only or is_proposable(field, current, proposed) or change in exceptions or change in approved)
                 and change not in seen_changes):
             seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,
@@ -1338,7 +1350,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          and _only_adds_marker(
                              current, str(proposed).strip(), local, remote, listed),
                          # Two tracks at one place: the row names its own.
-                         **({"local_track_id": track_id} if track_id else {})})
+                         **({"local_track_id": track_id} if track_id else {}),
+                         **({"shown_only": True} if shown_only else {})})
 
     # An album that is one disc of a larger release (a collection's fourth disc) is that disc's own title where it
     # has one (matcher 12; a bare "CD 4" names nothing) and the tag is not the release's title already
@@ -1415,13 +1428,18 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 add("title", disc, number, local.get("title"), f"{suite} {roman_numeral(part)}: {local.get('title')}",
                     "suite_part", track_id=own(local))
             continue
+        spoken = _shows_spoken_title(number, local.get("title"), remote.get("title"))
         # Whichever side names a suite keeps its name and index, in the one form for the index.
         local_part, remote_part = suite_parts.get(id(local)), suite_parts.get(id(remote))
         headed = headed_suite_title(heads.get(id(local)), local.get("title"), remote.get("title"))
         proposed = headed or suite_title(
             local.get("title"), local_part, remote.get("title"), remote_part,
             separator=separators.get(suite_key(local_part)[0], " - ") if local_part else " - ")
-        if headed is None and _index_form_only(local_part, proposed):
+        if spoken:
+            # Counted for the guard as any other title the tags do not have.
+            rewritten.add((disc, number, str(local.get("title") or "")))
+            add("title", disc, number, local.get("title"), SPOKEN_TITLE, "placeholder", track_id=own(local), shown_only=True)
+        elif headed is None and _index_form_only(local_part, proposed):
             add("title", disc, number, local.get("title"), proposed, "part_number", track_id=own(local))
         elif headed is not None or local_part is not None or remote_part is not None:
             add("title", disc, number, local.get("title"), proposed, remote=remote, local=local, track_id=own(local),
@@ -1598,8 +1616,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             row.update(kind="edition_suffix", mode="auto")
         else:
             # An ambiguous pairing does not tell which song a song's change is for.
+            # A song's shown-only title changes no file, so nothing about it is to be approved.
             row["mode"] = "auto" if not kept and not symbols and (
-                row["kind"] in automatic and not review_whole
+                row["kind"] in automatic and not review_whole or row.get("shown_only") and quality != "ambiguous"
                 or _is_small_fix(row) and quality != "ambiguous") else "review"
     if replaced_by:
         # The songs' same change is one with it, and waits with it; a song by a third artist keeps its own rule.

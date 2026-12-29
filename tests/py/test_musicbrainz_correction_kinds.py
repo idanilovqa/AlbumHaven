@@ -402,6 +402,29 @@ def test_an_original_year_later_than_the_tag_is_never_proposed():
     assert _rows(album) == []
 
 
+@pytest.mark.parametrize("tag,released", [("[01]", "[dialogue]"), ("01", "[конферанс]"), ("1", "[Dialog]")])
+def test_a_song_titled_with_its_number_shows_a_spoken_bit_and_its_file_keeps_the_number(tag, released):
+    album = _album([tag, "Sail Out", "Low Tide", "Quay Dusk"], [released, "Sail Out", "Low Tide", "Quay Dusk"],
+                   pairing=ORDER_EXACT)
+    [row] = compare_album(album)["rows"]
+    assert (row["field"], row["track_number"], row["current_value"], row["proposed_value"]) == ("title", 1, tag, "[dialogue]")
+    assert (row["kind"], row["mode"], row["shown_only"]) == ("placeholder", "auto", True)
+
+
+def test_spoken_bits_show_at_once_on_an_album_whose_other_titles_wait():
+    album = _album(["[01]", "Sail Out", "[03]", "Quay Dusk"], ["[dialogue]", "Harbour Lantern", "[dialogue]", "Quay Dusk"],
+                   pairing=ORDER_EXACT)
+    modes = {row[1:3]: row[4] for row in _rows(album)}
+    assert modes == {(1, "[dialogue]"): "auto", (2, "Harbour Lantern"): "review", (3, "[dialogue]"): "auto"}
+
+
+@pytest.mark.parametrize("tag,released", [
+    ("Talk", "[dialogue]"), ("07", "[dialogue]"), ("Track 01", "[dialogue]"), ("[01]", "[silence]"), ("[01]", "[untitled]")])
+def test_no_other_title_becomes_a_spoken_bit(tag, released):
+    album = _album([tag, "Sail Out"], [released, "Sail Out"], pairing=ORDER_EXACT)
+    assert [row for row in _rows(album) if row[0] == "title"] == []
+
+
 @pytest.mark.parametrize("special", ["[untitled]", "[silence]", "[unknown]", "[data track]", "[no title]"])
 def test_a_musicbrainz_special_purpose_value_is_never_proposed(special):
     # MusicBrainz writes "[untitled]" or "[silence]" where a track has no real title: not a value.

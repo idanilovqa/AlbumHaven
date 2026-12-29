@@ -551,3 +551,19 @@ def test_an_album_that_holds_no_joined_song_is_decided_as_it_was_before_joins_we
         after = _rematch(monkeypatch, STANDARD, album={**copy.deepcopy(plain), "bonus_joins": records})
         assert after == before, records
     assert before[1] == [list(range(1, 13))] and before[0]["albums"][0]["leftovers"] == []
+
+
+def test_a_set_that_gives_songs_to_a_joined_record_keeps_only_its_own_songs_places():
+    """The songs left in one folder were found on one edition; two of them are a joined album's, on its own edition.
+    Each song has one set and one place on an edition: its title is proposed once."""
+    from music_app.services.album_bonus_joins import joined_leftovers
+    from music_app.services.musicbrainz_leftovers import edition_set
+
+    whole = edition_set(BONUS, STANDARD, EXPANDED)
+    record = {"release_mbid": OWN["id"], "track_ids": [13, 14], "edition": OWN}
+    again = {**record, "track_ids": [14]}  # A song two records name is the first one's.
+
+    sets = joined_leftovers([whole], BONUS[:2], [record, again], STANDARD)
+
+    assert [(entry["release_mbid"], entry["track_ids"], [place["track_id"] for place in entry["edition_tracks"]])
+            for entry in sets] == [(EXPANDED["id"], [15, 16], [15, 16]), (OWN["id"], [13, 14], [13, 14])]

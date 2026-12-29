@@ -39,7 +39,7 @@ async function statusOfAnIdleApp(page) {
   const status = await response.json();
   const running = [
     'scan_in_progress', 'relations_in_progress', 'covers_in_progress', 'problematic_index_in_progress',
-    'folder_file_counts_backfill', 'cover_signature_backfill',
+    'folder_file_counts_backfill', 'cover_signature_backfill', 'search_index_backfill',
   ].filter((name) => status[name]);
   const jobs = (status.background?.jobs || []).filter((job) => job.state === 'running').map((job) => job.kind);
   return { running: [...running, ...jobs], head: status.live_events_head };

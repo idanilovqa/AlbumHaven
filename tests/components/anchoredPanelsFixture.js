@@ -50,6 +50,9 @@ const ANCHORED_PANELS = [
     open: () => renderProblemFilterControls({ problemFilterButton: document.getElementById('problem-filter'),
       problemFilterMenu: document.getElementById('problem-menu') }),
     owner: 'runtime/utility-list-builders.js#renderProblemFilterControls' },
+  { name: 'Edits Queue filter', trigger: '[data-edits-queue-filter-toggle]', panel: '[data-edits-queue-filter-menu]', side: 'right', joined: true,
+    open: () => openEditsQueueFilter(),
+    owner: 'runtime/edits-queue-filter.js#renderEditsQueueFilter' },
   { name: 'settings choice list', trigger: '#choice', panel: '.settings-foobar-format-menu', side: 'left', joined: true,
     open: () => openUtilityChoiceDropdown(document.getElementById('choice'), { formats: ['One', 'Two'], selected: 'One', label: 'Choice', onSelect() {} }),
     owner: 'runtime/library-settings.js#openUtilityChoiceDropdown', places: 'runtime/library-settings.js#place' },
@@ -68,7 +71,7 @@ const NOT_AT_A_TRIGGER = {
   'runtime/modal-and-overlay-helpers.js#positionGalleryFocusGlow': 'the frame around a focused card',
   'runtime/album-details-components.js#animateAlbumDetailsCoverShuffle': 'a cover in its animation',
   'runtime/loop-range-controls.js#render': 'a handle on its track',
-  'runtime/problematic-files-virtual-list.js#renderPass': 'the room above and below the rows of a long list',
+  'runtime/problematic-files-virtual-list.js#spaceRows': 'the room above and below the rows of a long list',
   'runtime/virtual-artist-grid.js#<top-level>': 'the gallery cards in the fold',
   'runtime/gallery-card-component.js#probeGalleryGenrePills': 'genres measured out of sight',
   'runtime/gallery-main-interactions.js#openGalleryMainSurface': 'the phone drawer, under the app bar',
@@ -115,7 +118,7 @@ const STYLES = ['runtime/base-layout.css', 'runtime/account-menu.css', 'dialog-c
   'appearance-backgrounds.css', 'button-component.css', 'date-range-picker.css', 'search-input.css'];
 const SCRIPTS = ['button-component.js', 'runtime/trigger-anchor.js', 'runtime/gallery-main-components.js', GALLERY,
   'runtime/bootstrap-gallery-event-handlers.js', 'runtime/date-range-picker.js', 'runtime/browser-dialog-helpers.js', 'runtime/account-menu.js',
-  'runtime/library-settings.js', 'runtime/utility-loop-playback.js', 'runtime/utility-list-builders.js',
+  'runtime/library-settings.js', 'runtime/utility-loop-playback.js', 'runtime/utility-list-builders.js', 'runtime/edits-queue-filter.js',
   'runtime/utility-loaders-and-cover-lookup.js', 'runtime/hover-label.js'];
 
 function pageBody() {
@@ -153,6 +156,9 @@ function pageBody() {
         <div class="utility-loop-entry" style="width:90px">${button('speed', '1x', 'data-loop-speed-value-button="fixture"')}
           <div class="utility-loop-speed-menu" data-loop-speed-menu="fixture" hidden>${['0.5x', '1x', '2x'].map(speed => `<button aria-checked="${speed === '1x'}">${speed}</button>`).join('')}</div></div>
         ${button('period', 'Period')}
+        <div class="utility-problem-filter" id="queue-search" style="width:180px;padding-right:3px;display:flex;justify-content:flex-end">
+          ${button('queue-filter', 'Q', 'data-edits-queue-filter-toggle="1"')}
+          <div class="utility-problem-filter-menu" data-edits-queue-filter-menu role="listbox" hidden></div></div>
       </div><div id="dates" style="width:420px"></div></div>
     </main>
   </div>
@@ -185,6 +191,14 @@ async function mountAnchoredPanels(page) {
     window.cssEscape = value => CSS.escape(value);
     window.state = { ui: { recentSearchesLoaded: true, recentSearchQueries: ['harbour glass', 'copper tide'] }, view: { selected_artist: 'Quillmere', query: '' },
       utility: { problematicAlbums: [], problematicFilesComplete: true, completeProblemReasonTypes: ['Missing year'], selectedProblemFilters: [], problemDropdownOpen: true } };
+    // What the Edits Queue's filter takes from the queue (musicbrainz-corrections.js) and from the server.
+    window.editsQueue = { query: '', filter: { states: [], kinds: [] }, onlySelected: false, selected: new Set(),
+      searchBox: document.getElementById('queue-search') };
+    window.MUSICBRAINZ_CORRECTION_KINDS = { spacing: 'Spacing only' };
+    window.editsQueueUnsavedSaves = window.editsQueueUnsavedRows = window.editsQueueSelectedRows = window.editsQueueSelectedRests = () => [];
+    window.editsQueueRestChanges = () => 0;
+    window.readEditsQueueJson = async () => ({ ready: true, choices: [{ key: 'pending', states: ['state_pending'], left: [] }],
+      counts: [{ kind: 'spacing', state: 'state_pending', rows: 3, left_rows: 0 }] });
     window.usesMobilePageLayout = () => false;
     window.getTagEditorElements = () => ({ form: document.getElementById('tag-editor-form') });
     window.hydrateDeferredNonAlbumTracksForAlbumTypes = () => {};

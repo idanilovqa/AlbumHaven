@@ -1540,18 +1540,32 @@ class VirtualArtistGrid {
     return above > 0 && height > 0 ? { artworkFraction: above / height, offsetTop: 0 } : { artworkFraction: 0 };
   }
 
-  // The place the gallery came to rest at, read once after a scroll and kept until the next. A change between the
+  // The place the gallery came to rest at, read once after a scroll and kept until the next, or until the app itself
+  // brings the gallery to another (an album page closed, a place in the history). A change between the
   // wide and the phone layout has already given the cards their new size when scripts hear of it: read then, the
   // place is another album's.
   keepRestingPlace() {
-    if (this._restingPlace || !(this.scrollEl?.scrollTop > 0)) return;
+    if (!(this.scrollEl?.scrollTop > 0) || this.isAtRestingPlace()) return;
     const place = this.captureScrollAnchor({ asShareOfCard: true });
     if (place?.albumKey) this._restingPlace = place;
   }
 
+  // The kept card is still the one across the gallery's top edge, or first below it. A hidden gallery has not moved.
+  isAtRestingPlace() {
+    const place = this._restingPlace;
+    if (!place) return false;
+    const { top, height } = this.scrollEl.getBoundingClientRect();
+    if (!height) return true;
+    const card = this.anchoredCard(place)?.getBoundingClientRect();
+    return Boolean(card) && card.bottom >= top + 1 && card.top <= top + place.offsetTop + 2;
+  }
+
+  // None once the album has left its section: the change of layout then follows what stands at the top.
   getRestingPlace() {
     const place = this._restingPlace;
-    return place && this.sectionByRenderedKey?.has(place.sectionOccurrenceKey) ? place : null;
+    const albums = place && this.sectionByRenderedKey?.get(place.sectionOccurrenceKey)?.group?.albums;
+    return albums?.some(album => getAlbumRequestKey(album) === place.albumKey || getAlbumIdentity(album) === place.albumKey)
+      ? place : null;
   }
 
   applyScrollAnchorVisualPhase(nextPhase) {

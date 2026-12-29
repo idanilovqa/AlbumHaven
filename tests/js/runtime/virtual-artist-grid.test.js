@@ -1533,8 +1533,10 @@ function createSettleClockContext() {
 test('the place the gallery rested at outlives cards of another size, as the same share of the same card', () => {
   const { context, scrollEl, virtualGrid } = createSettleClockContext();
   const occurrence = 'artist:all:Anchor Artist:0';
-  virtualGrid.sectionByRenderedKey = new Map([[occurrence, { kind: 'artist' }]]);
+  const albums = [{ key: 'noted' }, { key: 'later' }];
+  virtualGrid.sectionByRenderedKey = new Map([[occurrence, { kind: 'artist', group: { albums } }]]);
   const card = (key, top, bottom) => context.createAlbumTitleButton(key, { top, bottom, height: bottom - top }, occurrence, key, '2001');
+  virtualGrid.anchoredCard = place => context.__albumTitleButtons.find(button => button.albumKey === place?.albumKey) || null;
   let reads = 0;
   const capture = virtualGrid.captureScrollAnchor;
   virtualGrid.captureScrollAnchor = function counted(...given) { reads += 1; return capture.apply(this, given); };
@@ -1558,8 +1560,49 @@ test('the place the gallery rested at outlives cards of another size, as the sam
   // Three quarters of the card were above the top, and are again: 75 of its 100 px.
   assert.equal(scrollEl.scrollTop, 1500 - 300 + 75);
 
+  // The scroll that restoring caused is the app's own: the place is kept, and not read again.
+  context.__albumTitleButtons = [card('noted', galleryTop - 75, galleryTop + 25), card('later', galleryTop + 65, galleryTop + 165)];
+  const ownScroll = () => {
+    virtualGrid._pendingStabilizationScroll = { generation: virtualGrid._stabilizeGeneration, scrollTop: scrollEl.scrollTop, scrollLeft: Number(scrollEl.scrollLeft || 0) };
+    virtualGrid.onScroll();
+    settle();
+  };
+  reads = 0;
+  ownScroll();
+  assert.equal(virtualGrid.getRestingPlace(), place);
+  assert.equal(reads, 0);
+
+  // The app brings the gallery to another album without a scroll of the user's: that is the place now.
+  scrollEl.scrollTop = 1500;
+  context.__albumTitleButtons = [card('noted', galleryTop - 300, galleryTop - 200), card('later', galleryTop - 40, galleryTop + 60)];
+  ownScroll();
+  assert.equal(virtualGrid.getRestingPlace().albumKey, 'later');
+  assert.equal(reads, 1);
+
+  // An album that has left its section is no place to go back to.
+  albums.pop();
+  assert.equal(virtualGrid.getRestingPlace(), null);
+  albums.push({ key: 'later' });
+  assert.equal(virtualGrid.getRestingPlace().albumKey, 'later');
+
   // The next scroll makes a place of its own.
+  virtualGrid._pendingStabilizationScroll = null;
   virtualGrid.onScroll();
+  assert.equal(virtualGrid.getRestingPlace(), null);
+});
+
+test('a gallery the app brings to an artist rests there, and a new view leaves the place behind', () => {
+  const { context, scrollEl, virtualGrid } = createSettleClockContext();
+  const groups = ['First', 'Second', 'Third'].map(artist => ({ artist, albums: Array.from({ length: 30 }, (_, index) => ({ key: `${artist}-${index}`, name: `${artist} ${index}` })) }));
+  virtualGrid.setGroups([], [], groups, { showArtistSectionHeaders: true });
+  assert.equal(virtualGrid.scrollToArtist('Second'), true);
+  assert.ok(scrollEl.scrollTop > 0);
+  assert.equal(virtualGrid.isPendingStabilizationScroll(), false, 'read like a scroll of the user\'s');
+  virtualGrid.captureScrollAnchor = () => ({ albumKey: 'Second-0', offsetTop: 0, sectionOccurrenceKey: virtualGrid.sections[1].renderedKey || [...virtualGrid.sectionByRenderedKey.keys()][1] });
+  virtualGrid.onScroll();
+  context.__scheduledBrowserTimeouts.findLast(timer => timer.delay === 96).callback();
+  assert.equal(virtualGrid.getRestingPlace()?.albumKey, 'Second-0');
+  virtualGrid.setGroups([], [], groups.slice(2), { showArtistSectionHeaders: true });
   assert.equal(virtualGrid.getRestingPlace(), null);
 });
 

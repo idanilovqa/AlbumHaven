@@ -424,7 +424,7 @@ class ScanCacheAdapter(Protocol):
         ...
 
     def load_folder_entries(
-        self, paths: set[str], *, gone_paths: Iterable[str] = (), gone_folders: Iterable[str] = (),
+        self, paths: set[str], *, gone_paths: Iterable[str] = (), gone_folders: Iterable[str] | None = (),
     ) -> tuple[dict[str, dict[str, object]], bool]:
         ...
 
@@ -1294,24 +1294,31 @@ class PostgresScanCacheAdapter:
         )
 
     def load_folder_entries(
-        self, paths: set[str], *, gone_paths: Iterable[str] = (), gone_folders: Iterable[str] = (),
+        self, paths: set[str], *, gone_paths: Iterable[str] = (), gone_folders: Iterable[str] | None = (),
     ) -> tuple[dict[str, dict[str, object]], bool]:
         """`load_file_entries` of a pass's files, and whether an album that holds a stored file at one of them, at a
-        path that is gone or in a folder that is gone can have a cover the user chose. The rows read answer for their
-        albums. Only a file they do not hold is looked up, by key: one that is gone, new or marked missing."""
+        path that is gone or in a folder that is gone can have a cover the user chose: one statement for both.
+        ``gone_folders`` None: a catch-up, which finds the gone files itself and mostly nothing to publish. It pays for
+        the entries alone. Their rows answer for their albums, and only a file they do not hold is looked up."""
+        params: dict[str, object] = {"source": _SOURCE, "paths": sorted(paths)}
+        ranges = _folder_ranges(("", folder) for folder in gone_folders or ())
+        touched = {"lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"]}
         with self._connect_to_database() as connection:
-            rows = [_row_mapping(row) for row in connection.execute(
-                _load_file_entries_sql(targeted_paths=True), {"source": _SOURCE, "paths": sorted(paths)},
-            ).fetchall()]
-            touches_user_covers = any(
-                row["cover_selection_origin"] == "user" or row["album_metadata"] is not None for row in rows)
-            unread = {*paths, *gone_paths}.difference(str(row["private_path"]) for row in rows)
-            ranges = _folder_ranges(("", folder) for folder in gone_folders)
-            if not touches_user_covers and (unread or ranges["folders"]):
-                touches_user_covers = bool(_user_cover_batch(connection, 0, by_files=True, params={
-                    "touched_paths": sorted(unread),
-                    "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
-                }))
+            if gone_folders is not None:
+                touched["touched_paths"] = sorted({*paths, *gone_paths})
+                rows = [_row_mapping(row) for row in connection.execute(
+                    _load_entries_and_touched_covers_sql(), {**params, **touched}).fetchall()]
+                touches_user_covers = bool(rows[0]["touches_user_covers"])
+                rows = [row for row in rows if row["private_path"] is not None]
+            else:
+                rows = [_row_mapping(row) for row in connection.execute(
+                    _load_file_entries_sql(targeted_paths=True), params).fetchall()]
+                touches_user_covers = any(
+                    row["cover_selection_origin"] == "user" or row["album_metadata"] is not None for row in rows)
+                touched["touched_paths"] = sorted(
+                    {*paths, *gone_paths}.difference(str(row["private_path"]) for row in rows))
+                if touched["touched_paths"] and not touches_user_covers:
+                    touches_user_covers = bool(_user_cover_batch(connection, 0, by_files=True, params=touched))
         entries = dict(hydrated for row in rows if (hydrated := _hydrated_file_entry(row)) is not None)
         return entries, touches_user_covers
 
@@ -11502,6 +11509,18 @@ def _track_paths_by_album(track_rows: Iterable[Mapping[str, object]]) -> dict[st
         if row.get("album_key"):
             paths.setdefault(str(row["album_key"]), []).append(str(row["track_key"]))
     return paths
+
+
+def _load_entries_and_touched_covers_sql() -> str:
+    """The stored entries at %(paths)s, each with ``touches_user_covers``: whether `_load_kept_user_covers_sql` finds
+    a choice by these files. One row without a path when no entry is stored."""
+    return f"""
+        with chosen as materialized (
+          select exists({_load_kept_user_covers_sql(by_files=True)}) as touches_user_covers
+        )
+        select chosen.touches_user_covers, stored.*
+        from chosen left join ({_load_file_entries_sql(targeted_paths=True).rstrip().removesuffix(";")}) stored on true
+    """
 
 
 def _user_cover_batch(

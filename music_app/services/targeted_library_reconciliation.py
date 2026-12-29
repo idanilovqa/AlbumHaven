@@ -443,7 +443,7 @@ class TargetedLibraryReconciler:
                     set(active_by_path),
                     gone_paths={*map(str, deleted_paths), *(str(move["source_path"]) for move in normalized_moves)},
                     # A catch-up finds its folders' gone files itself, below, and asks for their covers there.
-                    gone_folders=() if publish_only_changes else set().union(*source_subtrees.values()),
+                    gone_folders=None if publish_only_changes else set().union(*source_subtrees.values()),
                 )
                 if reuse_unchanged_entries else ({}, True)
             )

@@ -566,16 +566,22 @@ def test_live_the_reads_of_a_pass_find_the_choices_the_proof_would_ask_for(
         lookups.clear()
         entries, found = fixture.adapter.load_folder_entries(
             set(paths), gone_paths=gone_paths, gone_folders=gone_folders)
-        assert not lookups or gone_folders or {*paths, *gone_paths} - set(entries), "every file was already read"
+        assert (found, lookups) == (expected, []), (paths, gone_paths, gone_folders)
         ranges = _folder_ranges(("", gone) for gone in gone_folders)
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             asked = _user_cover_batch(connection, 0, by_files=True, params={
                 "touched_paths": [*paths, *gone_paths],
                 "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"]})
         assert bool(asked) == expected, (paths, gone_paths, gone_folders)
-        # The rows of the files read may also name a choice the proof has no file for (a remote cover).
-        assert found if expected else not found or (album in entries and metadata), (paths, gone_paths, gone_folders)
         assert entries == fixture.adapter.load_file_entries(set(paths))
+        if gone_folders:
+            continue
+        of_a_catch_up, found = fixture.adapter.load_folder_entries(
+            set(paths), gone_paths=gone_paths, gone_folders=None)
+        assert of_a_catch_up == entries
+        # The rows of the files read may also name a choice the proof has no file for (a remote cover).
+        assert found if expected else not found or (album in entries and metadata), (paths, gone_paths)
+        assert not lookups or {*paths, *gone_paths} - set(entries), "every file was already read"
     for path, present, answer in (
         (album, (), ((album,), keeps)), (other, (), ((other,), False)), (album, (album,), ((), False)),
     ):

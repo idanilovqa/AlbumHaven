@@ -437,7 +437,23 @@ class OneFileSteps(FileConversion):
         """Write the album's CUE sheet beside its file and index it; the readable reason it was not, or None. A
         replacement (``replace``) sets a sheet already there aside, as it is, as an inactive copy under the first free
         name (``inactive_copy``), recorded with the step and the write, and keeps its bytes for Undo. The write's
-        record id is added to ``recorded``."""
+        record id is added to ``recorded``.
+
+        Written and indexed under the album's reservation, as a split is: a tag save of the album holds the same one,
+        so the sheet waits for a save in flight and no save starts beside it."""
+        from music_app.services import save_tasks
+
+        reservation = save_tasks.acquire_structural_tag_edit_reservation(
+            save_tasks.structural_tag_edit_resource_keys(str(plan["album_key"]), {str(plan["path"])}))
+        if reservation is None:
+            return CUE_FAILED
+        try:
+            return self._write_cue_reserved(plan, replace=replace, recorded=recorded)
+        finally:
+            reservation.release()
+
+    def _write_cue_reserved(self, plan: Mapping[str, object], *, replace: bool,
+                            recorded: list[int] | None) -> str | None:
         library_id, album_key, audio = int(plan["library_id"]), str(plan["album_key"]), str(plan["path"])
         tracks = list(plan["tracks"])
         cue_path = cue_path_for(audio)

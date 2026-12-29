@@ -654,6 +654,43 @@ def test_the_cue_sheet_is_written_beside_the_file_indexed_and_recorded_with_its_
     assert (tmp_path / "Tidewater Hours.mp3").read_bytes() == b"audio"  # The audio is never touched.
 
 
+def test_the_cue_sheet_is_written_under_the_albums_reservation_as_a_split_is(tmp_path, monkeypatch):
+    """A tag save of the album holds the same reservation: the sheet waits for it, and no save starts beside it."""
+    from music_app.services import save_tasks
+
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    seen = []
+
+    class _Reservation:
+        def release(self):
+            seen.append(("released", sheet.exists()))
+
+    def acquire(keys):
+        seen.append(("reserved", sheet.exists(), keys))
+        return _Reservation()
+
+    monkeypatch.setattr(save_tasks, "acquire_structural_tag_edit_reservation", acquire)
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    plan = _plan(tmp_path)
+    assert steps.write_cue(plan) is None
+    assert seen == [("reserved", False, save_tasks.structural_tag_edit_resource_keys(plan["album_key"], {plan["path"]})),
+                    ("released", True)]
+    assert [step["state"] for step in database.steps.values()] == ["done"]
+
+
+def test_a_cue_sheet_that_fails_gives_the_albums_reservation_back(tmp_path, monkeypatch):
+    from music_app.services import save_tasks
+
+    released = []
+    monkeypatch.setattr(save_tasks, "acquire_structural_tag_edit_reservation",
+                        lambda _keys: type("Reservation", (), {"release": lambda self: released.append(True)})())
+    steps, _reconciled = _steps(_Database())
+    assert steps.write_cue(_plan(tmp_path)) is not None  # No file to write a sheet for.
+    assert released == [True]
+
+
 def _kept_tracks(database):
     tracks = database.written["tracks"]
     return tracks if isinstance(tracks, list) else json.loads(tracks)

@@ -160,8 +160,10 @@ def test_live_albums_are_read_batch_by_batch_and_again_only_after_a_pause(watche
                              " where album_key = %s", (lookup["album_key"],))
     assert tuple(counts.values()) == (0, 0)
     assert [(row["section"], row["grouping"]) for row in _run(
-        fixture, "select section, grouping from library.local_album_musicbrainz_correction_groups where album_key = %s",
-        (lookup["album_key"],))] == [("review", "sound_release")]
+        fixture, "select section, grouping from library.local_album_musicbrainz_correction_groups where album_key = %s"
+                 " order by section", (lookup["album_key"],))] == [
+                     # The queue's section it is listed in, and its state for the filter.
+                     ("review", "sound_release"), ("state_pending", "sound_release")]
     assert store.claim_approved(now=LATER, lease=LEASE) is None
     _run(fixture, "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
                   " disc_number, track_number, current_value, proposed_value, decision, decided_at) select library_id,"

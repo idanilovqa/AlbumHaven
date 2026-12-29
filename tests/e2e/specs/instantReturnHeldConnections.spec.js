@@ -130,8 +130,14 @@ test('FTC-IAR-W31 when the server holds every connection open and the browser ha
     await expect(library.galleryPage.appCopyOfflineNotice).toBeVisible();
     await expect.poll(() => visibleAlbumNames(library.galleryPage)).toEqual([ONE_ALBUM.album]);
 
+    // The cover counted here is the gallery's full-size art preload: the card's own picture is fetched, not an image
+    // request. It leaves 250 ms or more after the card is drawn, so it may follow `load`; both share one wait.
+    const waitEndsAt = Date.now() + LOAD_WAIT_MS;
     const loaded = await tab.waitForLoadState('load', { timeout: LOAD_WAIT_MS }).then(() => true, () => false);
-    const record = { asked: pictures.asked(), loaded, waiting: pictures.waiting() };
+    const settled = await expect.poll(() => coversOf(pictures.asked()).length > 0 && pictures.waiting().length === 0, {
+      timeout: Math.max(1, waitEndsAt - Date.now()), intervals: [100],
+    }).toBe(true).then(() => true, () => false); // Kept in the record; the checks below say what is missing.
+    const record = { asked: pictures.asked(), loaded, settled, waiting: pictures.waiting() };
     await testInfo.attach('pictures.json', { body: JSON.stringify(record, null, 2), contentType: 'application/json' });
     expect(record.asked, 'the page asks for its icon').toContain(PAGE_ICON);
     expect(coversOf(record.asked).length, 'and for a cover').toBeGreaterThan(0);

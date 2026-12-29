@@ -5776,14 +5776,19 @@ test('choosing an artist in the tree retires the Loose Tracks page without movin
   assert.equal(vm.runInContext('mobilePageState.pages.length', context), 0);
 });
 
-test('the album menu asks MusicBrainz about the album by its key, not by its loaded track paths', () => {
+test('the album menu is whole when it opens: its MusicBrainz entries stand last, and nothing joins it later', () => {
   const { context } = loadHelper();
-  const asked = [];
   context.isMobileClient = () => false;
   context.usesMobilePageLayout = () => false;
-  context.appendAlbumMenuMusicBrainzInfoItem = (menu, album) => asked.push([menu.albumContext === album, album?.key]);
+  context.buildAlbumMenuMusicBrainzItems = () => ['<button data-album-card-action="musicbrainz-search-album"></button>'];
+  context.buildAlbumMenuMusicBrainzInfoItems = (shown) => [
+    `<button data-album-card-action="musicbrainz-album-info" data-for="${shown.key}"></button>`];
+  // An entry added once the menu is open would move it under the pointer.
+  context.appendAlbumMenuMusicBrainzInfoItem = () => assert.fail('the menu takes no entry after it opens');
   const album = { key: 'band::fog signals', album: 'Fog Signals', artist: 'Harbourline',
     tracks: [{ path: 'tok-1' }, { path: 'tok-2' }] };
   context.showAlbumCardContextMenu(10, 10, album);
-  assert.deepEqual(asked, [[true, 'band::fog signals']]);
+  const menu = context.document.getElementById('album-card-context-menu');
+  assert.equal(menu.hidden, false);
+  assert.match(menu.innerHTML, /musicbrainz-search-album.*musicbrainz-album-info" data-for="band::fog signals"><\/button>$/s);
 });

@@ -66,6 +66,7 @@ from music_app.services.musicbrainz_enrichment import (
     _Earliness,
     _MEDIAN_ALIKE,
     _better_fitting_group,
+    other_recordings,
     _date_order,
     _length_fit,
     _fetch_tracks,
@@ -88,6 +89,7 @@ from music_app.services.musicbrainz_track_order import (
     exchanged_songs,
     file_runs,
     lengths_agree_in_place,
+    on_release_discs,
     pair_copies,
     pair_tracks,
     release_signals,
@@ -187,6 +189,8 @@ from music_app.services.tracklist_sections import (
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
                           13: "all", 14: "uncertain", 15: "parts", 16: "uncertain", 17: "discs", 18: "uncertain"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
+# The reason of a job that asks MusicBrainz nothing: the releases stored for its albums say whose they are (0967).
+CERTAIN_ALBUM_ARTIST = "certain_album_artist"
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
 _BASE_REQUESTS = 40
@@ -203,6 +207,9 @@ _OWNER_CHECK_EVIDENCE = frozenset({"artist_differs"})
 # and at whatever speed (matcher 16). Lengths and count carry it: titles alone never do.
 _WHOLE_TRACKLIST = frozenset({"track_list", "track_count", "durations"})
 _CERTAIN_WITH_WHOLE_TRACKLIST = frozenset({"artist_differs", "renamed_track", "speed_shifted"})
+# Under another title and another credit, fewer songs than this without the year prove no release by themselves: it
+# waits for approval ("few_songs", matcher 19).
+_SONGS_ALONE = 5
 
 
 def certainty_marker(state: object, signals) -> tuple[str | None, list[str] | None]:
@@ -217,7 +224,8 @@ def certainty_marker(state: object, signals) -> tuple[str | None, list[str] | No
     short = found & (_CAUTIOUS_EVIDENCE | _OWNER_CHECK_EVIDENCE)
     if state == "release":
         if _WHOLE_TRACKLIST <= found:
-            short -= _CERTAIN_WITH_WHOLE_TRACKLIST - ({"artist_differs"} if "headed_works" in found else set())
+            short -= _CERTAIN_WITH_WHOLE_TRACKLIST - (
+                {"artist_differs"} if found & {"headed_works", "few_songs"} else set())
         if "renamed_track" not in found:
             short -= {"bonus_extras"}
         if "numbered_gaps" in found:
@@ -398,9 +406,45 @@ def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror
             if larger.get(kept):
                 outcome[kept] = {**(outcome.get(kept) or {}), **larger[kept]}
     for whole, album, result in zip(albums, folded, outcome.get("albums") or []):
+        _pair_second_run(album, result, (outcome.get("releases") or {}).get(result.get("release_mbid") or ""))
         pair_copies(album, (result.get("edition") or {}).get("track_pairing"))
         _pair_second_copy(whole, result)
     return outcome
+
+
+# What an album compared as one disc of its release says of the files past that disc.
+_ONE_DISC_SIGNALS = frozenset({"superset", "bonus_extras", "incomplete", "partial_copy", "closest_edition"})
+
+
+def _pair_second_run(album: dict[str, object], result: dict[str, object], release: dict[str, object] | None) -> None:
+    """An album without disc tags whose numbers start again, decided with files left over: where the release's
+    discs hold every file at its own number (``on_release_discs``), each is that disc's track, not an extra song.
+    Its pairing keeps the files' own tag places; nothing is asked."""
+    pairing = (result.get("edition") or {}).get("track_pairing")
+    tracks = album.get("tracks") or []
+    if result.get("state") != "release" or not release or pairing is None or len(pairing) >= len(tracks):
+        return
+    placed = on_release_discs(tracks, release)
+    paired = pair_tracks(placed, release) if placed else None
+    by_length = paired["unconfirmed"] if paired else []
+    if by_length:
+        # A file under another title at its own place, by its length: it pairs, so that it is on its disc as the others
+        # are, and the match is less than certain for it ("lengths_proven").
+        titles = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track.get("title")
+                  for medium in release.get("media") or [] for track in medium.get("tracks") or []}
+        paired = pair_tracks([{**track, "title": titles[(track["disc_number"], int(track["track_number"]))]}
+                              if index in by_length else track for index, track in enumerate(placed)], release)
+    if not paired or paired["quality"] != "order_exact" or paired["unpaired"] or paired["unconfirmed"]:
+        return
+    result["edition"] = _edition_fields(paired, placed, release)
+    result["disc_position"] = None
+    whole = len(tracks) == sum(len(medium.get("tracks") or []) for medium in release.get("media") or [])
+    result["signals"] = sorted(set(result.get("signals") or ()) - _ONE_DISC_SIGNALS | {"track_list"}
+                               | ({"track_count"} if whole else {"incomplete"})
+                               | ({"lengths_proven"} if by_length else set()))
+    for entry in paired["pairing"] + paired["missing"]:
+        if "disc_number" in entry:
+            entry["disc_number"] = 1
 
 
 def _one_list(album: dict[str, object]) -> dict[str, object]:
@@ -506,11 +550,16 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
                 and _fetch_tracks(evidence, album, mirror) is None:
             break
 
+    held: dict[object, list[dict[str, object]]] = {}
+    for album, evidence in zip(albums, candidate["albums"]):
+        held.setdefault((evidence.get("group") or {}).get("id"), []).append(album)
     for album, evidence, titled in zip(albums, candidate["albums"], candidate["titled"]):
         signals = evidence.get("signals") or set()
         if _CERTAIN_SIGNALS <= signals and "incomplete" not in signals and not evidence.get("disc") \
                 and evidence.get("release_id"):
-            evidence.update(_better_fitting_group(album, evidence, titled, mirror) or {})
+            evidence.update(_better_fitting_group(
+                album, evidence, titled, mirror,
+                contested=any(other_recordings(album, other) for other in held[evidence["group"]["id"]])) or {})
     results = [_decision(album, evidence) for album, evidence in zip(albums, candidate["albums"])]
     releases: dict[str, dict[str, object]] = {}
     # Every album none of the artist's own groups is titled like: the release-group index by title and
@@ -2100,7 +2149,9 @@ def _sample_unresolved(albums: list[dict[str, object]], results: list[dict[str, 
                 "incomplete" in signals or not signals & {"durations", "lengths_unknown"}):
             continue
         if not own:
-            found["signals"] = sorted(set(found["signals"]) | {"artist_differs"})
+            few = found.get("title_agreement") == "tracks" and "year" not in signals \
+                and len(albums[index].get("tracks") or []) < _SONGS_ALONE
+            found["signals"] = sorted(signals | {"artist_differs"} | ({"few_songs"} if few else set()))
         results[index] = found
         releases[release["id"]] = release
     for index in {*unresolved[_MAX_SAMPLED_ALBUMS:], *unasked}:
@@ -2961,6 +3012,11 @@ class MusicBrainzAlbumReleaseProcessor:
         from music_app.services.musicbrainz_waiting_albums import CONTINUES, settle_waiting, waiting_first
 
         job_id = int(job["id"])
+        if job.get("reason") == CERTAIN_ALBUM_ARTIST:
+            self._repository.store_certain_album_artists(job_id=job_id, worker_id=worker_id, observed_at=observed_at)
+            self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
+                                    observed_at=observed_at)
+            return {"processed": True, "state": "succeeded", "job_id": job_id}
         outcomes, unasked = [], False
         try:
             contexts = self._repository.load_context(job_id=job_id, worker_id=worker_id)

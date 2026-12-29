@@ -8,12 +8,16 @@ choice still wins and the artist's own re-check keeps it. Recorded outcomes only
 """
 from __future__ import annotations
 
+import json
 from datetime import timedelta
+from pathlib import Path
 
+from music_app.services import musicbrainz_release_identity as identity
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_album_flags_postgres import _run
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, OTHER, RELEASE, _outcome, _seed
 
+LISTED_AGAIN = next((Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob("0967_*.sql"))
 SECOND = "00000000-0000-4000-8000-0000000000a9"
 
 
@@ -163,3 +167,197 @@ def test_a_split_artists_album_whose_files_are_all_gone_is_never_looked_up(monke
 
     assert "Elsewhere" not in seen
     assert _state(setup_url) == (None, None, 2)
+
+
+def _certain(credit, *, name="Other", title="Elsewhere", signals=("durations", "track_count", "track_list"),
+             quality="order_exact", joined=False):
+    """Elsewhere is ``title``, credited to ``credit``, its tracks paired as ``quality``."""
+    def outcome(context):
+        result = _found(credit)(context)
+        for album in result["albums"]:
+            if album["local_title"] == "Elsewhere":
+                album.update(signals=list(signals), edition={
+                    "match_quality": quality, "track_pairing": [], "track_order_differs": quality != "order_exact",
+                    "unpaired_release_positions": [], "track_order_cause": None, "file_runs": [],
+                    "no_matching_edition": False})
+        for release in (result.get("releases") or {}).values():
+            release["title"] = title
+            one = {"name": name, "artist_mbid": credit, "join_phrase": " & " if joined else ""}
+            release["artist_credit"] = [one, {**one, "name": "Fen Ash", "join_phrase": ""}] if joined else [one]
+        return result
+    return outcome
+
+
+def _unmatched(setup_url, ids, name="Other"):
+    """The album's artist has no MusicBrainz match."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_artist_musicbrainz_matches set state = 'per_album', artist_mbid = null"
+                           " where local_artist_id = %s", (ids["other"],))
+        connection.execute("update library.local_artists set name = %s where id = %s", (name, ids["other"]))
+        connection.commit()
+
+
+def test_a_certain_album_of_an_unmatched_artist_is_its_releases_artists_and_follows_that_release(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _unmatched(setup_url, ids)
+
+    _run(monkeypatch, repository, ids, _certain(OTHER))
+    assert _state(setup_url)[1] == (OTHER, "automatic", "release")
+    # Looked up again, now as that artist's album: it stays.
+    _run(monkeypatch, repository, ids, _certain(OTHER), at=NOW + timedelta(days=1))
+    assert _state(setup_url)[1] == (OTHER, "automatic", "release")
+    # No longer certain: the identity it gave ends.
+    _run(monkeypatch, repository, ids, _certain(OTHER, signals=("track_count", "track_list", "closest_edition")),
+         at=NOW + timedelta(days=2))
+    assert _state(setup_url)[1] is None
+    # The artist itself gains no match from one album.
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select artist_mbid from library.local_artist_musicbrainz_matches"
+                                  " where local_artist_id = %s", (ids["other"],)).fetchone()["artist_mbid"] is None
+
+
+def test_an_album_gets_no_identity_from_an_unsure_joined_or_otherwise_titled_release(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _unmatched(setup_url, ids)
+    for day, outcome in enumerate((
+            _certain(OTHER, signals=("track_count", "track_list", "closest_edition")), _certain(OTHER, quality="reordered"),
+            _certain(OTHER, title="Night Ferries"), _certain(OTHER, joined=True))):
+        _run(monkeypatch, repository, ids, outcome, at=NOW + timedelta(days=day))
+        assert _state(setup_url)[1] is None
+    # A tag joining the credited artist with another keeps both names.
+    _unmatched(setup_url, ids, "Other & Fen Ash")
+    _run(monkeypatch, repository, ids, _certain(OTHER), at=NOW + timedelta(days=9))
+    assert _state(setup_url)[1] is None
+
+
+def test_another_name_of_a_certain_album_is_never_shown_by_its_artist_alone(monkeypatch):
+    """The name in place of the tag comes from the change the Edits Queue lists, which can be undone, alone."""
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _unmatched(setup_url, ids, "Harbour Lights")
+    _run(monkeypatch, repository, ids, _certain(OTHER))
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = connection.execute("select artist_mbid::text, tag_differs from library.local_album_artist_identities"
+                                    " where album_key = 'rel-else'").fetchone()
+    assert (stored["artist_mbid"], stored["tag_differs"]) == (OTHER, False)
+
+
+def _list_again(setup_url):
+    """The jobs 0967 queues, by reason and owner."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        connection.execute(LISTED_AGAIN.read_text(encoding="utf-8"))
+        connection.commit()
+        return [(row["reason"], row["local_artist_id"]) for row in connection.execute(
+            "select reason, local_artist_id from ops.metadata_enrichment_jobs order by id").fetchall()]
+
+
+def test_a_certain_album_decided_before_takes_its_artist_without_a_request(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _unmatched(setup_url, ids)
+    _run(monkeypatch, repository, ids, _certain(OTHER))
+    with isolatedPostgres._connect(setup_url) as connection:  # As an earlier version left it.
+        connection.execute("delete from library.local_album_artist_identities")
+        connection.commit()
+
+    assert _list_again(setup_url) == [("certain_album_artist", ids["other"])]
+
+    def asked(*_args, **_kwargs):
+        raise AssertionError("this job looks nothing up")
+    monkeypatch.setattr(identity, "resolve_album_releases", asked)
+    monkeypatch.setattr(repository, "load_context", asked)
+    processor = identity.MusicBrainzAlbumReleaseProcessor(repository=repository, client=object(),
+                                                          now=lambda: NOW + timedelta(days=1))
+    assert processor.process_next(worker_id="w")["state"] == "succeeded"
+    assert _state(setup_url)[1] == (OTHER, "automatic", "release")
+    assert _list_again(setup_url) == [], "nothing is left to ask"
+
+
+def test_an_album_two_rules_name_is_looked_up_once(monkeypatch):
+    """Two crossed titles on a certain album of an artist without a match: one job, the one that asks."""
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _unmatched(setup_url, ids)
+    _run(monkeypatch, repository, ids, _certain(OTHER))
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_artist_identities")
+        media = [{"position": 1, "tracks": [{"position": 1, "title": "Song 2"}, {"position": 2, "title": "Song 1"}]}]
+        connection.execute("update integration.musicbrainz_releases set media = %s::jsonb where mbid = %s",
+                           (json.dumps(media), RELEASE))
+        tracks = connection.execute("select id, track_number from library.local_tracks where track_key like 'rel-else-%%'"
+                                    " order by track_number").fetchall()
+        connection.execute("update library.local_album_musicbrainz_releases set track_pairing = %s::jsonb"
+                           " where album_key = 'rel-else'", (json.dumps([
+                               {"local_track_id": track["id"], "release_disc": 1, "release_position": track["track_number"]}
+                               for track in tracks]),))
+        connection.commit()
+    assert _list_again(setup_url) == [("release_rules_19", ids["other"])]
+
+
+def test_being_looked_up_again_changes_nothing_a_person_chose_or_approved(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _unmatched(setup_url, ids)
+    _run(monkeypatch, repository, ids, _certain(OTHER))
+    tables = ("local_album_musicbrainz_releases", "local_album_artist_identities",
+              "local_album_musicbrainz_correction_decisions")
+
+    def chosen():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [[dict(row) for row in connection.execute(
+                f"select * from library.{table} where album_key = 'rel-else' order by 1, 2, 3, 4").fetchall()]
+                for table in tables]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                           " values (%s, 'Fen Ash', %s)", (SECOND, NOW))
+        connection.execute("update library.local_album_musicbrainz_releases set decision_source = 'manual'"
+                           " where album_key = 'rel-else'")
+        connection.execute("update library.local_album_artist_identities set decision_source = 'manual',"
+                           " artist_mbid = %s, evidence = '{\"method\": \"owner\"}'::jsonb where album_key = 'rel-else'", (SECOND,))
+        for decision, title in (("approved", "Song One"), ("undone", "Song Uno")):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+                " disc_number, track_number, current_value, proposed_value, decision, decided_at, local_track_id)"
+                " select albums.library_id, albums.album_key, 'title', 1, 1, 'Song 1', %s, %s, %s, tracks.id"
+                " from library.local_albums albums join library.local_tracks tracks"
+                " on tracks.album_id = albums.id and tracks.track_number = 1"
+                " where albums.album_key = 'rel-else'", (title, decision, NOW))
+        connection.commit()
+    before = chosen()
+    assert [len(rows) for rows in before] == [1, 1, 2]
+
+    for day, outcome in enumerate((_certain(OTHER), _certain(OTHER, title="Night Ferries", quality="reordered"),
+                                   _certain(OTHER, signals=("track_count", "closest_edition"))), 1):
+        _run(monkeypatch, repository, ids, outcome, at=NOW + timedelta(days=day))
+        assert chosen() == before
+    assert _list_again(setup_url) == [], "an album a person decided is on no list"
+
+
+def test_only_albums_whose_artist_change_applied_by_itself_are_compared_again(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for key, kind, mode in (("rel-cedar", "album_artist_renamed", "auto"), ("rel-harbor", "case", "auto"),
+                                ("rel-else", "album_artist_renamed", "review")):
+            connection.execute("insert into library.local_album_musicbrainz_correction_rows (library_id, album_key,"
+                               " field, current_value, proposed_value, kind, mode) select library_id, album_key,"
+                               " 'album_artist', 'Ada North', 'Fen Ash', %s, %s from library.local_albums"
+                               " where album_key = %s", (kind, mode, key))
+        connection.commit()
+    _list_again(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        marked = connection.execute(
+            "select albums.album_key, runs.total_albums from library.musicbrainz_correction_refresh_marks marks"
+            " join library.musicbrainz_correction_refresh_runs runs on runs.id = marks.run_id"
+            " join library.local_albums albums on albums.id = marks.album_id where runs.reason = 'rules-22'").fetchall()
+    assert [(row["album_key"], row["total_albums"]) for row in marked] == [("rel-cedar", 1)]
+
+
+def test_which_credit_names_an_albums_artist():
+    from music_app.services.musicbrainz_release_identity_postgres import names_album_artist
+
+    row = {"artist_mbid": OTHER, "canonical_name": "Ada North", "credited_name": "Ada North", "local_name": "A. North",
+           "title": "Quiet Harbour", "release_title": "Quiet Harbour"}
+    assert names_album_artist(row) and names_album_artist({**row, "local_name": None})
+    assert names_album_artist({**row, "local_name": "North & Vale", "canonical_name": "North & Vale",
+                               "credited_name": "North & Vale"})
+    assert not names_album_artist({**row, "local_name": "Ada North & Fen Ash"})
+    assert not names_album_artist({**row, "release_title": "Night Ferries"})
+    assert not names_album_artist({**row, "artist_mbid": "89ad4ac3-39f7-470e-963a-56509c546377"})

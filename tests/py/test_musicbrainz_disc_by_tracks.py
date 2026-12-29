@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from music_app.services.musicbrainz_enrichment import _match_tracks_alone
-from music_app.services.musicbrainz_release_identity import _decision
+from music_app.services.musicbrainz_release_identity import _decision, certainty_marker
 
 SET = "5d1b7e2a-0c4f-4a8e-9b1c-0000000000b1"
 SINGLE = "5d1b7e2a-0c4f-4a8e-9b1c-0000000000b2"
@@ -122,3 +122,64 @@ def test_equal_lengths_under_other_titles_are_no_evidence_without_the_year_every
     album, evidence = _translated(**unlike)
 
     assert _decision(album, evidence)["state"] == "unresolved"
+
+
+class GroupMirror:
+    """An artist's groups, one release each: (title, songs)."""
+
+    def __init__(self, groups):
+        self.groups, self.calls, self.remaining = groups, [], 50
+
+    def call(self, method, group_id, **_kwargs):
+        self.calls.append(method)
+        self.remaining -= 1
+        songs = self.groups[int(group_id[-2:])][1]
+        tracks = [{"position": n, "title": title, "length": seconds * 1000} for n, (title, seconds) in enumerate(songs, 1)]
+        if method == "release_group_tracks":
+            return {"classification": "complete", "release_id": f"release-{group_id[-2:]}", "tracks": tracks}
+        assert method == "release_group_editions"
+        return {"classification": "complete", "releases": [
+            {"id": f"release-{group_id[-2:]}", "date": "2023", "media": [{"position": 1, "tracks": tracks}]}]}
+
+
+BRIGHT = [("Glass Lantern", 241), ("Cold Harbour", 318), ("Ninth Wave", 205), ("Low Orbit", 277), ("Salt Road", 190),
+          ("Paper Moon", 260)]
+
+
+def _by_songs(*groups, songs=BRIGHT):
+    """The decision and its marker for an album ("Songs of the Clear Day") against an artist's groups titled otherwise."""
+    mirror = GroupMirror(groups)
+    candidate = {"mbid": "artist", "albums": [_open()], "release_browse": [
+        {"id": f"release-{n:02d}", "title": title, "release_group_id": f"5d1b7e2a-0c4f-4a8e-9b1c-0000000003{n:02d}",
+         "date": "2023", "discs": [{"position": 1, "title": "", "format": "CD", "track_count": len(listed)}]}
+        for n, (title, listed) in enumerate(groups)]}
+    album = {**_album("Songs of the Clear Day", songs), "year": 2023}
+    _match_tracks_alone(candidate, [album], mirror)
+    result = _decision(album, candidate["albums"][0])
+    return result["state"], result.get("release_mbid"), certainty_marker(result["state"], result["signals"]), len(mirror.calls)
+
+
+def _off(count, by=40):
+    return [(title, seconds + (by if n < count else 0)) for n, (title, seconds) in enumerate(BRIGHT)]
+
+
+def test_a_release_titled_otherwise_with_every_song_and_most_lengths_waits_for_approval():
+    state, release, marker, calls = _by_songs(("Bright Hours", _off(2)))
+    assert (state, release, marker) == ("release", "release-00", ("cautious", ["closest_edition"]))
+    assert calls <= 2, "the group's tracks, and at most its editions"
+    # Every length too: the release for certain, as before.
+    assert _by_songs(("Bright Hours", BRIGHT))[:3] == ("release", "release-00", (None, None))
+    # Of two such releases the one more lengths fit, and one that fits whole before both.
+    assert _by_songs(("Bright Hours", _off(3)), ("Bright Days", _off(1)))[1] == "release-01"
+    assert _by_songs(("Bright Hours", _off(2)), ("Bright Days", BRIGHT))[1:3] == ("release-01", (None, None))
+
+
+def test_a_release_titled_otherwise_is_none_without_its_songs_or_half_its_lengths():
+    other = [(f"Clear {title}", seconds) for title, seconds in _off(2)]
+    one_shared = [BRIGHT[0]] + [(f"Song {n}", 100 + n) for n in range(5)]
+    swapped = [_off(2)[1], _off(2)[0], *_off(2)[2:]]
+    for listed in (_off(4), one_shared, swapped, [*_off(2)[:5], ("Other Song", 260)], other):
+        assert _by_songs(("Songs of Another Day", listed))[0] == "unresolved", listed
+    numbered = [(f"Track {n}", seconds) for n, (_title, seconds) in enumerate(BRIGHT, 1)]
+    listed = [(title, seconds + (40 if n < 2 else 0)) for n, (title, seconds) in enumerate(numbered)]
+    assert _by_songs(("Bright Hours", listed), songs=numbered)[0] == "unresolved"

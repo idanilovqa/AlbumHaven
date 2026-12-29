@@ -6179,6 +6179,23 @@ def test_tag_save_writes_files_still_in_the_album_and_skips_one_that_moved(app, 
     assert moved.read_bytes() == b"original tags"
 
 
+def test_a_save_asked_for_whole_changes_nothing_once_one_of_its_files_moved(app, asgi_app, monkeypatch, tmp_path):
+    from starlette.requests import Request
+
+    routes, stays, moved, stale = _moved_file_save(app, monkeypatch, tmp_path)
+    monkeypatch.setattr(routes, "handle_edit_tags_request", lambda **_options: pytest.fail("nothing to write"))
+    request = Request({"type": "http", "app": asgi_app, "method": "POST", "path": "/utilities/edit-tags",
+                       "headers": [], "query_string": b""})
+    payload, status = asyncio.run(routes.run_edit_tags_payload(request, {
+        "confirmed": True, "album": stale,
+        "updates": {str(stays): {"title": "Night Tide"}, str(moved): {"title": "Copper Bay"}},
+    }, history_scope=None, all_or_nothing=True))
+
+    assert status == 409 and payload["error_code"] == "tag_edit_files_moved"
+    assert payload["moved_files"] == ["02 - Moved.mp3"]
+    assert stays.read_bytes() == moved.read_bytes() == b"original tags"
+
+
 def test_tag_save_whose_every_file_moved_changes_nothing(app, asgi_app, monkeypatch, tmp_path):
     routes, _stays, moved, stale = _moved_file_save(app, monkeypatch, tmp_path)
     monkeypatch.setattr(routes, "handle_edit_tags_request", lambda **_options: pytest.fail("nothing to write"))

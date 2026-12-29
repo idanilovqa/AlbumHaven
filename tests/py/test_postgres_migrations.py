@@ -456,6 +456,13 @@ def baseline_sql() -> str:
     return BASELINE_MIGRATION.read_text(encoding="utf-8")
 
 
+def test_no_two_migrations_make_a_temporary_table_of_one_name():
+    """A new database takes every migration in one transaction, where a table "on commit drop" stays until its end."""
+    made = [name for path in MIGRATIONS_DIR.glob("*.sql") for name in re.findall(
+        r"^create temp(?:orary)? table (?:if not exists )?(\w+)", path.read_text(encoding="utf-8"), re.MULTILINE | re.IGNORECASE)]
+    assert len(made) > 1 and sorted(made) == sorted(set(made))
+
+
 def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered():
     migration_names = sorted(
         path.name
@@ -477,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-360:] == [
+    assert migration_names[-361:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -838,6 +845,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0959_index_albums_with_selected_covers.sql",
         "0963_queue_applied_joins_whose_songs_left.sql",
         "0966_store_discogs_genre_pill_names.sql",
+        "0967_ask_again_the_albums_release_rules_19_can_change.sql",
     ]
 
 

@@ -43,6 +43,7 @@ from pathlib import Path
 
 from music_app.services import musicbrainz_history as history
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
+from music_app.services.musicbrainz_correction_kinds import comparable, plain_letters
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.storage_devices import own_new_name
 
@@ -367,6 +368,19 @@ def _read_bytes(path: str) -> bytes | None:
         return Path(path).read_bytes()
     except OSError:
         return None
+
+
+def trades_places(rows: Sequence[Mapping[str, object]]) -> bool:
+    """Whether a tag write's fields gave one file the title or the number another file gave up (a track order): put
+    back in part, two files would hold one."""
+    for field in ("title", "track_number"):
+        changed = [(row["track_id"], *(plain_letters(comparable(row[side])) or str(row[side] or "").strip()
+                                       for side in ("old_value", "new_value")))
+                   for row in rows if row["field"] == field]
+        taken = {new: track for track, old, new in changed if new and new != old}
+        if any(old != new and taken.get(old, track) != track for track, old, new in changed):
+            return True
+    return False
 
 
 class HistoryUndo:
@@ -714,7 +728,8 @@ class HistoryUndo:
         if self._write_tags is None:
             return "Writing to files is turned off on this server."
         album = {**record["album"], "library_id": record["library_id"]}
-        if not await self._write_tags(album, record["album_key"], updates, actor_account_id):
+        if not await self._write_tags(album, record["album_key"], updates, actor_account_id,
+                                      all_or_nothing=trades_places(record["rows"])):
             return "The tags could not be put back."
         return None
 

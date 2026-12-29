@@ -311,7 +311,6 @@ def test_a_version_scoped_to_parts_re_checks_only_titles_naming_one_without_a_re
     real = done.matching_done_sql("albums", "decision")
     monkeypatch.setattr(stored, "RELEASE_MATCHER_SCOPES", {7: "all", 8: "uncertain", 9: "parts"})
     monkeypatch.setattr(stored, "RELEASE_MATCHER_VERSION", 9)
-    monkeypatch.setattr(done, "RELEASE_MATCHER_VERSION", 9)
     # Its statement was written with the real versions when the module was loaded.
     assert done._DONE_SQL.count(real) == 1
     monkeypatch.setattr(done, "_DONE_SQL", done._DONE_SQL.replace(real, done.matching_done_sql("albums", "decision")))
@@ -362,6 +361,11 @@ def test_a_version_scoped_to_parts_re_checks_only_titles_naming_one_without_a_re
     assert not decided("Harbour", "release", quality="order_exact", note="with instrumental bonus disc", version=9)
     # What an older version left is asked again as before.
     assert decided("Harbour", "release", version=7, quality="reordered")
+    # A later version whose albums a migration lists asks none of these again by itself.
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_SCOPES", {7: "all", 8: "uncertain", 9: "parts", 10: "listed"})
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_VERSION", 10)
+    assert not decided("Harbour Vol. 2", "release_group", version=9)
+    assert decided("Harbour Vol. 2", "release_group", version=8)
 
 
 def test_an_owners_manual_release_choice_is_never_replaced(monkeypatch):

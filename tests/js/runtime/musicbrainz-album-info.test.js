@@ -51,29 +51,45 @@ const info = (extra = {}) => ({ album: { album_key: 'k1', title: 'Harbour Lights
   identity: null, release: null, unlinked: false, discogs_release: null, suggestions: [], revision: 'r1', ...extra });
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
-function menu() {
-  const inserted = [];
-  return { hidden: false, albumContext: { key: 'k1' }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
-}
-
 // MusicBrainz Info verifies with its own client, so it is offered while no lookup can run (enrichment off)
 // and the Search items, which start one, are not.
-test('the album menu offers MusicBrainz Info also while no lookup can run, worded by whether the album has an ID', async () => {
-  const target = (extra) => ({ 'GET /api/musicbrainz/lookups/target?album_key=k1': { status: 200, body: { target: {
-    album_key: 'k1', artist_has_mbid: true, album_has_mbid: false, identity_editable: true, ...extra } } } });
-  for (const [extra, expected] of [
-    [{}, 'Add MusicBrainz Release Group ID'], [{ album_has_mbid: true }, 'Edit MusicBrainz ID'], [{ identity_editable: false }, null],
+test('the album menu offers MusicBrainz Info also while no lookup can run, worded by what the page holds, asking nothing', () => {
+  for (const [album, editable, expected] of [
+    [{ key: 'k1' }, true, 'Add MusicBrainz Release Group ID'],
+    [{ key: 'k1', has_musicbrainz_id: true }, true, 'Edit MusicBrainz ID'],
+    // An opened album names its release; a card's own mark, set by a save, goes first.
+    [{ key: 'k1', musicbrainz_release: { release_group_mbid: GROUP } }, true, 'Edit MusicBrainz ID'],
+    [{ key: 'k1', has_musicbrainz_id: false, musicbrainz_release: { release_group_mbid: GROUP } }, true,
+      'Add MusicBrainz Release Group ID'],
+    [{ key: 'k1', has_musicbrainz_id: true }, false, null],
+    [{ has_musicbrainz_id: true }, true, null],
   ]) {
-    const { context } = loadContext({ responses: target(extra) });
-    const shown = menu();
-    await context.appendAlbumMenuMusicBrainzInfoItem(shown, shown.albumContext);
-    const html = shown.inserted.join('');
+    const { context, requests } = loadContext();
+    context.AlbumHavenCapabilities = { allows: (action) => editable && action === 'library.album_identity.edit' };
+    const html = [...context.buildAlbumMenuMusicBrainzInfoItems(album)].join('');
     assert.doesNotMatch(html, /musicbrainz-search/, 'no Search items while no lookup can run');
     if (expected) {
       assert.match(html, new RegExp(`data-album-card-action="musicbrainz-album-info">${expected}<`));
     } else {
-      assert.doesNotMatch(html, /musicbrainz-album-info/);
+      assert.equal(html, '');
     }
+    assert.deepEqual(requests, []);
+  }
+});
+
+test('a save from an album\'s menu words that album\'s next menu', async () => {
+  const album = { key: 'k1' };
+  for (const [change, expected] of [[{ reference: GROUP }, true], [{ clear: true }, false]]) {
+    const { context } = loadContext({ responses: {
+      'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info() } } });
+    context.wireMusicBrainzAlbumInfo = () => () => change;
+    context.showAppFormDialog = async (options) => {
+      options.onMount({}, {});
+      await options.onSubmit();
+      return 'saved';
+    };
+    await context.openMusicBrainzAlbumInfo('k1', album);
+    assert.equal(album.has_musicbrainz_id, expected);
   }
 });
 
@@ -96,6 +112,23 @@ test('S1: a matched album shows its release and the band it belongs to, each a M
   assert.doesNotMatch(html, /on-page-alert/);
 });
 
+test('an album with a release and no artist of its own names every artist the release credits', () => {
+  const { context } = loadContext();
+  const credits = [{ name: 'Tidewater', artist_mbid: BAND, artist_name: 'Tidewater Signal', join_phrase: ' & ' },
+    { name: 'Ada North', artist_mbid: PREVIOUS, artist_name: 'Ada North', join_phrase: '' }];
+  const html = context.buildMusicBrainzAlbumInfoHtml(info({ release: RELEASE_ROW, credits }));
+  assert.match(text(html), /This album belongs to Tidewater Signal &amp; Ada North/);
+  assert.doesNotMatch(text(html), /No MusicBrainz artist match was found/);
+  assert.match(html, new RegExp(`href="https://musicbrainz.org/artist/${BAND}"`));
+  assert.match(html, new RegExp(`href="https://musicbrainz.org/artist/${PREVIOUS}"`));
+  // The album's own artist comes first; a release crediting nobody known leaves the plain line.
+  const own = text(context.buildMusicBrainzAlbumInfoHtml(info({ release: RELEASE_ROW, identity: IDENTITY, credits })));
+  assert.match(own, /This album belongs to Harbourline \(Swedish trio\)/);
+  assert.doesNotMatch(own, /Tidewater Signal/);
+  assert.match(text(context.buildMusicBrainzAlbumInfoHtml(info({ release: RELEASE_ROW, credits: [] }))),
+    /No MusicBrainz artist match was found/);
+});
+
 test('S2: an unmatched album says so in the compact info note and keeps its band line', () => {
   const html = loadContext().context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY }));
   assert.match(text(html), /^Add MusicBrainz release/);
@@ -116,6 +149,50 @@ test('S2b: stored candidates are a stacked identity table under a sub-heading, a
   assert.match(text(html), /5 of 8 tracks agree/);
   assert.match(html, /aria-label="MusicBrainz release group candidates"/);
   assert.match(html, new RegExp(`data-open-musicbrainz-url="https://musicbrainz.org/release-group/${GROUP}"`));
+});
+
+const openedPage = (html) => html.match(/data-musicbrainz-info-action>.*?data-open-musicbrainz-url="([^"]*)"/s)[1];
+
+test('the field\'s link opens the page of what its ID is, and a bare ID of unknown kind opens none', () => {
+  const { context } = loadContext();
+  const shown = (release, value) => context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, release }), value);
+  assert.equal(openedPage(shown(RELEASE_ROW)), `https://musicbrainz.org/release/${RELEASE}`);
+  assert.equal(openedPage(shown({ ...RELEASE_ROW, state: 'release_group', release_mbid: null })),
+    `https://musicbrainz.org/release-group/${GROUP}`);
+  // A typed ID the app has not verified: no page is guessed, the action is disabled.
+  const typed = shown(RELEASE_ROW, PREVIOUS);
+  assert.equal(openedPage(typed), '');
+  assert.match(typed.match(/data-musicbrainz-info-action>.*?<\/span>/s)[0], /disabled/);
+  assert.equal(openedPage(shown(null, PREVIOUS)), '');
+  // A pasted page address names its own kind.
+  assert.equal(openedPage(shown(null, `https://musicbrainz.org/release/${RELEASE}?x=1`)), `https://musicbrainz.org/release/${RELEASE}`);
+  assert.equal(openedPage(shown(null, `musicbrainz.org/release-group/${GROUP}`)), `https://musicbrainz.org/release-group/${GROUP}`);
+});
+
+test('typing keeps the link honest: the stored ID keeps its kind, another bare ID waits for its answer', async () => {
+  const { context } = loadContext({ responses: { 'POST /api/musicbrainz/albums/identity/verify': { status: 200, body: {
+    status: 'ok', entity: 'release', title: 'Other', year: 2001, credits: [], release_group_mbid: GROUP, release_mbid: PREVIOUS,
+    tracklist: { agrees: true }, artist_line: { case: 'belongs', previous: null } } } } });
+  const handlers = {};
+  const node = () => ({ textContent: '', innerHTML: '', classList: { toggle: () => {} } });
+  const input = { value: RELEASE };
+  const nodes = { '[data-musicbrainz-info-reference]': input, '[data-musicbrainz-info-helper]': node(),
+    '[data-musicbrainz-info-result]': node(), '[data-musicbrainz-info-action]': node() };
+  const timers = [];
+  context.setTimeout = (run) => timers.push(run);
+  context.clearTimeout = () => {};
+  context.wireMusicBrainzAlbumInfo({ querySelector: (selector) => nodes[selector],
+    addEventListener: (name, handler) => { handlers[name] = handler; } },
+  { setSubmitEnabled: () => {} }, info({ identity: IDENTITY, release: RELEASE_ROW }), 'k1');
+  const link = () => nodes['[data-musicbrainz-info-action]'].innerHTML.match(/data-open-musicbrainz-url="([^"]*)"/)[1];
+  const type = (value) => { input.value = value; handlers.input({ target: input }); };
+  type(PREVIOUS);
+  assert.equal(link(), '', 'not verified yet: no page');
+  timers.pop()();
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(link(), `https://musicbrainz.org/release/${PREVIOUS}`, 'verified as a release');
+  type(RELEASE);
+  assert.equal(link(), `https://musicbrainz.org/release/${RELEASE}`, 'the stored release again');
 });
 
 test('S7: a stored Discogs release is shown read-only in its own section', () => {
@@ -141,6 +218,14 @@ test('a verified reference names what saving changes for this album', () => {
     release_mbid: RELEASE, tracklist: { local_count: 7, remote_count: 9, agrees: false },
     artist_line: { case: 'belongs', previous: null } }));
   assert.match(differs, /This album has 7 tracks; the release lists 9/);
+});
+
+test('the window opens as a wide form', async () => {
+  const { context, dialogs } = loadContext({ responses: {
+    'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info() } } });
+  await context.openMusicBrainzAlbumInfo('k1');
+  assert.equal(dialogs[0].width, 'wide');
+  assert.equal(dialogs[0].mode, undefined, 'a form with Save, not a reading form');
 });
 
 test('opening reads once into a phone-sheet dialog, and Cancel writes nothing', async () => {

@@ -7661,28 +7661,6 @@
       "rollback": "Read every open kind's first page with the opening again (edits_queue_sections without _first_screen_kinds) and remove watchEditsQueueUnreadKinds; this entry is removed with it."
     },
     {
-      "id": "js:runtime/musicbrainz-lookups.js#appendAlbumMenuMusicBrainzInfoItem",
-      "action": "Read one album's target by its key when its menu opens, to word and add MusicBrainz Info",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-lookups.js#appendAlbumMenuMusicBrainzInfoItem:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-lookups.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/lookups/target"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/musicbrainz-lookups.js#dismissMusicBrainzLookupBatch",
       "action": "fetch requests installed by dismissMusicBrainzLookupBatch",
       "entrypoints": [

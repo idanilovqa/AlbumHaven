@@ -45,7 +45,13 @@ from music_app.services.musicbrainz_cover_credits_postgres import (
     WORK_ORIGINALS_BATCH,
     store_recording_works,
 )
-from music_app.services.musicbrainz_evidence import has_non_latin_letters
+from music_app.services.musicbrainz_evidence import (
+    SPECIAL_PURPOSE_ARTISTS,
+    collaboration_participants,
+    fold,
+    has_non_latin_letters,
+    title_agreement,
+)
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import (
@@ -400,6 +406,16 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             mark_copies(connection, params["job_id"], [album for row in rows for album in row["albums"]], self._config)
         return rows
 
+    def store_certain_album_artists(self, *, job_id: int, worker_id: str, observed_at: datetime) -> None:
+        """The artists the leased job's albums take from the certain releases stored for them. Nothing is asked."""
+        params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True)}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                album_ids = [int(_row_mapping(row)["id"])
+                             for row in connection.execute(_LEASED_JOB_ALBUMS, params).fetchall()]
+                if album_ids:
+                    _store_certain_album_artists(connection, album_ids, _aware_utc(observed_at))
+
     def record(self, *, job_id: int, worker_id: str, outcomes: list[dict[str, object]], observed_at: datetime) -> int:
         """Store the release groups and releases seen with the series each is part of, then
         each compared album's decision. A library owner's manual choice is kept; albums no longer
@@ -451,6 +467,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 if album_ids:
                     connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
                         "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
+                    _store_certain_album_artists(connection, album_ids, observed)
                     # An album decided as one file holding its whole release: its file is measured in the
                     # background to find the gaps between its songs (one_file_levels_jobs).
                     from music_app.services.one_file_levels_jobs import queue_one_file_levels
@@ -1503,14 +1520,14 @@ _UPSERT_DISCOGS_LINKS = """
 # version that re-checks everything; before the last "uncertain" one, any but a release whose tracks pair in
 # order; else one without a release of an album whose title or edition names a number, or a release of a group with one
 # whose title or note says "instrumental" (read by the group, musicbrainz_releases_release_group_idx).
-def older_matcher_sql(albums: str, decision: str, *, all_before: str, uncertain_before: str, version: str) -> str:
+def older_matcher_sql(albums: str, decision: str, *, all_before: str, uncertain_before: str, parts_before: str) -> str:
     return f"""({decision}.matcher_version < {all_before}
          or ({decision}.matcher_version < {uncertain_before}
              and not ({decision}.state = 'release' and {decision}.match_quality is not distinct from 'order_exact'
                       and {decision}.certainty_tier is null))
          or ({decision}.matcher_version < {last_scoped("discs")} and {decision}.state = 'release'
              and {decision}.main_disc_source is distinct from 'single_disc' and {decision}.main_disc_source is not null)
-         or ({decision}.matcher_version < {version} and case when {decision}.state <> 'release'
+         or ({decision}.matcher_version < {parts_before} and case when {decision}.state <> 'release'
              then concat_ws(' ', {albums}.title, {albums}.metadata ->> 'edition') ~ '{PART_IN_TITLE}'
              -- As a value: the planner may answer an exists() by reading every release.
              else (select true from integration.musicbrainz_releases noted
@@ -1525,7 +1542,7 @@ def last_scoped(scope: str) -> int:
 
 
 _OLDER_MATCHER_SQL = older_matcher_sql("albums", "releases", all_before="%(recheck_all_before)s",
-                                       uncertain_before="%(recheck_uncertain_before)s", version="%(matcher_version)s")
+                                       uncertain_before="%(recheck_uncertain_before)s", parts_before="%(recheck_parts_before)s")
 
 def _never_asked_sql(asked: str) -> str:
     """An album without a decision (``albums`` left joined to ``releases``) is due, but one the user unlinked never gets
@@ -1836,6 +1853,89 @@ _FILE_SPLIT_ALBUMS_BY_RELEASE = """
     where suggestions.library_id = filed.library_id and suggestions.album_key = filed.album_key
 """
 
+_LEASED_JOB_ALBUMS = """
+    select albums.id
+    from ops.metadata_enrichment_jobs job
+    join library.local_albums albums on albums.library_id = job.library_id and """ + _job_albums_sql("job") + """
+    where job.id = %(job_id)s and job.state = 'leased' and job.lease_owner = %(worker_id)s
+"""
+# The looked-up albums whose release is certain, in exact order and credited to one artist, while their own artist
+# has no MusicBrainz match: that credit is the album's identity, never its artist's (two albums decide an artist).
+_CERTAIN_ALBUM_CREDITS = """
+    select albums.library_id, albums.album_key, albums.title, releases.title as release_title,
+           credited.artist_mbid::text as artist_mbid, remote.canonical_name, decisions.release_mbid::text as release_mbid,
+           releases.artist_credit -> 0 ->> 'name' as credited_name,
+           coalesce(nullif(btrim(albums.metadata ->> 'album_artist'), ''), local_artists.name) as local_name
+    from library.local_albums albums
+    join library.local_album_musicbrainz_releases decisions
+      on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+     and decisions.state = 'release' and decisions.decision_source = 'automatic'
+     and decisions.certainty_tier is null and decisions.match_quality = 'order_exact'
+    join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+    cross join lateral (select (releases.artist_credit -> 0 ->> 'artist_mbid')::uuid as artist_mbid) credited
+    join integration.musicbrainz_artists remote on remote.mbid = credited.artist_mbid
+    left join library.local_artists local_artists
+      on local_artists.library_id = albums.library_id and local_artists.id = albums.artist_id
+    left join library.local_album_artist_identities identities
+      on identities.library_id = albums.library_id and identities.album_key = albums.album_key
+    where albums.id = any(%(album_ids)s::bigint[]) and jsonb_array_length(releases.artist_credit) = 1
+      -- With its identity stored, the album is looked up as that artist's.
+      and case when identities.album_key is null then decisions.artist_mbid is null
+               else identities.decision_source = 'automatic' and identities.evidence ? 'certain_album' end
+"""
+# An album no longer certain, or certain of another artist, loses or changes what its release gave it; an identity
+# chosen by hand or found by the artist's own check is never touched. ``tag_differs`` would show the artist's name in
+# place of the tag at once: left false, another name is shown and written only as the change the Edits Queue lists.
+_REPLACE_CERTAIN_ALBUM_ARTISTS = """
+    with wanted as (
+      select * from jsonb_to_recordset(%(rows)s::jsonb)
+        as rows(library_id bigint, album_key text, artist_mbid uuid, release_mbid uuid)
+    ), removed as (
+      delete from library.local_album_artist_identities identities
+      using library.local_albums albums
+      where albums.id = any(%(album_ids)s::bigint[])
+        and identities.library_id = albums.library_id and identities.album_key = albums.album_key
+        and identities.decision_source = 'automatic' and identities.evidence ? 'certain_album'
+        and not exists (select 1 from wanted where wanted.library_id = identities.library_id
+                                               and wanted.album_key = identities.album_key)
+    )
+    insert into library.local_album_artist_identities as identities (
+      library_id, album_key, artist_mbid, decision_source, evidence, tag_differs, matcher_version, created_at, updated_at)
+    select library_id, album_key, artist_mbid, 'automatic',
+           jsonb_build_object('method', 'release', 'release_mbid', release_mbid, 'certain_album', true), false,
+           %(matcher_version)s, %(observed_at)s, %(observed_at)s
+    from wanted
+    on conflict (library_id, album_key) do update
+    set artist_mbid = excluded.artist_mbid, evidence = excluded.evidence,
+        matcher_version = excluded.matcher_version, updated_at = excluded.updated_at
+    where identities.decision_source = 'automatic' and identities.evidence ? 'certain_album'
+      and (identities.artist_mbid, identities.evidence) is distinct from (excluded.artist_mbid, excluded.evidence)
+"""
+
+
+def names_album_artist(row: dict[str, object]) -> bool:
+    """Whether a certain album's one credited artist is the album's own: a real artist, on a release titled as the
+    album is, and not one of several the album's tag joins ("Ada North & Fen Ash" keeps both names)."""
+    if str(row["artist_mbid"]) in SPECIAL_PURPOSE_ARTISTS:
+        return False
+    names = {fold(row.get(key)) for key in ("canonical_name", "credited_name")} - {""}
+    if fold(row.get("local_name")) not in names and names & {
+            fold(part) for part in collaboration_participants(row.get("local_name"))}:
+        return False
+    return title_agreement(row.get("title"), row.get("release_title"), tuple(
+        str(row[key]) for key in ("local_name", "canonical_name") if row.get(key))) is not None
+
+
+def _store_certain_album_artists(connection, album_ids: list[int], observed: datetime) -> None:
+    """The looked-up albums' own artist identities from their certain releases: two keyed statements."""
+    found = [_row_mapping(row) for row in connection.execute(_CERTAIN_ALBUM_CREDITS, {"album_ids": album_ids}).fetchall()]
+    rows = [{key: row[key] for key in ("library_id", "album_key", "artist_mbid", "release_mbid")}
+            for row in found if names_album_artist(row)]
+    connection.execute(_REPLACE_CERTAIN_ALBUM_ARTISTS, {
+        "rows": json.dumps(rows), "album_ids": album_ids, "observed_at": observed,
+        "matcher_version": RELEASE_MATCHER_VERSION})
+
+
 _LOOKED_UP_ALBUMS = """
     select albums.id, albums.library_id, albums.album_key, unlinks.album_key is not null as unlinked
     from library.local_albums albums
@@ -1890,6 +1990,7 @@ def _enqueue_params(*, reason: str, observed_at: datetime, force: bool,
             "job_kind": JOB_KIND, "matcher_version": RELEASE_MATCHER_VERSION, "force": bool(force),
             "weekly": bool(weekly),
             "recheck_all_before": last_scoped("all"), "recheck_uncertain_before": last_scoped("uncertain"),
+            "recheck_parts_before": last_scoped("parts"),
             "local_artist_ids": None if local_artist_ids is None else [_positive_id(i) for i in local_artist_ids]}
 
 

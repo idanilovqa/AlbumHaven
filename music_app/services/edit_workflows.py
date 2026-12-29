@@ -858,6 +858,7 @@ def _handle_edit_tags_request_after_reservation(
     narrow_tag_edit_intent: Callable[[str, list[str]], None] | None = None,
     settle_failed_tag_edit_intent: Callable[[str, dict[str, str]], None] | None = None,
     validate_proposals: Callable | None = None,
+    all_or_nothing: bool = False,
     check_rating_choice: Callable[[JsonDict], object] | None = None,
     album_rating_writer: object | None = None,
     reservation_wait_ms: float = 0.0,
@@ -1134,10 +1135,10 @@ def _handle_edit_tags_request_after_reservation(
         # EDIT-TAGS-PARTIAL-SAVE (owner decisions, 2026-12-08): the tracks that can be saved are saved. An edit that
         # moves tracks between albums is saved partly only when every failed file is missing from disk (a file that
         # is there but not saved would stay behind as a second album). A batch of problem suggestions is never
-        # saved partly: its outcome is reported for the whole batch.
+        # saved partly: its outcome is reported for the whole batch. Nor is a save asked for whole (``all_or_nothing``).
         keep_saved_files=(
             None
-            if validate_proposals is not None
+            if validate_proposals is not None or all_or_nothing
             else _is_missing_file
             if exception_updates
             or any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(repairs) for _path, _entry, repairs in repair_jobs)

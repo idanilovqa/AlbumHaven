@@ -1175,6 +1175,39 @@ def test_files_numbered_alphabetically_by_title_say_so():
     assert pair_tracks(_local(SWAPPED), _release(CHOSEN))["cause"] is None
 
 
+def _titled(places):
+    """The album in order, the title of each place in ``places`` taken from the place it maps to."""
+    return _local(titles=[TITLES[places.get(index, index)] for index in range(12)])
+
+
+def test_titles_on_the_wrong_songs_of_an_album_in_order_say_so():
+    # Three titles moved round and two exchanged, every length its own place's and far from the named song's.
+    paired = pair_tracks(_titled({0: 1, 1: 2, 2: 0, 4: 5, 5: 4}), _release(CHOSEN))
+    assert (paired["quality"], paired["cause"]) == ("order_exact", "titles_on_wrong_files")
+    assert [(item["track_number"], item["release_position"]) for item in paired["pairing"]] == [
+        (number, number) for number in range(1, 13)]
+    # The negatives: every title its own song's, and one song titled as another that keeps its title too.
+    assert pair_tracks(_local(), _release(CHOSEN))["cause"] is None
+    assert pair_tracks(_titled({4: 5}), _release(CHOSEN))["cause"] is None
+
+
+def test_two_songs_of_about_equal_length_under_each_others_titles_are_never_marked_in_order():
+    # 290 s and 291 s: each file fits the song its title names as well, so the lengths do not say which title is
+    # wrong. The titles pair them, as another order to approve; equal lengths name no cause at all.
+    release = _release(CHOSEN)
+    for second in (290, 291):
+        release["media"][0]["tracks"][11]["length"] = second * 1000
+        local = _titled({10: 11, 11: 10})
+        local[11]["duration_seconds"] = second
+        paired = pair_tracks(local, release)
+        assert paired["quality"] == "reordered"
+        assert second == 291 or paired["cause"] is None
+    # Beside them, three titles truly on the wrong songs do not mark the album in order either.
+    local = _titled({0: 1, 1: 2, 2: 0, 10: 11, 11: 10})
+    local[11]["duration_seconds"] = 291
+    assert pair_tracks(local, release)["quality"] != "order_exact"
+
+
 def test_title_tags_crossed_between_files_whose_audio_is_in_place_say_so():
     # The Glass Pond and Only for the Tide run 290 s and 296 s: each file's audio fits its own slot,
     # while its title names the other track (within a title pair's 3 %).

@@ -2028,6 +2028,44 @@ export class GalleryActions {
       && point.y >= last.y && point.y <= last.y + last.height;
   }
 
+  // An album's menu from the frame it opens: every list of entries and every size it showed while open, and the
+  // MusicBrainz requests the page sent meanwhile. A menu that is whole at once has one list, one size and no request.
+  async watchAlbumContextMenuOpen(albumName) {
+    const { page } = this.galleryPage;
+    const { contextMenu } = this.galleryPage.albumCard;
+    // The menu's element is made by its first use.
+    await this.openAlbumContextMenu(albumName);
+    await this.dismissAlbumContextMenu();
+    await contextMenu.evaluate((menu) => {
+      const shown = { entries: new Set(), sizes: new Set() };
+      const read = () => {
+        if (menu.hidden || !menu.childElementCount) return;
+        shown.entries.add([...menu.querySelectorAll('button')].map((item) => item.textContent.trim()).join(' | '));
+        const box = menu.getBoundingClientRect();
+        shown.sizes.add(`${Math.round(box.width)} x ${Math.round(box.height)}`);
+      };
+      new MutationObserver(read).observe(menu, { attributes: true, childList: true, subtree: true });
+      window.albumMenuShown = { shown, read };
+    });
+    const requests = [];
+    const record = (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/api/musicbrainz/lookups/target')) requests.push(`${request.method()} ${pathname}`);
+    };
+    page.on('request', record);
+    await this.openAlbumContextMenu(albumName);
+    // Longer than the request a late entry waited for took.
+    await page.waitForTimeout(1500);
+    page.off('request', record);
+    const shown = await page.evaluate(() => {
+      window.albumMenuShown.read();
+      const { entries, sizes } = window.albumMenuShown.shown;
+      return { entries: [...entries].map((list) => list.split(' | ')), sizes: [...sizes] };
+    });
+    await this.dismissAlbumContextMenu();
+    return { ...shown, requests };
+  }
+
   async chooseAlbumContextMenuItem(albumName, label) {
     await this.openAlbumContextMenu(albumName);
     await this.galleryPage.albumCard.contextMenuItem(label).click();

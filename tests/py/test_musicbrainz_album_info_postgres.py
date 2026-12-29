@@ -64,6 +64,60 @@ def test_opening_reads_the_album_and_writes_nothing(album):
     assert album["rows"]("select 1 from app.security_audit_events where reason_code like 'musicbrainz_album_info%'") == []
 
 
+def test_the_album_names_its_artist_from_its_own_identity_then_its_artists_match_then_its_release(album):
+    # An album belongs to an artist the application knows from any of three places; the window names the first.
+    read = lambda: album["repository"].read(album_key="info-album", actor_account_id=album["account"])["identity"]
+    where = f"library_id = {album['library_id']}"
+    album["rows"]("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at) values"
+                  f" ('{BAND}', 'Harbourline', now()), ('{GUEST}', 'Tidewater Signal', now()),"
+                  f" ('{PREVIOUS}', 'Harbourline (UK)', now()) on conflict (mbid) do nothing returning mbid")
+    album["rows"]("insert into integration.musicbrainz_release_groups (mbid, title, primary_type, first_release_date,"
+                  f" refreshed_at) values ('{GROUP}', 'Harbour Lights', 'Album', '1998', now())"
+                  " on conflict (mbid) do nothing returning mbid")
+    assert read() is None
+
+    # A release crediting two artists, for an album the application knows no artist of: both are named.
+    album["rows"]("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, release_date,"
+                  f" artist_credit, refreshed_at) values ('{RELEASE}', '{GROUP}', 'Harbour Lights', '1998',"
+                  f" '[{{\"name\": \"Tidewater\", \"artist_mbid\": \"{GUEST}\", \"artist_name\": \"Tidewater Signal\","
+                  f" \"join_phrase\": \" & \"}}, {{\"name\": \"Harbourline\", \"artist_mbid\": \"{BAND}\","
+                  f" \"artist_name\": \"Harbourline\", \"join_phrase\": \"\"}}]'::jsonb, now())"
+                  " on conflict (mbid) do nothing returning mbid")
+    album["rows"]("insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                  " release_group_mbid, release_mbid, signals, decision_source, matcher_version, observed_at)"
+                  f" values ({album['library_id']}, 'info-album', 'release', '{GROUP}', '{RELEASE}',"
+                  " '{track_list}', 'automatic', 18, now()) returning album_key")
+    whole = album["repository"].read(album_key="info-album", actor_account_id=album["account"])
+    assert whole["identity"] is None
+    assert [(part["artist_mbid"], part["artist_name"], part["join_phrase"]) for part in whole["credits"]] == [
+        (GUEST, "Tidewater Signal", " & "), (BAND, "Harbourline", "")]
+    album["rows"](f"delete from library.local_album_musicbrainz_releases where {where} returning album_key")
+
+    # Only the album's release names an artist.
+    album["rows"]("insert into library.local_album_musicbrainz_releases (library_id, album_key, state, artist_mbid,"
+                  " release_group_mbid, signals, decision_source, matcher_version, observed_at)"
+                  f" values ({album['library_id']}, 'info-album', 'release_group', '{GUEST}', '{GROUP}',"
+                  " '{track_list}', 'automatic', 18, now()) returning album_key")
+    assert (read()["artist_mbid"], read()["name"], read()["decision_source"]) == (GUEST, "Tidewater Signal", None)
+
+    # The album's artist is matched, and the album has no identity of its own.
+    album["rows"]("insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid,"
+                  f" state, decision_source, evidence_summary) values ({album['library_id']}, {album['artist_id']},"
+                  f" '{BAND}', 'matched', 'automatic', 'test') returning local_artist_id")
+    assert (read()["artist_mbid"], read()["name"]) == (BAND, "Harbourline")
+
+    album["rows"]("insert into library.local_album_artist_identities (library_id, album_key, artist_mbid,"
+                  f" decision_source, evidence, tag_differs, matcher_version) values ({album['library_id']},"
+                  f" 'info-album', '{PREVIOUS}', 'manual', '{{}}'::jsonb, false, 18) returning album_key")
+    assert (read()["artist_mbid"], read()["name"], read()["decision_source"]) == (PREVIOUS, "Harbourline (UK)", "manual")
+
+    # An artist whose name stands for several is no match of the album's.
+    album["rows"](f"delete from library.local_album_artist_identities where {where} returning album_key")
+    album["rows"](f"update library.local_artist_musicbrainz_matches set state = 'per_album', artist_mbid = null"
+                  f" where {where} and local_artist_id = {album['artist_id']} returning state")
+    assert read()["artist_mbid"] == GUEST
+
+
 def test_the_discogs_release_a_per_album_lookup_found_is_shown_and_the_artist_fallbacks_comes_first(album):
     read = lambda: album["repository"].read(album_key="info-album", actor_account_id=album["account"])
     before = read()

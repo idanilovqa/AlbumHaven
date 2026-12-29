@@ -14,6 +14,7 @@ from music_app.models.library import Album, Track
 from music_app.services.library import (
     COPY_DURATION_TOLERANCE_SECONDS,
     album_to_dict,
+    disc_folder_number,
     get_album_duplicate_sources,
 )
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
@@ -130,6 +131,62 @@ def test_copies_in_disc_subfolders_of_one_album_folder_count_per_disc():
     sources = _sources(tracks)
 
     assert [(source.get("copy_format"), source["track_count"]) for source in sources] == [("FLAC", 2), ("MP3", 2)]
+
+
+# Sibling disc folders of one album folder are its discs, whatever their files' disc tags say: a disc of other
+# versions of the first disc's songs (the same numbers, titles and lengths, and no disc tag) is no copy of it.
+SET = Path("Music") / "Larkspur Profundo" / "The Lanterns Followed Us"
+LANTERN_SONGS = [(f"Lantern Song {number}", 180 + number) for number in range(1, 16)]
+
+
+def _disc_file(folder, number, title, duration, *, disc=None, extension="mp3"):
+    return Track(
+        path=SET / folder / f"{number:02d} {title}.{extension}", title=title, track_number=number, disc_number=disc,
+        duration_seconds=duration, album="The Lanterns Followed Us", album_artist="Larkspur Profundo",
+        artist="Larkspur Profundo", year=1995,
+    )
+
+
+def _disc(folder, songs=LANTERN_SONGS, **options):
+    return [_disc_file(folder, number, title, duration, **options)
+            for number, (title, duration) in enumerate(songs, start=1)]
+
+
+def test_a_disc_folder_of_other_versions_without_a_disc_tag_is_no_copy_of_the_first_disc():
+    instrumental = [*LANTERN_SONGS[:12], ("Lantern Song Thirteen", 193)]
+
+    sources = get_album_duplicate_sources(Album(
+        key="larkspur profundo::the lanterns followed us", name="The Lanterns Followed Us",
+        album_artist="Larkspur Profundo", tracks=[
+            *_disc("CD1 - The Lanterns Followed Us", disc=1),
+            *_disc("CD2 - Acoustic Tracks", [(f"Porch Take {number}", 150 + number) for number in range(1, 5)]),
+            *_disc("CD3 - Instrumental Tracks", instrumental),
+        ]))
+
+    assert sources == [], "three discs of one release, 15 + 4 + 13 files"
+
+
+@pytest.mark.parametrize("folders,expected", [
+    ((("FLAC", "flac"), ("MP3", "mp3")), [None, None]),
+    ((("CD1 - The Lanterns Followed Us", "flac"), ("CD1 - The Lanterns Followed Us", "mp3")), ["FLAC", "MP3"]),
+    ((("CD1", "flac"), ("CD1 (mp3)", "mp3")), ["FLAC", "MP3"]),
+], ids=["a-folder-per-format", "two-formats-in-one-disc-folder", "the-same-disc-in-two-folders"])
+def test_a_second_copy_of_one_disc_stays_a_copy(folders, expected):
+    sources = get_album_duplicate_sources(Album(
+        key="larkspur profundo::the lanterns followed us", name="The Lanterns Followed Us",
+        album_artist="Larkspur Profundo",
+        tracks=[track for folder, extension in folders for track in _disc(folder, extension=extension)]))
+
+    assert [source.get("copy_format") for source in sources] == expected
+    assert [source["track_count"] for source in sources] == [15, 15]
+
+
+@pytest.mark.parametrize("folder,number", [
+    ("CD1", 1), ("cd 2", 2), ("Disc 2", 2), ("Disk-3", 3), ("CD3 - Instrumental Tracks", 3),
+    ("The Lanterns Followed Us", None), ("Recorded 1995", None), ("ABCD1", None),
+])
+def test_a_disc_folder_names_its_disc_number(folder, number):
+    assert disc_folder_number(SET / folder / "01 Lantern Song 1.mp3") == number
 
 
 def test_folder_duplicates_keep_their_unlabelled_folder_tabs():

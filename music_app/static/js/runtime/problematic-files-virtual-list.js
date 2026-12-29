@@ -320,12 +320,13 @@
       if (disposed) return;
       const keepsLength = !scrollsItself && barHeld(list);
       if (keepsLength && !heldLength && spacerGeometry) holdLength(list.getBoundingClientRect().height);
+      const stride = getStride();
+      // Read before a held list gives up its length: until its spacers are set below, the page would be too short.
+      const place = readViewport();
       if (!keepsLength && heldLength) {
         holdLength(0);
         spacerGeometry = '';
       }
-      const stride = getStride();
-      const place = readViewport();
       const { offset, viewport } = place;
       const range = mountedRange(place);
       const beforeSize = range.start * stride;

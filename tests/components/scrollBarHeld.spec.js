@@ -176,8 +176,9 @@ test('SCROLL-BAR-HELD: last rows taller than the held list are clipped at its to
   await page.addScriptTag({ path: LIST });
   const bar = await page.evaluate(() => {
     const scroller = document.getElementById('scroller');
-    // The list is measured by its first, low rows; its last ones are four times as tall, and hide what they cannot show.
-    const items = Array.from({ length: 36 }, (_, index) => ({ key: `row-${index}`, height: index < 20 ? 37 : 150 }));
+    // The list is as long as its first, low rows make it; its last ones are four times as tall, and hide what they
+    // cannot show.
+    const items = Array.from({ length: 36 }, (_, index) => ({ key: `row-${index}`, height: index < 24 ? 37 : 150 }));
     const list = ProblematicFilesVirtualList.create({ list: document.getElementById('list'), rowStride: 37,
       renderRow: (item) => `<div data-row="${item.key}" data-height="${item.height}" style="overflow:hidden"><div style="height:${item.height}px">${item.key}</div></div>` });
     list.render(items, '');

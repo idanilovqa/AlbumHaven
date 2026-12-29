@@ -5,14 +5,18 @@ The library's entry is no copy of the file: a title can come from the file's nam
 Real files and the real reader and writer: a stand-in that keeps one text per field cannot show the difference."""
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
+from mutagen import MutagenError
 from mutagen.easyid3 import EasyID3
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3
 from mutagen.mp4 import MP4, MP4Cover
+from PIL import Image
 
 from music_app.routes import api_wave_a_asgi_routes
 from music_app.services import (
@@ -240,6 +244,49 @@ def test_a_start_knows_a_file_without_the_edited_tag_as_unchanged(monkeypatch, t
     assert _held(first) == _held(second) == tags
 
 
+def test_the_files_are_read_while_the_saves_database_checks_run(monkeypatch, tmp_path):
+    path = _mp3(tmp_path / "01.mp3", _FULL)
+    opened = Event()
+    open_file = metadata.MutagenFile
+    monkeypatch.setattr(metadata, "MutagenFile", lambda *args, **options: opened.set() or open_file(*args, **options))
+
+    # The checks end only once the file is being read; read after them, it never would be.
+    held = edit_workflows.read_held_tags(
+        [(str(path), {}, {"title": "New"})], 1, lambda: pytest.fail("not read") if not opened.wait(30) else None)
+
+    assert held[str(path)] == held_tags.HeldTags({"title": _FULL["title"]}, {"title": "New"})
+
+
+def test_a_save_the_database_refuses_opens_no_further_file_and_leaves_none_open(monkeypatch, tmp_path):
+    paths = [str(_mp3(tmp_path / f"{number}.mp3", _FULL)) for number in range(1, 5)]
+    begun, refused, read = Event(), Event(), []
+
+    def read_file_tags(path, _repairs, _opened):
+        read.append(path)
+        begun.set()
+        assert refused.wait(30)
+        read.append("closed")
+
+    def refuse():
+        assert begun.wait(30)
+        raise RuntimeError("refused")
+
+    class Pool(edit_workflows.ThreadPoolExecutor):
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            if cancel_futures:
+                super().shutdown(wait=False, cancel_futures=True)
+                refused.set()  # the file being read may end only now
+            super().shutdown(wait=wait)
+
+    monkeypatch.setattr(edit_workflows, "read_file_tags", read_file_tags)
+    monkeypatch.setattr(edit_workflows, "ThreadPoolExecutor", Pool)
+
+    with pytest.raises(RuntimeError, match="refused"):
+        edit_workflows.read_held_tags([(path, {}, {"title": "New"}) for path in paths], 1, refuse)
+
+    assert read == [paths[0], "closed"]
+
+
 def test_a_repair_the_database_refused_gives_the_file_its_own_tags_back(monkeypatch, tmp_path):
     first = _mp3(tmp_path / "01.mp3", {**_FULL, "artist": ["One", "Two"]})
     path, before, captured = str(first), _held(first), {}
@@ -291,7 +338,13 @@ def test_a_save_opens_each_file_no_more_often_than_before(monkeypatch, tmp_path)
     assert all(_held(Path(song)) == {**_FULL, "title": ["New"], "genre": ["Jazz"]} for song in songs)
 
 
-_PICTURE = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 40
+def _png():
+    picture = BytesIO()
+    Image.frombytes("RGB", (64, 64), bytes(range(256)) * 48).save(picture, "PNG", compress_level=0)
+    return picture.getvalue()
+
+
+_PICTURE = _png()  # a real one: FFmpeg looks at it when it opens the song
 
 
 def _add_picture(path):
@@ -351,9 +404,31 @@ def test_reading_a_write_back_loads_no_picture_and_still_finds_a_wrong_value(mon
     metadata.apply_text_repairs_to_file(path, {"title": "New"})
     assert read == [True, False], "the write needs the picture, the check of its text does not"
 
-    monkeypatch.setattr(metadata, "open_written_tags", lambda target: {"title": ["Other"]})
+    monkeypatch.setattr(metadata, "open_written_tags", lambda *_args: {"title": ["Other"]})
     with pytest.raises(metadata.TagVerificationError):
         metadata.apply_text_repairs_to_file(path, {"title": "Newer"})
+
+
+@pytest.mark.parametrize("misreading", ["fails", "no tags", "other values"])
+def test_a_good_write_that_only_the_reading_without_pictures_misreads_is_no_failed_save(
+        monkeypatch, tmp_path, misreading):
+    path = _mp3(tmp_path / "01.mp3", _FULL)
+    open_file = metadata.MutagenFile
+    misread = []
+
+    def misreads_the_view(source, *args, **kwargs):
+        if not hasattr(source, "read"):
+            return open_file(source, *args, **kwargs)
+        misread.append(source)
+        if misreading == "fails":
+            raise MutagenError("not a file with tags")
+        return None if misreading == "no tags" else {"title": ["Other"]}
+
+    monkeypatch.setattr(metadata, "MutagenFile", misreads_the_view)
+
+    assert metadata.apply_text_repairs_to_file(path, {"title": "New"}) == (True, ["title"])
+    held_tags.put_back_held_tags(path, held_tags.HeldTags({"title": ["Song"]}, {"title": "New"}))
+    assert len(misread) == 2 and _held(path) == _FULL
 
 
 def test_opened_tags_past_the_memory_limit_are_opened_again_by_the_write(monkeypatch, tmp_path):

@@ -98,6 +98,13 @@ def test_unsupported_layouts_fall_back_to_the_real_file(tmp_path):
     assert art_free_tag_reader.open_art_free(truncated) is None
 
 
+def test_a_flac_picture_that_ends_past_the_end_of_the_file_falls_back_to_the_real_file(tmp_path):
+    path = tmp_path / "cut.flac"
+    streaminfo = bytes((0,)) + (34).to_bytes(3, "big") + bytes(34)
+    path.write_bytes(b"fLaC" + streaminfo + bytes((0x86,)) + (5000).to_bytes(3, "big") + bytes(100))
+    assert art_free_tag_reader.open_art_free(path) is None
+
+
 def test_ape_tail_probe_still_reads_ape_tags(tmp_path):
     item = (5).to_bytes(4, "little") + bytes(4) + b"Title\x00" + b"Hello"
     footer = b"APETAGEX" + (2000).to_bytes(4, "little") + (len(item) + 32).to_bytes(4, "little") + (1).to_bytes(4, "little") + bytes(12)

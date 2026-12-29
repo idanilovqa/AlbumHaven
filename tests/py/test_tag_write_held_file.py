@@ -241,9 +241,9 @@ def test_a_file_held_after_its_save_is_not_written_a_second_time(tmp_path, hold,
     path = _mp3(tmp_path / "01.mp3")
     read_back = metadata.open_written_tags
 
-    def hold_before_the_read_back(target):
+    def hold_before_the_read_back(*args):
         hold(path, _NOTHING)
-        return read_back(target)
+        return read_back(*args)
 
     monkeypatch.setattr(metadata, "open_written_tags", hold_before_the_read_back)
     with pytest.raises(RuntimeError, match="Could not reopen tags for"):
@@ -397,10 +397,10 @@ def test_a_finished_write_that_cannot_be_read_back_is_put_back(
     path = _mp3(tmp_path / "01.mp3")
     read_back, holds = metadata.open_written_tags, []
 
-    def hold_before_the_read_back(target):
+    def hold_before_the_read_back(*args):
         holds.append(hold(path, _NOTHING))
         try:
-            return read_back(target)
+            return read_back(*args)
         finally:
             if not held_on:
                 holds[0].release()

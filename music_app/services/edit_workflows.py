@@ -103,10 +103,15 @@ class HeldTagsByPath(dict[str, "HeldTags | Exception"]):
         self.opened = OpenedTagsOfOneSave()
 
 
-def read_held_tags(repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], workers: int) -> HeldTagsByPath:
+def read_held_tags(
+    repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], workers: int, meanwhile: Callable[[], None] | None = None,
+) -> HeldTagsByPath:
     """What each file holds of the tags its job writes, read on the save's own workers before the first write. Another
     program may hold a file for a moment, so the read waits as a write does. One that stays unreadable gives its
-    error: the save does not write it, as it could not put it back."""
+    error: the save does not write it, as it could not put it back.
+
+    ``meanwhile`` runs on the calling thread while the files are read. When it fails, no further file is opened and
+    its error is raised once the files being read are closed."""
     patience = HeldFilePatience()
     found = HeldTagsByPath()
 
@@ -122,7 +127,14 @@ def read_held_tags(repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], work
         return held, patience.left
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        for (path, _entry, _repairs), (held, left) in zip(repair_jobs, pool.map(read, repair_jobs)):
+        read_jobs = pool.map(read, repair_jobs)
+        if meanwhile is not None:
+            try:
+                meanwhile()
+            except BaseException:
+                pool.shutdown(cancel_futures=True)
+                raise
+        for (path, _entry, _repairs), (held, left) in zip(repair_jobs, read_jobs):
             found[path] = held
             found.wait_left = min(found.wait_left, left)
     return found
@@ -1111,12 +1123,12 @@ def _handle_edit_tags_request_after_reservation(
             prospective_changed_paths.add(raw_path)
             prospective_changed_fields.update(overrides)
         try:
-            prevalidate_structural_tag_edit(
+            held_tags = read_held_tags(repair_jobs, edit_write_workers, lambda: prevalidate_structural_tag_edit(
                 changed_paths=prospective_changed_paths,
                 previous_file_entries=file_cache,
                 updated_file_entries=prospective_entries,
                 changed_field_names=prospective_changed_fields,
-            )
+            ))
         except (StructuralTagEditDestinationConflict, OrderedCoverSelectionConflict) as exc:
             failure_payload = _record_tag_edit_failure(
                 album=album,
@@ -1151,6 +1163,8 @@ def _handle_edit_tags_request_after_reservation(
                 log_app_event=log_app_event,
             )
             return failure_payload, 500
+    else:
+        held_tags = read_held_tags(repair_jobs, edit_write_workers)
 
     exception_values_by_path = {
         path: dict(override_payload)
@@ -1160,7 +1174,6 @@ def _handle_edit_tags_request_after_reservation(
         path: dict(repairs)
         for path, _entry, repairs in repair_jobs
     }
-    held_tags = read_held_tags(repair_jobs, edit_write_workers)
     verified_media_write = getattr(structural_tag_edit_reservation, "verified_media_write", None)
     tag_edit_intent_id = ""
     intent_prepare_ms = 0.0

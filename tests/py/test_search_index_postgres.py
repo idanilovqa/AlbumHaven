@@ -341,6 +341,18 @@ def _sort_times(node):
     return own + [time for child in node.get("Plans") or () for time in _sort_times(child)]
 
 
+_INDEX_TABLE_COLUMNS = {
+    "search_index_albums": {
+        "library_id": "bigint", "album_id": "bigint", "is_active": "boolean", "is_missing": "boolean",
+        "track_count": "integer", "total_duration_seconds": "integer",
+    },
+    "search_index_track_texts": {
+        "library_id": "bigint", "album_id": "bigint", "kind": "text", "artist_id": "bigint", "chunk": "integer",
+        "track_text": "text",
+    },
+}
+
+
 def _most_rows_in_a_step(plan):
     """The most rows one step of the plan handled over all its runs, with the rows its filters threw away. A join
     that compares two lists pair by pair shows here as their product."""
@@ -367,6 +379,12 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
         with isolatedPostgres._connect(setup_url) as connection:
             _seed_calibration_library(connection)
             albums = connection.execute("select count(*) as albums from library.local_albums").fetchone()["albums"]
+            # As after the first fill in production: no statistics on the index's tables, and autovacuum does not
+            # bring any while the test runs. Setting a column's type drops what an earlier test left.
+            for table, columns in _INDEX_TABLE_COLUMNS.items():
+                connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
+                for column, kind in columns.items():
+                    connection.execute(f"alter table library.{table} alter column {column} type {kind}")
         # As the app makes it: a repository given its own way to connect never answers from the stored rows.
         repository = browse.PostgresLibraryBrowseRepository(
             {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, search_index.ENABLED_KEY: "1"},
@@ -377,8 +395,10 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
         with isolatedPostgres._connect(setup_url) as connection:
             state = connection.execute("select status, done_albums from library.search_index_state").fetchone()
             assert state["status"] == "ready" and state["done_albums"] == albums, (state, albums)
-            connection.execute("analyze library.search_index_albums")
-            connection.execute("analyze library.search_index_track_texts")
+            assert connection.execute(
+                "select count(*) as known from pg_stats where schemaname = 'library' and tablename = any(%s)",
+                (list(_INDEX_TABLE_COLUMNS),),
+            ).fetchone()["known"] == 0, "the index's tables have no statistics yet"
             sizes = connection.execute(
                 """select (select count(*) from library.search_index_albums) as album_rows,
                           (select count(*) from library.search_index_track_texts) as text_rows,
@@ -420,9 +440,29 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
             answer = json.dumps([dict(row) for row in rows], sort_keys=True, default=str)
             return answer, len(rows), plan
 
-        # One album, a few hundred, every album, one letter with matches, one letter without.
-        for query in ("song 123456", NAMED_ARTIST.lower(), "song", "s", "q"):
+        def check_steps(query, plan, statistics_state):
+            most = _most_rows_in_a_step(plan)
+            with capsys.disabled():
+                print(f"search {query!r}, index tables {statistics_state}: {plan['Execution Time']:.0f} ms, "
+                      f"most rows in a step {most}, at most {10 * albums}")
+            if most > 10 * albums:
+                grown.append(f"{query!r}, index tables {statistics_state}: {most} rows in a step\n"
+                             + "\n".join(map(str, _nodes(plan))))
+
+        # One album, a few hundred, every album by its tracks and by its title, one letter with matches, one without.
+        queries = ("song 123456", NAMED_ARTIST.lower(), "song", "album", "s", "q")
+        grown = []
+        never_analysed = {}
+        for query in queries:
+            never_analysed[query], _, plan = run(query, True)
+            check_steps(query, plan, "never analysed")
+        with isolatedPostgres._connect(setup_url) as connection:
+            for table in _INDEX_TABLE_COLUMNS:
+                connection.execute(f"analyze library.{table}")
+        for query in queries:
             answer, matched, plan = run(query, True)
+            check_steps(query, plan, "analysed")
+            assert answer == never_analysed[query], f"{query!r}: another plan, another answer"
             live_answer, live_matched, live_plan = run(query, False)
             read = _detail_rows_read(plan)
             with capsys.disabled():
@@ -436,11 +476,10 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
             assert read == {"local_tracks": 0, "local_track_files": 0}, (
                 f"{query!r} read tracks or files:\n" + "\n".join(map(str, _nodes(plan)))
             )
-            assert _most_rows_in_a_step(plan) <= 10 * albums, (
-                f"{query!r}: a step's rows grow faster than the albums:\n" + "\n".join(map(str, _nodes(plan)))
-            )
             if query == "song":
                 every_album = executed_statement[query]
+
+        assert not grown, "steps whose rows grow faster than the albums:\n" + "\n\n".join(grown)
 
         def median_ms(samples):
             return round(statistics.median(samples) * 1000, 1)
@@ -531,4 +570,7 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
                 f"{(written - built) * 1000:.0f} ms, {len(body.encode('utf-8'))} bytes"
             )
     finally:
+        with isolatedPostgres._connect(setup_url) as connection:
+            for table in _INDEX_TABLE_COLUMNS:
+                connection.execute(f"alter table library.{table} reset (autovacuum_enabled)")
         isolatedPostgres.reset_application_tables(setup_url)

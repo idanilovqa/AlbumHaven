@@ -614,7 +614,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
     def claim_transliteration(self, *, now: datetime) -> dict[str, object] | None:
         """One certain release whose Latin tracklist (S7) is due, with its local albums' track
         titles and those of its album titles beyond Latin and Cyrillic (0256 reads the release's
-        language for them): never asked, asked more than 30 days ago or before its language
+        language for them), the corrected ones too: never asked, asked more than 30 days ago or before its language
         was stored (0255), and not failed in the last day.
         Only releases with a track or album title beyond Latin and Cyrillic letters are
         considered (the caller decides exactly). The row is written now, its ``failed_at``
@@ -633,9 +633,14 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                      or transliteration.checked_at < %(now)s - interval '""" + _STALE_AFTER + r"""')
                 and (transliteration.failed_at is null or transliteration.failed_at < %(now)s - interval '1 day')
                 and (albums.title ~ '[^\x01-\u024F\u0400-\u052F\u1E00-\u1EFF\u2000-\u206F]'
+                     or albums.corrected_title ~ '[^\x01-\u024F\u0400-\u052F\u1E00-\u1EFF\u2000-\u206F]'
                      or exists (select 1 from library.local_tracks tracks
                                 where tracks.library_id = albums.library_id and tracks.album_id = albums.id
-                                  and tracks.title ~ '[^\x01-\u024F\u0400-\u052F\u1E00-\u1EFF\u2000-\u206F]'))
+                                  and tracks.title ~ '[^\x01-\u024F\u0400-\u052F\u1E00-\u1EFF\u2000-\u206F]')
+                     -- Asked apart, so that each reads its own partial index (0255, 0775).
+                     or exists (select 1 from library.local_tracks tracks
+                                where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                                  and tracks.corrected_title ~ '[^\x01-\u024F\u0400-\u052F\u1E00-\u1EFF\u2000-\u206F]'))
               order by transliteration.checked_at nulls first, decision.release_mbid
               limit 1
             ), held as (
@@ -652,7 +657,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
               returning release_mbid
             )
             select held.release_mbid::text as release_mbid,
-                   coalesce((select json_agg(tracks.title order by tracks.id)
+                   coalesce((select json_agg(named.title order by tracks.id)
                              from active_library
                              join library.local_album_musicbrainz_releases decision
                                on decision.library_id = active_library.library_id
@@ -660,16 +665,19 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                              join library.local_albums albums
                                on albums.library_id = decision.library_id and albums.album_key = decision.album_key
                              join library.local_tracks tracks
-                               on tracks.library_id = albums.library_id and tracks.album_id = albums.id),
+                               on tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                             cross join lateral (values (tracks.title), (tracks.corrected_title)) named(title)
+                             where named.title is not null),
                             '[]'::json) as titles,
-                   coalesce((select json_agg(albums.title order by albums.id)
+                   coalesce((select json_agg(named.title order by albums.id)
                              from active_library
                              join library.local_album_musicbrainz_releases decision
                                on decision.library_id = active_library.library_id
                               and decision.release_mbid = held.release_mbid and decision.state = 'release'
                              join library.local_albums albums
                                on albums.library_id = decision.library_id and albums.album_key = decision.album_key
-                             where albums.title ~ '[^\x01-\u024F\u0400-\u052F\u1E00-\u1EFF\u2000-\u206F]'),
+                             cross join lateral (values (albums.title), (albums.corrected_title)) named(title)
+                             where named.title ~ '[^\x01-\u024F\u0400-\u052F\u1E00-\u1EFF\u2000-\u206F]'),
                             '[]'::json) as album_titles
             from held;
         """

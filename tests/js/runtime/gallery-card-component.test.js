@@ -410,10 +410,10 @@ test('album cards pass the stored Latin title and re-render when it changes (025
   assert.match(source, /String\(album\?\.title_latin \|\| ''\),/);
 });
 
-test('album cards pass the romanized artist name and re-render when it arrives (J3)', () => {
+test('album cards pass the romanized form of the artist name they show and re-render when it arrives (J3)', () => {
   const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
-  assert.match(source, /artistRomanized: galleryRomanizedArtistName\(album\.album_artist\)/);
-  assert.match(source, /galleryRomanizedArtistName\(album\?\.album_artist\),/);
+  assert.match(source, /artistRomanized: galleryRomanizedArtistName\(album\.display_artist \|\| album\.album_artist\)/);
+  assert.match(source, /galleryRomanizedArtistName\(album\?\.display_artist \|\| album\?\.album_artist\),/);
 });
 
 test('a card without a genre shows no genre pill and no placeholder text', () => {

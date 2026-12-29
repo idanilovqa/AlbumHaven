@@ -3604,6 +3604,10 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const trackRow = trackRowByPath.get(trackPath) || null;
       // An applied MusicBrainz data correction (S4) shows in place of the tag; the tag stays.
       const displayTitle = String(track.display_title || trackRow?.title || track.title || '').trim();
+      // The shown title's Latin form (S7): a corrected title has its own; the tag's shows beside the tag title alone.
+      const latinForm = displayTitle === String(trackRow?.title || '').trim()
+        ? { text: trackRow?.title_transliteration, language: trackRow?.title_transliteration_language }
+        : { text: track.display_title_transliteration, language: track.display_title_transliteration_language };
       // Owner (2026-11-29, TRACK-ARTIST-FEATURED): a track without the server's row (an edited credit not yet read
       // back) still shows its own artist when that artist is not the album's.
       const taggedSecondary = trackRow
@@ -3633,12 +3637,10 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         secondaryArtist,
         // The line's names, each linked to its gallery, while the line is the server's (not a corrected artist).
         secondaryCredit: trackRow && secondaryArtist === String(trackRow.secondary_artist || '').trim() ? trackRow.secondary_credit || null : null,
-        // The tag title's Latin form (S7); none beside a corrected title it was not made for.
         // Not when Settings excludes its language (D2 row 21).
-        titleTransliteration: displayTitle === String(trackRow?.title || '').trim()
-          && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
-          ? String(trackRow?.title_transliteration || '').trim() : '',
-        titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
+        titleTransliteration: typeof latinFormShown !== 'function' || latinFormShown(latinForm.language)
+          ? String(latinForm.text || '').trim() : '',
+        titleTransliterationLanguage: String(latinForm.language || ''),
         // Its translation, from a Latin-titled edition of the same recordings; none beside a corrected title.
         titleTranslation: displayTitle === String(trackRow?.title || '').trim()
           ? String(trackRow?.title_translation || '').trim() : '',

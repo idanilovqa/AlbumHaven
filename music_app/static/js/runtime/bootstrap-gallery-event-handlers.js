@@ -217,7 +217,7 @@ function handleGalleryBootstrapClick(event) {
       ? getLightboxGalleryItems()
       : [];
     const shownPreview = lightboxTrigger.querySelector('img');
-    openImageLightbox(
+    const open = () => openImageLightbox(
       lightboxTrigger.getAttribute('data-cover-src'),
       lightboxTrigger.getAttribute('data-cover-alt'),
       {
@@ -227,6 +227,7 @@ function handleGalleryBootstrapClick(event) {
         shownPreviewSrc: shownPreview?.complete && shownPreview.naturalWidth > 0 ? shownPreview.currentSrc : '',
       },
     );
+    if (typeof pressAlbumTrackArt !== 'function' || !pressAlbumTrackArt(lightboxTrigger, event, open)) open();
     return;
   }
 

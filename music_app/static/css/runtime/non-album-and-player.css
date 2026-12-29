@@ -2236,3 +2236,21 @@ appearance: none; -webkit-appearance: none; height: 100%; margin: 0; background:
 text-shadow: 0 0 4px color-mix(in srgb, var(--appearance-waveform-edge, #AFD8C2) 24%, transparent),
 0 0 8px color-mix(in srgb, var(--appearance-play, #24B86B) 16%, transparent);
 }
+/* Back to the playlist or Album Top the music is played from (owner 2026-12-29), left of the song's text. */
+:root .player-saved-list {
+  position: absolute; z-index: 2; left: 0; top: 2px; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0;
+  border: 1px solid color-mix(in srgb, var(--appearance-play, #4ade80) 45%, transparent); border-radius: 8px;
+  background: color-mix(in srgb, var(--appearance-play, #4ade80) 16%, transparent); color: var(--appearance-play, #4ade80);
+}
+:root .player-saved-list:hover:not(:disabled) { border-color: var(--appearance-play, #4ade80); background: color-mix(in srgb, var(--appearance-play, #4ade80) 30%, transparent); color: var(--appearance-play, #4ade80); }
+:root .player-saved-list:active { background: color-mix(in srgb, var(--appearance-play, #4ade80) 42%, transparent); }
+.player-saved-list[hidden] { display: none; }
+.player-saved-list svg { display: block; width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.player-saved-list:not([hidden]) ~ .player-meta { margin-left: 36px; }
+@media (max-width: 900px) {
+  :root .player-saved-list { position: relative; grid-column: 2; grid-row: 1; align-self: center; justify-self: start; left: auto; top: auto; width: 40px; height: 40px; border-radius: 10px; }
+  .global-player[data-player-seekbar-presentation="thin"] .player-saved-list { grid-row: 1 / 4; }
+  .player-saved-list svg { width: 24px; height: 24px; }
+  .player-saved-list:not([hidden]) ~ .player-meta { margin-left: 50px; }
+  .global-player.is-empty .player-saved-list { display: none; }
+}

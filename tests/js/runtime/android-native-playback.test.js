@@ -54,6 +54,8 @@ function createHarness({ shell = true, refs = null, respond = null, listen = fal
     clearTimeout,
     queueMicrotask,
     performance: { now: () => 0 },
+    savedListOfPress: () => null,
+    syncPlayingSavedList: () => {},
     AudioContext: window.AudioContext,
     WebSocket: window.WebSocket,
     state: {

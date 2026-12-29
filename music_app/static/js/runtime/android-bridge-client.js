@@ -647,6 +647,12 @@ async function adoptAndroidNativePlayback(persistedState) {
   const tracks = await readAndroidNativeAttachment(live);
   // A queue this document started while the paths were asked for wins.
   if (!tracks || native.revision !== 0) return false;
+  const saved = [persistedState?.track, ...(persistedState?.playbackQueue?.tracks || [])];
+  // Android's queue does not know the playlist or Album Top a song is played from; the saved player does.
+  for (const item of tracks) {
+    const savedList = saved.find((kept) => kept?.path === item.path)?.savedList;
+    if (savedList) item.savedList = savedList;
+  }
   const track = tracks[live.currentIndex];
   const playing = live.state !== 'paused';
   native.revision = live.queueRevision;

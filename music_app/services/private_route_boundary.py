@@ -222,6 +222,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/fetch-covers-unsuccessful"): "library.covers.fetch",
     ("POST", "/utilities/cancel-cover-scan"): "library.covers.fetch.cancel",
     ("POST", "/utilities/imports/local-playlists/analyze"): "integration.local_playlists.analyze",
+    ("GET", "/utilities/imports/local-playlists/entries"): "integration.local_playlists.analyze",
     ("POST", "/utilities/imports/local-playlists/import"): "integration.local_playlists.import",
     ("POST", "/utilities/integrations/lastfm"): "integration.lastfm.manage",
     ("POST", "/utilities/integrations/lastfm/scrobbles/submit"): "integration.lastfm.scrobbles.submit",

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import struct
+from itertools import zip_longest
 import threading
 
 import pytest
@@ -15,8 +16,9 @@ from music_app.services.playlist_files import (
 _FPL_SIGNATURE = bytes.fromhex("e1a09c91f83c7742852c3bcc1401d3f2")
 
 
-def fpl(*entries: tuple[str, list[tuple[str, list[str]]] | None, int]) -> bytes:
-    """A foobar2000 playlist as foobar2000 writes it: (address, tags with their values or None, subsong)."""
+def fpl(*entries: tuple, lengths: tuple[float, ...] = ()) -> bytes:
+    """A foobar2000 playlist as foobar2000 writes it: (address, tags with their values or None, subsong), and for a cue
+    sheet's song the audio file it names. `lengths`: the songs' seconds."""
     texts, offsets = bytearray(), {}
 
     def at(value: str) -> int:
@@ -26,7 +28,7 @@ def fpl(*entries: tuple[str, list[tuple[str, list[str]]] | None, int]) -> bytes:
         return offsets[value]
 
     records = b""
-    for address, tags, subsong in entries:
+    for (address, tags, subsong, *audio), seconds in zip_longest(entries, lengths, fillvalue=0.0):
         records += struct.pack("<III", 0 if tags is None else 1, at(address), subsong)
         if tags is None:
             continue
@@ -34,9 +36,9 @@ def fpl(*entries: tuple[str, list[tuple[str, list[str]]] | None, int]) -> bytes:
         for name, held in tags:
             pairs += [len(values), at(name)]
             values += [at(value) for value in held]
-        technical = [at("codec"), at("MP3")]
-        words = [len(tags), 1, len(values), *pairs, len(values), *values, *technical]
-        records += struct.pack("<qqdffffI", 1, 2, 3.0, 0, 0, 0, 0, len(words)) + struct.pack(f"<{len(words)}I", *words)
+        technical = [at("codec"), at("MP3"), *(at(text) for name in audio for text in ("referenced_file", name))]
+        words = [len(tags), len(technical) // 2, len(values), *pairs, len(values), *values, *technical]
+        records += struct.pack("<qqdffffI", 1, 2, seconds, 0, 0, 0, 0, len(words)) + struct.pack(f"<{len(words)}I", *words)
     return _FPL_SIGNATURE + struct.pack("<I", len(texts)) + bytes(texts) + struct.pack("<I", len(entries)) + records
 
 
@@ -46,10 +48,12 @@ def test_a_foobar_playlist_gives_each_songs_path_and_names_in_order():
             ("ALBUM", ["Город"]), ("ARTIST", ["Анна", "Second"]), ("GENRE", ["Rock"]), ("TITLE", ["Дом"]),
             ("TRACKNUMBER", ["07/12"])], 0),
         ("file://D:\\Music\\live.cue", None, 3),
-    )
+        ("file://D:\\Music\\CDImage.ape.cue", [("TITLE", ["Low"])], 2, "CDImage.ape"),
+        lengths=(61.5,))
     assert read_playlist("My list.FPL", data) == [
-        PlaylistEntry("D:\\Music\\Анна\\100% live.mp3", artist="Анна", album="Город", title="Дом", number=7),
+        PlaylistEntry("D:\\Music\\Анна\\100% live.mp3", artist="Анна", album="Город", title="Дом", number=7, seconds=61.5),
         PlaylistEntry("D:\\Music\\live.cue", subsong=3),
+        PlaylistEntry("D:\\Music\\CDImage.ape.cue", title="Low", subsong=2, audio="CDImage.ape"),
     ]
 
 

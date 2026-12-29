@@ -3010,6 +3010,12 @@ class PostgresLibraryBrowseRepository:
                             key=lambda album: order[album["album_id"]])
             for album in albums:
                 album["album_top_number"] = order[album["album_id"]]
+            # Sorted by artist, the albums can stand under the artists they were sorted by.
+            grouped = saved["group_artists"] and saved["album_order"] == saved_lists.ARTIST
+            artists = {row["album_id"]: row["artist_name"] for row in rows} if grouped else {}
+            groups: dict[str, list[dict[str, object]]] = {}
+            for album in albums:
+                groups.setdefault(artists.get(album["album_id"]) or saved["title"], []).append(album)
             self._attach_duplicate_sources(albums, indexed=True, evaluate_marks=False, connection=connection)
             self._apply_private_album_rating_overlays(albums, source_rows=rows, connection=connection)
         return {
@@ -3019,11 +3025,11 @@ class PostgresLibraryBrowseRepository:
             "all_artists_active": False,
             "selected_album_top": saved["ref"],
             "album_top": {"ref": saved["ref"], "title": saved["title"], "count": saved["count"],
-                          "seconds": saved["playing_seconds"], "order": saved["album_order"],
-                          "show_positions": saved["show_positions"], "load_new_albums": saved["load_new_albums"],
+                          "seconds": saved["playing_seconds"], "order": saved["album_order"], "arranged": saved["arranged"],
+                          **{name: saved[name] for name in saved_lists.SWITCHES},
                           "rated": shown if rated is not None else "", "rated_count": kept},
-            "artist_groups": [{"artist": saved["title"], "artist_display": saved["title"], "albums": albums,
-                               "sections": []}] if albums else [],
+            "artist_groups": [{"artist": name, "artist_display": name, "albums": listed, "sections": []}
+                              for name, listed in groups.items()],
             "primary_artist_groups": [],
             "family_artist_groups": [],
             # The cursor is a place in the list's order, so a change elsewhere in the list never restarts the reading.

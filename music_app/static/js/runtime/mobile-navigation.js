@@ -80,7 +80,7 @@ function syncMobilePageShell() {
   document.getElementById('mobile-settings-button').hidden = active?.kind !== 'utilities';
   syncMobileAlbumHeader();
   syncMobileLoopHeader();
-  if (typeof syncMobilePlaylistEditButton === 'function') syncMobilePlaylistEditButton(header, active);
+  if (typeof syncMobilePlaylistHeader === 'function') syncMobilePlaylistHeader(header, active);
   // A page is not a modal and must never trap focus away from the persistent player.
   const hasModal = [...document.querySelectorAll('[aria-modal="true"]:not([hidden])')]
     .some(dialog => dialog.getClientRects().length > 0);

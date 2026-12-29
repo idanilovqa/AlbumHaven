@@ -84,6 +84,8 @@ function albumCardHtml(album, options = {}) {
     openLabel: `Open ${displayName} tracklist${albumMissing ? '. Album not found' : ''}`,
     title: displayName,
     position: albumTopPosition(album),
+    positionOnCover: Boolean(state?.view?.album_top?.positions_on_cover),
+    positionShaded: state?.view?.album_top?.shade_positions !== false,
     artist: album.album_artist,
     year: displayYear,
     ratingHtml: ratingMarkup,
@@ -131,6 +133,8 @@ function getAlbumCardRenderKey(album) {
     getAlbumCardNodeIdentity(album),
     getAlbumCardVersionKey(album),
     albumTopPosition(album),
+    Boolean(state?.view?.album_top?.positions_on_cover),
+    state?.view?.album_top?.shade_positions !== false,
     String(album?.name || ''),
     String(album?.display_name || ''),
     String(album?.album_artist || ''),
@@ -4113,9 +4117,10 @@ function renderArtistGroups(options = {}) {
   if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
-    // An Album Top shows its albums alone.
-    showArtistSectionHeaders: !String(state.view.selected_album_top || '').trim()
-      && (!String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily()),
+    // An Album Top shows its albums alone, or under their artists.
+    showArtistSectionHeaders: String(state.view.selected_album_top || '').trim()
+      ? Boolean(state.view.album_top?.group_artists) && state.view.album_top.order === 'artist'
+      : (!String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily()),
   };
   modeConfig.renderer(
     { primaryGroups: model.primaryGroups, familyGroups: model.familyGroups },

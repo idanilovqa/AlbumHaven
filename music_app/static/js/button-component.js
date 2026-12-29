@@ -32,6 +32,35 @@
     info: 'M12 3.2a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 1 1 0-4.2ZM8.6 9h5v8.4h1.8v1.8H8.6v-1.8h1.8v-6.6H8.6V9Z',
     folder: 'M5 19l2.76-7.35a1 1 0 0 1 .93-.65H21a1 1 0 0 1 .99 1.16l-1 5.21A2 2 0 0 1 19.03 19H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2',
   });
+  // Focus is outlined for someone who moves by the keyboard, not after a click or tap: a browser also outlines what a
+  // closing window gives the focus back to, or a clicked button once any key is pressed (owner 2026-12-29).
+  function outlineKeyboardFocusOnly(page) {
+    const root = page.documentElement;
+    const pressed = new WeakSet();
+    let byKeyboard = null;
+    let moving = false;
+    const show = (visible) => { if (visible) delete root.dataset.focusRing; else root.dataset.focusRing = 'off'; };
+    page.addEventListener('pointerdown', (event) => {
+      byKeyboard = false;
+      const control = event.target.closest?.('button, a, [tabindex], summary, label');
+      if (control) pressed.add(control);
+      show(false);
+    }, true);
+    page.addEventListener('keydown', (event) => {
+      const inWidget = event.key.startsWith('Arrow') && event.target.closest?.('[role^="menu"], [role="option"], [role="tab"], [role="slider"], [role="radio"], [role="row"], [role="treeitem"]');
+      if (event.key !== 'Tab' && !inWidget) return;
+      byKeyboard = true;
+      moving = true;
+      show(true);
+      scope.setTimeout(() => { moving = false; }, 0);
+    }, true);
+    page.addEventListener('focusin', (event) => {
+      if (moving) pressed.delete(event.target);
+      if (byKeyboard !== null) show(byKeyboard && !pressed.has(event.target));
+    }, true);
+  }
+  if (scope?.document?.documentElement?.dataset && scope.document.addEventListener) outlineKeyboardFocusOnly(scope.document);
+
   const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
   const validAttribute = name => /^[a-zA-Z][a-zA-Z0-9_.:-]*$/.test(name);
   const validClassList = value => !value || String(value).trim().split(/\s+/).every(token => /^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(token));

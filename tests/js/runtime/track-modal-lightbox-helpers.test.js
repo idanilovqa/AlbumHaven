@@ -1163,6 +1163,7 @@ function lightboxFocusHarness() {
     element.focus = () => { context.document.activeElement = element; };
     element.getClientRects = () => [{}];
   }
+  lightboxOverlay.focus = () => { context.document.activeElement = lightboxOverlay; };
   context.document.activeElement = trigger;
   context.document.removeEventListener = (type, listener) => {
     result.documentListeners.set(type, (result.documentListeners.get(type) || []).filter(item => item !== listener));
@@ -1223,10 +1224,10 @@ test('mobile artwork swipe changes albums once and ignores vertical, pinch and z
   assert.deepEqual(context.stepLightboxCalls, [1, -1]);
 });
 
-test('S05 opening artwork focuses lightbox Close and closing restores its original trigger', () => {
-  const { context, close, trigger } = lightboxFocusHarness();
+test('S05 opening artwork focuses the lightbox itself, none of its buttons, and closing restores its original trigger', () => {
+  const { context, lightboxOverlay, trigger } = lightboxFocusHarness();
   context.openImageLightbox('/cover.png', 'Test artwork');
-  assert.equal(context.document.activeElement, close);
+  assert.equal(context.document.activeElement, lightboxOverlay);
   context.closeImageLightbox();
   assert.equal(context.document.activeElement, trigger);
 });
@@ -1234,7 +1235,8 @@ test('S05 opening artwork focuses lightbox Close and closing restores its origin
 test('S05 lightbox wraps Tab and Shift+Tab inside its enabled controls', () => {
   const { context, close, next, keydown } = lightboxFocusHarness();
   context.openImageLightbox('/cover.png', 'Test artwork');
-  close.focus();
+  assert.equal(keydown({ key: 'Tab', shiftKey: true }), true);
+  assert.equal(context.document.activeElement, close, 'Shift+Tab from the viewer itself stays inside it');
   assert.equal(keydown({ key: 'Tab' }), true);
   assert.equal(context.document.activeElement, next);
   assert.equal(keydown({ key: 'Tab', shiftKey: true }), true);
@@ -1242,12 +1244,12 @@ test('S05 lightbox wraps Tab and Shift+Tab inside its enabled controls', () => {
 });
 
 test('S05 closing artwork never restores focus to a detached trigger', () => {
-  const { context, close, trigger } = lightboxFocusHarness();
+  const { context, lightboxOverlay, trigger } = lightboxFocusHarness();
   context.openImageLightbox('/cover.png', 'Test artwork');
   trigger.isConnected = false;
   trigger.focus = () => { assert.fail('detached artwork trigger cannot receive focus'); };
   assert.doesNotThrow(() => context.closeImageLightbox());
-  assert.equal(context.document.activeElement, close);
+  assert.equal(context.document.activeElement, lightboxOverlay);
 });
 
 test('S04 closing artwork restores focus to one equivalent replacement trigger', () => {
@@ -1274,7 +1276,7 @@ test('S04 closing artwork restores focus to one equivalent replacement trigger',
 });
 
 test('S04 closing artwork does not restore focus to a hidden replacement trigger', () => {
-  const { context, close, trigger } = lightboxFocusHarness();
+  const { context, lightboxOverlay, trigger } = lightboxFocusHarness();
   const replacement = new FakeHtmlElement('hidden-settings-artwork');
   for (const element of [trigger, replacement]) {
     element.setAttribute('data-open-lightbox', '1');
@@ -1291,11 +1293,11 @@ test('S04 closing artwork does not restore focus to a hidden replacement trigger
   trigger.isConnected = false;
   context.closeImageLightbox();
 
-  assert.equal(context.document.activeElement, close);
+  assert.equal(context.document.activeElement, lightboxOverlay);
 });
 
 test('S04 closing artwork does not restore focus to a visually hidden replacement trigger', () => {
-  const { context, close, trigger } = lightboxFocusHarness();
+  const { context, lightboxOverlay, trigger } = lightboxFocusHarness();
   const replacement = new FakeHtmlElement('visually-hidden-settings-artwork');
   for (const element of [trigger, replacement]) {
     element.setAttribute('data-open-lightbox', '1');
@@ -1317,7 +1319,7 @@ test('S04 closing artwork does not restore focus to a visually hidden replacemen
   trigger.isConnected = false;
   context.closeImageLightbox();
 
-  assert.equal(context.document.activeElement, close);
+  assert.equal(context.document.activeElement, lightboxOverlay);
 });
 
 async function flushAlbumDetailsHydration() {

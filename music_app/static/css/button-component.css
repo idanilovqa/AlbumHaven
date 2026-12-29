@@ -533,3 +533,7 @@ color: var(--appearance-primary-button-ink, #fff);
   background: transparent;
   box-shadow: none;
 }
+
+/* No outline stays on a control after a click or tap (button-component.js says when). The unmatched id outweighs every
+   component's own focus rule; fields keep theirs. */
+:root[data-focus-ring="off"] :is(:focus-visible, #\#none#\#none#\#none):not(input, textarea, select, [contenteditable]) { outline: none !important; }

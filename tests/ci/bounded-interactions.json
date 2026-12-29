@@ -1612,6 +1612,21 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/album-track-table.js#pressAlbumTrackArt",
+      "action": "A song's small art waits for a second click, which plays the song, before its full size opens: one timer at a time",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#pressAlbumTrackArt:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/album-track-table.js#renderAlbumTrackTableProgressively",
       "action": "scheduleBrowserAnimationFrame timers installed by renderAlbumTrackTableProgressively",
       "entrypoints": [
@@ -2738,9 +2753,25 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/browser-dialog-helpers.js#showAppFormScrollBar",
+      "action": "A form's scroll bar shows while it is scrolled: one timer for each scrolled box",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/browser-dialog-helpers.js#showAppFormScrollBar:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/browser-dialog-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/browser-dialog-helpers.js#showAppFormDialog",
       "action": "ResizeObserver observers installed by showAppFormDialog",
       "entrypoints": [
+        "js:music_app/static/js/runtime/browser-dialog-helpers.js#showAppFormDialog:event:scroll",
         "js:music_app/static/js/runtime/browser-dialog-helpers.js#showAppFormDialog:observer:ResizeObserver"
       ],
       "owners": [
@@ -9367,8 +9398,9 @@
     },
     {
       "id": "js:runtime/track-modal-lightbox-helpers.js#closeImageLightbox",
-      "action": "error/load listeners installed by closeImageLightbox",
+      "action": "blur/error/load listeners installed by closeImageLightbox",
       "entrypoints": [
+        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#closeImageLightbox:event:blur",
         "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#closeImageLightbox:event:error",
         "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#closeImageLightbox:event:load"
       ],
@@ -16557,6 +16589,22 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/saved_lists_asgi.py#playlist_file_entries",
+      "action": "Serve GET /utilities/imports/local-playlists/entries",
+      "entrypoints": [
+        "py:music_app/routes/saved_lists_asgi.py#playlist_file_entries:route:GET /utilities/imports/local-playlists/entries"
+      ],
+      "owners": [
+        "music_app/routes/saved_lists_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/saved_lists_asgi.py#playlist_file_import",
       "action": "Serve POST /utilities/imports/local-playlists/import",
       "entrypoints": [
@@ -23686,7 +23734,9 @@
       "action": "Read each chosen playlist file once, then import the confirmed ones",
       "entrypoints": [
         "js:music_app/static/js/runtime/saved-lists.js#openPlaylistImport:event:click",
-        "js:music_app/static/js/runtime/saved-lists.js#openPlaylistImport:request:requestSavedLists"
+        "js:music_app/static/js/runtime/saved-lists.js#letEntriesChange:event:click",
+        "js:music_app/static/js/runtime/saved-lists.js#openPlaylistImport:request:requestSavedLists",
+        "js:music_app/static/js/runtime/saved-lists.js#readEntries:request:requestSavedLists"
       ],
       "owners": [
         "music_app/static/js/runtime/saved-lists.js"
@@ -23700,6 +23750,7 @@
       "requestOwnership": {
         "allowed": [
           "/utilities/imports/local-playlists/analyze",
+          "/utilities/imports/local-playlists/entries",
           "/utilities/imports/local-playlists/import"
         ],
         "forbidden": []
@@ -23712,10 +23763,12 @@
         "js:music_app/static/js/runtime/saved-lists.js#openSavedListDialog:event:change",
         "js:music_app/static/js/runtime/saved-lists.js#openSavedListDialog:event:click",
         "js:music_app/static/js/runtime/saved-lists.js#openSavedListDialog:event:input",
+        "js:music_app/static/js/runtime/saved-lists.js#searchLibraryWhileTyping:event:input",
         "js:music_app/static/js/runtime/saved-lists.js#openSavedListDialog:event:keydown",
-        "js:music_app/static/js/runtime/saved-lists.js#openSavedListDialog:event:pointerdown",
-        "js:music_app/static/js/runtime/saved-lists.js#openSavedListDialog:request:requestSavedLists",
-        "js:music_app/static/js/runtime/saved-lists.js#openSavedListDialog:timer:setTimeout"
+        "js:music_app/static/js/runtime/saved-lists.js#letAlbumsMove:event:keydown",
+        "js:music_app/static/js/runtime/saved-lists.js#letAlbumsMove:event:pointerdown",
+        "js:music_app/static/js/runtime/saved-lists.js#searchLibraryWhileTyping:request:requestSavedLists",
+        "js:music_app/static/js/runtime/saved-lists.js#searchLibraryWhileTyping:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/saved-lists.js"
@@ -23754,7 +23807,7 @@
       "id": "js:runtime/saved-lists.js#requestSavedLists",
       "action": "Read one playlist's songs through the shared request",
       "entrypoints": [
-        "js:music_app/static/js/runtime/saved-lists.js#requestSavedLists:request:fetch"
+        "js:music_app/static/js/runtime/saved-lists.js#requestSavedLists:request:fetchGivingUpWhenUnreachable"
       ],
       "owners": [
         "music_app/static/js/runtime/saved-lists.js"
@@ -23832,6 +23885,57 @@
       "command": "node --test --test-concurrency=1 tests/js/runtime/saved-lists.test.js",
       "testIdentity": "request capture: an Album Top opens with one gallery request",
       "rollback": "Test-only contract of the gallery request; reverting returns its dynamic target to a static proof, which the guard rejects."
+    },
+    {
+      "id": "js:button-component.js#outlineKeyboardFocusOnly",
+      "action": "Outline the focused control only for the keyboard",
+      "entrypoints": [
+        "js:music_app/static/js/button-component.js#outlineKeyboardFocusOnly:event:focusin",
+        "js:music_app/static/js/button-component.js#outlineKeyboardFocusOnly:event:keydown",
+        "js:music_app/static/js/button-component.js#outlineKeyboardFocusOnly:event:pointerdown"
+      ],
+      "owners": [
+        "music_app/static/js/button-component.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/saved-lists.js#letSongsMove",
+      "action": "Move a playlist's song by its handle or the arrow keys",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/saved-lists.js#letSongsMove:event:keydown",
+        "js:music_app/static/js/runtime/saved-lists.js#letSongsMove:event:pointerdown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/saved-lists.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/saved_lists_asgi.py#playlist_song_move",
+      "action": "Serve POST /playlists/{playlist_ref}/items/reorder",
+      "entrypoints": [
+        "py:music_app/routes/saved_lists_asgi.py#playlist_song_move:route:POST /playlists/{playlist_ref}/items/reorder"
+      ],
+      "owners": [
+        "music_app/routes/saved_lists_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "delta",
+      "proof": "static"
     }
   ]
 }

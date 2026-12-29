@@ -153,6 +153,11 @@ def title_key(value: object) -> str:
     return name_key(_TITLE_LABEL.sub("", _FEATURED.sub("", text)).strip() or text)
 
 
+def is_other_recording(title: str) -> bool:
+    """Whether the title names a live, demo, instrumental or other recording of its song."""
+    return bool(_OTHER_RECORDING.search(title))
+
+
 def _song_title_key(song: "LocalSong") -> str:
     """The song's title key. A corrected title that lost what the file says about the recording ("instrumental
     version", "live") gives way to the file's title: those are other recordings and keep their own plays."""

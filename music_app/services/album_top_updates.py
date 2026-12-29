@@ -15,6 +15,8 @@ from music_app.services.artist_family_links import family_related_artist_ids_sql
 FOLLOW_JOB_KIND = "album_tops.follow_library"
 # A waiting job holds at most this many albums; with more, every top is looked through once.
 _ALBUMS_PER_JOB = 500
+# So many newer albums are offered at once.
+_NEWER_ALBUMS = 500
 # Names that stand for no artist: one compilation in a top never loads every other.
 _VARIOUS = ("va", "v.a.", "various artists", "various artist", "various")
 
@@ -89,6 +91,29 @@ def follow_library(connection: Any, list_id: int, album_ids: list[int] | None) -
             and saved_lists.place_albums(connection, saved["id"], saved["album_order"]):
         saved_lists.note_reordered(connection, saved)
     return loaded
+
+
+def newer_albums(connection: Any, saved: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The library's albums by a top's artists that came out after the artist's newest album in it: what turning the
+    loading of new albums on offers to add. Each once, however many copies the library has; none its owner left out."""
+    return [dict(row) for row in connection.execute(
+        f"""with held as (
+              select albums.artist_id, max(albums.release_year) as newest
+              from app.saved_list_items items join library.local_tracks tracks on tracks.id = items.track_id
+              join library.local_albums albums on albums.id = tracks.album_id
+              join library.local_artists artists on artists.id = albums.artist_id
+              where items.list_id = %(list)s and lower(btrim(artists.name)) <> all(%(various)s)
+              group by albums.artist_id)
+            select distinct on (albums.release_year, artists.id, lower(albums.title)) albums.id, albums.title,
+                   artists.name as artist, albums.release_year as year, albums.cover_path, {saved_lists.SORT_KEYS}
+            from held join library.local_albums albums on albums.artist_id = held.artist_id
+            join library.local_artists artists on artists.id = albums.artist_id
+            where albums.release_year > held.newest and albums.library_id = %(library)s
+              and {saved_lists.PLAYABLE_ALBUM}
+              and not exists (select 1 from app.saved_list_left_out left_out where left_out.list_id = %(list)s
+                and left_out.artist = lower(artists.name) and left_out.album = lower(albums.title))
+            order by albums.release_year, artists.id, lower(albums.title), albums.id limit {_NEWER_ALBUMS}""",
+        {"list": saved["id"], "library": saved["library_id"], "various": list(_VARIOUS)})]
 
 
 def _load_new_albums(connection: Any, saved: Mapping[str, Any], album_ids: list[int] | None) -> int:

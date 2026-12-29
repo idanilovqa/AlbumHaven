@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from music_app.services import foobar_store as store
 from music_app.services import lastfm_history_store as lastfm_store
+from music_app.services import saved_lists
 from music_app.services.foobar_database import read_foobar_folder, read_song_files
 from music_app.services.foobar_exports import read_text_export, read_xml_export
 from music_app.services.foobar_play_times import find_hour_correction
@@ -156,6 +157,7 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
         foobar_taste.undo(connection, account_id)
         _rematch_lastfm(connection, account_id, library_id, store.unsettle_lastfm_plays(connection, account_id))
         store.delete_source(connection, account_id)
+        saved_lists.forget_covers(connection, account_id, None)
         connection.commit()
         return None
     imported = source["imported_at"] is not None
@@ -217,6 +219,7 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     if imported and source["phase"] != "ready":
         # The preview was just accepted: the pairs found while it was a preview settle their Last.fm plays now.
         _rematch_lastfm(connection, account_id, library_id, store.settle_lastfm_plays(connection, account_id, None))
+        saved_lists.forget_covers(connection, account_id, None)
     if imported and (read_now or source["phase"] != "ready"):
         # After a read, and once when the preview is accepted.
         foobar_taste.apply(connection, account_id, library_id)
@@ -480,6 +483,8 @@ def _reconcile(connection: Any, account_id: int, library_id: int, track_ids: Seq
     store.replace_track_plays(connection, account_id, None if track_ids is None else every_track, [
         tuple([track_id, *(getattr(result, name) for name in _TOTALS)])
         for recording, result in results.items() if result.foobar_plays for track_id in members[recording]])
+    if settle:
+        saved_lists.forget_covers(connection, account_id, None if track_ids is None else every_track)
     return totals
 
 

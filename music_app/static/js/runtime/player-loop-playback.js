@@ -311,6 +311,7 @@ function updatePlayerUi() {
   if (loopRangeSurface) loopRangeSurface.hidden = !state.player.loopActive;
   renderGlobalPlayerMetadata(els, displayTrack);
   renderGlobalPlayerCover(els, shownTrack);
+  syncPlayingSavedList();
   updateLoopInputsFromState();
   updateWaveformAppearance();
   const compactPeaks = state.player.waveform?.compactPeaks?.data;
@@ -1478,6 +1479,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
   const currentAlbum = !document.getElementById('track-modal')?.hidden
     ? state.modalReleases[state.modalReleaseIndex] || null
     : null;
+  const savedList = savedListOfPress(btn, currentAlbum);
   const playbackStart = playTrackFromPayload({
     src,
     path: trackPath,
@@ -1497,9 +1499,10 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
     ...(btn.closest?.('#non-album-modal')
       ? { looseTracksOrigin: { libraryWide: state.ui?.nonAlbumLibraryWide === true, collectionName: state.ui?.nonAlbumCollectionName || '' } }
       : {}),
+    ...(savedList ? { savedList } : {}),
   });
   if (currentAlbum) {
-    setAlbumPlaybackQueue(currentAlbum, trackPath);
+    setAlbumPlaybackQueue(currentAlbum, trackPath, savedList);
   } else {
     state.player.playbackQueue = null;
   }
@@ -1563,6 +1566,7 @@ function attachPlayerEvents() {
   els.coverButton?.addEventListener('click', () => {
     void openPlayerTrackAlbum(state.player.current, { coverLightboxGallery: false, foreground: true });
   });
+  els.savedList?.addEventListener('click', () => { void showPlayingInSavedList(); });
   els.timeline?.addEventListener('keydown', handlePlayerTimelineKeydown);
   els.timeline?.addEventListener('input', () => {
     const next = Number(els.timeline.value) || 0;

@@ -319,6 +319,7 @@ test('a pressed song whose peaks load before it sounds leaves the playing song i
 
 function loadRuntime(overrides = {}) {
   const context = {
+    syncPlayingSavedList: () => {},
     state: {
       player: {
         current: null,

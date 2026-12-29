@@ -6,6 +6,8 @@ const summary = page => page.locator('[data-gallery-context-summary]');
 const card = (page, name) => page.locator('#artist-groups .album-card').filter({ has: page.getByRole('button', { name, exact: true }) });
 const arranging = page => page.locator('.album-arrange');
 const arranged = page => arranging(page).locator('.album-arrange-item b');
+const orderNamed = (page, name) => dialog(page).getByRole('group', { name: 'Order' }).getByRole('button', { name });
+const chosenOrder = page => dialog(page).locator('.album-top-order[aria-pressed="true"]');
 const patches = writes => writes.filter(([method]) => method === 'PATCH').map(([, , body]) => body);
 
 async function openTop(page, size = { width: 1280, height: 800 }) {
@@ -46,28 +48,29 @@ test('the sort button orders the top and shows the rated or the unrated albums, 
   await sort.click();
   await expect(row('Rated')).toHaveAttribute('aria-checked', 'true');
   await row('Rated').click();
-  await expect(summary(page)).toHaveText('40 albums • 1h 30m');
+  await expect(summary(page)).toHaveText('40 albums • 1 hour 30 minutes', { useInnerText: true });
   expect(patches(writes)).toEqual([]);
 
   await sort.click();
   await row('Year').click();
   await expect.poll(() => patches(writes)).toEqual([{ order: 'year' }]);
 
-  // An order arranged by hand is replaced only after a question.
-  writes.top.order = 'custom';
+  // A top that was never arranged by hand does not offer that order.
+  await sort.click();
+  await expect(row('By hand')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  // One that was keeps it through every other order, so nothing is asked and it can be taken again.
+  Object.assign(writes.top, { order: 'custom', arranged: true });
   await page.locator('#sidebar-list').getByText('Best of 2024').click();
   await expect.poll(() => page.evaluate(() => state.view.album_top.order)).toBe('custom');
   await sort.click();
-  await expect(page.getByRole('menu', { name: 'Sort albums' }).locator('[role="menuitemradio"][aria-checked="true"]')).toHaveCount(0);
+  await expect(row('By hand')).toHaveAttribute('aria-checked', 'true');
   await row('Artist').click();
-  await expect(dialog(page)).toContainText('This replaces the order you arranged by hand.');
-  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
-  expect(patches(writes)).toHaveLength(1);
-  await sort.click();
-  await row('Artist').click();
-  await dialog(page).getByRole('button', { name: 'Sort', exact: true }).click();
+  await expect.poll(() => patches(writes).at(-1)).toEqual({ order: 'artist' });
   await expect(dialog(page)).toBeHidden();
-  expect(patches(writes).at(-1)).toEqual({ order: 'artist' });
+  await sort.click();
+  await row('By hand').click();
+  await expect.poll(() => patches(writes).at(-1)).toEqual({ order: 'custom' });
 });
 
 test('an album held in the gallery waits in its own place of the small gallery, then follows the pointer', async ({ page }) => {
@@ -96,6 +99,10 @@ test('an album held in the gallery waits in its own place of the small gallery, 
   const first = await centre(page.locator('[data-arranged-album="1"] [data-album-place]'));
   await page.mouse.move(first.x, first.y, { steps: 6 });
   await expect(arranged(page).first()).toHaveText('Album 3');
+  // The place it came from is marked, over the album that stands there meanwhile.
+  await expect(page.locator('.is-carry-origin')).toHaveCount(1);
+  await expect(arranged(page).nth(2)).toHaveText('Album 2');
+  await expect(page.locator('.album-arrange-item').nth(2)).toHaveClass(/is-carry-origin/);
   await expect.poll(async () => Math.round(Math.abs((await centre(lifted)).y - first.y))).toBeLessThan(80);
   await page.mouse.up();
   await expect(page.locator('[data-arranged-album="1"] .album-position')).toHaveText('2');
@@ -118,8 +125,8 @@ test('an album held in the gallery waits in its own place of the small gallery, 
 
 test('Escape puts a carried album back, and leaving the top closes the small gallery', async ({ page }) => {
   await openTop(page);
-  await page.getByRole('button', { name: 'Edit Album Top' }).click();
-  await dialog(page).getByRole('button', { name: 'Reorder' }).click();
+  // As a hold leaves it: the small gallery open, nothing moved.
+  await page.evaluate(async () => { const { ref } = shownAlbumTop(); openAlbumTopArranging(ref, (await readAlbumTopAlbums(ref)).albums).showActions(); });
   await expect(arranging(page)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   const from = await centre(page.locator('[data-arranged-album="2"]'));
@@ -144,16 +151,13 @@ test('Escape puts a carried album back, and leaving the top closes the small gal
 
 test('the Edit window drags an album by its number, and keeps the settings of the top', async ({ page }) => {
   const writes = await openTop(page);
+  // Edit is the first button of the header.
+  await expect(page.locator('.gallery-bar__actions > button').first()).toHaveAccessibleName('Edit Album Top');
   await page.getByRole('button', { name: 'Edit Album Top' }).click();
   // Every album of the top, whatever part of the gallery has been read.
   const numbers = dialog(page).locator('[data-move-album]');
   await expect(numbers).toHaveCount(40);
-  const order = dialog(page).locator('[data-album-top-order-choice]');
-  await expect(order).toHaveText('Original order');
-  await order.click();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('menu', { name: 'Order' })).toHaveCount(0);
-  await expect(dialog(page), 'Escape closes the dropdown, not the window').toBeVisible();
+  await expect(chosenOrder(page)).toHaveText('Original order');
   const from = await centre(numbers.nth(2));
   const to = await centre(numbers.nth(0));
   await page.mouse.move(from.x, from.y);
@@ -161,11 +165,19 @@ test('the Edit window drags an album by its number, and keeps the settings of th
   await page.mouse.move(to.x, to.y, { steps: 5 });
   await expect(dialog(page).locator('.utility-list-item-title').first()).toHaveText('Album 3');
   await page.mouse.up();
-  await expect(order).toHaveText('By hand');
+  await expect(chosenOrder(page)).toHaveText('By hand');
   await dialog(page).getByRole('switch', { name: 'Show position numbers in the gallery' }).click();
-  await dialog(page).getByRole('switch', { name: /Automatically load new albums/ }).click();
+  // Turning the loading on adds what the top's artists released since, to be seen before Save; off takes it out.
+  const loading = dialog(page).getByRole('switch', { name: /Automatically load new albums/ });
+  await loading.click();
+  await expect(dialog(page).getByText('Newest album')).toBeVisible();
+  await expect(numbers).toHaveCount(41);
+  await loading.click();
+  await expect(numbers).toHaveCount(40);
+  await loading.click();
   await dialog(page).getByRole('button', { name: 'Save' }).click();
   await expect(dialog(page)).toBeHidden();
+  expect(writes.find(([method, path]) => method === 'POST' && path.endsWith('/items'))[2]).toEqual({ album_ids: [99] });
   const [settings, moved] = patches(writes);
   expect(settings).toEqual({ show_positions: false, load_new_albums: true });
   expect(moved.album_ids.slice(0, 4)).toEqual([3, 1, 2, 4]);
@@ -174,9 +186,9 @@ test('the Edit window drags an album by its number, and keeps the settings of th
 
   // A chosen order shows at once in the list.
   await page.getByRole('button', { name: 'Edit Album Top' }).click();
-  await expect(dialog(page).getByRole('button', { name: 'Reorder' })).toBeVisible();
-  await order.click();
-  await page.getByRole('menu', { name: 'Order' }).getByText('Year').click();
+  await expect(dialog(page).getByRole('button', { name: 'Reorder' })).toHaveCount(0);
+  await orderNamed(page, 'Year').click();
+  await expect(chosenOrder(page)).toHaveText('Year');
   await expect(dialog(page).locator('.utility-list-item-title').first()).toHaveText('Album 40');
   await dialog(page).getByRole('button', { name: 'Save' }).click();
   await expect.poll(() => patches(writes).at(-1)).toEqual({ order: 'year' });
@@ -187,11 +199,11 @@ test('an imported relisten is suggested by year, and only an Album Top has an or
   await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
   await page.getByRole('button', { name: 'New Album Top' }).click();
   await page.locator('[data-saved-list-files]').setInputFiles([{ name: 'top relisten.fpl', mimeType: 'application/octet-stream', buffer: Buffer.from('a') }]);
-  const order = dialog(page).locator('[data-album-top-order-choice]');
-  await expect(order).toHaveText('Year');
+  await expect(chosenOrder(page)).toHaveText('Year');
+  await expect(orderNamed(page, 'By hand')).toBeHidden();
   await expect(dialog(page)).toContainText('Suggested: relisten by year');
   await dialog(page).getByRole('button', { name: 'Playlist', exact: true }).click();
-  await expect(order).toBeHidden();
+  await expect(chosenOrder(page)).toBeHidden();
   await dialog(page).getByRole('button', { name: 'Album Top', exact: true }).click();
   await dialog(page).getByRole('button', { name: 'Import' }).click();
   await expect(dialog(page)).toBeHidden();
@@ -240,4 +252,89 @@ test.describe('with a finger', () => {
     await expect(arranging(page)).toBeVisible();
     await touch('touchEnd');
   });
+});
+
+test('sorted by artist, the albums can stand under their artists; the switch is only in Edit', async ({ page }) => {
+  const writes = await openTop(page);
+  const headers = page.locator('#artist-groups .family-artist-header');
+  const group = dialog(page).getByRole('switch', { name: 'Group albums by artist' });
+  await expect(headers).toHaveCount(0);
+  await page.getByRole('button', { name: 'Edit Album Top' }).click();
+  await expect(group).toBeHidden();
+  await orderNamed(page, 'Artist').click();
+  await group.click();
+  await dialog(page).getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => patches(writes).at(-1)).toEqual({ order: 'artist', group_artists: true });
+  await expect(headers.first().locator('.artist-name')).toHaveText('Artist 0');
+  await expect(headers.first()).toContainText('6 albums');
+  await expect(page.locator('[data-gallery-context-name]'), 'the header still names the top').toHaveText('Best of 2024');
+
+  await page.locator('[data-album-top-sort]').click();
+  await expect(page.locator('#album-top-sort-menu')).not.toContainText('Group');
+  await page.locator('#album-top-sort-menu').getByText('Year').click();
+  await expect(headers).toHaveCount(0);
+});
+
+test('the numbers can stand on the bottom left corner of the covers', async ({ page }) => {
+  const writes = await openTop(page);
+  await page.getByRole('button', { name: 'Edit Album Top' }).click();
+  const onCovers = dialog(page).getByRole('switch', { name: 'Put the numbers on the covers' });
+  const numbers = dialog(page).getByRole('switch', { name: 'Show position numbers in the gallery' });
+  await numbers.click();
+  await expect(onCovers, 'without numbers there is nothing to put there').toBeHidden();
+  await expect(dialog(page).getByRole('switch').last(), 'a line parts the settings').toHaveCSS('border-top-width', '1px');
+  await numbers.click();
+  await onCovers.click();
+  await dialog(page).getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => patches(writes).at(-1)).toEqual({ positions_on_cover: true });
+  const number = card(page, 'Album 1').locator('.album-position');
+  await expect(card(page, 'Album 1').locator('.album-card__artbox-trigger > .album-position')).toHaveText('1');
+  await expect(number).toHaveCount(1);
+  const [cover, place] = await Promise.all([card(page, 'Album 1').locator('.album-card__artbox-trigger'), number].map(item => item.boundingBox()));
+  expect(Math.abs(cover.y + cover.height - place.y - place.height)).toBeLessThan(2);
+  expect(Math.abs(cover.x - place.x)).toBeLessThan(2);
+
+  // Only the digits, outlined, instead of the dark shade.
+  const shade = () => number.evaluate(item => [getComputedStyle(item).backgroundImage === 'none', parseFloat(getComputedStyle(item).webkitTextStrokeWidth) > 0]);
+  expect(await shade()).toEqual([false, false]);
+  await page.getByRole('button', { name: 'Edit Album Top' }).click();
+  await dialog(page).getByRole('switch', { name: /Dark shade behind the numbers/ }).click();
+  await dialog(page).getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => patches(writes).at(-1)).toEqual({ shade_positions: false });
+  await expect.poll(shade).toEqual([true, true]);
+});
+
+test('a row dragged in the Edit window stays under the pointer, and the list scrolls ever faster past its edge', async ({ page }) => {
+  await openTop(page, { width: 1280, height: 600 });
+  await page.getByRole('button', { name: 'Edit Album Top' }).click();
+  const numbers = dialog(page).locator('[data-move-album]');
+  await expect(numbers).toHaveCount(40);
+  await numbers.nth(0).scrollIntoViewIfNeeded();
+  const from = await centre(numbers.nth(0));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x, from.y + 30);
+  const offPointer = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const row = document.querySelector('.saved-list-entry.is-carried').getBoundingClientRect();
+    done(row.top + row.height / 2);
+  }))));
+  // Two frames later it is where the pointer is: nothing trails behind.
+  expect(Math.abs(await offPointer() - from.y - 30)).toBeLessThan(3);
+
+  // Held below the list: what is scrolled in the second stretch of time is more than in the first.
+  await page.mouse.move(from.x, 596);
+  const scrolled = await page.evaluate(() => new Promise((done) => {
+    const list = document.getElementById('app-form-content');
+    const start = performance.now();
+    const tops = [list.scrollTop];
+    const read = () => {
+      if (performance.now() - start >= tops.length * 250) tops.push(list.scrollTop);
+      if (tops.length > 2) done(tops); else requestAnimationFrame(read);
+    };
+    requestAnimationFrame(read);
+  }));
+  expect(scrolled[1]).toBeGreaterThan(scrolled[0]);
+  expect(scrolled[2] - scrolled[1]).toBeGreaterThan(scrolled[1] - scrolled[0]);
+  await page.mouse.up();
+  await expect(dialog(page).locator('.utility-list-item-title').first()).toHaveText('Album 2');
 });

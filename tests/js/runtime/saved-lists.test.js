@@ -31,7 +31,7 @@ function load({ songs = 3 } = {}) {
   const elements = {};
   const timers = new Map();
   const context = {
-    URLSearchParams, console, fetch: capture.fetch,
+    URLSearchParams, console, fetchGivingUpWhenUnreachable: capture.fetch,
     escapeHtml: value => String(value ?? ''),
     state: { ui: { libraryNavigationMode: 'playlists', nonAlbumCollectionName: '@playlist:p1' }, view: {} },
     playlistPageRef: key => (String(key || '').startsWith('@playlist:') ? key.slice(10) : ''),
@@ -43,6 +43,7 @@ function load({ songs = 3 } = {}) {
     ButtonComponent: { renderButton: () => '<button></button>', renderActionButton: () => '<button></button>' },
     document: {
       getElementById: id => (elements[id] ||= node()),
+      querySelector: () => null,
       createElement: () => node({ firstElementChild: node() }),
     },
     setTimeout(callback) { timers.set(timers.size + 1, callback); return timers.size; },
@@ -60,6 +61,47 @@ function load({ songs = 3 } = {}) {
 }
 
 const since = (capture, from) => capture.requests.slice(from).map(({ url, options }) => ({ url, method: options.method }));
+
+test('an opening playlist that is drawn again reads its songs once, and anew the next time it opens', async () => {
+  const { capture, context } = load();
+  const from = capture.requests.length;
+  await Promise.all([context.readOpeningPlaylist('@playlist:p1', ''), context.readOpeningPlaylist('@playlist:p1', '')]);
+  assert.equal(since(capture, from).length, 1);
+  await context.readOpeningPlaylist('@playlist:p1', '');
+  assert.equal(since(capture, from).length, 2);
+});
+
+test('a moved song is saved by the song now above it, one move after another, and a refused move is put back', async () => {
+  const { capture, context } = load();
+  const said = [];
+  Object.assign(context, { nonAlbumTrackSelectionController: null, refreshOpenLooseTracksPage: () => said.push('drawn'), showToast: text => said.push(text) });
+  await context.loadPlaylistPage('@playlist:p1');
+  const held = context.openPlaylist('@playlist:p1');
+  held.rows.forEach((row, index) => { row.song_id = index + 1; });
+  const answer = context.fetchGivingUpWhenUnreachable;
+  const sent = [];
+  let refused = false;
+  context.fetchGivingUpWhenUnreachable = (url, options) => {
+    if (!url.endsWith('/items/reorder')) return answer(url, options);
+    sent.push([options.method, url, JSON.parse(options.body)]);
+    return refused ? Promise.resolve(jsonResponse({ ok: false, error: 'This song is no longer in the playlist.' }, { status: 400 })) : answer(url, options);
+  };
+  const drain = async () => { for (let turn = 0; turn < 12; turn += 1) await settle(); };
+  context.songMoved(0, 2);
+  context.songMoved(1, 0);
+  assert.deepEqual(held.rows.slice(0, 3).map(({ song_id: id }) => id), [3, 2, 1]);
+  await drain();
+  assert.deepEqual(sent, [
+    ['POST', '/playlists/p1/items/reorder', { track_id: 1, after_id: 3 }], ['POST', '/playlists/p1/items/reorder', { track_id: 3, after_id: null }]]);
+  assert.equal(held.moves, 0);
+  assert.deepEqual(said, []);
+  refused = true;
+  const from = capture.requests.length;
+  context.songMoved(0, 1);
+  await drain();
+  assert.deepEqual(said, ['This song is no longer in the playlist.', 'drawn']);
+  assert.ok(since(capture, from).some(({ url }) => url.includes('/songs?after=0')));
+});
 
 test('request capture: the shared list request asks the server once', async () => {
   await measureInteractionContract('js:runtime/saved-lists.js#requestSavedLists', {
@@ -110,7 +152,8 @@ test("request capture: the end of a playlist's rows reads one next page", async 
       const added = [];
       const observers = [];
       Object.assign(loaded.context, {
-        appendNonAlbumTrackChunk: (_table, _plan, chunk) => added.push(chunk),
+        LOOSE_TRACKS_ROWS_PER_CHUNK: 100,
+        appendNonAlbumTrackChunks(_table, _plan, chunks, { done }) { added.push(...chunks); done(); },
         attachSharedPlayer() {}, nonAlbumTrackSelectionController: null,
         IntersectionObserver: class {
           constructor(callback) { this.callback = callback; observers.push(this); }
@@ -130,7 +173,7 @@ test("request capture: the end of a playlist's rows reads one next page", async 
       reach();
       await settle();
       const requests = since(capture, from);
-      if (requests.length) assert.equal(added.at(-1).rowOffset, Number(requests[0].url.split('after=')[1]));
+      if (requests.length) assert.ok(added.some(({ rowOffset }) => rowOffset === Number(requests[0].url.split('after=')[1])));
       return { requests };
     },
   });
@@ -237,7 +280,7 @@ test('request capture: an Album Top opens with one gallery request', async () =>
 
 test('a list that could not be read says so in the side bar, and an account that may not make lists sees no New row', async () => {
   const { context, elements } = load();
-  context.fetch = async () => jsonResponse({ ok: false, error: 'The library is offline.' }, { status: 503 });
+  context.fetchGivingUpWhenUnreachable = async () => jsonResponse({ ok: false, error: 'The library is offline.' }, { status: 503 });
   context.window.AlbumHavenCapabilities = { allows: () => false };
   await context.showSavedListNavigation('playlists');
   assert.equal(elements['sidebar-list'].innerHTML, '[The library is offline.]');
@@ -245,15 +288,21 @@ test('a list that could not be read says so in the side bar, and an account that
 
 test('an import says how many repeats were removed, whichever kind is chosen', () => {
   const { context } = load();
-  const preview = { songs: 1, albums: 31, repeated: 2, missing: 4 };
-  assert.equal(context.playlistImportSummaryHtml(preview, 'playlist'), '<b>1 song</b> · 2 repeats removed');
-  assert.equal(context.playlistImportSummaryHtml(preview, 'album_top'), '<b>31 albums</b> · 2 repeats removed');
+  const preview = { songs: 1, albums: 31, repeated: 2, missing: 4, without_album: 1 };
+  const own = () => ({ added: new Map(), dropped: new Set() });
+  const lists = { playlist: own(), album_top: own() };
+  const said = kind => context.playlistImportSummaryHtml({ preview, kind, lists }).replace(/<small>/g, ' | ').replace(/<[^>]+>/g, '');
+  assert.equal(said('playlist'), '1 song will be imported | 2 repeats removed');
+  assert.equal(said('album_top'), '31 albums will be imported | 2 repeats removed · 1 song without an album left out');
+  lists.album_top.dropped.add(4).add(5);
+  lists.album_top.added.set(9, {});
+  assert.match(said('album_top'), /^30 albums/);
 });
 
 test('a slow answer for the playlist that was left never replaces the one opened since', async () => {
   const { context } = load();
   const answers = {};
-  context.fetch = url => new Promise((resolve) => {
+  context.fetchGivingUpWhenUnreachable = url => new Promise((resolve) => {
     const ref = url.includes('/p1/') ? 'p1' : 'p2';
     answers[ref] = () => resolve(jsonResponse({ ok: true, list: { ref, title: ref, count: 1 }, library_non_album_tracks: [{ track_id: 1 }], after: null }));
   });
@@ -271,11 +320,11 @@ test('a lost connection leaves the open playlist on screen; a deleted last playl
   const opened = [];
   Object.assign(context, { PLAYLIST_PAGE_PREFIX: '@playlist:', openLooseTracksPage: ({ collectionName }) => { opened.push(collectionName); },
     setLibraryNavigationMode: () => {}, refreshOpenLooseTracksPage: () => {} });
-  context.fetch = () => Promise.reject(new TypeError('Failed to fetch'));
+  context.fetchGivingUpWhenUnreachable = () => Promise.reject(new TypeError('Failed to fetch'));
   context.refreshSavedLists('playlists');
   await settle(); await settle();
   assert.deepEqual(opened, []);
-  context.fetch = async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: 'This list no longer exists.' }) });
+  context.fetchGivingUpWhenUnreachable = async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: 'This list no longer exists.' }) });
   context.refreshSavedLists('playlists');
   await settle(); await settle();
   assert.deepEqual(opened, ['@playlist:none-playlists']);

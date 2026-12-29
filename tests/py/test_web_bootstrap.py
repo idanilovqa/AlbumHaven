@@ -2086,6 +2086,12 @@ def test_paged_startup_sidebar_markup_is_bounded_without_truncating_metadata():
     assert '>51<' in markup
 
 
+def test_startup_sidebar_selects_no_artist_row_for_an_album_top():
+    view = {"artists_sidebar": [{"artist": "Artist", "count": 1}], "artist_count": 1, "surface": {"active": "albums"}}
+    assert "is-selected" in str(startup_bootstrap.build_startup_sidebar_html(view))
+    assert "is-selected" not in str(startup_bootstrap.build_startup_sidebar_html({**view, "selected_album_top": "t1"}))
+
+
 def test_asgi_revisioned_cover_route_serves_local_variant_without_source_file(app, asgi_app):
     from music_app.services.covers import (
         build_cover_variant_base_path,

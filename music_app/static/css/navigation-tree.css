@@ -105,5 +105,19 @@ button.navigation-tree-item[data-navigation-tree-item="panel"] {
   .selection-accent-previews { grid-template-columns: minmax(0, 1fr); }
   .selection-accent-actions [role=status] { flex-basis: 100%; }
 }
+/* What the music is coming from (owner 2026-12-29): beside a row's count, and on the corner of its section's button. */
+.playing-mark { display: inline-flex; flex: none; align-items: flex-end; align-self: center; gap: 2px; width: 13px; height: 13px; margin-left: auto; }
+.playing-mark > i { width: 3px; height: 100%; border-radius: 1px; background: var(--appearance-play, #4ade80); transform: scaleY(.55); transform-origin: bottom; }
+.playing-mark > i:nth-child(2) { transform: scaleY(1); }
+.playing-mark > i:nth-child(3) { transform: scaleY(.72); }
+[data-library-navigation-mode] { position: relative; }
+[data-library-navigation-mode] > .playing-mark { position: absolute; right: 3px; bottom: 3px; width: 10px; height: 10px; gap: 1px; }
+[data-library-navigation-mode] > .playing-mark > i { width: 2.5px; }
+@keyframes playing-mark { 0%, 100% { transform: scaleY(.35); } 50% { transform: scaleY(1); } }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-music-sounds] .playing-mark > i { animation: playing-mark .9s ease-in-out infinite; }
+  :root[data-music-sounds] .playing-mark > i:nth-child(2) { animation-delay: -.55s; }
+  :root[data-music-sounds] .playing-mark > i:nth-child(3) { animation-delay: -.25s; }
+}
 /* A hidden tree (e.g. Custom Collections while browsing Artists) stays hidden whatever list layout hosts it. */
 .navigation-tree[hidden] { display: none !important; }

@@ -83928,6 +83928,36 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/triggerAnchorSurface.spec.js",
+    "case": "the blue outline of a dropdown as wide as its trigger fades out down its shared sides",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-blue-outline-of-a-dropdown-as-wide-as-its-trigger-fades-out-down-its-shared-sides"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/triggerAnchorSurface.spec.js",
+    "case": "the blue outline of a dropdown wider than its trigger fades out down its shared sides",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-blue-outline-of-a-dropdown-wider-than-its-trigger-fades-out-down-its-shared-sides"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
@@ -119683,6 +119713,51 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumTopOrder.spec.js",
+    "case": "sorted by artist, the albums can stand under their artists; the switch is only in Edit",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "sorted-by-artist-the-albums-can-stand-under-their-artists-the-switch-is-only-in-edit"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
+    "case": "the numbers can stand on the bottom left corner of the covers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-numbers-can-stand-on-the-bottom-left-corner-of-the-covers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
+    "case": "a row dragged in the Edit window stays under the pointer, and the list scrolls ever faster past its edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-row-dragged-in-the-edit-window-stays-under-the-pointer-and-the-list-scrolls-ever-faster-past-its-edge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTopOrder.spec.js",
     "case": "with a finger › on a phone a hold lifts the album and carries it to another place",
     "profile": null,
     "setupScope": "suite",
@@ -119690,7 +119765,7 @@
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "on-a-phone-a-hold-lifts-the-album-and-carries-it-to-another-place"
+      "with-a-finger-on-a-phone-a-hold-lifts-the-album-and-carries-it-to-another-place"
     ],
     "ownerApproval": "approved"
   },
@@ -119705,7 +119780,7 @@
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "on-a-wide-touch-screen-a-hold-opens-the-menu-and-moving-on-lifts-the-album-instead"
+      "with-a-finger-on-a-wide-touch-screen-a-hold-opens-the-menu-and-moving-on-lifts-the-album-instead"
     ],
     "ownerApproval": "approved"
   },
@@ -119893,21 +119968,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/savedLists.spec.js",
-    "case": "a narrow playlist table names the artist and album under the title",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-narrow-playlist-table-names-the-artist-and-album-under-the-title"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/savedLists.spec.js",
     "case": "an album is sent to an Album Top from its card, and the second layer stays on screen",
     "profile": null,
     "setupScope": "suite",
@@ -119931,6 +119991,201 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a-song-on-the-album-page-is-sent-to-a-playlist-from-its-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "the full-size art of a song: a spinner under the preview, no blink the second time, no blue outlines",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-full-size-art-of-a-song-a-spinner-under-the-preview-no-blink-the-second-time-no-blue-outlines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a double click on the small art of a song plays it and opens nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-double-click-on-the-small-art-of-a-song-plays-it-and-opens-nothing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a deletion whose answer was lost is done when Delete is pressed again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-deletion-whose-answer-was-lost-is-done-when-delete-is-pressed-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a single imported Album Top is changed before the import like one made by hand",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-single-imported-album-top-is-changed-before-the-import-like-one-made-by-hand"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "the list of the Edit window is never wider than the window, and its scroll bar shows only while it scrolls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-list-of-the-edit-window-is-never-wider-than-the-window-and-its-scroll-bar-shows-only-while-it-scrolls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "All artists is not marked in the Artists tree while an Album Top is open",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "all-artists-is-not-marked-in-the-artists-tree-while-an-album-top-is-open"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "holding a song selects it while the button is still down, also beside songs already selected",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "holding-a-song-selects-it-while-the-button-is-still-down-also-beside-songs-already-selected"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a narrow playlist table gives each song three lines: title, album and year, artist",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-narrow-playlist-table-gives-each-song-three-lines-title-album-and-year-artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a playing playlist is marked in the side bar, and the player goes back to it at the playing song",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-playing-playlist-is-marked-in-the-side-bar-and-the-player-goes-back-to-it-at-the-playing-song"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a playing Album Top is marked, and the player and the marked list go to the playing album",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-playing-album-top-is-marked-and-the-player-and-the-marked-list-go-to-the-playing-album"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "the listen time is in words, and short where the words do not fit",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-listen-time-is-in-words-and-short-where-the-words-do-not-fit"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a playlist skips the songs out of sight and keeps their height, at 1280 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-playlist-skips-the-songs-out-of-sight-and-keeps-their-height-at-1280-px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a playlist skips the songs out of sight and keeps their height, at 390 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-playlist-skips-the-songs-out-of-sight-and-keeps-their-height-at-390-px"
     ],
     "ownerApproval": "approved"
   }

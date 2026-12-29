@@ -13,6 +13,16 @@ function setDialogAcceptDanger(button, danger) {
   button.classList?.toggle?.('ui-button--destructive', Boolean(danger));
 }
 
+// A form's scroll bars show only while it is scrolled (owner 2026-12-29); css/dialog-component.css hides them otherwise.
+const APP_FORM_SCROLL_BAR_MS = 900;
+const appFormScrollTimers = new WeakMap();
+function showAppFormScrollBar({ target }) {
+  if (!target?.setAttribute) return;
+  clearTimeout(appFormScrollTimers.get(target));
+  target.setAttribute('data-scrolling', '');
+  appFormScrollTimers.set(target, setTimeout(() => target.removeAttribute('data-scrolling'), APP_FORM_SCROLL_BAR_MS));
+}
+
 function showAppFormDialog(options = {}) {
   if (activeAppFormDialog) {
     if (options.anchor && activeAppFormDialog.anchor === options.anchor) activeAppFormDialog.close?.();
@@ -61,6 +71,9 @@ function showAppFormDialog(options = {}) {
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
+  // Caught on the way down: a list inside the form scrolls too, and its scroll does not bubble. Every form shares
+  // this one listener.
+  content.addEventListener?.('scroll', showAppFormScrollBar, true);
   if (modal.dataset) modal.dataset.closesByButtonOnly = options.closesByButtonOnly ? '1' : '';
   modal.hidden = false; modal.style.zIndex = '125';
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');

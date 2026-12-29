@@ -5,15 +5,23 @@ const ALBUM_TOP_ORDERS = [
 ];
 const ALBUM_TOP_BY_HAND = 'custom';
 const ALBUM_TOP_RATED = [{ value: '1', label: 'Rated' }, { value: '0', label: 'Not rated' }];
-const NEW_ALBUM_TOP_SETTINGS = { order: 'original', show_positions: true, load_new_albums: false };
+// The switches of the windows, each with when it means something.
+const ALBUM_TOP_SWITCHES = [
+  { key: 'show_positions', label: 'Show position numbers in the gallery' },
+  { key: 'positions_on_cover', label: 'Put the numbers on the covers', applies: ({ show_positions: shown }) => shown },
+  { key: 'shade_positions', label: 'Dark shade behind the numbers on covers', note: 'Off: only the numbers, with a thin outline', applies: ({ show_positions: shown }) => shown },
+  { key: 'group_artists', label: 'Group albums by artist', applies: ({ order }) => order === 'artist' },
+  { key: 'load_new_albums', label: 'Automatically load new albums from the artists in the top', note: 'Will load extended families to the top' },
+];
+const NEW_ALBUM_TOP_SETTINGS = { order: 'original', show_positions: true, positions_on_cover: false, shade_positions: true, group_artists: false, load_new_albums: false };
 
 function shownAlbumTop() {
   return resolveViewAlbumTop(state.view) ? state.view.album_top || null : null;
 }
 
-function albumTopSummary(count, top) {
-  return top.rated ? `${Number(top.rated_count || 0).toLocaleString('en-US')} of ${savedListCount('album-tops', count)}`
-    : savedListSummary('album-tops', count, top.seconds);
+function albumTopSummaryHtml(count, top) {
+  return top.rated ? `<span>${Number(top.rated_count || 0).toLocaleString('en-US')} of ${savedListCount('album-tops', count)}</span>`
+    : savedListSummaryHtml('album-tops', count, top.seconds);
 }
 
 // Reads the gallery on screen again: its filter stays, its scroll too when asked.
@@ -39,10 +47,10 @@ function syncAlbumTopActions(bar, top) {
     edit?.remove();
     sort?.remove();
   } else if (!sort) {
-    bar.querySelector('.gallery-bar__actions')?.insertAdjacentHTML('afterbegin', ButtonComponent.renderActionButton({
+    bar.querySelector('.gallery-bar__actions')?.insertAdjacentHTML('afterbegin', savedListEditButtonHtml('album-tops', 'gallery-action-button') + ButtonComponent.renderActionButton({
       icon: 'sort', ariaLabel: 'Sort albums', title: 'Sort albums', className: 'gallery-action-button',
       attributes: { 'data-album-top-sort': true, 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
-    }) + savedListEditButtonHtml('album-tops', 'gallery-action-button'));
+    }));
   }
   if (albumTopArranging && albumTopArranging.ref !== top?.ref) albumTopArranging.close();
   holdAlbumsWithTouch(Boolean(top));
@@ -90,8 +98,9 @@ function openAlbumTopSortMenu(anchor) {
   const top = shownAlbumTop();
   if (!top) return;
   const menu = albumTopSortMenu();
+  const offered = top.arranged ? [...ALBUM_TOP_ORDERS, { value: ALBUM_TOP_BY_HAND, label: 'By hand' }] : ALBUM_TOP_ORDERS;
   const orders = savedListAllowed('album-tops', 'manage')
-    ? `${ALBUM_TOP_ORDERS.map((order) => albumTopSortRowHtml(order, order.value === top.order, 'menuitemradio', 'data-album-top-order')).join('')}<div class="account-menu-separator" role="separator"></div>` : '';
+    ? `${offered.map((order) => albumTopSortRowHtml(order, order.value === top.order, 'menuitemradio', 'data-album-top-order')).join('')}<div class="account-menu-separator" role="separator"></div>` : '';
   menu.innerHTML = orders + ALBUM_TOP_RATED.map((filter) => (
     albumTopSortRowHtml(filter, filter.value === resolveViewAlbumTopRated(state.view), 'menuitemcheckbox', 'data-album-top-filter'))).join('');
   openGalleryMainSurface('album-top-sort', anchor, menu);
@@ -100,44 +109,54 @@ function openAlbumTopSortMenu(anchor) {
 async function sortAlbumTop(order) {
   const top = shownAlbumTop();
   if (!top || top.order === order) return;
-  const sort = () => changeAlbumTop(top.ref, { order });
-  if (top.order === ALBUM_TOP_BY_HAND) {
-    const { label } = ALBUM_TOP_ORDERS.find(({ value }) => value === order);
-    await showAppFormDialog({ title: `Sort by ${label.toLowerCase()}?`, submitLabel: 'Sort',
-      description: 'This replaces the order you arranged by hand.', onSubmit: () => sort().then(() => true) });
-    return;
-  }
-  await sort().catch((error) => showToast(error.message, 'error', 3200));
+  await changeAlbumTop(top.ref, { order }).catch((error) => showToast(error.message, 'error', 3200));
 }
 
 // ---- The settings in the New, Edit and Import windows
 
-function albumTopOrderLabel(order) {
-  return ALBUM_TOP_ORDERS.find(({ value }) => value === order)?.label || 'By hand';
+// Each order is a small drawing of three covers in it; by hand, the middle one is lifted off its place.
+const ALBUM_TOP_ORDER_MARKS = { original: ['1', '2', '3'], year: ['’71', '’84', '’99'], artist: ['A', 'B', 'C'] };
+
+function albumTopOrderDrawingHtml(order) {
+  const square = (x, text = '') => `<rect x="${x}" y="8" width="21" height="21" rx="4"/>${text && `<text x="${x + 10.5}" y="22.5">${text}</text>`}`;
+  const marks = ALBUM_TOP_ORDER_MARKS[order];
+  return `<svg viewBox="0 0 76 36" aria-hidden="true">${marks ? marks.map((text, index) => square(2.5 + index * 25, text)).join('')
+    : `${square(2.5)}<rect class="is-place" x="27.5" y="8" width="21" height="21" rx="4"/>${square(52.5)}<g class="is-lifted" transform="rotate(9 42 13)">${square(31)}</g>`}</svg>`;
 }
 
-function albumTopOrderButtonHtml(order) {
-  return ButtonComponent.renderButton({ label: albumTopOrderLabel(order), ariaLabel: `Order: ${albumTopOrderLabel(order)}`, className: 'album-top-order-button',
-    attributes: { 'data-album-top-order-choice': true, 'aria-haspopup': 'menu', 'aria-expanded': 'false' } })
-    .replace('</button>', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>');
+// By hand shows once the albums were dragged into an order, and then brings that order back.
+function albumTopOrderPickerHtml(order, arranged = order === ALBUM_TOP_BY_HAND) {
+  const tile = (value, label, attribute) => `<button class="album-top-order" type="button" aria-pressed="${value === order}" ${attribute}>${albumTopOrderDrawingHtml(value)}<span>${label}</span></button>`;
+  return `<div class="album-top-orders" role="group" aria-label="Order">${
+    ALBUM_TOP_ORDERS.map(({ value, label }) => tile(value, label, `data-album-top-order-choice="${value}"`)).join('')}${
+    tile(ALBUM_TOP_BY_HAND, 'By hand', `data-album-top-order-choice="${ALBUM_TOP_BY_HAND}"${arranged ? '' : ' hidden'}`)}</div>`;
 }
 
-function showAlbumTopOrder(button, order) {
-  button.querySelector('.ui-button__content').textContent = albumTopOrderLabel(order);
-  button.setAttribute('aria-label', `Order: ${albumTopOrderLabel(order)}`);
+function showAlbumTopOrder(content, order, arranged = false) {
+  content.querySelectorAll('.album-top-order').forEach((tile) => {
+    const value = tile.dataset.albumTopOrderChoice;
+    tile.setAttribute('aria-pressed', String(value === order));
+    if (value === ALBUM_TOP_BY_HAND) tile.hidden = !arranged;
+  });
 }
 
-function chooseAlbumTopOrder(button, order, onSelect) {
-  openUtilityChoiceDropdown(button, { formats: ALBUM_TOP_ORDERS, selected: order, label: 'Order', matchTriggerWidth: true,
-    onSelect: (value) => { showAlbumTopOrder(button, value); onSelect(value); } });
+function albumTopSwitchesOf(settings) {
+  return Object.fromEntries(ALBUM_TOP_SWITCHES.map(({ key }) => [key, Boolean(settings[key])]));
 }
 
-function albumTopSettingsHtml(settings, { reorder }) {
-  const toggle = (key, label, note = '') => buildGallerySwitchHtml({ id: `album-top-${key.replaceAll('_', '-')}`, label, note, checked: settings[key] });
-  return `<div class="saved-list-form__field"><span>Order</span><div class="album-top-order-row">${albumTopOrderButtonHtml(settings.order)}${
-    reorder ? ButtonComponent.renderButton({ label: 'Reorder', attributes: { 'data-album-top-reorder': true } }) : ''}</div></div>
-    <div class="album-top-switches">${toggle('show_positions', 'Show position numbers in the gallery')}${
-    toggle('load_new_albums', 'Automatically load new albums from the artists in the top', 'Will load extended families to the top')}</div>`;
+// The chosen order, and the switches that mean something with it.
+function showAlbumTopSettings(content, settings) {
+  showAlbumTopOrder(content, settings.order, settings.arranged);
+  ALBUM_TOP_SWITCHES.forEach(({ key, applies }) => {
+    const toggle = content.querySelector(`#album-top-${key}`);
+    toggle.hidden = applies?.(settings) === false;
+    toggle.setAttribute('aria-checked', String(settings[key]));
+  });
+}
+
+function albumTopSettingsHtml(settings) {
+  return `<div class="saved-list-form__field"><span>Order</span>${albumTopOrderPickerHtml(settings.order, settings.arranged)}</div>
+    <div class="album-top-switches">${ALBUM_TOP_SWITCHES.map(({ key, label, note }) => buildGallerySwitchHtml({ id: `album-top-${key}`, label, note })).join('')}</div>`;
 }
 
 // The albums a dialog holds, as the server will sort them once saved.
@@ -151,15 +170,21 @@ function sortAlbumTopEntries(entries, order) {
   const compare = {
     original: [(a, b) => (a.position ?? Infinity) - (b.position ?? Infinity)],
     year: [byYear, byArtist, byTitle], artist: [byArtist, byYear, byTitle],
+    [ALBUM_TOP_BY_HAND]: [(a, b) => (a.own_place ?? Infinity) - (b.own_place ?? Infinity)],
   }[order];
-  return compare ? [...entries].sort((a, b) => compare.reduce((found, by) => found || by(a, b) || 0, 0)) : [...entries];
+  return [...entries].sort((a, b) => compare.reduce((found, by) => found || by(a, b) || 0, 0));
 }
 
 // ---- Moving one album of a grid by hand; a list is a grid of one column
 
 const ALBUM_CARRY_EDGE_PX = 64;
-const ALBUM_CARRY_STEP_PX = 16;
+// Pixels a second at the edge itself; more further past it, and up to three times that while it is held there.
+const ALBUM_CARRY_SCROLL_SPEED = 700;
+const ALBUM_CARRY_FASTEST = 6000;
 const ALBUM_CARRY_START_PX = 4;
+// A carried cover leans the way it is moved, the further the faster: degrees for each pixel a millisecond, and at most.
+const ALBUM_CARRY_LEAN = 11;
+const ALBUM_CARRY_LEAN_MOST = 16;
 let albumCarry = null;
 
 function centreOfElement(element) {
@@ -168,9 +193,10 @@ function centreOfElement(element) {
 }
 
 // Where in the grid a point is. The offsets are the layout's own: what is still sliding to its place does not count.
-function gridIndexAt(grid, { x, y }) {
+function gridIndexAt(grid, { x, y }, at) {
   const items = grid.children;
   const first = items[0];
+  if (grid.matches?.('.compact-data-table-body')) return rowIndexAt(grid, y, at);
   const style = getComputedStyle(grid);
   const columns = Math.min(items.length, style.gridTemplateColumns.split(' ').length);
   const width = columns > 1 ? items[1].offsetLeft - first.offsetLeft : first.offsetWidth;
@@ -179,6 +205,24 @@ function gridIndexAt(grid, { x, y }) {
   const column = Math.floor((x - box.left - first.offsetLeft) / width);
   const row = Math.floor((y - box.top + grid.scrollTop - first.offsetTop) / height);
   return Math.max(0, Math.min(items.length - 1, Math.max(0, row) * columns + Math.max(0, Math.min(columns - 1, column))));
+}
+
+// The rows of a table differ in height. The moved one, at `at`, passes a taller row only once its own place would
+// then be under the pointer: they would change places back and forth otherwise.
+function rowIndexAt(table, y, at) {
+  const rows = table.children;
+  const reached = y - table.getBoundingClientRect().top + rows[0].offsetTop;
+  let low = 0;
+  let high = rows.length - 1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (rows[middle].offsetTop <= reached) low = middle;
+    else high = middle - 1;
+  }
+  const { offsetTop: top, offsetHeight: height } = rows[low];
+  const own = rows[at].offsetHeight;
+  if (low > at && reached < top + height - own) return low - 1;
+  return low < at && reached > top + own ? low + 1 : low;
 }
 
 // Moves the others past `item`, which itself never leaves the page: a finger on it would lose its hold.
@@ -225,8 +269,9 @@ function scrollerOfElement(element) {
 }
 
 // `lifted` is what follows the pointer; `item`, its place, stays in the grid. Without a grid the album only waits,
-// lifted, until `enter` gives it one. `onEnd` hears whether it was moved.
-function carryAlbum(event, { lifted, item = null, grid = null, onEnd }) {
+// lifted, until `enter` gives it one. `onEnd` hears whether it has another place now. `elsewhere` may take it outside the grid:
+// while its `follow` says so, `item` is back in its old place, and `end` hears whether it was let go there.
+function carryAlbum(event, { lifted, item = null, grid = null, elsewhere = null, onEnd }) {
   const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const pointer = { x: event.clientX, y: event.clientY };
   const listening = new AbortController();
@@ -240,6 +285,11 @@ function carryAlbum(event, { lifted, item = null, grid = null, onEnd }) {
   let frame = 0;
   let seen = null;
   let applied = { x: 0, y: 0 };
+  let drawnAt = performance.now();
+  let scrollingFor = 0;
+  let drawnPointer = { ...pointer };
+  const lean = { x: 0, y: 0 };
+  let origin = null;
   const grabbed = centreOfElement(lifted);
   const grab = { x: (grabbed.x - pointer.x) / lifted.offsetWidth, y: (grabbed.y - pointer.y) / lifted.offsetHeight };
 
@@ -250,21 +300,42 @@ function carryAlbum(event, { lifted, item = null, grid = null, onEnd }) {
     from = at = [...grid.children].indexOf(item);
     scroller = scrollerOfElement(grid);
   };
+  const markOrigin = (standing) => {
+    origin?.classList.remove('is-carry-origin');
+    origin = standing;
+    origin?.classList.add('is-carry-origin');
+  };
+  // The place it came from stays marked while another stands there: let go on it, nothing has changed.
+  const moveTo = (to) => {
+    if (to === at) return;
+    moveInGrid(grid, item, at, to);
+    at = to;
+    markOrigin(at === from ? null : grid.children[from]);
+  };
   const letGo = () => {
     lifted.classList.remove('is-carried');
     lifted.style.transform = '';
     item?.classList.remove('is-carried-place');
   };
+  const isAway = () => Boolean(moved && elsewhere?.follow({ clientX: pointer.x, clientY: pointer.y }));
   const draw = () => {
-    if (moved && grid) {
+    const away = isAway();
+    const now = performance.now();
+    const elapsed = Math.max(1, now - drawnAt);
+    const passed = Math.min(50, elapsed) / 1000;
+    drawnAt = now;
+    if (away) {
+      moveTo(from);
+    } else if (moved && grid) {
       if (scroller) {
         const { top, bottom } = scroller.getBoundingClientRect();
         const over = Math.min(0, pointer.y - top - ALBUM_CARRY_EDGE_PX) + Math.max(0, pointer.y - bottom + ALBUM_CARRY_EDGE_PX);
-        scroller.scrollTop += Math.max(-1, Math.min(1, over / ALBUM_CARRY_EDGE_PX)) * ALBUM_CARRY_STEP_PX;
+        scrollingFor = over ? scrollingFor + passed : 0;
+        const past = Math.abs(over) / ALBUM_CARRY_EDGE_PX;
+        const speed = Math.min(ALBUM_CARRY_FASTEST, ALBUM_CARRY_SCROLL_SPEED * past * Math.max(1, past) * Math.min(3, 1 + scrollingFor));
+        if (over) scroller.scrollTop += Math.sign(over) * Math.max(1, speed * passed);
       }
-      const to = gridIndexAt(grid, pointer);
-      moveInGrid(grid, item, at, to);
-      at = to;
+      moveTo(gridIndexAt(grid, pointer, at));
     }
     // Its place moves with the grid; the album stays where it is seen and goes on from there.
     const place = lifted === item ? centreOfElement(item) : item ? centreOfElement(item.querySelector('[data-album-place]')) : grabbed;
@@ -273,13 +344,22 @@ function carryAlbum(event, { lifted, item = null, grid = null, onEnd }) {
       ? { x: pointer.x + grab.x * lifted.offsetWidth - place.x, y: pointer.y + grab.y * lifted.offsetHeight - place.y, scale: 1 }
       : { x: 5, y: -6, scale: 1 };
     if (seen) { shift.x = seen.x - place.x; shift.y = seen.y - place.y; }
-    const pace = still ? 1 : 0.3;
-    // A row stays in its column.
+    // A row stays in its column, and right under the pointer.
     if (lifted === item) goal.x = 0;
+    if (away) goal.y = 0;
+    const pace = still || lifted === item ? 1 : 0.3;
     Object.keys(shift).forEach((key) => { shift[key] += (goal[key] - shift[key]) * pace; });
     applied = { ...shift };
     seen = { x: place.x + shift.x, y: place.y + shift.y };
-    lifted.style.transform = `translate(${shift.x}px, ${shift.y}px)${lifted === item ? '' : ` rotate(3deg) scale(${shift.scale})`}`;
+    if (!still) {
+      ['x', 'y'].forEach((axis) => {
+        const speed = (pointer[axis] - drawnPointer[axis]) / elapsed;
+        lean[axis] += (Math.max(-ALBUM_CARRY_LEAN_MOST, Math.min(ALBUM_CARRY_LEAN_MOST, speed * ALBUM_CARRY_LEAN)) - lean[axis]) * 0.16;
+      });
+    }
+    drawnPointer = { ...pointer };
+    lifted.style.transform = `translate(${shift.x}px, ${shift.y}px)${lifted === item ? ''
+      : ` perspective(700px) rotateX(${-lean.y}deg) rotateY(${lean.x}deg) rotate(${2 + lean.x}deg) scale(${shift.scale})`}`;
     frame = scheduleBrowserAnimationFrame(draw);
   };
 
@@ -289,7 +369,11 @@ function carryAlbum(event, { lifted, item = null, grid = null, onEnd }) {
     cancelBrowserAnimationFrame(frame);
     albumCarry = null;
     document.documentElement.classList.remove('is-carrying');
-    if (!kept && grid) moveInGrid(grid, item, at, from);
+    const away = isAway();
+    const placed = !grid || at !== from;
+    if ((!kept || away) && grid) moveTo(from);
+    markOrigin(null);
+    elsewhere?.end(kept && away);
     const { transform } = lifted.style;
     letGo();
     if (!still) lifted.animate([{ transform }, { transform: 'none' }], { duration: 150, easing: 'ease-out' });
@@ -301,7 +385,7 @@ function carryAlbum(event, { lifted, item = null, grid = null, onEnd }) {
     };
     document.addEventListener('click', swallow, true);
     scheduleBrowserTimeout(() => document.removeEventListener('click', swallow, true), 60);
-    onEnd(kept && moved);
+    onEnd(kept && moved && placed && !away);
   };
   const carry = {
     finish,
@@ -359,12 +443,22 @@ function keepTouchFromScrolling(event) {
   if (event.cancelable && (albumCarry || albumCardLongPressGesture?.opened)) event.preventDefault();
 }
 
+// The browser's own dragging of a cover, which a touch screen also starts after a hold, would end the album's.
+function keepCoverFromDragging(event) {
+  if (event.target.closest?.('.album-card')) event.preventDefault();
+}
+
 function holdAlbumsWithTouch(on) {
   const gallery = document.getElementById('albums-scroll');
   if (!gallery || (gallery.dataset.albumTopTouch === '1') === on) return;
   gallery.dataset.albumTopTouch = on ? '1' : '';
-  if (on) gallery.addEventListener('touchmove', keepTouchFromScrolling, { passive: false });
-  else gallery.removeEventListener('touchmove', keepTouchFromScrolling);
+  if (on) {
+    gallery.addEventListener('touchmove', keepTouchFromScrolling, { passive: false });
+    gallery.addEventListener('dragstart', keepCoverFromDragging);
+  } else {
+    gallery.removeEventListener('touchmove', keepTouchFromScrolling);
+    gallery.removeEventListener('dragstart', keepCoverFromDragging);
+  }
 }
 
 // ---- The small gallery an Album Top is arranged in. Nothing is changed before Save.
@@ -375,8 +469,8 @@ function canArrangeAlbumTop() {
   return Boolean(shownAlbumTop()) && !albumTopArranging && savedListAllowed('album-tops', 'manage');
 }
 
-function readAlbumTopAlbums(ref) {
-  return requestSavedLists(`/album-tops/${encodeURIComponent(ref)}/albums`).then(({ albums }) => albums);
+function readAlbumTopAlbums(ref, { newer = false } = {}) {
+  return requestSavedLists(`/album-tops/${encodeURIComponent(ref)}/albums${newer ? '?newer=1' : ''}`);
 }
 
 function arrangedAlbumHtml(album, index) {
@@ -464,16 +558,6 @@ function openAlbumTopArranging(ref, albums) {
   return arranging;
 }
 
-async function arrangeAlbumTop() {
-  const ref = shownAlbumTop()?.ref;
-  try {
-    const albums = await readAlbumTopAlbums(ref);
-    if (shownAlbumTop()?.ref === ref && canArrangeAlbumTop()) openAlbumTopArranging(ref, albums).showActions();
-  } catch (error) {
-    showToast(error.message, 'error', 3200);
-  }
-}
-
 // An album held in the gallery lifts; the small gallery opens around it with its own place at the pointer's height.
 async function liftAlbumOfTop(event, card, album) {
   const { ref } = shownAlbumTop();
@@ -488,7 +572,7 @@ async function liftAlbumOfTop(event, card, album) {
   });
   card.classList.add('is-carried-place');
   let albums;
-  try { albums = await readAlbumTopAlbums(ref); } catch (error) {
+  try { ({ albums } = await readAlbumTopAlbums(ref)); } catch (error) {
     carry.finish(false);
     showToast(error.message, 'error', 3200);
     return;

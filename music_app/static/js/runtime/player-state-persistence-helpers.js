@@ -20,6 +20,8 @@ function buildPersistedPlayerTrack(track) {
     ...(Number(track.durationSeconds) > 0
       ? { durationSeconds: Number(track.durationSeconds) }
       : {}),
+    // The playlist or Album Top it is played from (saved-lists.js).
+    ...(track.savedList?.ref ? { savedList: { mode: String(track.savedList.mode), ref: String(track.savedList.ref) } } : {}),
   };
 }
 

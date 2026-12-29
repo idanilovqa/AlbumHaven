@@ -262,6 +262,7 @@ def build_startup_sidebar_html(view: dict[str, object]) -> Markup:
     )
     all_artists_active = bool(
         active_surface == "albums"
+        and not view.get("selected_album_top")
         and (view.get("all_artists_active") or (not view.get("query") and not selected_artist))
     )
     parts: list[str] = []

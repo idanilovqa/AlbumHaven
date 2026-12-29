@@ -39,6 +39,9 @@ class PlaylistEntry(NamedTuple):
     disc: int | None = None
     # A song inside a file (a cue sheet's track): its file alone does not name it.
     subsong: int = 0
+    # The audio file such a song is a part of, where the playlist says it: the path may name the cue sheet.
+    audio: str = ""
+    seconds: float | None = None
 
 
 def read_playlist(filename: str, data: bytes) -> list[PlaylistEntry]:
@@ -80,14 +83,18 @@ def _read_fpl(data: bytes) -> list[PlaylistEntry]:
         flags, name, subsong = struct.unpack_from("<III", data, position)
         position += 12
         names: dict[str, str] = {}
+        seconds = None
         if flags & 1:
             # File size, time, length, four gain values, then the number of the song's tag words.
+            [seconds] = struct.unpack_from("<d", data, position + 16)
             [words_count] = struct.unpack_from("<I", data, position + 40)
             position += 44
             words = struct.unpack_from(f"<{words_count}I", data, position)
             position += 4 * words_count
             names = _fpl_names(words, text, layouts)
-        entries.append(_entry(_local_path(text(name)), subsong=subsong, **names))
+            if subsong:
+                names["audio"] = _fpl_audio(words, text)
+        entries.append(_entry(_local_path(text(name)), subsong=subsong, seconds=seconds, **names))
     return entries
 
 
@@ -109,18 +116,27 @@ def _fpl_names(words: tuple[int, ...], text: Callable[[int], str],
     return {field: text(words[place]) for field, place in layouts[pairs]}
 
 
+def _fpl_audio(words: tuple[int, ...], text: Callable[[int], str]) -> str:
+    """The file a cue sheet's song plays from: one of the technical fields, whose (name, value) pairs end the record."""
+    technical = words[len(words) - 2 * words[1]:] if words else ()
+    return next((text(value) for name, value in zip(technical[::2], technical[1::2])
+                 if text(name) == "referenced_file"), "")
+
+
 def _read_fplite(data: bytes) -> list[PlaylistEntry]:
     return [_entry(_local_path(line)) for line in _lines(data)]
 
 
 def _read_m3u(data: bytes) -> list[PlaylistEntry]:
-    entries, names = [], {}
+    entries, names, seconds = [], {}, None
     for line in _lines(data):
         if not line.startswith("#"):
-            entries.append(_entry(_local_path(line), **names))
-            names = {}
+            entries.append(_entry(_local_path(line), seconds=seconds, **names))
+            names, seconds = {}, None
         elif line[:8].upper() == "#EXTINF:":
-            names.update(_artist_and_title(line.partition(",")[2]))
+            length, _comma, shown = line[8:].partition(",")
+            names.update(_artist_and_title(shown))
+            seconds = _number(length)
         elif line[:8].upper() == "#EXTALB:":
             names["album"] = line[8:]
         elif line[:8].upper() == "#EXTART:":
@@ -176,8 +192,9 @@ def _read_asx(data: bytes) -> list[PlaylistEntry]:
     return entries
 
 
-def _entry(path: str, *, number: object = None, disc: object = None, subsong: int = 0, **names: str) -> PlaylistEntry:
-    return PlaylistEntry(path, number=_number(number), disc=_number(disc), subsong=subsong,
+def _entry(path: str, *, number: object = None, disc: object = None, subsong: int = 0, seconds: float | None = None,
+           **names: str) -> PlaylistEntry:
+    return PlaylistEntry(path, number=_number(number), disc=_number(disc), subsong=subsong, seconds=seconds or None,
                          **{name: value.replace("\0", "").strip() for name, value in names.items()})
 
 

@@ -1384,7 +1384,12 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
     // A collection page reads its own collection unless the library-wide list is already held (owner 2026-12-07:
     // opening one collection read every loose track of the library, 809 KB, before showing a row).
     const collectionName = String(options.collectionName || '').trim();
-    if (playlistPageRef(collectionName)) return loadPlaylistPage(collectionName);
+    if (playlistPageRef(collectionName)) {
+      const current = state.player?.current;
+      // A page opened at the playing song reaches it.
+      const through = state.ui.looseTracksPendingFound && state.ui.looseTracksPendingFound === current?.path ? String(current.trackId || '') : '';
+      return readOpeningPlaylist(collectionName, through);
+    }
     if (collectionName && !String(state.view?.query || '').trim() && !completeLibraryLooseTracks()
         && !hasPartialLibraryNonAlbumTracks()) {
       return hydrateLibraryCollectionTracks(collectionName);
@@ -1444,7 +1449,9 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
     const duration = formatTrackDuration(item.duration_seconds);
     const trackPath = String(item.path || '');
     const mediaRef = String(item.media_ref || item.mediaRef || '');
-    const isCurrentTrack = String(state.player.current?.path || '') === (trackPath || mediaRef);
+    // A playlist's song from a CUE sheet has no file of its own.
+    const cueSegmentRef = String(item.cue_segment_ref || '');
+    const isCurrentTrack = String(state.player.current?.path || '') === (trackPath || mediaRef || cueSegmentRef);
     const isActivelyPlaying = isCurrentTrack && !playback.paused && !playback.ended;
     const problematicAlbum = problematicIndex.get(trackPath) || null;
     const displayPath = String(item.display_path || '').trim();
@@ -1461,6 +1468,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
     return {
       path: trackPath,
       mediaRef,
+      cueSegmentRef,
       playbackRef: String(item.playback_ref || item.playbackRef || ''),
       playbackRefExpiresAt: String(item.playback_ref_expires_at || item.playbackRefExpiresAt || ''),
       trackId: String(item.track_id || ''),
@@ -1480,7 +1488,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       trackNumber: rowIndex,
       secondaryArtist: [knownArtist, !songColumns && yearLabel !== 'Unknown' && yearLabel].filter(Boolean).join(' • '),
       year: item.year || '',
-      trackPreference: noteTrackPreference(trackPath || mediaRef, item, mediaRef),
+      trackPreference: noteTrackPreference(trackPath || mediaRef || cueSegmentRef, item, mediaRef),
       trackStats: item.track_stats || (
         item.track_scrobble_count === null || item.track_scrobble_count === undefined
           ? {}
@@ -1652,6 +1660,7 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
     mobileColumns: 'var(--album-track-preference-columns)',
     preferences: true,
     songColumns,
+    movable: songColumns && savedListAllowed('playlists', 'items.manage'),
     totalLength: formatAlbumDuration(totalSeconds),
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
   };
@@ -1940,7 +1949,7 @@ function installNonAlbumTrackSelection(els) {
     scrollTarget: els.table.closest?.('.non-album-modal-table-wrap'),
     onCountChange: updateSelectionCount,
     onChange: paths => updateSelectionCount(paths.length),
-    onCarry: globalThis.carrySongsToPlaylist,
+    onCarry: globalThis.carrySongs,
   });
 }
 
@@ -2087,6 +2096,7 @@ function openLooseTracksPage(options = {}) {
     libraryWide: true,
     collectionName: options.collectionName || '',
     navigationSource: 'library-tree',
+    ...(options.foundPath ? { foundPath: options.foundPath } : {}),
   });
 }
 
@@ -2119,6 +2129,8 @@ function openNonAlbumModal(options = {}) {
     && String(state.ui.nonAlbumCollectionName || '').trim() === collectionName;
   if (libraryWide && samePage) captureLooseTracksSearchContext(els);
   else state.ui.looseTracksSearchContext = state.ui.looseTracksFoundRow = state.ui.looseTracksPendingFound = null;
+  // The track the page opens at, shown once its row is drawn.
+  if (options.foundPath) state.ui.looseTracksPendingFound = options.foundPath;
   state.ui.nonAlbumLibraryWide = libraryWide;
   state.ui.nonAlbumCollectionName = collectionName;
   state.ui.nonAlbumNavigationSource = options.navigationSource === 'library-tree' ? 'library-tree' : 'artist';
@@ -2146,7 +2158,7 @@ function openNonAlbumModal(options = {}) {
   const pendingTotal = libraryWide && hydrationPending && typeof customCollectionCatalogTrackCount === 'function'
     ? customCollectionCatalogTrackCount(collectionName)
     : undefined;
-  const subtitle = playlistPage ? (playlist && !playlist.none ? savedListSummary('playlists', playlist.count, playlist.seconds) : '') : !hydrationPending
+  const subtitle = playlistPage ? (playlist && !playlist.none ? savedListCount('playlists', playlist.count) : '') : !hydrationPending
     ? `${formatLooseTrackCount(listTotals ? Number(listTotals.track_count) || 0 : looseTracks.length)}${scope}`
     : Number.isInteger(pendingTotal)
     ? formatLooseTrackCount(pendingTotal)
@@ -2168,6 +2180,7 @@ function openNonAlbumModal(options = {}) {
     els.header.innerHTML = buildLooseTracksPageHeaderHtml({
       title,
       subtitle,
+      ...(playlist && !playlist.none ? { subtitleHtml: savedListSummaryHtml('playlists', playlist.count, playlist.seconds) } : {}),
       leadingHtml,
       actionsHtml: playlistPage ? (playlist && !playlist.none ? savedListEditButtonHtml('playlists', 'album-details-header__action') : '') : looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
     });
@@ -2547,6 +2560,7 @@ function getLightboxElements() {
     overlay: document.getElementById('image-lightbox'),
     image: document.getElementById('image-lightbox-image'),
     loading: document.getElementById('image-lightbox-loading'),
+    waiting: document.getElementById('image-lightbox-waiting'),
     error: document.getElementById('image-lightbox-error'),
     status: document.getElementById('image-lightbox-status'),
     retry: document.getElementById('image-lightbox-retry'),
@@ -3129,10 +3143,17 @@ function setLightboxImageSource(imageElement, src, productionSrc = src) {
   else imageElement.removeAttribute?.('data-production-cover-src');
 }
 
+// While a preview stands in for the full size, a small spinner under it says that more is coming (owner 2026-12-29).
+function showLightboxWaiting(isWaiting) {
+  const { waiting } = getLightboxElements();
+  if (waiting) waiting.hidden = !isWaiting;
+}
+
 // Shows a source whose picture has decoded: the swap paints it at once, never an empty frame.
 function showDecodedLightboxSource(imageElement, source, sourceIndex) {
   clearActiveLightboxSourceTimeout();
   state.lightbox.activeSourceShown = true;
+  showLightboxWaiting(false);
   setLightboxImageSource(imageElement, source);
   const { loading } = getLightboxElements();
   setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
@@ -3161,6 +3182,7 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
   if (!expectedSource) {
     const { loading, error, status, retry } = getLightboxElements();
     if (loading) loading.hidden = true;
+    showLightboxWaiting(false);
     if (error) error.hidden = false;
     if (status) status.textContent = 'Cover could not be loaded.';
     if (retry) showLightboxRetryControl(
@@ -3256,6 +3278,7 @@ function retryActiveLightboxImage() {
   if (els.error) els.error.hidden = true;
   if (els.retry) els.retry.hidden = true;
   if (els.loading) els.loading.hidden = preserveVisibleImage;
+  showLightboxWaiting(preserveVisibleImage);
   if (!preserveVisibleImage) {
     setLightboxLoadingPresentation(els.image, els.loading, true);
     if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
@@ -3291,6 +3314,7 @@ function startLightboxPreviewLoad(imageElement, loadToken, previewSrc) {
     if (Number(loadToken) !== Number(state.lightbox.loadToken || 0) || state.lightbox.activeSourceShown) return;
     setLightboxImageSource(imageElement, source);
     setLightboxLoadingPresentation(imageElement, getLightboxElements().loading, false, state.lightbox.activeAlt);
+    showLightboxWaiting(true);
   }, () => {});
   previewLoader.src = source;
 }
@@ -3316,7 +3340,7 @@ function applyLightboxImageItem(item) {
     return true;
   }
   // Owner 2026-12-09: opened before its full size has arrived, the art shows at once as the decoded preview it was
-  // clicked on, scaled up, then turns full size; never a spinner or an empty viewer. Owner 2026-12-11: the same for
+  // clicked on, scaled up, then turns full size; never a spinner in its place or an empty viewer. Owner 2026-12-11: the same for
   // every picture the viewer steps to ("I saw spinners when I were looking at all the dragonland art via < >").
   const openingPreview = state.lightbox.openingPreview;
   state.lightbox.openingPreview = null;
@@ -3342,6 +3366,7 @@ function applyLightboxImageItem(item) {
       }
     }
   }
+  showLightboxWaiting(!els.image.hidden);
   startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
   return true;
 }

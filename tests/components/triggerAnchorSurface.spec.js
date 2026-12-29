@@ -691,3 +691,34 @@ for (const name of [
     });
   });
 }
+
+for (const [name, width] of [['as wide as its trigger', 160], ['wider than its trigger', 240]]) {
+  test(`the blue outline of a dropdown ${name} fades out down its shared sides`, async ({ page }) => {
+    await page.setContent(`<!doctype html><html><body><main class="shell-main-surface"><button id="trigger" type="button" aria-expanded="true">Year</button></main>
+      <div id="menu" class="gallery-anchored-menu" role="menu"><button class="gallery-menu-action" type="button">Original order</button></div></body></html>`);
+    for (const stylesheet of ['runtime/base-layout.css', 'gallery-main.css', 'runtime/trigger-anchor.css', 'appearance-backgrounds.css', 'button-component.css']) {
+      await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css', stylesheet) });
+    }
+    await applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
+    await page.addStyleTag({ content: `:root { --appearance-selected-accent: #55c7ff !important; } body { margin: 0; }
+      #trigger { position: fixed; left: 40px; top: 20px; width: 160px; height: 36px; }
+      #menu { position: fixed; left: 40px; top: 56px; width: ${width}px; height: 220px; box-sizing: border-box; }` });
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/trigger-anchor.js') });
+    await page.evaluate(() => syncTriggerAnchor(document.getElementById('menu'), document.getElementById('trigger')));
+    const image = (await page.screenshot({ animations: 'disabled' })).toString('base64');
+    // How blue a side's line is just under the trigger, halfway down, and at the end of the menu.
+    const sides = await page.evaluate(async ([data, xs]) => {
+      const picture = new Image();
+      picture.src = `data:image/png;base64,${data}`;
+      await picture.decode();
+      const context = Object.assign(document.createElement('canvas'), { width: picture.width, height: picture.height }).getContext('2d');
+      context.drawImage(picture, 0, 0);
+      return xs.map(x => [60, 140, 268].map((y) => { const [red, , blue] = context.getImageData(x, y, 1, 1).data; return blue - red; }));
+    }, [image, width === 160 ? [40, 199] : [40]]);
+    for (const [near, middle, far] of sides) {
+      expect(near, 'the line goes on from the trigger').toBeGreaterThan(140);
+      expect(middle, 'it gets weaker').toBeLessThan(near / 2);
+      expect(far, 'and is gone at the end').toBeLessThan(20);
+    }
+  });
+}

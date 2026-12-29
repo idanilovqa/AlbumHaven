@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from music_app.services import lastfm_history_store as store
+from music_app.services import saved_lists
 from music_app.services.lastfm import (
     LastfmError, LastfmSession, get_lastfm_loved_tracks, get_lastfm_scrobbles_between, get_lastfm_total_scrobbles,
     load_saved_lastfm_sessions,
@@ -122,6 +123,8 @@ def run_import_job(context) -> None:
                 # Shown together with the comparison, so no play foobar2000 also has is ever counted twice.
                 from music_app.services.foobar_import import compare_with_lastfm
                 compare_with_lastfm(connection, account_id)
+                if state["matched_at"] is None:
+                    saved_lists.forget_covers(connection, account_id, None)
                 # Last: it holds the songs' preferences, which the account may be changing, until the commit.
                 apply_new_loves(connection, account_id, state["library_id"])
                 connection.commit()
@@ -249,6 +252,7 @@ def rematch_artists(connection: Any, account_id: int, library_id: int, artist_ke
         _match_and_store(connection, account_id, songs, song_artists,
                          store.read_plays(connection, account_id, keys),
                          store.read_loves(connection, account_id, keys), [], every_song=False)
+        saved_lists.forget_covers(connection, account_id, [song.id for song in songs])
 
 
 def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong],

@@ -323,6 +323,7 @@
         <button class="love-button player-love" type="button" id="player-love" data-love-tier="off" hidden></button>
       </div>
       <div class="player-main">
+        {% call action_button('Back to the playing list', class_name='player-saved-list', id='player-saved-list', hidden=true) %}{% endcall %}
         <div class="player-meta">
           <span class="player-artist" id="player-artist" hidden></span>
           <div class="player-track-meta">

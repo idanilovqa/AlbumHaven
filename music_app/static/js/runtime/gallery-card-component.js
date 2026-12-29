@@ -60,12 +60,13 @@ function buildGalleryCardHtml(config = {}) {
     : '';
   // An Album Top's album carries its place in the top.
   const position = Number(config.position) || 0;
-  const positionHtml = position ? `<span class="album-position">${position}</span>` : '';
+  const positionHtml = position ? `<span class="album-position${config.positionShaded === false ? ' album-position--outlined' : ''}">${position}</span>` : '';
+  const onCover = config.positionOnCover === true && displayMode !== 'covers';
   const surfaceOpen = config.identity && config.identity === getSurfaceFramedAlbumCardKey();
   return `
-    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}${position ? `;--album-position-digits:${String(position).length}` : ''}"${position ? ' data-album-position' : ''} data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}"${surfaceOpen ? ' data-album-surface-open' : ''}>
+    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}${position ? `;--album-position-digits:${String(position).length}` : ''}"${position ? ` data-album-position="${onCover ? 'cover' : ''}"` : ''} data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}"${surfaceOpen ? ' data-album-surface-open' : ''}>
       <button class="album-card__artbox-trigger album-open-trigger cover" type="button" ${openAttributes} aria-label="${escapeHtml(config.openLabel || `Open ${config.title || 'album'} tracklist`)}">
-        ${String(config.artboxHtml || '')}
+        ${String(config.artboxHtml || '')}${onCover ? positionHtml : ''}
       </button>
       ${duplicateAction ? `<div class="gallery-card__source-overlay" data-badges-fixed>${duplicateAction}</div>` : ''}
       ${sourceActions ? `<div class="gallery-card__source-actions gallery-card__source-actions--artwork" data-badges-fixed>${sourceActions}</div>` : ''}
@@ -75,7 +76,7 @@ function buildGalleryCardHtml(config = {}) {
         : buildGalleryCardInfoHtml({
             ...config,
             openAttributes,
-            positionHtml,
+            positionHtml: onCover ? '' : positionHtml,
             sourceActionsHtml: sourceActions
             ? `<div class="gallery-card__source-actions gallery-card__source-actions--details" data-badges-fixed>${sourceActions}</div>`
               : '',

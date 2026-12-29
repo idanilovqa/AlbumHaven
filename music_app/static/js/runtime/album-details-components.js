@@ -750,6 +750,7 @@ function buildLooseTracksPageHeaderHtml(config = {}) {
     title: config.title || 'Loose Tracks',
     titleId: 'non-album-modal-title',
     summary: config.subtitle,
+    ...(config.subtitleHtml ? { summaryHtml: config.subtitleHtml } : {}),
     summaryId: 'non-album-modal-subtitle',
     actionsHtml: config.actionsHtml,
   });

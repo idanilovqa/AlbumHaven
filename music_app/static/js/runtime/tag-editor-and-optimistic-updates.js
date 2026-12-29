@@ -3496,11 +3496,12 @@ function buildQueueTracksForAlbum(album, startingTrackPath = '') {
   };
 }
 
-function buildAlbumPlaybackQueueState(album, startingTrackPath = '', playbackContext = null) {
+// `savedList`: the Album Top the album is played from; every track of the queue carries it.
+function buildAlbumPlaybackQueueState(album, startingTrackPath = '', playbackContext = null, savedList = null) {
   const queueState = buildQueueTracksForAlbum(album, startingTrackPath);
   if (!queueState.tracks.length) return null;
   return {
-    tracks: queueState.tracks,
+    tracks: savedList ? queueState.tracks.map((track) => ({ ...track, savedList })) : queueState.tracks,
     currentIndex: queueState.currentIndex,
     playbackContext: playbackContext || null,
     albumRef: getAlbumPlaybackQueueRef(album),
@@ -3557,7 +3558,7 @@ function resolveNextPlaybackContextQueue(queue) {
     if (!nextAlbum) {
       continue;
     }
-    const nextQueue = buildAlbumPlaybackQueueState(nextAlbum, '', playbackContext);
+    const nextQueue = buildAlbumPlaybackQueueState(nextAlbum, '', playbackContext, queue.tracks?.[0]?.savedList);
     if (!nextQueue) {
       continue;
     }
@@ -3566,11 +3567,12 @@ function resolveNextPlaybackContextQueue(queue) {
   return null;
 }
 
-function setAlbumPlaybackQueue(album, startingTrackPath) {
+function setAlbumPlaybackQueue(album, startingTrackPath, savedList = null) {
   state.player.playbackQueue = buildAlbumPlaybackQueueState(
     album,
     startingTrackPath,
     getAlbumPlaybackContext(album),
+    savedList,
   );
 }
 

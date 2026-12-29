@@ -735,6 +735,10 @@ def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published
         assert (len(first["library_non_album_tracks"]), first["list"]["count"] >= albums) == (200, True)
         later = ask("playlist, later page", "GET", songs, query={"after": str(first["after"])})
         assert later["library_non_album_tracks"]
+        # Back to the playing song: the page that reaches it, the song named as its row names it.
+        reached = ask("playlist, page of a song", "GET", songs,
+                      query={"after": "0", "through": later["library_non_album_tracks"][0]["track_id"]})
+        assert len(reached["library_non_album_tracks"]) == 400
 
         # A row names its file by reference; the page sends that back, and the song it means is added once.
         made = run_asgi_request(app, "POST", "/playlists", json_body={"title": "Sent"})
@@ -757,12 +761,24 @@ def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published
             "gallery_revision": first["gallery_page"]["revision"]})
         assert later["artist_groups"][0]["albums"] and later["album_count"] == albums
 
+        status, _headers, body = run_asgi_request(app, "PATCH", f"/album-tops/{refs[saved_lists.ALBUM_TOP]}",
+                                                  json_body={"order": "artist", "group_artists": True})
+        assert status == 200, body
+        grouped = ask("Album Top, under its artists", "GET", "/view-data", query=top)
+        groups = grouped["artist_groups"]
+        assert sum(len(group["albums"]) for group in groups) == 200 and len(groups) > 1
+        assert all(album["album_artist"] == group["artist"] for group in groups for album in group["albums"])
+
         ask("the lists of the side panel", "GET", "/album-tops")
         file = fpl((f"file://X:\\Old\\{FIRST_ARTIST}\\{FIRST_ALBUM}\\{FIRST_ALBUM} 01.flac", [], 0),
                    ("file://X:\\gone.flac", [("ARTIST", ["Artist 00001"]), ("TITLE", ["Song 1"])], 0))
         read = ask("import of a small file", "POST", "/utilities/imports/local-playlists/analyze",
                    query={"filename": "Small.fpl"}, body=file, stays_connected=True)
         assert read["preview"]["songs"] >= 1
+        for kind in ("playlist", "album_top"):
+            shown = ask(f"what a small file holds, as {kind}", "GET", "/utilities/imports/local-playlists/entries",
+                        query={"ref": read["preview"]["ref"], "kind": kind})
+            assert shown["entries"]
         return results
 
     results = {albums: measured(albums) for albums in (LISTS_SMALL, LISTS_LARGE)}

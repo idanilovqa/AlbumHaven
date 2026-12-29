@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.api_read_asgi_routes import _project_album_payload_for_request
-from music_app.services import playlist_import, saved_lists
+from music_app.services import album_top_updates, playlist_import, saved_lists
 from music_app.services.log_history import history_scope_for_request
 from music_app.services.playlist_files import MAX_PLAYLIST_BYTES, PlaylistFileError
 from music_app.services.saved_lists import ALBUM_TOP, PLAYLIST, SavedListError
@@ -150,8 +150,8 @@ def _shown(saved: Any) -> dict[str, object]:
 
 
 def _top_settings(body: dict[str, object]) -> dict[str, object]:
-    """What a request says about an Album Top's order, position numbers and automatic albums."""
-    settings = {name: body[name] for name in ("order", "show_positions", "load_new_albums") if name in body}
+    """What a request says about an Album Top's order and switches."""
+    settings = {name: body[name] for name in ("order", *saved_lists.SWITCHES) if name in body}
     return {**settings, "album_ids": _ids(body, "album_ids")} if "album_ids" in body else settings
 
 
@@ -231,14 +231,27 @@ async def playlist_items_remove(request: Request, playlist_ref: str) -> JSONResp
     return await _change_items(request, PLAYLIST, playlist_ref, saved_lists.remove_songs)
 
 
+@router.post("/playlists/{playlist_ref}/items/reorder")
+async def playlist_song_move(request: Request, playlist_ref: str) -> JSONResponse:
+    """Moves `track_id` right after `after_id`, or to the start without one."""
+    body = await _body(request)
+    songs = _ids({"songs": [body.get("track_id")]}, "songs")
+    after = _ids({"songs": [body.get("after_id")]}, "songs")
+    if not songs or (body.get("after_id") is not None and not after):
+        return JSONResponse({"ok": False, "error": "Choose a song to move."}, status_code=400)
+    return await _change(request, PLAYLIST, playlist_ref, lambda connection, saved: saved_lists.move_song(
+        connection, saved, songs[0], after[0] if after else None))
+
+
 @router.get("/playlists/{playlist_ref}/songs")
-async def playlist_songs(request: Request, playlist_ref: str, after: int = 0) -> JSONResponse:
-    """One page of the playlist, as rows of the Loose Tracks table."""
+async def playlist_songs(request: Request, playlist_ref: str, after: int = 0, through: str = "") -> JSONResponse:
+    """One page of the playlist, as rows of the Loose Tracks table; it goes on to the song of the file `through`."""
     def work(connection: Any, account: int, library: int) -> dict[str, object]:
         saved = _own_list(connection, account, library, PLAYLIST, playlist_ref)
         if not after:
             playlist_import.relink(connection, saved["id"], library)
-        songs, following = saved_lists.read_songs(connection, saved, after=after)
+        reached = _songs(connection, library, [through]) if through else []
+        songs, following = saved_lists.read_songs(connection, saved, after=after, through=next(iter(reached), None))
         # `song_id`: on its way out a row's `track_id` becomes its file's reference.
         rows = [{**song, "song_id": song["track_id"], "tag_artist": song["artist"], "genre": "", "exception_type": "",
                  "year_label": str(song["year"] or "Unknown")} for song in songs]
@@ -271,10 +284,15 @@ async def album_top_delete(request: Request, album_top_ref: str) -> JSONResponse
 
 
 @router.get("/album-tops/{album_top_ref}/albums")
-async def album_top_albums(request: Request, album_top_ref: str) -> JSONResponse:
-    """Every album of the top by name, for editing it and for arranging it by hand."""
-    return await _answer(request, lambda connection, account, library: {"albums": saved_lists.read_albums(
-        connection, _own_list(connection, account, library, ALBUM_TOP, album_top_ref))})
+async def album_top_albums(request: Request, album_top_ref: str, newer: bool = False) -> JSONResponse:
+    """Every album of the top by name, for editing it and for arranging it by hand. `newer` asks also for its artists'
+    newer albums, which the Edit window adds when loading new albums is turned on."""
+    def work(connection: Any, account: int, library: int) -> dict[str, object]:
+        saved = _own_list(connection, account, library, ALBUM_TOP, album_top_ref)
+        return {"albums": saved_lists.read_albums(connection, saved),
+                **({"newer": album_top_updates.newer_albums(connection, saved)} if newer else {})}
+
+    return await _answer(request, work)
 
 
 @router.post("/album-tops/{album_top_ref}/items")
@@ -307,12 +325,27 @@ async def playlist_file_read(request: Request, filename: str = "") -> Response:
     return StreamingResponse(_progress_lines(run), media_type="application/x-ndjson")
 
 
+@router.get("/utilities/imports/local-playlists/entries")
+async def playlist_file_entries(request: Request, ref: str = "", kind: str = PLAYLIST) -> JSONResponse:
+    """What a read file would import, for its preview."""
+    return await _answer(request, lambda connection, account, library: {
+        "entries": playlist_import.read_import(connection, account, library, ref, kind)})
+
+
 @router.post("/utilities/imports/local-playlists/import")
 async def playlist_file_import(request: Request) -> JSONResponse:
+    """Makes the list; `added` and `dropped` are the changes its owner made to it in the preview, songs or albums."""
     body = await _body(request)
     kind = body.get("kind")
     if kind not in saved_lists.KINDS:
         return JSONResponse({"ok": False, "error": "Choose Playlist or Album Top."}, status_code=400)
-    return await _answer(request, lambda connection, account, library: {"kind": kind, "list": _shown(
-        saved_lists.finish_import(connection, account, library, body.get("ref"), kind, body.get("title"),
-                                  _top_settings({name: body[name] for name in ("order",) if name in body})))})
+
+    def work(connection: Any, account: int, library: int) -> dict[str, object]:
+        added, dropped = (_ids(body, name) if kind == PLAYLIST else
+                          saved_lists.songs_of_albums(connection, library, _ids(body, name)) for name in ("added", "dropped"))
+        return {"kind": kind, "list": _shown(saved_lists.finish_import(
+            connection, account, library, body.get("ref"), kind, body.get("title"),
+            _top_settings({name: body[name] for name in ("order", "album_ids") if name in body}),
+            added=added, dropped=dropped))}
+
+    return await _answer(request, work)

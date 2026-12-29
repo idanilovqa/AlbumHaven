@@ -6,7 +6,7 @@
     </div>
   </div>
 
-  <div class="image-lightbox" id="image-lightbox" hidden>
+  <div class="image-lightbox" id="image-lightbox" tabindex="-1" hidden>
     <nav class="image-lightbox-navigation" aria-label="Cover navigation">
     <button class="image-lightbox-nav image-lightbox-prev" type="button" id="image-lightbox-prev" aria-label="Previous cover" hidden><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 18l-6-6 6-6"/></svg></button>
     <button class="image-lightbox-nav image-lightbox-next" type="button" id="image-lightbox-next" aria-label="Next cover" hidden><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6"/></svg></button>
@@ -20,4 +20,7 @@
     </div>
     <button class="button ui-button ui-button--secondary ui-button--small image-lightbox-retry" id="image-lightbox-retry" type="button" hidden>Retry full-size cover</button>
     <img class="image-lightbox-image" id="image-lightbox-image" alt="" aria-hidden="true" hidden>
+    <div class="image-lightbox-waiting" id="image-lightbox-waiting" role="status" aria-label="Loading full-size album cover" hidden>
+      <span class="ui-spinner ui-spinner--compact" aria-hidden="true"></span>
+    </div>
   </div>

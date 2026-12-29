@@ -974,7 +974,9 @@ const ALBUM_DETAILS_FULL_SIZE_ART_LIMIT = 4;
 const GALLERY_FULL_SIZE_ART_CARD_LIMIT = 24;
 // `base` is what Album Details or the gallery last planned; the viewer's plan keeps it and adds the shown picture's
 // neighbours, and closing the viewer returns to it.
-const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0, base: [] };
+// `opened` are the last pictures the viewer downloaded itself: one opened again shows at once (owner 2026-12-29).
+const FULL_SIZE_ART_OPENED_LIMIT = 4;
+const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0, base: [], opened: new Set() };
 
 function cancelFullSizeArtPreloadIdle() {
   const idle = fullSizeArtPreload.idle;
@@ -1025,7 +1027,7 @@ function planFullSizeArtPreload(urls, { after = null, limit = ALBUM_DETAILS_FULL
   if (!viewer) fullSizeArtPreload.base = wanted;
   const kept = viewer ? [...wanted, ...fullSizeArtPreload.base] : wanted;
   fullSizeArtPreload.entries.forEach((entry, url) => {
-    if (kept.includes(url)) return;
+    if (kept.includes(url) || fullSizeArtPreload.opened.has(url)) return;
     fullSizeArtPreload.entries.delete(url);
     if (!entry.settled) entry.image.removeAttribute('src');
     settleFullSizeArtPreload(entry, false);
@@ -1068,10 +1070,27 @@ function claimFullSizeArtPreload(url) {
   return startFullSizeArtPreload(key, 'high');
 }
 
+function rememberOpenedFullSizeArt(key) {
+  const { opened } = fullSizeArtPreload;
+  opened.delete(key);
+  opened.add(key);
+  if (opened.size > FULL_SIZE_ART_OPENED_LIMIT) opened.delete(opened.values().next().value);
+}
+
+// Art about to open: its full size starts now, so one the browser holds has decoded before the viewer shows.
+function prepareFullSizeArt(url) {
+  const key = String(url || '').trim();
+  if (!key || typeof Image !== 'function') return;
+  rememberOpenedFullSizeArt(key);
+  if (!claimFullSizeArtPreload(key)) startFullSizeArtPreload(key, 'high');
+}
+
 // The viewer keeps the full size it downloaded and decoded itself like a preloaded one.
 function adoptFullSizeArtPreload(url, image) {
   const key = String(url || '').trim();
-  if (!key || fullSizeArtPreload.entries.has(key)) return;
+  if (!key) return;
+  rememberOpenedFullSizeArt(key);
+  if (fullSizeArtPreload.entries.has(key)) return;
   fullSizeArtPreload.entries.set(key, {
     image, decoded: true, settled: true, resolve: null, ready: Promise.resolve(true),
   });
@@ -1509,6 +1528,7 @@ function getTrackModalLightboxSourceAlbumKey(button) {
 }
 
 let imageLightboxReturnFocus = null;
+let imageLightboxReturnsQuietly = false;
 let imageLightboxHistoryOpen = false;
 let imageLightboxHistoryClosing = false;
 
@@ -1555,7 +1575,11 @@ function getLightboxOpeningIndex(items, src, sourceKey = '') {
 function openImageLightbox(src, alt, options = {}) {
   const els = getLightboxElements();
   if (!els.overlay || !els.image || !src) return;
-  if (els.overlay.hidden) imageLightboxReturnFocus = document.activeElement;
+  if (els.overlay.hidden) {
+    imageLightboxReturnFocus = document.activeElement;
+    // Opened with the pointer, the art shows no focus ring; closing the viewer with a key must not give it one.
+    imageLightboxReturnsQuietly = imageLightboxReturnFocus?.matches?.(':focus-visible') === false;
+  }
   if (els.overlay.hidden && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()
       && typeof window !== 'undefined' && window.history?.pushState) {
     window.history.pushState({ ...window.history.state, imageLightbox: true }, '');
@@ -1600,7 +1624,8 @@ function openImageLightbox(src, alt, options = {}) {
   els.overlay.setAttribute?.('aria-modal', 'true');
   els.overlay.setAttribute?.('aria-label', 'Full-size album cover');
   document.body.classList.add('modal-open');
-  els.close?.focus?.();
+  // The viewer itself takes the focus: no button of it looks chosen (owner 2026-12-29).
+  els.overlay.focus?.({ preventScroll: true });
 }
 
 function closeImageLightbox() {
@@ -1632,6 +1657,7 @@ function closeImageLightbox() {
   els.image.onload = null;
   els.image.onerror = null;
   if (els.loading) els.loading.hidden = true;
+  if (els.waiting) els.waiting.hidden = true;
   if (els.error) els.error.hidden = true;
   if (els.retry) els.retry.hidden = true;
   els.image.hidden = true;
@@ -1667,6 +1693,10 @@ function closeImageLightbox() {
         });
       if (replacements.length === 1) [focusTarget] = replacements;
     }
+  }
+  if (focusTarget && imageLightboxReturnsQuietly) {
+    focusTarget.classList?.add('is-focus-quiet');
+    focusTarget.addEventListener?.('blur', () => focusTarget.classList?.remove('is-focus-quiet'), { once: true });
   }
   focusTarget?.focus?.();
 }
@@ -1832,6 +1862,9 @@ function attachModalEvents() {
   if (!els.overlay || els.overlay.dataset.bound === '1') return;
   els.overlay.dataset.bound = '1';
   bindOverlayPointerOrigin(els.overlay);
+  // The table outlives its rows, and only a playlist's rows have the handles.
+  const songs = document.getElementById('non-album-modal-table');
+  if (songs) globalThis.letSongsMove?.(songs);
   els.overlay.addEventListener('click', (event) => {
     if (els.overlay.hidden) return;
     if (overlayClickStartedOnOverlay(els.overlay, event) || event.target.closest('[data-close-track-modal="1"]')) {
@@ -1849,7 +1882,7 @@ function attachModalEvents() {
       const first = controls[0];
       const last = controls[controls.length - 1];
       if (!first) return;
-      const outside = !lightboxEls.overlay.contains(document.activeElement);
+      const outside = document.activeElement === lightboxEls.overlay || !lightboxEls.overlay.contains(document.activeElement);
       if (outside || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();

@@ -300,6 +300,7 @@ def test_asgi_wave_b_routes_register_natively(asgi_app):
         "/utilities/integrations/foobar/help",
         "/utilities/integrations/foobar/assets/{asset_key}",
         "/utilities/imports/local-playlists/analyze",
+        "/utilities/imports/local-playlists/entries",
         "/utilities/imports/local-playlists/import",
         "/utilities/integrations/lastfm",
         "/utilities/integrations/lastfm/scrobbles",

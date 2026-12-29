@@ -89,11 +89,11 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-// `album` follows the credit where the table has no room for its Album column.
+// `album` shows where the table has no room for its Album column: after the credit, or as a line above it.
 function buildAlbumTrackCreditHtml(credit, album = '') {
   if (!credit && !album) return '';
-  const rest = album ? `<span class="album-track-table__secondary-album">${credit ? ' • ' : ''}${escapeHtml(album)}</span>` : '';
-  return `<span class="album-track-table__secondary" title="${escapeHtml(credit || album)}"><span>${escapeHtml(credit)}${rest}</span></span>`;
+  const rest = album ? `<span class="album-track-table__secondary-album">${credit ? '<span class="album-track-table__secondary-mark"> • </span>' : ''}${escapeHtml(album)}</span>` : '';
+  return `<span class="album-track-table__secondary" title="${escapeHtml(credit || album)}"><span>${rest ? `<span>${escapeHtml(credit)}</span>${rest}` : escapeHtml(credit)}</span></span>`;
 }
 
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
@@ -186,7 +186,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
       'track-playing': track.isPlaying ? 'true' : '',
     },
     cells: {
-      number: { content: `${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number">${escapeHtml(trackNumber)}</span>${buildAlbumTrackPlayButtonHtml(track)}</span>` },
+      number: { content: `${config.movable ? songGripHtml(track.title) : ''}${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number"${config.movable ? ' data-album-number' : ''}>${escapeHtml(trackNumber)}</span>${buildAlbumTrackPlayButtonHtml(track)}</span>` },
       title: { content: titleHtml },
       ...songCells,
       ...preferenceCells,
@@ -430,7 +430,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}" data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${config.songColumns ? ' data-track-song-columns' : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}" data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${config.songColumns ? ' data-track-song-columns' : ''}${config.movable ? ' data-track-movable' : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at
@@ -783,8 +783,9 @@ var TrackSelectionController = class {
       held: false,
       cancelled: false,
     };
-    // Holding a row selects it, with a mouse too and without moving (owner 2026-11-21); touch always could.
-    if (!this.gesture.selectionWasActive && !additive && !this.gesture.shift) {
+    // Holding a row selects it while it is held, with a mouse too and without moving (owner 2026-11-21); touch always
+    // could. Also beside rows already selected (owner 2026-12-29); one of those waits, as it may be dragged away.
+    if (!startSelected && !additive && !this.gesture.shift) {
       this.holdTimer = scheduleBrowserTimeout(() => {
         if (!this.gesture || this.gesture.cancelled) return;
         this.gesture.held = true;
@@ -794,15 +795,21 @@ var TrackSelectionController = class {
     }
   }
 
-  // Rows dragged up or down change the selection; a selected row dragged sideways takes the selection along.
+  // The selected rows if this one is among them, else this one alone.
+  rowsWith(row) {
+    return this.selectedPaths.has(this.pathForRow(row)) ? this.getSelectedPaths().map(path => this.rowByPath.get(path)).filter(Boolean) : [row];
+  }
+
+  // Rows dragged up or down change the selection; one pulled sideways is picked up at once, with the rows selected
+  // beside it (owner 2026-12-29).
   carry(event) {
     const gesture = this.gesture;
     const sideways = Math.abs(Number(event.clientX || 0) - gesture.startX);
-    if (gesture.rangeSelected || sideways <= 8 || sideways <= Math.abs(Number(event.clientY || 0) - gesture.startY)) return false;
-    const selected = [...gesture.baseSelection];
-    if (this.onCarry(event, selected.map(path => this.rowByPath.get(path))) === false) return false;
+    const along = Math.abs(Number(event.clientY || 0) - gesture.startY);
+    if (gesture.dragging || sideways < 5 || sideways < along) return false;
+    const row = this.rowByPath.get(gesture.path);
+    if (this.onCarry(event, this.rowsWith(row), row) === false) return false;
     this.clearHold();
-    this.sync(selected);
     this.gesture = null;
     this.suppressClick = true;
     return true;
@@ -945,6 +952,29 @@ function triggerAlbumTrackPlayActivation(button) {
   }, { once: true });
 }
 
+// A song's small art opens full size, but a double click on it plays the song like one on the row (owner 2026-12-29):
+// the viewer waits this long for a second click. Returns whether the press was on such art.
+const ALBUM_TRACK_ART_DOUBLE_CLICK_MS = 280;
+let pendingAlbumTrackArt = null;
+function pressAlbumTrackArt(trigger, event, open) {
+  const row = trigger.closest?.('.album-track-table [data-track-row-path]');
+  if (!row || !event.detail) return false;
+  const pending = pendingAlbumTrackArt;
+  pendingAlbumTrackArt = null;
+  if (pending) clearBrowserTimeout(pending.timer);
+  if (pending?.trigger === trigger) {
+    playAlbumTrackRow(row, { restart: typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() });
+  } else if (event.detail === 1) {
+    prepareFullSizeArt(trigger.getAttribute('data-cover-src'));
+    const timer = scheduleBrowserTimeout(() => {
+      pendingAlbumTrackArt = null;
+      if (trigger.isConnected) open();
+    }, ALBUM_TRACK_ART_DOUBLE_CLICK_MS);
+    pendingAlbumTrackArt = { trigger, timer };
+  }
+  return true;
+}
+
 const albumTrackRowTaps = new WeakMap();
 function handleAlbumTrackRowClick(event) {
   if (event.defaultPrevented) return;
@@ -964,8 +994,10 @@ function handleAlbumTrackRowDoubleClick(event) {
 }
 function activateAlbumTrackRow(event, { restart = false } = {}) {
   if (event.target.closest?.('button, a, input, textarea, select, [contenteditable=true]')) return;
-  const row = event.currentTarget;
   event.preventDefault();
+  playAlbumTrackRow(event.currentTarget, { restart });
+}
+function playAlbumTrackRow(row, { restart = false } = {}) {
   const selection = row.ownerDocument.getSelection();
   if (selection && row.contains(selection.anchorNode) && row.contains(selection.focusNode)) selection.removeAllRanges();
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();

@@ -1,4 +1,4 @@
-"""Playlists and Album Tops against real Postgres (migrations 0790 to 0793): a playlist file's songs are found wherever the
+"""Playlists and Album Tops against real Postgres (migrations 0790 to 0794): a playlist file's songs are found wherever the
 library keeps them, each is saved once in the file's order, and an account sees only its own lists. Each test owns
 its account and library. All songs are made up."""
 from __future__ import annotations
@@ -10,6 +10,7 @@ import pytest
 
 from music_app.services import album_top_updates, playlist_import, saved_lists
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
+from music_app.services.listen_history_postgres import PendingListenEntry, write_listen_entries
 from music_app.services.saved_lists import ALBUM_TOP, PLAYLIST, SavedListError
 from tests.py.test_background_jobs_postgres import connect, runtime_url  # noqa: F401 (live fixtures)
 from tests.py.test_lastfm_history_import_postgres import _add_album, library  # noqa: F401 (live fixture)
@@ -84,12 +85,12 @@ def test_songs_are_found_by_path_by_folder_and_by_names_and_kept_once_in_order(d
         entry("X:\\gone\\nothing.mp3", "Nobody", "None", "Unknown"))
     assert (preview["songs"], preview["repeated"], preview["missing"]) == (3, 1, 1)
     assert preview["missing_names"] == ["Nobody - Unknown"]
-    assert len(preview["listed"][PLAYLIST]) == preview["songs"]
-    assert len(preview["listed"][ALBUM_TOP]) == preview["albums"]
+    listed = {kind: playlist_import.read_import(db, music.account, music.id, preview["ref"], kind) for kind in (PLAYLIST, ALBUM_TOP)}
+    assert (len(listed[PLAYLIST]), len(listed[ALBUM_TOP])) == (preview["songs"], preview["albums"])
     named = db.execute("""select tracks.title from app.playlist_imports kept, unnest(kept.track_ids) with ordinality as sent(id, number)
                           join library.local_tracks tracks on tracks.id = sent.id
                           where kept.ref::text = %s order by sent.number""", (preview["ref"],)).fetchall()
-    assert [song["title"] for song in preview["listed"][PLAYLIST]] == [row["title"] for row in named]
+    assert [song["title"] for song in listed[PLAYLIST]] == [row["title"] for row in named]
     assert (preview["kind"], preview["title"]) == (PLAYLIST, "Mine")
     saved = imported(db, music, preview, PLAYLIST)
     assert songs(db, saved) == [bloom[1], dawn[0], letters[1]]
@@ -122,6 +123,122 @@ def test_a_missing_song_is_counted_once_and_a_file_type_the_library_does_not_rea
                    entry("D:\\New\\Dusk\\01 Low.opus", "Kest", "Dusk", "Low"), entry("X:\\gone.mp3", "Kest", "Dusk", "High"))
     assert preview["missing_names"] == ["Kest - Low (.opus files are not supported yet)", "Kest - High"]
     assert (preview["songs"], preview["missing"], preview["repeated"]) == (1, 2, 1)
+
+
+def cue_entry(path: str, artist: str, album: str, title: str, number: int, audio: str):
+    return f"file://{path}", [("ALBUM", [album]), ("ARTIST", [artist]), ("TITLE", [title])], number, audio
+
+
+def test_the_songs_of_a_cue_sheet_are_the_librarys_one_file_until_it_splits_it(db, music):
+    """Owner, 2026-12-29: an album kept as one file with a cue sheet read as "not found", though it was there."""
+    folder = f"{ROOT}\\Kest\\2010 - Dusk"
+    whole = _add_album(music.library, "Kest", "Whole", ["Kest - Dusk"])[0]
+    db.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)", (whole, f"{folder}\\Kest - Dusk.flac"))
+    db.execute("update library.local_tracks set album_id = null where id = %s", (whole,))
+    entries = [cue_entry(f"{folder}\\Kest - Dusk.cue", "Kest", "Dusk", title, number, "Kest - Dusk.flac")
+               for number, title in enumerate(["Low", "High"], 1)]
+    unread = cue_entry("D:\\Music\\Orin\\CDImage.ape.cue", "Orin", "Tide", "Ebb", 1, "CDImage.ape")
+    preview = read(db, music, *entries, unread)
+    assert (preview["songs"], preview["repeated"], preview["missing"], preview["without_album"]) == (1, 0, 1, 1)
+    assert preview["missing_names"] == ["Orin - Ebb (.ape files are not supported yet)"]
+    assert songs(db, imported(db, music, preview, PLAYLIST)) == [whole]
+
+    # Once the library has split the file, each entry is its own song, also one whose names were corrected since.
+    parts = _add_album(music.library, "Kest", "Dusk", ["Low", "High Again"])
+    root = db.execute("""insert into library.library_roots (library_id, root_key, root_path, root_kind)
+                         values (%s, 'cue-test', %s, 'managed') returning id""", (music.id, ROOT)).fetchone()["id"]
+    program = db.execute("""insert into library.cue_programs (library_id, library_root_id, source_kind, source_identity,
+                              source_bytes, revision_sha256, is_valid, is_active)
+                            values (%s, %s, 'external', 'Kest - Dusk.cue', '', %s, true, true) returning id""",
+                         (music.id, root, "0" * 64)).fetchone()["id"]
+    media = db.execute("""insert into library.cue_media_sources (library_id, library_root_id, private_path)
+                          values (%s, %s, %s) returning id""", (music.id, root, f"{folder}\\Kest - Dusk.flac")).fetchone()["id"]
+    for place, track in enumerate(parts):
+        db.execute("""insert into library.cue_track_segments (track_id, program_id, media_source_id, program_ordinal,
+                        start_frame, end_frame, source_revision_sha256) values (%s, %s, %s, %s, %s, %s, %s)""",
+                   (track, program, media, place, place * 100, place * 100 + 100, "0" * 64))
+    preview = read(db, music, *entries)
+    assert (preview["songs"], preview["missing"], preview["kind"]) == (2, 0, ALBUM_TOP)
+    saved = imported(db, music, preview, PLAYLIST)
+    rows = saved_lists.read_songs(db, saved)[0]
+    keys = [db.execute("select track_key from library.local_tracks where id = %s", (track,)).fetchone()["track_key"] for track in parts]
+    assert [(row["track_id"], row["path"], row["cue_segment_ref"]) for row in rows] == [
+        (track, None, key) for track, key in zip(parts, keys)]
+    # Such a song has no file: the page names it by its key.
+    assert saved_lists.songs_of_files(db, music.id, [keys[1]]) == {keys[1]: parts[1]}
+
+
+@pytest.mark.parametrize("path, album, title, found", [
+    # An album of the wrong spelling, a title without its article, a longer title, a typo.
+    ("X:\\Orlo\\1998 - Static Bloom\\03 - The Slow Water.mp3", "Static Blooms", "The Slow Water", "Slow Water"),
+    ("X:\\Orlo\\1998 - Static Bloom\\04.mp3", "Static Bloom", "Last Train (Home)", "Last Train"),
+    ("X:\\Orlo\\1998 - Static Bloom\\04.mp3", "Static Bloom", "Last Trian", "Last Train"),
+    # No tags at all: the folders and the file's name say it.
+    ("X:\\Rock\\Orlo\\[1998] Static Bloom\\CD1\\02. Rooftops.ogg", "", "", "Rooftops"),
+    # Another recording, another album, another song.
+    ("X:\\Orlo\\1998 - Static Bloom\\04.mp3", "Static Bloom", "Last Train (live)", None),
+    ("X:\\Orlo\\Static Bloom\\2. Rooftops (минус).mp3", "", "", None),
+    ("X:\\Orlo\\Night Shift\\04.mp3", "Night Shift", "Slow Waters", None),
+    ("X:\\Orlo\\Static Bloom\\05.mp3", "Static Bloom", "Overtaken", None),
+])
+def test_a_song_whose_path_is_gone_is_found_on_the_album_its_tags_or_folders_name(db, music, path, album, title, found):
+    """Owner, 2026-12-29: the folder, the artist, the album and the file's name are enough to find it."""
+    preview = read(db, music, entry(path, "Orlo" if title else "", album, title))
+    if found is None:
+        assert preview["missing"] == 1
+    else:
+        assert [row["title"] for row in playlist_import.read_import(db, music.account, music.id, preview["ref"], PLAYLIST)] == [found]
+
+
+def lengths_of(db, tracks) -> list[float]:
+    held = {row["id"]: float(row["duration_seconds"]) for row in db.execute(
+        "select id, duration_seconds from library.local_tracks where id = any(%s)", (tracks,))}
+    return [held[track] for track in tracks]
+
+
+def test_a_song_under_a_translated_title_is_found_by_its_place_and_length_on_its_folders_album(db, music):
+    """PL-21: the library calls the album and its third song something else; the folder's other songs say which it is."""
+    bloom = music.albums["Static Bloom"]
+    folder = "X:\\Orlo\\1998 - Statisk Blomst\\"
+    known = [entry(f"{folder}{number}.mp3", "Orlo", "Statisk Blomst", title) for number, title in ((1, "Undertow"), (2, "Rooftops"))]
+    third = entry(f"{folder}3.mp3", "Orlo", "Statisk Blomst", "Langsomt Vann")
+    third[1].append(("TRACKNUMBER", ["3"]))
+    lengths = lengths_of(db, bloom)
+    for length, found in ((lengths[2] + 1, bloom[:3]), (lengths[2] + 9, bloom[:2])):
+        data = fpl(*known, third, lengths=(*lengths[:2], length))
+        saved = playlist_import.preview(db, music.account, music.id, "Mine.fpl", data)
+        assert [row["id"] for row in playlist_import.read_import(db, music.account, music.id, saved["ref"], PLAYLIST)] == found
+
+
+def test_an_artist_is_found_whatever_its_accents_and_script(db, music):
+    db.execute("update library.local_artists set name = 'Órlo', artist_key = 'órlo' where library_id = %s and name = 'Orlo'", (music.id,))
+    assert read(db, music, entry("X:\\gone\\1.mp3", "Orlo", "Static Bloom", "Rooftops"))["missing"] == 0
+
+
+def test_another_artists_song_of_the_same_name_on_an_album_of_the_same_name_is_not_taken(db, music):
+    _add_album(music.library, "Somebody", "Elsewhere", ["Nothing"])
+    data = fpl(entry("X:\\Orlo\\Dawn\\1.mp3", "Somebody", "Static Bloom", "Rooftops"), lengths=(900.0,))
+    assert playlist_import.preview(db, music.account, music.id, "Mine.fpl", data)["missing"] == 1
+
+
+def test_a_song_on_two_copies_of_its_album_is_found_once(db, music):
+    copy = _add_album(music.library, "Orlo", "Static Bloom (Deluxe)", ["Rooftops", "Rooftops (No Voice)"])
+    for track in copy:
+        db.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)", (track, f"{ROOT}\\copy\\{track}.flac"))
+    preview = read(db, music, entry("X:\\gone\\1.mp3", "Orlo", "Static Bloom", "Rooftops"))
+    assert (preview["songs"], preview["missing"]) == (1, 0)
+
+
+def test_a_file_is_imported_as_its_owner_changed_it(db, music):
+    dawn, letters, bloom = music.albums.values()
+    preview = read(db, music, *whole_albums(music, "Letters Home", "Dawn"))
+    ids = {row["title"]: row["id"] for row in db.execute("select id, title from library.local_albums where library_id = %s", (music.id,))}
+    saved = saved_lists.finish_import(db, music.account, music.id, preview["ref"], ALBUM_TOP, None,
+                                      {"album_ids": [ids["Static Bloom"], ids["Dawn"]]}, added=bloom, dropped=letters)
+    assert saved["count"] == 2 and albums_of(db, saved) == [ids["Static Bloom"], ids["Dawn"]]
+    preview = read(db, music, *whole_albums(music, "Dawn"))
+    with pytest.raises(SavedListError, match="Nothing is left"):
+        saved_lists.finish_import(db, music.account, music.id, preview["ref"], PLAYLIST, None, dropped=dawn)
 
 
 def test_a_deleted_file_is_not_found(db, music):
@@ -193,6 +310,85 @@ def test_a_playlist_is_read_in_pages(db, music):
     assert saved_lists.remove_songs(db, saved, everything[:4] + everything[:1]) == 4
     assert stored(db, music, saved) == (5, sum(row["duration_seconds"] for row in (first + rest)[4:]))
     assert [row["track_id"] for row in first + rest] == everything and end is None
+
+
+def test_a_song_is_moved_after_another_and_only_the_songs_it_passes_change(db, music):
+    playlist = saved_lists.create_list(db, music.account, music.id, PLAYLIST, "Late night")
+    songs = _add_album(music.library, "Orlo", "Tides", [f"Song {number}" for number in range(6)])
+    saved_lists.add_songs(db, playlist, songs)
+    saved_lists.remove_songs(db, playlist, [songs[2]])
+
+    def order():
+        return [(row["track_id"], row["position"]) for row in db.execute(
+            "select track_id, position from app.saved_list_items where list_id = %s order by position", (playlist["id"],))]
+
+    a, b, _, c, d, e = songs
+    places = [position for _song, position in order()]
+    for song, after, expected in ((a, c, [b, c, a, d, e]), (e, None, [e, b, c, a, d]), (d, e, [e, d, b, c, a]),
+                                  (d, e, [e, d, b, c, a]), (e, a, [d, b, c, a, e])):
+        saved_lists.move_song(db, playlist, song, after)
+        assert order() == list(zip(expected, places))
+    for song, after in ((songs[2], a), (a, songs[2])):
+        with pytest.raises(saved_lists.SavedListError, match="no longer in the playlist"):
+            saved_lists.move_song(db, playlist, song, after)
+    assert order() == list(zip([d, b, c, a, e], places))
+
+
+def test_a_tops_covers_are_its_most_played_albums_and_follow_new_plays(db, music):
+    top = saved_lists.create_list(db, music.account, music.id, ALBUM_TOP, "Best of")
+    songs = [_add_album(music.library, "Orlo", f"Album {number}", ["One"])[0] for number in range(6)]
+    db.execute("update library.local_albums set cover_path = title where library_id = %s", (music.id,))
+    saved_lists.add_songs(db, top, songs)
+
+    def covers():
+        [listed] = saved_lists.read_lists(db, music.account, music.id, ALBUM_TOP)
+        return [cover["cover_path"] for cover in listed["covers"]]
+
+    # Without any play, the first ones.
+    assert covers() == ["Album 0", "Album 1", "Album 2", "Album 3"]
+
+    def listen(song, *names):
+        written = []
+        for name in names:
+            row = db.execute(
+                """insert into integration.listen_history (account_id, library_id, track_id, track_key, played_at,
+                     source_family, source_entry_id)
+                   values (%s, %s, %s, %s, now(), 'rendered_local_listen_session', %s) returning id""",
+                (music.account, music.id, song, name, name)).fetchone()
+            written.append(PendingListenEntry({"id": name, "scrobbled": True}, music.account, music.id, row["id"]))
+        write_listen_entries(db, written)
+
+    listen(songs[5], "a", "b")
+    listen(songs[2], "c")
+    assert covers() == ["Album 5", "Album 2", "Album 0", "Album 1"]
+    # An album with no cover comes last, and one taken off the top goes.
+    db.execute("update library.local_albums set cover_path = null where title = 'Album 2' and library_id = %s", (music.id,))
+    saved_lists.remove_songs(db, top, [songs[5]])
+    assert covers() == ["Album 0", "Album 1", "Album 3", "Album 4"]
+    # foobar2000's plays do not count while they are only a preview.
+    db.execute("insert into integration.foobar_track_plays (account_id, track_id, foobar_plays, undated, only_foobar, shared,"
+               " uncertain) values (%s, %s, 9, 0, 9, 0, 0)", (music.account, songs[4]))
+    saved_lists.forget_covers(db, music.account, [songs[4]])
+    assert covers() == ["Album 0", "Album 1", "Album 3", "Album 4"]
+    # Its order decides between albums played as often.
+    saved_lists.change_top(db, top, {"album_ids": albums_of(db, top)[::-1]})
+    assert covers() == ["Album 4", "Album 3", "Album 1", "Album 0"]
+
+
+def test_a_page_goes_on_to_the_song_asked_for(db, music, monkeypatch):
+    everything = [track for album in music.albums.values() for track in album]
+    saved = saved_lists.create_list(db, music.account, music.id, PLAYLIST, "All")
+    saved_lists.add_songs(db, saved, everything)
+
+    def page(through, after=0):
+        rows, following = saved_lists.read_songs(db, saved, after=after, limit=2, through=through)
+        return [row["track_id"] for row in rows], following is not None
+
+    assert page(everything[4]) == (everything[:6], True), "whole pages"
+    assert page(everything[0]) == (everything[:2], True)
+    assert page(-1) == (everything[:2], True), "a song the list does not hold"
+    monkeypatch.setattr(saved_lists, "REACH_LIMIT", 4)
+    assert page(everything[8]) == (everything[:4], True), "never further than the longest page"
 
 
 def test_a_song_added_to_the_library_again_returns_to_its_place(db, music):
@@ -353,11 +549,35 @@ def test_albums_moved_by_hand_stay_and_new_ones_go_to_the_end(db, music):
     assert titles_of(db, saved_lists.change_top(db, top, {"order": "original"})) == ["Dawn", "Letters Home", "Static Bloom"]
 
 
+def test_the_order_arranged_by_hand_can_be_taken_again_after_sorting(db, music):
+    top = top_of(db, music, "Dawn", "Letters Home")
+    first, second = [album["id"] for album in saved_lists.read_albums(db, top)]
+    saved_lists.change_top(db, top, {"album_ids": [second, first]})
+
+    def reread():
+        return saved_lists.find_list(db, music.account, music.id, ALBUM_TOP, top["ref"])
+
+    saved_lists.change_top(db, reread(), {"order": "artist"})
+    saved_lists.change_top(db, reread(), {"order": "original"})
+    assert titles_of(db, top) == ["Dawn", "Letters Home"]
+    # Added while the top stood in another order: it has no place by hand yet and stands last.
+    saved_lists.add_songs(db, reread(), music.albums["Static Bloom"])
+    saved_lists.change_top(db, reread(), {"order": "custom"})
+    assert titles_of(db, top) == ["Letters Home", "Dawn", "Static Bloom"]
+
+
 def test_settings_that_are_not_sent_stay(db, music):
     top = top_of(db, music, order="year", show_positions=False)
     saved_lists.change_top(db, top, {"load_new_albums": True})
     kept = saved_lists.find_list(db, music.account, music.id, ALBUM_TOP, top["ref"])
     assert (kept["album_order"], kept["show_positions"], kept["load_new_albums"]) == ("year", False, True)
+
+
+def test_a_top_keeps_how_it_is_shown(db, music):
+    top = top_of(db, music, "Dawn", order="artist", group_artists=True, positions_on_cover=True)
+    saved_lists.change_top(db, top, {"positions_on_cover": False})
+    kept = saved_lists.find_list(db, music.account, music.id, ALBUM_TOP, top["ref"])
+    assert [kept[name] for name in saved_lists.SWITCHES] == [True, False, True, True, False]
 
 
 def test_a_chronological_relisten_of_connected_bands_is_told_from_other_tops(db, music, monkeypatch):
@@ -423,6 +643,24 @@ def test_a_top_that_does_not_load_albums_and_a_renamed_album_stay_as_they_are(db
     # An old album under a new name: a new row, its old songs.
     db.execute("update library.local_albums set first_seen_at = clock_timestamp() where id = %s", (added.id,))
     assert album_top_updates.follow_library(db, top["id"], [added.id]) == 0
+
+
+def test_turning_the_loading_on_offers_what_the_artists_released_since(db, music):
+    dated(db, music, Dawn=2004)
+    top = top_of(db, music, "Dawn")
+    for artist, title, year in (("Northern Lights", "Dusk", 2010), ("Northern Lights", "Before", 1999), ("Ada Quill", "Away", 2020)):
+        added = new_album(db, music, artist, title)
+        db.execute("update library.local_albums set release_year = %s where id = %s", (year, added.id))
+        db.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)", (added.song, f"{ROOT}\\{title}.flac"))
+
+    def offered():
+        return [album["title"] for album in album_top_updates.newer_albums(db, top)]
+
+    gone = new_album(db, music, "Northern Lights", "No files left")
+    db.execute("update library.local_albums set release_year = 2015 where id = %s", (gone.id,))
+    assert offered() == ["Dusk"], "neither the older album, nor another artist's, nor one without files"
+    saved_lists.add_songs(db, top, [db.execute("select id from library.local_tracks where track_key = 'Dusk-1'").fetchone()["id"]])
+    assert offered() == []
 
 
 def test_one_compilation_never_loads_the_others(db, music):

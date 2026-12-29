@@ -9,6 +9,7 @@ from datetime import datetime
 
 from music_app.services.album_local_membership import physical_album_folder_sql, untagged
 from music_app.services.filename_evidence import is_placeholder
+from music_app.services.loose_track_states import CHANGES
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_tracks import JOB_KIND as LOOSE_TRACK_JOB_KIND
@@ -78,6 +79,20 @@ _STORE_FOLDER_SQL = """
         decided_release_mbid = %(decided_release_mbid)s,
         asked_signature = %(signature)s, matcher_version = %(matcher_version)s, observed_at = %(observed_at)s
     where id = %(id)s
+"""
+# Before the folder's row: the stored matches and then the changes of its songs, those it had and those it has. In one
+# order for all: a loose track's store takes its match first, and a decision its changes (loose_track_states) and then
+# the folder (take_untagged_folder_decision, 0952). So the two wait for each other in turn, never both at once.
+_HOLD_SONGS_SQL = f"""
+    with songs as materialized (
+      select matches.library_id, matches.track_id from library.local_track_musicbrainz_matches matches
+      where matches.library_id = %(library_id)s
+        and (matches.untagged_folder_id = %(id)s or matches.track_id = any(%(track_ids)s::bigint[]))
+      order by matches.track_id for update
+    )
+    select 1 from songs
+    join {CHANGES} changes on changes.library_id = songs.library_id and changes.track_id = songs.track_id
+    order by changes.track_id, changes.field for update of changes
 """
 _UNCHANGED_SQL = """
     select 1 from library.untagged_folder_matches
@@ -291,8 +306,9 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         songs = {song["track_file_id"]: song for song in folder["songs"]}
         decision = _as_approved(folder, decision, songs)
         placed = [song for song in decision["songs"] if song["track_file_id"] in songs]
-        folder_key = {"id": folder["id"], "mark": folder["mark"]}
+        folder_key = _folder_key(folder)
         with self._connect(self._database_url) as connection, connection.transaction():
+            connection.execute(_HOLD_SONGS_SQL, folder_key)
             if not connection.execute(_UNCHANGED_SQL, folder_key).fetchone():
                 return
             held = _one(connection, _HELD_ALBUM_SQL, {
@@ -403,7 +419,8 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         for folder_id in moved_to:
             self.load(folder_id)
         with self._connect(self._database_url) as connection, connection.transaction():
-            if connection.execute(_UNCHANGED_SQL, {"id": folder["id"], "mark": folder["mark"]}).fetchone():
+            connection.execute(_HOLD_SONGS_SQL, _folder_key(folder))
+            if connection.execute(_UNCHANGED_SQL, _folder_key(folder)).fetchone():
                 connection.execute(_LEAVE_FOLDER_SQL, {"id": folder["id"], "track_ids": []})
                 connection.execute("delete from library.untagged_folder_matches where id = %(id)s",
                                    {"id": folder["id"]})
@@ -428,6 +445,11 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
     def _run_with(self, sql: str, params: Mapping[str, object]) -> None:
         with self._connect(self._database_url) as connection:
             connection.execute(sql, params)
+
+
+def _folder_key(folder: Mapping[str, object]) -> dict[str, object]:
+    return {"id": folder["id"], "mark": folder["mark"], "library_id": folder["library_id"],
+            "track_ids": [song["track_id"] for song in folder["songs"]]}
 
 
 def _as_approved(folder: Mapping[str, object], decision: Mapping[str, object],

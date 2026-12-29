@@ -895,6 +895,24 @@ test('one top Approve all and Undo all, rows with hollow Approve and Undo, no bu
   assert.doesNotMatch(text(detail.innerHTML), /Skip|Accept/, 'a change is approved or undone');
 });
 
+test('a decision that covered more changes than were sent has the queue read again: every one shows it', async () => {
+  // An untagged folder is one release or none: the server decides the album of one song for all of them.
+  const songs = (state) => ({ ...APPLIED, section: 'all', sections: { applied: { kinds: [], pages: {} }, review: {
+    kinds: [{ kind: 'loose_track', albums: 2, rows: 2 }], pages: { loose_track: { next_after: null, albums: [1, 2].map((number) => ({
+      ...ALBUM, album_key: `loose-track:${number}`, rows: [{ ...ARTIST_ROW, field: 'album', kind: 'loose_track', state,
+        track_title: `Song ${number}` }] })) } } } } });
+  const queue = { status: 200, body: songs('pending') };
+  const { context } = queueContext({ [`GET ${QUEUE_URL}`]: queue,
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 2 } } });
+  await context.loadUtilityEditsQueue(true);
+  const rows = () => vm.runInContext('editsQueueListedRows()', context);
+  assert.deepEqual([...rows()].map((row) => row.state), ['pending', 'pending']);
+  queue.body = songs('approved');
+
+  await context.decideEditsQueueRows('approve', [rows()[0]]);
+  assert.deepEqual([...rows()].map((row) => row.state), ['approved', 'approved']);
+});
+
 test('a row decision sends the row by its change, updates it in place and rereads only the counts', async () => {
   const { context, detail, requests } = queueContext({
     'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 1 } },

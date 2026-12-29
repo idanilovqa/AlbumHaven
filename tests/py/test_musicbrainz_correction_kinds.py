@@ -1699,6 +1699,29 @@ def test_the_songs_of_a_joined_disc_of_the_albums_own_release_are_corrected_as_t
     assert [row for row in rows if row[1] == "track_number"] == []
 
 
+def test_a_joined_disc_beside_two_copies_of_a_song_with_different_titles():
+    """Two files of the album are paired to its first song, one titled as another song; a joined disc's song stands at
+    that place too. The copies' own changes are the same with the joined disc and without it."""
+    def rows(joined):
+        album = _album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT)
+        for track, track_id in zip(album["tracks"], (11, 12)):
+            track["track_id"] = track_id
+        album["tracks"].append({**album["tracks"][0], "title": "night one", "track_id": 13})
+        album["pairing_entries"] = [_entry(1, 1, 11), _entry(2, 2, 12), _entry(1, 1, 13)]
+        if joined:
+            album["media"].append({"position": 2, "tracks": [
+                {"position": 1, "title": "Evening One", "artist_credit": [{"name": "Band"}]}]})
+            album["other_discs_local"] = True
+            album["joined_discs"] = [{"track_ids": [31], "disc_title": "", "bonus_title": "Album CD2",
+                                      "main_title": "Album", "joined_under": "Album", "edition": None}]
+            album["tracks"].append({"track_id": 31, "disc_number": 1, "track_number": 1, "title": "Evening One",
+                                    "artist": "Band"})
+            album["pairing_entries"].append(_entry(1, 1, 31, release_disc=2))
+        return [(row.get("local_track_id"), row["field"], row["proposed_value"]) for row in compare_album(album)["rows"]]
+
+    assert sorted(rows(joined=True), key=str) == sorted([*rows(joined=False), (31, "disc_number", "2")], key=str)
+
+
 def test_of_two_files_paired_to_one_release_song_at_one_place_only_the_release_song_pairs():
     album = _album(["Opening", "Song 2"], ["Opening", "Song 2"], pairing=ORDER_EXACT)
     album["tracks"].append({**album["tracks"][0], "title": "night one", "track_id": 99})

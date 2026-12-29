@@ -104,3 +104,58 @@ def test_live_two_cut_titled_folders_are_one_album_of_two_named_discs_under_the_
         assert _on(connection, second["track_ids"]) == {second["album_key"]}, "Undo gives the second disc back"
         assert _on(connection, first["track_ids"]) == {first["album_key"]}
         assert _gallery(connection, library_id, *keys) == set(keys)
+
+
+def test_live_the_stored_changes_of_joined_albums_are_compared_again_once_by_the_background_refresh(
+        watcher_repair_inventory):
+    """An album whose disc was joined before keeps the change that numbered the disc's songs after its own last one.
+    The background refresh, which reads marked albums alone, compares it again without a scan, a match or a visit."""
+    from music_app.services import musicbrainz_rules_refresh as rules
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    fixture = watcher_repair_inventory
+    fixture.seed(*_entries(fixture, CUT[0], 4, folder="Solenium One"),
+                 *_entries(fixture, CUT[1], 3, folder="Solenium Two"))
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        found = _albums(connection, *CUT)
+        first, second = (found[title] for title in CUT)
+        outcome, now = _match(connection, [first, second])
+        _store_bonus_joins(connection, [outcome], [first["id"], second["id"]], now)
+        connection.commit()
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    corrections = MusicBrainzCorrectionsPostgresRepository(fixture.config, connect=_connect(fixture))
+    corrections.refresh()
+
+    def numbered_on(connection):
+        return connection.execute(
+            "select count(*) as count from library.local_album_musicbrainz_correction_rows where library_id = %s"
+            " and album_key = %s and field = 'track_number'",
+            (first["library_id"], first["album_key"])).fetchone()["count"]
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert numbered_on(connection) == 0
+        # As stored before: the change, a signature of that comparison, and no run of the joined albums yet.
+        connection.execute("""insert into library.local_album_musicbrainz_correction_rows
+              (library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, source,
+               local_track_id)
+            values (%s, %s, 'track_number', 1, 1, '1', '5', 'disc_track_number', 'auto', 'musicbrainz', %s)""",
+            (first["library_id"], first["album_key"], second["track_ids"][0]))
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'before'"
+                           " where library_id = %s and album_key = %s", (first["library_id"], first["album_key"]))
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = %s",
+                           (rules.JOINED_DISCS_REASON,))
+        assert numbered_on(connection) == 1
+        connection.commit()
+
+    assert corrections.refresh() == 1, "the joined album alone"
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert numbered_on(connection) == 0
+        run = connection.execute("select total_albums, checked_albums, completed_at"
+                                 " from library.musicbrainz_correction_refresh_runs"
+                                 " where library_id = %s and reason = %s",
+                                 (first["library_id"], rules.JOINED_DISCS_REASON)).fetchone()
+        assert (run["total_albums"], run["checked_albums"]) == (1, 1) and run["completed_at"] is not None
+    assert corrections.refresh() == 0, "once"

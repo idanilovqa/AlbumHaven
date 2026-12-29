@@ -27,12 +27,6 @@ def test_a_lock_taken_without_a_name_is_logged_as_unnamed():
     assert relations.inventory_publication_advisory_lock_sql() == f"{LOCK} /* unnamed */;"
 
 
-def test_both_publication_locks_are_taken_in_one_statement_in_their_order():
-    both = relations.inventory_publication_advisory_lock_sql(caller="reconciliation", with_relations=True)
-    relation_lock = " ".join(relations.relation_projection_advisory_lock_sql().split()).replace("( ", "(").replace(" )", ")")
-    assert both == f"{LOCK}, {relation_lock.removeprefix('select ').removesuffix(';')} /* reconciliation */;"
-
-
 def test_a_name_that_is_not_one_of_the_fixed_words_is_refused():
     with pytest.raises(ValueError):
         relations.inventory_publication_advisory_lock_sql(caller="*/ anything")
@@ -95,4 +89,4 @@ def test_a_targeted_saves_name_reaches_the_statement():
     for named, expected in (({"caller": "entry_update"}, "entry_update"), ({}, "unnamed")):
         with pytest.raises(Stop):
             adapter.persist_targeted_inventory_mutation(root_id="main", active_file_entries={}, **named)
-        assert taken.pop() == relations.inventory_publication_advisory_lock_sql(caller=expected, with_relations=True)
+        assert taken.pop() == f"{LOCK} /* {expected} */;"

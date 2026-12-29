@@ -332,8 +332,8 @@ test('the Python, phone and Android unit jobs are reused by their units\' names,
   const { unitsOf } = require('../../scripts/ci/ci-waves.cjs');
   const cases = {
     test_python: {
-      names: unitsOf('test_python').map((shard) => `Python Tests: ${shard}/8`),
-      placeholders: ['Python Tests: none/8', 'Python Tests: ${{ matrix.shard }}/8'],
+      names: unitsOf('test_python').map((shard) => `Python Tests: ${shard}/10`),
+      placeholders: ['Python Tests: none/10', 'Python Tests: ${{ matrix.shard }}/10'],
     },
     e2e_mobile: {
       names: ['1', '2', '3'].map((shard) => `E2E: Phone Layout and Feedback: shard ${shard}`),

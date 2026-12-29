@@ -1913,10 +1913,27 @@ test('EQ-READS: a kind whose rows came while the scroll bar was held is listed w
   await expect(kindGroup(page, last).locator('[data-edits-queue-row]'), 'outside the screen it waits for the bar').toHaveCount(0);
 
   // Pulled to the end, still held.
+  const length = () => page.evaluate(() => queueScroller.scrollHeight);
+  const before = await length();
   await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; });
   await expect(kindGroup(page, last).locator('[data-edits-queue-row]'), 'reached, it lists its rows').toHaveCount(6);
   await expect(kindGroup(page, last).getByText('Loading…')).toHaveCount(0);
   expect(await barHeld(), 'still held').toBe(true);
+  await settleFrames(page);
+  expect(await length(), 'the queue keeps its length under the held bar, so the bar does not move').toBe(before);
+  const shown = await page.evaluate((kind) => {
+    const body = document.querySelector(`[data-edits-queue-kind-body="${kind}"]`);
+    const row = body.querySelector('[data-edits-queue-row]').getBoundingClientRect();
+    const room = body.getBoundingClientRect();
+    return { inside: row.top >= room.top && row.bottom <= room.bottom, kept: body.style.height !== '' };
+  }, last);
+  expect(shown, 'its first row is inside the room the kind kept').toEqual({ inside: true, kept: true });
+
+  // Let go: the kind takes its own height.
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })));
+  await settleFrames(page);
+  expect(await barHeld()).toBe(false);
+  expect(await page.evaluate((kind) => document.querySelector(`[data-edits-queue-kind-body="${kind}"]`).style.height, last)).toBe('');
 });
 
 test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {

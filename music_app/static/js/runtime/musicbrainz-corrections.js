@@ -857,11 +857,41 @@ function buildEditsQueueTableHtml(id, ariaLabel, rows) {
     rows: editsQueueVirtualList() ? [] : rows.flatMap(editsQueueTableRows) });
 }
 
+// The height of a row in the kinds' lists, known once one of them was listed (mountEditsQueueList).
+let editsQueueRowStride = 0;
+
+// The room a kind's first rows will take, from its counts: "Loading…" holds it, so the queue is as long before the
+// rows arrive as after, and its scroll bar stays where it is. Zero while no row was measured yet.
+function editsQueueKindRoom(group) {
+  const albums = Number(group?.albums) || 0;
+  const rows = Number(group?.rows) || 0;
+  if (!editsQueueRowStride || !albums || !rows) return 0;
+  const read = Math.min(albums, EDITS_QUEUE_PAGE_SIZE * Math.max(1, group.sections?.length || 1));
+  return Math.round(read * (rows / albums) * editsQueueRowStride);
+}
+
+// Once the first row is measured: the kinds still waiting for their rows take their room. Under a held scroll bar
+// that would move it, so it waits for the bar.
+function holdEditsQueueUnreadRooms() {
+  const api = editsQueueVirtualList();
+  const tables = editsQueue.drawn?.tables;
+  const hold = () => (editsQueue.kinds || []).forEach((group) => {
+    const loading = getUtilityModalElements().detail
+      ?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(group.kind)}"] > [data-edits-queue-kind-loading]`);
+    const room = editsQueueKindRoom(group);
+    if (loading?.style && room) loading.style.minHeight = `${room}px`;
+  });
+  if (api?.barHeld?.(tables)) api.afterBarReleased(hold);
+  else hold();
+}
+
 // A kind's rows: its table, or while its first page is on its way (or it is collapsed and not yet read) a line.
 function buildEditsQueueKindTableHtml(group) {
+  const room = editsQueueKindRoom(group);
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
     MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
-    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}>Loading…</div>`;
+    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}${
+      room ? ` style="min-height: ${room}px"` : ''}>Loading…</div>`;
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
 
@@ -1480,6 +1510,10 @@ function mountEditsQueueList(key) {
   const rowStride = probes.slice(probes.length / 2)
     .reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
   probes.forEach((node) => node.remove());
+  if (key !== 'flat' && rowStride && !editsQueueRowStride) {
+    editsQueueRowStride = rowStride;
+    holdEditsQueueUnreadRooms();
+  }
   const list = api.create({
     list: body,
     rowStride,
@@ -1577,14 +1611,32 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     listEditsQueueKindOnceReached(kind, slot, api);
     return;
   }
+  // Listed on the screen under a held scroll bar, the rows take exactly the room "Loading…" held: the queue keeps
+  // its length, and the bar stays under the hand. The kind takes its own height once the bar is let go.
+  const room = api.barHeld?.(slot) ? slot.getBoundingClientRect().height : 0;
   // A kind opened, then scrolled past before its first page arrived.
   api.keepPlaceBelow(slot.closest('[data-edits-queue-kind-group]'), () => {
     slot.outerHTML = buildEditsQueueKindTableHtml(group);
     mountEditsQueueList(kind);
+    if (room) keepEditsQueueKindRoom(kind, room, api);
   }, { visibleTop: editsQueueVisibleTop() });
   moveEditsQueueLists(editsQueue.lists.get(kind));
   editsQueue.selection?.refreshRows();
   flashEditsQueueFoundRow();
+}
+
+function keepEditsQueueKindRoom(kind, room, api) {
+  const body = getUtilityModalElements().detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
+  if (!body?.style) return;
+  body.style.height = `${room}px`;
+  body.style.overflow = 'clip';
+  api.afterBarReleased(() => {
+    if (!body.isConnected) return;
+    api.keepPlaceBelow(body.closest('[data-edits-queue-kind-group]'), () => {
+      body.style.height = '';
+      body.style.overflow = '';
+    }, { visibleTop: editsQueueVisibleTop() });
+  });
 }
 
 // A kind whose first rows wait for the scroll bar to be let go (renderEditsQueueKind). The bar may be pulled on to

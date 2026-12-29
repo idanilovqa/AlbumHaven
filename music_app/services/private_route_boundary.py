@@ -76,6 +76,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/playlists"): "library.browse.read",
     ("GET", "/playlists/{playlist_ref}/songs"): "library.browse.read",
     ("GET", "/album-tops"): "library.browse.read",
+    ("GET", "/album-tops/{album_top_ref}/albums"): "library.browse.read",
     ("GET", "/library/artist-tree"): "library.browse.read",
     ("GET", "/library/custom-collections"): "library.browse.read",
     ("POST", "/search/highlights"): "library.browse.read",

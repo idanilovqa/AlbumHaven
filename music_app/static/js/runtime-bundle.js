@@ -24088,12 +24088,12 @@ function hideAlbumCardContextMenu() {
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
-// The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
 // A phone has no right-click menus.
 function hasAlbumCardContextMenu() {
   return !isMobileClient() && !usesMobilePageLayout();
 }
 
+// The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
 function showAlbumCardContextMenu(x, y, album, card = null) {
   if (!hasAlbumCardContextMenu()) { hideAlbumCardContextMenu(); return; }
   const menu = ensureAlbumCardContextMenu();

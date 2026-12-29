@@ -287,6 +287,23 @@ def test_a_save_the_database_refuses_opens_no_further_file_and_leaves_none_open(
     assert read == [paths[0], "closed"]
 
 
+def test_a_file_that_cannot_be_read_is_known_after_the_checks_and_hides_none_of_their_errors(tmp_path):
+    path = str(tmp_path / "missing.mp3")
+    jobs, checked = [(path, {}, {"title": "New"})], []
+
+    held = edit_workflows.read_held_tags(jobs, 1, lambda: checked.append(True))
+
+    assert checked == [True]
+    assert edit_workflows._is_missing_file(held[path]), "the write reports it, as without checks"
+    assert type(held[path]) is type(edit_workflows.read_held_tags(jobs, 1)[path])
+
+    def refuse():
+        raise ValueError("the checks' own error")
+
+    with pytest.raises(ValueError, match="the checks' own error"):
+        edit_workflows.read_held_tags(jobs, 1, refuse)
+
+
 def test_a_repair_the_database_refused_gives_the_file_its_own_tags_back(monkeypatch, tmp_path):
     first = _mp3(tmp_path / "01.mp3", {**_FULL, "artist": ["One", "Two"]})
     path, before, captured = str(first), _held(first), {}

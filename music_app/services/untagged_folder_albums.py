@@ -17,13 +17,18 @@ from music_app.services.folder_named_albums import album_folder, folder_named_so
 BY_NAMES, BY_MATCH = "album_from_names", "album_from_folder"
 # In a song's BY_NAMES: the artist is that of the songs beside it (``_artist_beside``), not its folder's names' album.
 BESIDE = "from_songs_beside"
+# In a song's BY_MATCH: its place on the release, where its own tags give none.
+_PLACE = ("track_number", "disc_number")
 _ROOTS_SQL = "select root_path from library.library_roots where root_path is not null"
 
 # Each file by its path, then its folder's match by the folder's key: the folder it is in, or the one around its disc
 # folder. Nothing else is read, however many files the library has.
 _FOLDER_ALBUMS_SQL = """
     select files.private_path, folders.album, folders.album_artist, folders.release_year, song ->> 'title' as title,
-           song ->> 'artist' as artist
+           song ->> 'artist' as artist, (song ->> 'number')::integer as track_number,
+           -- A release of one disc numbers none.
+           case when folders.reason = 'box' or folders.songs @? '$[*] ? (@.disc > 1)'
+             then (song ->> 'disc')::integer end as disc_number
     from unnest(%(paths)s::text[]) as asked(path)
     join lateral (select files.id, files.private_path, files.library_root_id, files.scan_physical_parent
                   from library.local_track_files files where files.private_path = asked.path offset 0) files on true
@@ -54,7 +59,7 @@ def held_after_edit(by: str, album: Mapping[str, object] | None, previous: Mappi
 
 def in_its_folders_album(entry: Mapping[str, object]) -> Mapping[str, object]:
     """The entry as the app groups it: with its folder's album where its own tags name neither artist nor album, and
-    with that album's artist where its own tags are that album's and name none."""
+    with that album's artist, and the song's place on it, where its own tags are that album's and name none."""
     from music_app.services.album_local_membership import artist_tag_missing, untagged
 
     held = held_album(entry)
@@ -65,8 +70,9 @@ def in_its_folders_album(entry: Mapping[str, object]) -> Mapping[str, object]:
         return {**entry, **names, **({"artists": [names["artist"]]} if "artist" in names else {})}
     if untagged(entry):
         return {**entry, **held, "artists": [held["artist"]]}
-    if same_name(entry.get("album"), held["album"]) and artist_tag_missing(entry.get("album_artist")):
-        return {**entry, "album_artist": held["album_artist"]}
+    if same_name(entry.get("album"), held["album"]):
+        artist = {"album_artist": held["album_artist"]} if artist_tag_missing(entry.get("album_artist")) else {}
+        return {**entry, **{field: held[field] for field in _PLACE if field in held}, **artist}
     return entry
 
 
@@ -115,6 +121,7 @@ def with_folder_albums(connection: Any, file_cache: dict[str, dict[str, object]]
             continue
         found[key] = {"album": row["album"], "album_artist": row["album_artist"], "artist": row["artist"],
                       **({"year": row["release_year"]} if row["release_year"] and not entry.get("year") else {}),
+                      **{field: row[field] for field in _PLACE if row[field] and not entry.get(field)},
                       **({"title": row["title"]} if title_missing(entry.get("title"), row["private_path"]) else {})}
     return {key: _held(entry, {BY_NAMES: named.get(key), BY_MATCH: found.get(key)}) if isinstance(entry, dict) else entry
             for key, entry in file_cache.items()} if asked else file_cache

@@ -388,7 +388,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         if not folder:
             return True
         placed = {song["track_file_id"]: song for song in folder["match_songs"]} if folder["applies"] else {}
-        if all(_grouped(song["held"], placed.get(song["track_file_id"]), folder) for song in folder["songs"]):
+        if all(_grouped(song, placed.get(song["track_file_id"]), folder) for song in folder["songs"]):
             return True
         return self.group_by_names(folder)
 
@@ -501,11 +501,13 @@ def _as_approved(folder: Mapping[str, object], decision: Mapping[str, object],
                                             "album_artist")}, "songs": kept} if kept else decision
 
 
-def _grouped(held: Mapping[str, object] | None, song: Mapping[str, object] | None,
-             folder: Mapping[str, object]) -> bool:
+def _grouped(own: Mapping[str, object], song: Mapping[str, object] | None, folder: Mapping[str, object]) -> bool:
     """Whether a song is grouped as its folder's match says: with its album (``song``: the match's), or by itself."""
+    held = own["held"]
     if not (held and song):
         return not held and not song
+    if not own["track_number"] and held.get("track_number") != (song["number"] or None):
+        return False
     return (held["album"], held["album_artist"], held["artist"], held.get("title", song["title"])) == (
         folder["album"], folder["album_artist"], song["artist"], song["title"])
 

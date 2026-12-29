@@ -632,7 +632,9 @@ test('a release without track lengths names the field, with its label in the sta
   assert.ok(label > 0 && heading > label, 'the label sits in the problem-label row above Detected problems');
   assert.match(html.slice(0, heading), /utility-album-problem-labels/);
   assert.match(html.slice(heading), /MusicBrainz has no track length for 2 of this release's 3 tracks\. Missing on MusicBrainz: track length\./);
-  assert.equal((html.match(/alert-label--info"[^>]*>No length</g) || []).length, 2);
+  for (const cells of [/data-cdt-column="remoteLength"[^>]*><span[^>]*alert-label--info"[^>]*>No length</g, /On MusicBrainz: <span[^>]*alert-label--info"[^>]*>No length</g]) {
+    assert.equal((html.match(cells) || []).length, 2, 'the desktop column and the phone row each hold it once a track');
+  }
   assert.match(html, /Part &lt;II&gt;/);
   assert.match(html, />5:09</);
   // No "has no info" explanation for an album that has a release.

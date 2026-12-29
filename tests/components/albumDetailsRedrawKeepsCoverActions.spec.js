@@ -13,6 +13,11 @@ const COVER = '#track-modal-cover';
 const LOOKUP = '#track-modal [data-open-track-modal-cover-lookup]';
 const FETCH = '#track-modal [data-track-modal-fast-cover-fetch]';
 const ACTIONS = '#track-modal .album-artbox__overlay';
+const HEADER_ACTIONS = '#track-modal .album-details-header__actions';
+const EDIT = '#track-modal-edit-tags';
+const FOLDER = '#track-modal-folder';
+const CLOSE = '#track-modal-close';
+const HEADER_BUTTONS = [HEADER_ACTIONS, EDIT, FOLDER, CLOSE];
 const FRONT = `${COVER} .track-modal-cover-visual img`;
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1100, height: 900 };
@@ -27,6 +32,8 @@ const card = {
   track_rows: [],
   cover_ref: 'before',
 };
+// A save that renames the album gives it another key as well.
+const renamed = { ...card, key: 'fixture artist a::fixture album renamed', name: 'Fixture Album Renamed', year: '2003' };
 const stacked = {
   ...card,
   selected_covers_loaded: true,
@@ -84,31 +91,40 @@ async function openAlbum(page, album = card, { layout = 'classic_bar', phone = f
 }
 
 // Remembers the shown buttons and every moment one of them left the page, even within one redraw.
-const watchActions = (page) => page.evaluate(({ actions, lookup, fetch }) => {
-  const shown = [actions, lookup, fetch].map((selector) => document.querySelector(selector));
-  window.watched = { shown, left: 0 };
+const watchActions = (page, selectors = [ACTIONS, LOOKUP, FETCH]) => page.evaluate((watched) => {
+  const shown = watched.map((selector) => document.querySelector(selector));
+  window.watched = { selectors: watched, shown, left: 0 };
   new MutationObserver((records) => records.forEach((record) => record.removedNodes.forEach((node) => {
     if (shown.some((element) => node === element || node.contains(element))) window.watched.left += 1;
   }))).observe(document.getElementById('track-modal'), { childList: true, subtree: true });
-}, { actions: ACTIONS, lookup: LOOKUP, fetch: FETCH });
+}, selectors);
 
-const readActions = (page) => page.evaluate(async ({ actions, lookup, fetch }) => {
+const readActions = (page) => page.evaluate(async () => {
   await new Promise(requestAnimationFrame);
+  const { selectors, shown, left } = window.watched;
   return {
-    same: [actions, lookup, fetch].map((selector, index) => document.querySelector(selector) === window.watched.shown[index]),
-    count: document.querySelectorAll(actions).length,
-    left: window.watched.left,
+    same: selectors.map((selector, index) => Boolean(shown[index]) && document.querySelector(selector) === shown[index]),
+    count: document.querySelectorAll(selectors[0]).length,
+    left,
   };
-}, { actions: ACTIONS, lookup: LOOKUP, fetch: FETCH });
+});
 const KEPT = { same: [true, true, true], count: 1, left: 0 };
+
+const HEADER_KEPT = { same: [true, true, true, true], count: 1, left: 0 };
 
 const redraw = (page, album) => page.evaluate((shown) => window.redraw(shown), album);
 
-async function pressAcrossRedraw(page, selector, album) {
+// The two ways the header is drawn after a save: while the details load again, then with them.
+const redrawThroughLoading = (page, album) => page.evaluate((shown) => {
+  renderTrackModalLoadingState(shown);
+  window.redraw(shown);
+}, album);
+
+async function pressAcrossRedraw(page, selector, album, draw = redraw) {
   const box = await page.locator(selector).boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
-  await redraw(page, album);
+  await draw(page, album);
   await page.mouse.up();
 }
 
@@ -278,3 +294,78 @@ for (const layout of ['stacked_bar', 'editorial_canvas']) {
     await expect.poll(() => page.evaluate(() => window.lookups)).toEqual([41]);
   });
 }
+
+// The header's Edit, Folder and Close buttons: a save that changed the title or the year replaced them, and a click on
+// Close met a button that had just gone.
+for (const [name, options] of [
+  ['on the desktop', {}],
+  ['on the desktop in the stacked layout', { layout: 'stacked_bar' }],
+  ['on the desktop in the centered layout', { layout: 'editorial_canvas' }],
+  ['in the phone classic layout', { phone: true, layout: 'classic_bar' }],
+  ['in the phone compact layout', { phone: true, layout: 'stacked_bar' }],
+  ['in the phone centered layout', { phone: true, layout: 'editorial_canvas' }],
+]) {
+  test(`a save that renames the album keeps the header buttons ${name}`, async ({ page }) => {
+    await openAlbum(page, card, options);
+    await watchActions(page, HEADER_BUTTONS);
+    await redrawThroughLoading(page, renamed);
+    expect(await readActions(page)).toEqual(HEADER_KEPT);
+    await expect(page.locator('#track-modal-title')).toHaveCount(1);
+    await expect(page.locator('#track-modal-title')).toContainText('Fixture Album Renamed');
+    await expect(page.locator('#track-modal .track-modal-header')).toContainText('2003');
+    await expect(page.locator('#track-modal .track-modal-header')).not.toContainText('2002');
+    await expect(page.locator('#track-modal-subtitle')).toHaveCount(1);
+  });
+}
+
+test('a press on Close held across a save closes the album', async ({ page }) => {
+  await openAlbum(page);
+  await pressAcrossRedraw(page, CLOSE, renamed, redrawThroughLoading);
+  await expect(page.locator('#track-modal')).toBeHidden();
+});
+
+test('keyboard focus on a header button survives a save, and Edit and Folder then act on the renamed album', async ({ page }) => {
+  await openAlbum(page);
+  await page.evaluate(() => {
+    window.edits = [];
+    window.folders = [];
+    openTagEditor = (shown) => { window.edits.push(shown.key); };
+    openAlbumInExplorer = (shown) => { window.folders.push(shown.key); };
+  });
+  await page.locator(CLOSE).focus();
+  await redrawThroughLoading(page, { ...card, year: '2003' });
+  await expect(page.locator(CLOSE)).toBeFocused();
+  await page.locator(EDIT).focus();
+  await redrawThroughLoading(page, renamed);
+  await expect(page.locator(EDIT)).toBeFocused();
+  await expect(page.locator(EDIT)).toHaveAttribute('data-album-key', renamed.key);
+  await expect(page.locator(FOLDER)).toHaveAttribute('data-album-key', renamed.key);
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.edits)).toEqual([renamed.key]);
+  await page.locator(FOLDER).click();
+  await expect.poll(() => page.evaluate(() => window.folders)).toEqual([renamed.key]);
+});
+
+test('an album that turns missing loses Edit and Folder and gets them back, and Close stays usable', async ({ page }) => {
+  await openAlbum(page);
+  await redraw(page, { ...card, inventory_status: 'missing' });
+  await expect(page.locator(HEADER_ACTIONS)).toHaveCount(1);
+  await expect(page.locator(EDIT)).toBeDisabled();
+  await expect(page.locator(FOLDER)).toBeDisabled();
+  await redraw(page, card);
+  await expect(page.locator(HEADER_ACTIONS)).toHaveCount(1);
+  await expect(page.locator(EDIT)).toBeEnabled();
+  await expect(page.locator(FOLDER)).toBeEnabled();
+  await page.locator(CLOSE).click();
+  await expect(page.locator('#track-modal')).toBeHidden();
+});
+
+test('an album opened again after closing shows its title', async ({ page }) => {
+  await openAlbum(page);
+  await page.locator(CLOSE).click();
+  // Closing clears the title once the closed page has been painted.
+  await expect(page.locator('#track-modal-title')).toHaveText('');
+  await page.evaluate((opened) => openTrackModal(opened), card);
+  await expect(page.locator('#track-modal-title')).toContainText('Fixture Album A');
+  await expect(page.locator(CLOSE)).toHaveCount(1);
+});

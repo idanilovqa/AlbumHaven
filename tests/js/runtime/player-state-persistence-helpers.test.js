@@ -819,6 +819,7 @@ test('restore normalizes a persisted queue before opening the fresh streaming ro
       {
         startSeconds: 45,
         autoplay: true,
+        restartReason: 'restored after a page load',
         allowSuspendedAutoplayFallback: true,
       },
     ],
@@ -1041,7 +1042,7 @@ test('restore honors ownership denial by keeping a saved playing track suspended
     JSON.parse(JSON.stringify(calls.startStreamingTrack[0])),
     [
       JSON.parse(JSON.stringify(calls.setCurrentPlayerTrack[0])),
-      { startSeconds: 12, autoplay: false },
+      { startSeconds: 12, autoplay: false, restartReason: 'restored after a page load' },
     ],
   );
   assert.equal(calls.updatePlayerUi, 1);
@@ -1319,7 +1320,7 @@ test('restore replaces stale streaming roles on the prepared transport at the sa
   );
   assert.deepEqual(
     JSON.parse(JSON.stringify(streamingCalls[0])),
-    ['start', restoredTrack, { startSeconds: 37.5, autoplay: false }],
+    ['start', restoredTrack, { startSeconds: 37.5, autoplay: false, restartReason: 'restored after a page load' }],
     'paused restore lets the engine replace stale roles at the rendered saved offset',
   );
 

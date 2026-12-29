@@ -569,7 +569,9 @@ test('a position handled late on a slow phone shows where the song is now', asyn
   bridge.event('playback.position', at(state(1, 'playing', 179500, 2), 2100));
   assert.equal(shown(), 180, "never past the song's end");
   bridge.event('playback.position', at(state(1, 'playing', 20000, 2), -5000));
-  assert.equal(shown(), 20, 'a clock set back never moves the song back');
+  assert.equal(shown(), 20, 'a clock set back meanwhile adds nothing');
+  bridge.event('playback.position', at(state(1, 'playing', 20250, 2), 3_600_000));
+  assert.equal(shown(), 20.25, 'nor does a clock set forward');
   bridge.event('playback.position', state(1, 'playing', 21000, 2));
   assert.equal(shown(), 21, 'an older app names no moment');
 

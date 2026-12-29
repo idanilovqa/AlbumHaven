@@ -20346,14 +20346,18 @@ function followAndroidNativeSystemStep(payload) {
 
 
 
+const ANDROID_NATIVE_POSITION_MAX_WAIT_MS = 10_000;
+
 function androidNativeSecondsNow(payload) {
   const native = androidNativePlayback;
   const read = Math.max(0, Number(payload.positionMs) || 0) / 1000;
   const readAtMs = Number(payload.positionAtMs) || 0;
-  if (payload.state !== 'playing' || !readAtMs) return read;
+  const waitedMs = Date.now() - readAtMs;
+  if (payload.state !== 'playing' || !readAtMs
+      || waitedMs < 0 || waitedMs > ANDROID_NATIVE_POSITION_MAX_WAIT_MS) return read;
   const loopEnd = native.loop && read <= native.loop.endSeconds ? native.loop.endSeconds : 0;
   const end = loopEnd || Math.max(0, Number(payload.durationMs) || 0) / 1000 || Infinity;
-  return Math.max(read, Math.min(end, read + Math.max(0, Date.now() - readAtMs) / 1000));
+  return Math.max(read, Math.min(end, read + waitedMs / 1000));
 }
 
 

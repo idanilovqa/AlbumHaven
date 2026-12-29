@@ -963,16 +963,20 @@ function followAndroidNativeSystemStep(payload) {
 
 // The place Android plays at now. A slow phone handles an answer or an event a second or two after Android
 // read its position; Android names that moment on the same phone's clock, and a playing song has gone on
-// since. Never past the song's end, nor past the end of the loop it is in. An older app names no moment:
-// its position stands as sent.
+// since. Never past the song's end, nor past the end of the loop it is in. The position stands as sent when
+// an older app names no moment, and when the wait reads as impossible: the clock was set meanwhile.
+const ANDROID_NATIVE_POSITION_MAX_WAIT_MS = 10_000;
+
 function androidNativeSecondsNow(payload) {
   const native = androidNativePlayback;
   const read = Math.max(0, Number(payload.positionMs) || 0) / 1000;
   const readAtMs = Number(payload.positionAtMs) || 0;
-  if (payload.state !== 'playing' || !readAtMs) return read;
+  const waitedMs = Date.now() - readAtMs;
+  if (payload.state !== 'playing' || !readAtMs
+      || waitedMs < 0 || waitedMs > ANDROID_NATIVE_POSITION_MAX_WAIT_MS) return read;
   const loopEnd = native.loop && read <= native.loop.endSeconds ? native.loop.endSeconds : 0;
   const end = loopEnd || Math.max(0, Number(payload.durationMs) || 0) / 1000 || Infinity;
-  return Math.max(read, Math.min(end, read + Math.max(0, Date.now() - readAtMs) / 1000));
+  return Math.max(read, Math.min(end, read + waitedMs / 1000));
 }
 
 // Android reports the seek target from the moment it takes a seek; a position it sent before that

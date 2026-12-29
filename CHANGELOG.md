@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.236 - unreleased
+
+- Repair Album: a title or an album artist whose letters were read wrongly is now corrected in the files too, not only on the screen.
+- Repair Album: a title you have corrected with another program in the meantime stays as you wrote it, and the app reads the file again.
+- An album that was stored under a wrongly read name takes the right one the next time its files are read or saved. Its cover, rating and versions stay with it, and no second album appears.
+
 ## 0.12.234 - 2026-12-28
 
 - Covers: when automatic covers have been found, an open artist page or search reads only the changed albums' covers instead of loading the whole page again.

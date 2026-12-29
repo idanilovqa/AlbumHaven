@@ -30,6 +30,9 @@ _STATE_SQL = """case when changes.decision = 'undone' then 'undone'
 # having left the queue, the key says so: a read takes its rows by index, and never meets the ones that left.
 _IN_QUEUE = """(changes.leaves_at > %(now)s or right(changes.state_key, 1) = 'l'
          or changes.state_key = any(%(loose_left)s::text[]))"""
+# Why the last write left a change's tag as it was, while it is still to be written.
+FAILURE_SQL = """case when changes.write_failed_at is not null and changes.pending_write is not null
+                       then changes.write_failure end"""
 # Whether the queue lists a change: one of ``loose_keys``, in the queue or left it and still to be written.
 _LISTED_NOW = f"(changes.state_key = any(%(loose_keys)s::text[]) and {_IN_QUEUE})"
 
@@ -92,7 +95,7 @@ _PAGE_SQL = _active_library_cte() + f"""
       select jsonb_agg(jsonb_build_object(
                'field', changes.field, 'current_value', changes.current_value,
                'proposed_value', changes.proposed_value, 'certain', changes.state = 'certain',
-               'found_by', changes.found_by, 'state', {_STATE_SQL})) as changes
+               'found_by', changes.found_by, 'reason', {FAILURE_SQL}, 'state', {_STATE_SQL})) as changes
       from {_CHANGES} changes
       where changes.library_id = page.library_id and changes.track_id = page.track_id
         and changes.queue_section = %(section)s and {_LISTED_NOW}
@@ -269,7 +272,7 @@ _WRITTEN_SQL = f"""{HOLD_TRACK_SQL}
 """
 # A file that could not be saved: the changes it is still owed.
 _FAILED_SQL = f"""{HOLD_TRACK_SQL}
-    update {_CHANGES} changes set write_failed_at = %(now)s
+    update {_CHANGES} changes set write_failed_at = %(now)s, write_failure = %(reason)s
     where changes.library_id = %(library_id)s and changes.track_id = %(track_id)s and changes.pending_write is not null
       and changes.field = any(%(fields)s::text[]) and {HELD_SQL}
 """
@@ -390,12 +393,12 @@ class LooseTrackEdits:
                     "file_id": int(due["file_id"]), "album": album, "library_id": int(due["library_id"]),
                     "track_id": int(due["track_id"])})
 
-    def failed(self, due: Mapping[str, object], *, now: datetime) -> None:
-        """The file was left as it was: its changes say so until a write saves them."""
+    def failed(self, due: Mapping[str, object], *, now: datetime, reason: str) -> None:
+        """The file was left as it was: its changes say so, and why, until a write saves them."""
         with self._connect(self._database_url) as connection:
             connection.execute(_FAILED_SQL, {
                 "library_id": int(due["library_id"]), "track_id": int(due["track_id"]), "now": now,
-                "fields": [change["field"] for change in due["changes"]]})
+                "reason": reason[:1024], "fields": [change["field"] for change in due["changes"]]})
 
     def written(self, due: Mapping[str, object], *, now: datetime) -> None:
         """The file has the tags it was owed: one keyed update of the changes as they were listed."""

@@ -1,6 +1,17 @@
 // The gallery behind an open overlay: where it stands, and every way a user could try to scroll it.
 // The browser must show its scroll bars (Playwright hides them unless --hide-scrollbars is left out).
 
+// One finger put down at a point and pulled 200 px up, as a real touch.
+export async function pullFingerUp(page, { x, y }) {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const send = (type, at) => session.send('Input.dispatchTouchEvent', { type, touchPoints: at === null ? [] : [{ x, y: at, id: 0 }] });
+    await send('touchStart', y);
+    for (let step = 1; step <= 10; step += 1) await send('touchMove', y - step * 20);
+    await send('touchEnd', null);
+  } finally { await session.detach(); }
+}
+
 // Tries each way in turn and returns those after which the gallery stood somewhere else: `{ way: pixels }`.
 // A wheel, a finger and the scroll bar work at a point; the keys go to whatever has the focus, as the user's do.
 export async function waysThatScrollGallery(galleryPage, { overlay = null, touch = true } = {}) {
@@ -11,15 +22,7 @@ export async function waysThatScrollGallery(galleryPage, { overlay = null, touch
     for (let turn = 0; turn < 3; turn += 1) await page.mouse.wheel(0, 600);
   };
   const press = (key) => () => page.keyboard.press(key);
-  const pull = async () => {
-    const session = await page.context().newCDPSession(page);
-    try {
-      const send = (type, y) => session.send('Input.dispatchTouchEvent', { type, touchPoints: y === null ? [] : [{ x: middle.x, y, id: 0 }] });
-      await send('touchStart', middle.y + 100);
-      for (let step = 1; step <= 10; step += 1) await send('touchMove', middle.y + 100 - step * 20);
-      await send('touchEnd', null);
-    } finally { await session.detach(); }
-  };
+  const pull = () => pullFingerUp(page, { x: middle.x, y: middle.y + 100 });
   // Space presses a button that has the focus, and types into a field: there it is no way to scroll.
   // parity-check: allow-read-only-measurement-evaluate -- whether the focus is on a control
   const focusOnControl = await page.evaluate(() => Boolean(document.activeElement?.closest('button, a, input, select, textarea, [role="button"], [contenteditable]')));

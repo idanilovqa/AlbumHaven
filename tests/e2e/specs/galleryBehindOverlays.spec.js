@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
-import { waysThatScrollGallery } from '../helpers/galleryBehindOverlay.js';
+import { pullFingerUp, waysThatScrollGallery } from '../helpers/galleryBehindOverlay.js';
+import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 
 const ONE_ALBUM = 'The Transatlantic Demos';
 
@@ -146,6 +147,35 @@ test('FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover 
     await expectStill('Album Details over a short gallery', albumDetails);
     await trackModalActions.close();
     await expectBack('Album Details over a short gallery');
+  });
+
+  await stepLogger.step('On a phone, a finger on Album Details or on Settings does not move the gallery behind, and Back finds it at its place', async () => {
+    const mobile = new MobileLayoutPage(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await galleryActions.goto('/?surface=albums&all_artists=1');
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.scrollGalleryBy(1500);
+    await expect.poll(async () => (await galleryActions.readSettledGalleryTopAlbum()).scrollTop).toBeGreaterThan(700);
+    const finger = { x: 195, y: 520 };
+    await pullFingerUp(page, finger);
+    const place = await galleryActions.readSettledGalleryTopAlbum();
+    for (const [name, shown, open] of [
+      ['Album Details', galleryPage.phoneAlbumPage, () => galleryActions.clickFirstAlbumDetailsInView()],
+      ['Settings', mobile.utilitiesPage, () => mobile.openSettings()],
+    ]) {
+      await open();
+      await expect(shown).toBeVisible();
+      const behind = await galleryPage.readScrollTop();
+      for (let pull = 0; pull < 3; pull += 1) await pullFingerUp(page, finger);
+      await page.waitForTimeout(400);
+      expect.soft(await galleryPage.readScrollTop(), `${name}: the gallery behind, after a finger on it`).toBe(behind);
+      await mobile.backButton.click();
+      await expect(shown).toBeHidden();
+      const after = await galleryActions.readSettledGalleryTopAlbum();
+      expect.soft({ shown: after.shown, key: after.key }, `Back from ${name}: the album at the gallery's top`).toEqual({ shown: true, key: place.key });
+      expect.soft(Math.abs(after.offset - place.offset), `Back from ${name}: pixels between its top and where it was`).toBeLessThanOrEqual(2);
+    }
+    await page.setViewportSize({ width: 1400, height: 760 });
   });
 
   await stepLogger.step('Loose Tracks', async () => {

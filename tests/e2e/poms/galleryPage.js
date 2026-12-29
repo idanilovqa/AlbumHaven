@@ -434,6 +434,34 @@ export class GalleryPage extends BasePage {
     }
   }
 
+  // The gallery's place, the width its grid has, the width of its scroll bar's room, the first drawn card's box; whether
+  // the overlay covers the gallery's scroll bar; and a point of the dark area beside the overlay's window, if it has one.
+  async readGalleryBehind(overlay = null) {
+    const over = overlay ? await overlay.elementHandle() : null;
+    // parity-check: allow-read-only-measurement-evaluate -- the gallery's position and boxes, and what is painted over it
+    const place = await this.galleryScroll.evaluate((gallery, cover) => {
+      const box = gallery.getBoundingClientRect();
+      const card = gallery.querySelector('[data-album-key]')?.getBoundingClientRect();
+      const at = (x, y) => document.elementFromPoint(x, y);
+      const middle = (box.top + box.bottom) / 2;
+      const beside = cover && [[8, innerHeight / 2], [innerWidth - 8, innerHeight / 2], [innerWidth / 2, 8]]
+        .find(([x, y]) => at(x, y) === cover);
+      return {
+        top: gallery.scrollTop,
+        below: gallery.scrollHeight - gallery.clientHeight - gallery.scrollTop,
+        width: gallery.clientWidth,
+        bar: gallery.offsetWidth - gallery.clientWidth,
+        card: card ? { left: card.left, width: card.width } : null,
+        barCovered: !gallery.contains(at(box.right - 4, middle)),
+        middle: { x: (box.left + box.right) / 2, y: middle },
+        barPoint: { x: box.right - 4, y: middle },
+        beside: beside ? { x: beside[0], y: beside[1] } : null,
+      };
+    }, over);
+    await over?.dispose();
+    return place;
+  }
+
   async readScrollTop() {
     // parity-check: allow-read-only-measurement-evaluate -- read the production gallery scroll position
     return this.galleryScroll.evaluate((element) => element.scrollTop);

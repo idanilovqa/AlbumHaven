@@ -635,6 +635,7 @@ def _steps(database, **options):
     options.setdefault("begin_change", lambda connection, library_id: connection.execute("select begin_file_change"))
     options.setdefault("publish_change", lambda connection, library_id, album_key, action, _album_id=None: reconciled.append(
         {"published": album_key, "action": action, "after": len(connection.statements)}))
+    options.setdefault("queue_drain", lambda: None)
     # The server's configured roots, as it holds them: none here, so each Undo's root is looked up (``_root_of``).
     steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused",
                           "_library_root_paths_snapshot": (), "_library_roots_snapshot": ()}, connect=database,
@@ -1164,21 +1165,58 @@ def test_undo_records_its_log_history_entry_in_the_statement_that_records_the_ro
                               "after": len(database.statements)}
 
 
+def _drains(database, reconciled):
+    """The step's drain, recorded with what was published by then and whether a transaction was still open."""
+    return lambda: reconciled.append({"drained_after": [entry["action"] for entry in reconciled if "action" in entry],
+                                      "open": database.open})
+
+
+def test_a_sheet_and_its_undo_bring_their_album_to_the_gallery_once_committed(tmp_path):
+    """Published before the Gallery took in a scan, the album stays journaled: only the queued drain brings it there."""
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database, told = _Database(), []
+    steps, _reconciled = _steps(
+        database, queue_drain=_drains(database, told), publish_change=lambda _connection, _library_id, _album_key,
+        action, _album_id=None: told.append({"action": action}))
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+
+    assert steps.write_cue(_plan(tmp_path)) is None
+    assert told == [{"action": "CUE sheet written"}, {"drained_after": ["CUE sheet written"], "open": 0}]
+    told.clear()
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+    assert told == [{"action": "CUE sheet undone"}, {"drained_after": ["CUE sheet undone"], "open": 0}]
+
+
+def test_a_sheet_that_was_not_published_queues_nothing_for_the_gallery(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database, told = _Database(), []
+
+    def refused(*_args):
+        raise RuntimeError("not published")
+
+    steps, _reconciled = _steps(database, queue_drain=_drains(database, told), publish_change=refused)
+    assert steps.write_cue(_plan(tmp_path)) is not None
+    assert told == []
+
+
 def test_undo_of_a_sheet_the_library_never_indexed_records_it_undone_and_publishes_nothing(tmp_path):
     """Indexing changed no library row (the sheet was never in the index): the album is not published and no
     relation pass starts; the row is still recorded undone, with its Log History entry."""
     (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
     database = _Database()
-    steps, reconciled = _steps(database, publish_cue=lambda _connection, _found: False)
+    drained = []
+    steps, reconciled = _steps(database, publish_cue=lambda _connection, _found: False,
+                               queue_drain=lambda: drained.append(True))
     steps._root_of = lambda _path: ("root-1", str(tmp_path))
     steps.write_cue(_plan(tmp_path))
     reconciled.clear()
+    drained.clear()
 
     assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
 
     assert not (tmp_path / "Tidewater Hours.cue").exists()
     assert len([sql for sql, _params in database.statements if "'undone'" in sql]) == 1
-    assert [entry for entry in reconciled if "published" in entry] == []
+    assert [entry for entry in reconciled if "published" in entry] == [] == drained
 
 
 def test_undo_keeps_a_cue_sheet_edited_since_it_was_written(tmp_path):
@@ -1984,8 +2022,9 @@ class _TellsEvents(_OldFiles):
 
 def _publishing_split(folder, events, **database):
     database = _Database(**database)
-    steps, reconciled = _steps(database, file_changes=_Changes(events),
-                               old_files=_TellsEvents(events))
+    # Queued with no transaction open: the drain waits for the locks the publication holds.
+    steps, reconciled = _steps(database, file_changes=_Changes(events), old_files=_TellsEvents(events),
+                               queue_drain=lambda: events.append(("to_gallery", database.open)))
     steps._root_of = lambda _path: ("root-1", str(folder))
     return database, steps, reconciled
 
@@ -2004,7 +2043,8 @@ def test_a_split_hands_its_parts_to_their_tracks_before_writing_and_publishes_th
         ("hand_off", 1, 5, [(11, parts[0], 0.0, "Tidewater Hours.mp3", False),
                             (12, parts[1], 2.0, "Tidewater Hours.mp3", False),
                             (13, parts[2], 4.0, "Tidewater Hours.mp3", False)]),
-        ("prove", 1), ("apply", 1, parts, "Split"), ("to_bin", "Tidewater Hours.mp3"), ("recorded", "split", "in_bin")]
+        ("prove", 1), ("apply", 1, parts, "Split"), ("to_gallery", 0), ("to_bin", "Tidewater Hours.mp3"),
+        ("recorded", "split", "in_bin")]
     assert [step["state"] for step in database.steps.values()] == ["done"]
     # The library knows the parts at once: nothing waits for a scan of them.
     assert not [item for item in reconciled if str(item.get("queued", "")).endswith(".mp3")]
@@ -2050,7 +2090,7 @@ def test_a_split_whose_original_is_playing_waits_proven_and_recovery_finishes_it
     steps.recover({"id": step_id, "kind": "split", "library_id": 7, "album_key": step["album_key"],
                    "moves": step["moves"]})
     # Every part named: proven again (it is idempotent), published, and only then the original out.
-    assert [event[0] for event in events] == ["prove", "apply", "to_bin", "recorded"]
+    assert [event[0] for event in events] == ["prove", "apply", "to_gallery", "to_bin", "recorded"]
     assert database.steps[step_id]["state"] == "done"
 
 
@@ -2179,7 +2219,7 @@ def test_recovery_publishes_a_proven_split_whose_original_went_before_its_apply(
 
     # Every part there: proven and published first, so the tracks play them; then the original, gone from its folder, is
     # looked for in the bin, where a stopped server may have put it.
-    assert [event[0] for event in events] == ["prove", "apply", "to_bin", "recorded"]
+    assert [event[0] for event in events] == ["prove", "apply", "to_gallery", "to_bin", "recorded"]
     assert database.steps[1]["state"] == "done"
 
 

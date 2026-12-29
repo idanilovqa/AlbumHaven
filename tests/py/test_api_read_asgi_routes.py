@@ -6045,7 +6045,7 @@ def test_asgi_problematic_cue_sheet_path_and_folder_reach_only_path_readers(
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresRepository)
     monkeypatch.setattr(asgi_read_routes, "load_problematic_artist_items", lambda _request, **_page: [])
     monkeypatch.setattr(asgi_read_routes, "allowed_actions_for_request",
-                        lambda *args: SimpleNamespace(as_payload=lambda: dict(actions)))
+                        lambda *args: SimpleNamespace(as_payload=lambda: dict(actions), allows=actions.get))
     monkeypatch.setattr("music_app.services.cover_reference_boundary.allowed_actions_for_request",
                         lambda *args, **kwargs: SimpleNamespace(as_payload=lambda: dict(actions)), raising=False)
 

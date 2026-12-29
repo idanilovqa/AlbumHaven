@@ -1666,6 +1666,39 @@ def test_the_songs_of_a_joined_disc_are_proposed_the_name_musicbrainz_gives_that
     assert names("Harbour Tapes", bonus_title="Harbour Tapes") == [(31, "", "Harbour Tapes", "disc_split")]
 
 
+def _joined_disc_album(paired):
+    """An album whose second disc, tagged as disc 1 from 1 again, is joined to it."""
+    album = _album(["Sail Out", "Low Tyde"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, certain_match=True,
+                   disc_position=1, other_discs_local=True, joined_discs=[
+                       {"track_ids": [31, 32], "disc_title": "", "bonus_title": "Album CD2", "main_title": "Album",
+                        "joined_under": "Album", "edition": None}])
+    album["media"].append({"position": 2, "tracks": [
+        {"position": 1, "title": "Evening One", "artist_credit": [{"name": "Band"}]},
+        {"position": 2, "title": "Evening Two", "artist_credit": [{"name": "Band"}]}]})
+    for track, track_id in zip(album["tracks"], (11, 12)):
+        track["track_id"] = track_id
+    album["tracks"] += [{"track_id": 31, "disc_number": 1, "track_number": 1, "title": "Evening One", "artist": "Band"},
+                        {"track_id": 32, "disc_number": 1, "track_number": 2, "title": "Evenyng Two", "artist": "Band"}]
+    album["pairing_entries"] = [_entry(1, 1, 11), _entry(2, 2, 12)] + (
+        [_entry(1, 1, 31, release_disc=2), _entry(2, 2, 32, release_disc=2)] if paired else [])
+    return [(row.get("local_track_id"), row["field"], row["proposed_value"]) for row in compare_album(album)["rows"]]
+
+
+def test_the_songs_of_a_joined_disc_keep_their_numbers_and_the_albums_songs_their_corrections():
+    rows = _joined_disc_album(paired=False)
+    assert [row for row in rows if row[1] == "track_number"] == [], "numbered from 1 again on a disc of their own"
+    assert (12, "title", "Low Tide") in rows, "a joined song at its place takes nothing from the album's own song"
+    assert [row for row in rows if row[0] in (31, 32)] == [], "on no known release: nothing to correct"
+
+
+def test_the_songs_of_a_joined_disc_of_the_albums_own_release_are_corrected_as_that_disc():
+    rows = _joined_disc_album(paired=True)
+    assert [row for row in rows if row[0] in (31, 32)] == [
+        (32, "title", "Evening Two"), (31, "disc_number", "2"), (32, "disc_number", "2")]
+    assert (12, "title", "Low Tide") in rows
+    assert [row for row in rows if row[1] == "track_number"] == []
+
+
 def test_of_two_files_paired_to_one_release_song_at_one_place_only_the_release_song_pairs():
     album = _album(["Opening", "Song 2"], ["Opening", "Song 2"], pairing=ORDER_EXACT)
     album["tracks"].append({**album["tracks"][0], "title": "night one", "track_id": 99})

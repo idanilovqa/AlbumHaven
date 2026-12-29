@@ -14,6 +14,9 @@
 //   album's song without an artist tag stands on the album, not on a card under Unknown Artist.
 // - 064: an edition whose discs have names on MusicBrainz heads both: "CD 1 • Morning Shift" for the album's own songs
 //   and "CD 2 • Night Shift" for the joined disc's, which is no "Bonus Disc" then.
+// - 070: two folders tagged as the parts of one album with a cut title, matched to the two discs of one release, are one
+//   album under the release's title: "CD 1 • Morning Shift" and "CD 2 • Night Shift", each disc numbered from 1, a misspelt
+//   song of the second disc corrected. No second card comes back with a rescan, and the title has its Undo.
 // No file is moved by a join: the fixture's files stay in their two folders throughout.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -22,7 +25,8 @@ import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import {
   BONUS_JOIN_BONUS, BONUS_JOIN_CONTINUED, BONUS_JOIN_DISC, BONUS_JOIN_ELEVEN, BONUS_JOIN_EP, BONUS_JOIN_MAIN,
-  BONUS_JOIN_NAMED, BONUS_JOIN_UNTAGGED, createBonusJoinFixture, recordBonusJoin, removeBonusJoinFixture,
+  BONUS_JOIN_NAMED, BONUS_JOIN_UNTAGGED, WHOLE_DISC_ONE, WHOLE_DISC_RELEASE, WHOLE_DISC_TWO, correctJoinedAlbum,
+  createBonusJoinFixture, recordBonusJoin, recordWholeDiscs, removeBonusJoinFixture,
 } from '../helpers/bonusJoinFixture.js';
 import { disconnectLastfmAfterTest, readLastfmProviderRequests } from '../helpers/lastfmProviderHelpers.js';
 import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
@@ -36,6 +40,7 @@ const FIXTURE_ALBUMS = [
   ['FTC-MBID-046', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_EP }],
   ['FTC-MBID-048', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_CONTINUED }],
   ['FTC-MBID-064', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_DISC }],
+  ['FTC-MBID-070', { main: WHOLE_DISC_ONE, bonus: WHOLE_DISC_TWO }],
   ['FTC-MBID-054', { main: BONUS_JOIN_UNTAGGED, bonus: BONUS_JOIN_NAMED }],
 ];
 
@@ -342,6 +347,49 @@ test('FTC-MBID-064 the album\'s first disc and its joined disc are headed by the
         expect(list.filter(item => item.startsWith('length: CD 2')), shown).toEqual([expect.stringMatching(/^length: CD 2 • Night Shift Length\b.*\d/u)]);
       });
     }
+  });
+
+test('FTC-MBID-070 two folders that are the two discs of one release are one album under its title, with both discs named, at PC width and at 390 px', tag,
+  async ({ page, galleryActions, appBarActions, settingsModalAppBarActions, utilityEditsQueueActions, utilityTabBarActions, stepLogger }) => {
+    test.setTimeout(600000);
+    const albums = artistAlbums({ page, galleryActions });
+    const [first, second] = WHOLE_DISC_RELEASE.discs;
+    const songs = [...first.songs, ...second.songs];
+    const headings = [`disc: CD 1 • ${first.title}`, `disc: CD 2 • ${second.title}`];
+    await stepLogger.step('Before the match the artist has two cards with the cut titles', () => (
+      albums.expectAlbums([fixture.main, fixture.bonus])));
+    await stepLogger.step('Both folders are matched to the release\'s discs: one card is left, under the release\'s title', async () => {
+      expect(await recordWholeDiscs(fixture)).toEqual({ joins: [['joined', 2]] });
+      await rescan(galleryActions, appBarActions);
+      await expect.poll(async () => (await correctJoinedAlbum(fixture)).songs, { timeout: 180000 }).toBe(songs.length);
+      await albums.expectAlbums([{ title: WHOLE_DISC_RELEASE.title, songs }], { timeout: 180000 });
+    });
+    const lists = await stepLogger.step('Album Details is read at both widths', () => (
+      trackListsAtBothWidths({ page, galleryActions }, WHOLE_DISC_RELEASE.title, headings[1])));
+    for (const [width, list] of Object.entries(lists)) {
+      await stepLogger.step(`At ${width}: each disc's songs under its own name, numbered from 1, the misspelt song corrected`, async () => {
+        const shown = `${width}: ${JSON.stringify(list)}`;
+        expect(list.filter(item => item.startsWith('disc: ')), shown).toEqual(headings);
+        const at = list.indexOf(headings[1]);
+        expect(list[0], shown).toBe(headings[0]);
+        expect(songsOf(list.slice(0, at)), shown).toEqual(numbered(first.songs));
+        expect(songsOf(list.slice(at)), shown).toEqual(numbered(second.songs));
+        expect(list.filter(item => /bonus/iu.test(item)), shown).toEqual([]);
+      });
+    }
+    await stepLogger.step('A full rescan brings no second card back', async () => {
+      await rescan(galleryActions, appBarActions);
+      await albums.expectAlbums([{ title: WHOLE_DISC_RELEASE.title, songs }]);
+    });
+    await stepLogger.step('The title is an applied change in the Edits Queue, and its Undo shows the files\' title again', async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('edits-queue');
+      await utilityEditsQueueActions.expectLoaded();
+      await utilityEditsQueueActions.expectChangeState('album_title', fixture.artist, WHOLE_DISC_RELEASE.title, 'Applied', { timeout: 60000 });
+      await utilityEditsQueueActions.undoChange('album_title', fixture.artist, WHOLE_DISC_RELEASE.title);
+      await settingsModalAppBarActions.closeSettings();
+      await albums.expectAlbums([{ title: fixture.main.title, songs }], { timeout: 60000 });
+    });
   });
 
 test('FTC-MBID-054 an extra disc with a name of its own stands on its album under that name, and its songs are listened to on the main album', tag,

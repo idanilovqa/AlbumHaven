@@ -23570,8 +23570,9 @@
     },
     {
       "id": "js:runtime/album-top-order.js#holdAlbumsWithTouch",
-      "action": "Keep the gallery from scrolling under a finger that carries an album; installed once per open Album Top",
+      "action": "Keep the gallery from scrolling, and the browser from dragging the cover, under a finger that carries an album; installed once per open Album Top",
       "entrypoints": [
+        "js:music_app/static/js/runtime/album-top-order.js#holdAlbumsWithTouch:event:dragstart",
         "js:music_app/static/js/runtime/album-top-order.js#holdAlbumsWithTouch:event:touchmove"
       ],
       "owners": [

@@ -10347,6 +10347,7 @@ function installRowPresses(harness, current = makeTrack('01.flac')) {
     focusPlayerTimeline: () => {},
     usesMobilePageLayout: () => true,
     triggerAlbumTrackPlayActivation: () => {},
+    savedListOfPress: () => null,
   });
   context.document = { ...(context.document || {}), getElementById: () => ({ hidden: true }) };
   context.state.player.current = current;

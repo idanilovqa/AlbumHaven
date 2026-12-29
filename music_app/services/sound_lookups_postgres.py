@@ -132,13 +132,28 @@ _CLAIM_APPROVED_SQL = _active_library_cte() + f"""
     returning lookups.id, lookups.library_id, lookups.track_id, lookups.album_key,
               lookups.release_group_mbid::text as release_group_mbid, approved.decided_by_account_id
 """
-# Whether that approval still stands, held until the save that asks has ended: one taken back meanwhile waits for it.
-_APPROVAL_STANDS_SQL = f"""
-    select 1 from library.local_album_musicbrainz_correction_decisions
+# That approval, if it still stands, held until the save that asks has ended: one taken back meanwhile waits for it. And
+# whether its album is still open, as its row in the Edits Queue needs. A release saved after this read is not missed:
+# the save then finds another revision.
+_APPROVAL_STATE_SQL = f"""
+    select case when {ALBUM_OPEN_SQL} then 'open'
+                -- Still being compared: open again, or decided, after the artist's next job.
+                when decision.diagnostic = 'budget_exhausted' then 'waits'
+                when decision.release_group_mbid::text = approval.proposed_value then 'has_it'
+                else 'not_open' end as state
+    from library.local_album_musicbrainz_correction_decisions approval
+    left join library.local_album_musicbrainz_releases decision
+      on decision.library_id = approval.library_id and decision.album_key = approval.album_key
+    where approval.library_id = %(library_id)s and approval.album_key = %(album_key)s and approval.field = '{SOUND_FIELD}'
+      and approval.disc_number = 0 and approval.track_number = 0 and approval.current_value = ''
+      and approval.proposed_value = %(release_group_mbid)s::text and approval.decision = 'approved'
+    for share of approval
+"""
+_DELETE_APPROVAL_SQL = f"""
+    delete from library.local_album_musicbrainz_correction_decisions
     where library_id = %(library_id)s and album_key = %(album_key)s and field = '{SOUND_FIELD}'
       and disc_number = 0 and track_number = 0 and current_value = '' and proposed_value = %(release_group_mbid)s::text
       and decision = 'approved'
-    for share
 """
 # A song (``tracks``) with its live file, its place in it and what was stored of its sound. A song of a CUE sheet that
 # splits an image is the image's part.
@@ -230,9 +245,11 @@ _STORE_SOUND_CHANGES_SQL = f"""
 """
 
 
-def approval_stands(connection: Any, approval: Mapping[str, object]) -> bool:
-    """Read in the save's own transaction, before it locks the album: ``approval`` names the library, album and group."""
-    return connection.execute(_APPROVAL_STANDS_SQL, approval).fetchone() is not None
+def approval_state(connection: Any, approval: Mapping[str, object]) -> str:
+    """Read in the save's own transaction, before it locks the album: ``approval`` names the library, album and group.
+    "open": save it; "waits", "has_it" or "not_open" (_APPROVAL_STATE_SQL); "taken_back"."""
+    row = connection.execute(_APPROVAL_STATE_SQL, approval).fetchone()
+    return str(row["state"]) if row else "taken_back"
 
 
 def _tell(connection, lookup: Mapping[str, object], became: str) -> None:
@@ -315,6 +332,14 @@ class SoundLookups:
             if lookup["track_id"] is not None:
                 connection.execute(_DROP_SOUND_CHANGES_SQL, {
                     "library_id": lookup["library_id"], "track_id": lookup["track_id"], "fields": []})
+            connection.execute("delete from library.sound_lookups where id = %s", (lookup["id"],))
+
+    def give_up(self, lookup: Mapping[str, object]) -> None:
+        """The album has another release now: its look-up goes, and with it the approval, which a later look-up that finds
+        the same release group would else take as given."""
+        with self._connect(self._database_url) as connection:
+            connection.execute(_DELETE_APPROVAL_SQL, {
+                name: lookup[name] for name in ("library_id", "album_key", "release_group_mbid")})
             connection.execute("delete from library.sound_lookups where id = %s", (lookup["id"],))
 
     @staticmethod

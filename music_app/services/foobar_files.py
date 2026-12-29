@@ -12,7 +12,7 @@ import sqlite3
 import string
 import tempfile
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 from music_app.services.foobar_database import STATISTICS_TABLE, open_read_only
@@ -165,3 +165,5 @@ def save_part(folder: Path, name: str, offset: int, part: bytes) -> None:
 
 def clear_uploads(folder: Path, role: str = "") -> None:
     shutil.rmtree(folder / role if role else folder, ignore_errors=True)
+    with suppress(OSError):  # the other role's file may still be there
+        folder.rmdir()

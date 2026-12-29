@@ -53,15 +53,17 @@ NAMED_KEY = "names:"
 # read last, decides.
 _INPUTS = ((STATISTICS, "statistics_kind", "statistics_location", "statistics_uploaded", "statistics_stamp"),
            (DATABASE, "kind", "location", "uploaded", "source_stamp"))
+# So many different places of the music are looked in for a path the library writes another way.
+_LIBRARY_ROOTS = 4
 # A run's work is for these values of the source's row; the account may change them meanwhile.
 _CHOICE = ("phase", "zone", "read_at", "imported_at", *(name for _role, *names, _stamp in _INPUTS for name in names))
 
 
 class _AddedFileUnreadable(FoobarFormatError):
-    """A file added to an accepted import cannot be read. `role` says which."""
+    """A file added to an accepted import cannot be read, or is gone. `role` says which."""
 
     def __init__(self, role: str, error: Exception) -> None:
-        super().__init__(str(error))
+        super().__init__(str(error) if isinstance(error, FoobarFormatError) else "")
         self.role = role
 
 
@@ -208,7 +210,7 @@ def run_sync_job(context) -> None:
         except Exception as error:
             # Recorded for the page and tried again while sync is on; nothing half-read is kept.
             connection.rollback()
-            missing = isinstance(error, FileNotFoundError)
+            missing = isinstance(error, FileNotFoundError) or isinstance(error.__cause__, FileNotFoundError)
             removing = source["phase"] == REMOVING
             dropped: dict[str, object] = {}
             if removing:
@@ -220,11 +222,13 @@ def run_sync_job(context) -> None:
                 delay = SYNC_SECONDS
             if _is_as_chosen(connection, source):
                 store.save_source(connection, account_id, phase=REMOVING if removing else "failed", last_error=(
-                    SOURCE_MISSING if missing else f"{SOURCE_UNREADABLE} {error}"
+                    SOURCE_MISSING if missing else f"{SOURCE_UNREADABLE} {error}".strip()
                     if isinstance(error, (FoobarFormatError, FoobarSourceError)) else SOURCE_UNREADABLE), **dropped)
             else:
                 delay = 1
             connection.commit()
+            if dropped:
+                clear_uploads(upload_folder(database_url(context.config), account_id), error.role)
             if not isinstance(error, (FoobarFormatError, FoobarSourceError, OSError)):
                 context.logger.exception("The foobar2000 sync of account %s failed.", account_id)
     if delay is not None:
@@ -255,9 +259,12 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     writes_back = imported and source["write_back_enabled"] and _writable(source)
     first = source["read_at"] is None
     if not first and _compare_with_lastfm(connection, source):
+        if not _is_as_chosen(connection, source):
+            connection.rollback()
+            return 1
         # Kept whatever becomes of the source below.
-        connection.commit()
         source = store.load_source(connection, account_id)
+        connection.commit()
     if writes_back:
         foobar_write_back.settle_interrupted(connection, account_id, Path(source["location"]))
     read_now = False
@@ -266,22 +273,20 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     files, waits = _changed_files(source)
     if waits and not first:
         return QUIET_SECONDS
-    stamps, love_tracks = {}, []
+    love_tracks: list[int] = []
     # Saved at the end, so the account's own choice never waits for the run and is never written over by it.
     changes: dict[str, object] = {}
     new_file = False
     for role, kind, file, seen, stamp in files:
-        content = ""
-        if role == STATISTICS:
-            # A rolling "latest" export and its dated copy hold the same bytes: the same content is not read again.
-            content = hashlib.sha1(file.read_bytes()).hexdigest()
-        stamps[stamp] = f"{seen}#{content}"
-        if content and content == source[stamp].rpartition("#")[2]:
-            continue
         context.show(step=role)
         try:
+            # A rolling "latest" export and its dated copy hold the same bytes: the same content is not read again.
+            content = hashlib.sha1(file.read_bytes()).hexdigest() if role == STATISTICS else ""
+            changes[stamp] = f"{seen}#{content}"
+            if content and content == source[stamp].rpartition("#")[2]:
+                continue
             read = _read(source, kind, file, lambda done, total: context.show(step=role, processed=done, total=total))
-        except FoobarFormatError as error:
+        except (FoobarFormatError, OSError) as error:
             if imported and not source[stamp]:
                 raise _AddedFileUnreadable(role, error) from error
             raise
@@ -296,8 +301,6 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
             love_tracks = foobar_taste.save_loves(connection, account_id, read.loves)
         read_now = True
         context.checkpoint()
-    if stamps:
-        changes |= stamps
     if read_now:
         changes["read_at"] = datetime.now(timezone.utc)
         stored_records = changed_records = list(dict.fromkeys(changed_records))
@@ -339,10 +342,15 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
             return 1
         store.save_source(connection, account_id, **changes)
     connection.commit()
-    if imported and (source["phase"] != phase or read_now and (source["uploaded"] or source["statistics_uploaded"])):
-        clear_uploads(upload_folder(database_url(context.config), account_id))
+    if imported and (source["phase"] != phase or read_now):
+        for role, _kind, _location, uploaded, _stamp in _INPUTS:
+            if source[uploaded]:
+                clear_uploads(upload_folder(database_url(context.config), account_id), role)
     if writes_back:
-        foobar_write_back.run(context, connection, store.load_source(connection, account_id))
+        # It may have been switched off during the run.
+        source = store.load_source(connection, account_id)
+        if source and source["write_back_enabled"] and source["phase"] != REMOVING:
+            foobar_write_back.run(context, connection, source)
     return None
 
 
@@ -379,25 +387,33 @@ def _changed_files(source: dict[str, Any]) -> tuple[list[tuple[str, str, Path, s
     for role, kind, location, uploaded, stamp in _INPUTS:
         if not source[kind] or source[stamp] and (source[uploaded] or not source["sync_enabled"]):
             continue
-        file = Path(source[location])
-        if source[kind] == "folder":
-            files = [file / name for name in DATABASE_FILES if (file / name).is_file()]
-            if not files:
-                raise FileNotFoundError(file)
-        else:
-            files = [file]
-            if source["sync_enabled"] and source[kind] in EXPORT_KINDS.values() and file.parent.is_dir():
-                # A watched export folder: the newest file of the same kind stands for the chosen one.
-                same_kind = [item for item in file.parent.iterdir()
-                             if item.is_file() and EXPORT_KINDS.get(item.suffix.lower()) == source[kind]]
-                files = [max(same_kind, key=lambda item: item.stat().st_mtime_ns)] if same_kind else files
-            file = files[0]
-        stats = [item.stat() for item in files]
+        try:
+            file, files = _files_of(source, kind, Path(source[location]), watched=bool(source[stamp]))
+            stats = [item.stat() for item in files]
+        except OSError as error:
+            if source["imported_at"] and not source[stamp]:
+                raise _AddedFileUnreadable(role, error) from error
+            raise
         seen = "|".join(f"{item.name}:{stat.st_size}:{stat.st_mtime_ns}" for item, stat in zip(files, stats))
         if seen != source[stamp].rpartition("#")[0]:
             found.append((role, source[kind], file, seen, stamp))
             waits |= datetime.now().timestamp() - max(stat.st_mtime for stat in stats) < QUIET_SECONDS
     return found, waits
+
+
+def _files_of(source: dict[str, Any], kind: str, file: Path, *, watched: bool) -> tuple[Path, list[Path]]:
+    """What to read for a chosen file or folder, and the files whose change means reading it again."""
+    if source[kind] == "folder":
+        files = [file / name for name in DATABASE_FILES if (file / name).is_file()]
+        if not files:
+            raise FileNotFoundError(file)
+        return file, files
+    # An export that is synced on its own: the newest file of its kind in the folder stands for it, once it was read.
+    if watched and source["sync_enabled"] and not source["kind"] and source[kind] in EXPORT_KINDS.values() and file.parent.is_dir():
+        file = max((item for item in file.parent.iterdir()
+                    if item.is_file() and EXPORT_KINDS.get(item.suffix.lower()) == source[kind]),
+                   key=lambda item: item.stat().st_mtime_ns, default=file)
+    return file, [file]
 
 
 def _read(source: dict[str, Any], kind: str, file: Path, progress: Callable[[int, int], None]) -> FoobarSource:
@@ -434,6 +450,7 @@ def _store_records(connection: Any, source: dict[str, Any], role: str, read: Foo
     records: dict[str, dict[str, Any]] = {}
     plays: dict[str, set[tuple[int, int]]] = defaultdict(set)
     joined: dict[int, str] = {}
+    timed: set[str] = set()
     for song in read.songs:
         named = not song.record_id and not song.files
         key = f"{NAMED_KEY}{json.dumps(dict(song.tags), sort_keys=True)}" if named else (
@@ -458,6 +475,8 @@ def _store_records(connection: Any, source: dict[str, Any], role: str, read: Foo
                 record["play_count"] = plays_of_both
         records[key] = record
         plays[key].update(times)
+        if song.first_played or song.last_played:
+            timed.add(key)
     replacing = set(joined.values())
     changed = []
     for key, record in records.items():
@@ -471,10 +490,10 @@ def _store_records(connection: Any, source: dict[str, Any], role: str, read: Foo
         - set(already_changed)))
     ids = store.save_records(connection, account_id, changed)
     for proven in (True, False):
-        # Without a first or last play nothing shows a time stored an hour early: what is stored of it stays.
+        # A read without first or last plays cannot show a time stored an hour early: what is stored of it stays.
         store.save_plays(connection, account_id, [
             (ids[key], stored, played) for key in ids for stored, played in plays[key]
-            if proven == bool(records[key]["first_played"] or records[key]["last_played"])], correct=proven)
+            if proven == (key in timed)], correct=proven)
     store.join_records(connection, account_id, {old: ids[key] for old, key in joined.items()})
     return list(ids.values()), before
 
@@ -525,18 +544,42 @@ def _one_record(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def _counted_once(records: Iterable[dict[str, Any]], echoes: int) -> int:
     """A recording's plays by its records. foobar2000's statistics (by number), an export that names files its
     database spells another way, and foo_customdb (by names) each count the same plays, every play in one record of
-    theirs, and each can lack some: the largest sum is the number. foo_customdb alone lacks the plays Album Haven
+    theirs, and each can lack some: the largest sum is the number. Only the statistics hold the plays Album Haven
     wrote back (`echoes`)."""
     counts: Counter[str] = Counter()
     for record in records:
         counts["names" if record["named"] else "numbers" if RECORD_ID.fullmatch(record["record_key"]) else "files"] += (
             record["play_count"])
-    return max(counts["numbers"], counts["files"], counts["names"] + echoes if counts["names"] else 0)
+    return max(counts["numbers"], *(counts[name] + echoes for name in ("files", "names") if counts[name]), 0)
 
 
 def _path_key(path: str, parts: int = 3) -> str:
     """The end of a path as every system writes it: artist folder, album folder and file."""
     return "/".join(PureWindowsPath(path.replace("/", "\\")).parts[-parts:]).casefold()
+
+
+def _under_library_roots(connection: Any, account_id: int, library_id: int, paths: Iterable[str]) -> dict[str, int]:
+    """The library songs of paths the library writes another way (another drive or mount), told by how it writes
+    the files of songs matched before. Reads those paths alone, never the whole library."""
+    roots: Counter[tuple[tuple[str, ...], tuple[str, ...]]] = Counter()
+    for theirs, ours in store.matched_paths(connection, account_id):
+        theirs, ours = _parts(theirs), _parts(ours)
+        while theirs and ours and theirs[-1] == ours[-1]:
+            theirs, ours = theirs[:-1], ours[:-1]
+        roots[tuple(part.casefold() for part in theirs), tuple(ours)] += 1
+    wanted: dict[str, str] = {}
+    for path in paths:
+        parts = _parts(path)
+        for (theirs, ours), _count in roots.most_common(_LIBRARY_ROOTS):
+            if tuple(part.casefold() for part in parts[:len(theirs)]) == theirs:
+                for slash in "/\\":
+                    wanted.setdefault(slash.join((*ours, *parts[len(theirs):])), path)
+    return {_path_key(wanted[path], 99): track_id
+            for path, track_id in store.tracks_by_path(connection, library_id, sorted(wanted)).items()}
+
+
+def _parts(path: str) -> list[str]:
+    return path.replace("\\", "/").split("/")
 
 
 def _match_records(connection: Any, source: dict[str, Any], every_file: bool,
@@ -551,10 +594,13 @@ def _match_records(connection: Any, source: dict[str, Any], every_file: bool,
         {variant for path in paths for variant in (path, path.replace("\\", "/"), path.replace("/", "\\"))}))
     by_path = {_path_key(path, 99): track_id for path, track_id in by_path.items()}
     by_end: dict[str, set[int]] = defaultdict(set)
-    if every_file and any(_path_key(path, 99) not in by_path for path in paths):
+    elsewhere = [path for path in paths if _path_key(path, 99) not in by_path]
+    if elsewhere and every_file:
         # The library names its files another way (another drive or mount): the ends of the paths decide.
         for path, track_id in store.every_track_path(connection, library_id):
             by_end[_path_key(path)].add(track_id)
+    elif elsewhere:
+        by_path |= _under_library_roots(connection, account_id, library_id, elsewhere)
     matches: dict[int, tuple[int | None, str]] = {}
     unnamed = []
     for record in records:
@@ -593,9 +639,9 @@ def _match_records(connection: Any, source: dict[str, Any], every_file: bool,
             for start in range(len(words)):  # "07 artist title" ends with the title
                 folders_of[" ".join(words[start:])].update(map(name_key, file.parts[-4:-1]))
     for record in missing:
-        named = [name for name in map(name_key, (record["tags"].get("album"), record["tags"].get("artist"))) if name]
-        if not record["files"] and any(
-                name in folder for folder in folders_of.get(name_key(record["tags"].get("title")), ()) for name in named):
+        tags = record["tags"]
+        if not record["files"] and name_key(tags.get("artist") or tags.get("album")) in folders_of.get(
+                name_key(tags.get("title")), ()):
             matches[record["id"]] = (None, store.MISSING_BY_FILE)
     store.write_record_matches(connection, [(record_id, *match) for record_id, match in matches.items()])
 

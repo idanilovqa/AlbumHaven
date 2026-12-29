@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Gallery: a change made by a scan or on another device shows right away while covers are being searched, not only when the search has ended.
+
 ## 0.12.235 - 2026-12-28
 
 - Gallery: when another gallery view is chosen while more albums are loading, the albums that were on their way are asked for again instead of staying away until the next scroll.

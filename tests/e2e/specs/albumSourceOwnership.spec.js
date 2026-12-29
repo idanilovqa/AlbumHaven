@@ -573,7 +573,7 @@ test('FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequa
 });
 
 test('FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again', { tag: '@area:cover-providers' }, async ({
-  galleryActions, coverLookupActions, appBarActions, page, stepLogger, thirdPartyRequestEvidence,
+  galleryActions, coverLookupActions, appBarActions, freshBrowserSession, page, stepLogger, thirdPartyRequestEvidence,
 }, testInfo) => {
   test.setTimeout(240000);
   const { artist } = ownedFixture;
@@ -587,6 +587,10 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
   // Every read that can bring a cover, in order: a failure below then names the one the page chose instead.
   const reads = [];
   const readsSeen = (expected) => `${expected} Reads seen: ${reads.join(', ') || 'none'}.`;
+  // An album of the same artist renamed in another browser while the search runs.
+  const renamed = 'Unrelated Album Renamed Elsewhere';
+  const other = await freshBrowserSession.create();
+  let renameShownAt = 0;
   let lastBusyStatusAt = 0;
   let before;
   await stepLogger.step('Open the artist whose two albums have small covers', async () => {
@@ -609,6 +613,16 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
     });
     page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
   });
+  await stepLogger.step('Another browser has the new name of a third album ready to save', async () => {
+    await other.galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
+    await other.galleryActions.waitForGalleryReady();
+    await other.galleryActions.selectAlbumDetailsByIdentity({ artist, album: 'Unrelated Album', year: '2026' });
+    await other.trackModalActions.waitForInteractiveSummary();
+    await other.trackModalActions.openTagEditor();
+    await other.tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
+    await other.tagEditorActions.selectAllTracks();
+    await other.tagEditorActions.setAlbumName(renamed);
+  });
   try {
     await stepLogger.step('Find better covers for both through the normal scan control while the page stays open', async () => {
       await setOwnedLegacyCoverRepairProvider(testInfo, { artist, albums });
@@ -616,6 +630,12 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
       await setCoverLookupProviderLatency(testInfo, 3);
       await coverLookupActions.resetProviderFixtureEvidence();
       await appBarActions.triggerIncrementalScanAndWait();
+      const [saved] = await Promise.all([
+        other.tagEditorActions.applyAndWaitForSavedFiles(),
+        expect(galleryActions.galleryPage.albumCard.cardByAlbumName(renamed), 'The rename made elsewhere shows.')
+          .toHaveCount(1, { timeout: 30000 }).then(() => { renameShownAt = Date.now(); }),
+      ]);
+      expect(saved.save_task_status).toBe('completed');
       for (const album of albums) await coverLookupActions.waitForAutomaticProviderSearch({ album });
       await appBarActions.waitForScanAndCoverRefreshIdle();
     });
@@ -627,7 +647,7 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
       expect(navigations).toEqual([]);
       expect(coverReads, readsSeen('One read of both covers.')).toHaveLength(1);
       expect(new Set(coverReads[0]).size).toBe(2);
-      expect(lastBusyStatusAt, 'The page saw the cover search running.').toBeGreaterThan(0);
+      expect(lastBusyStatusAt, 'The cover search still ran when the rename made elsewhere showed.').toBeGreaterThan(renameShownAt);
       // Two more status checks: a view load that had to wait would start with one of them.
       for (let checks = 0; checks < 2; checks += 1) {
         await page.waitForResponse(response => new URL(response.url()).pathname === '/status' && response.ok(), { timeout: 30000 });

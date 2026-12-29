@@ -1840,6 +1840,13 @@ def test_a_certain_match_applies_the_albums_title_and_year_together_and_undo_of_
 
     year = {"album_key": "rel-harbor", "field": "year", "disc_number": 0, "track_number": 0,
             "current_value": "1994", "proposed_value": "1977"}
+    # The queue tells the page which changes apply on their own: by it the page shows them undone together too.
+    kinds = [group["kind"] for group in service.edits_queue(section="applied")["kinds"]]
+    listed = {row["field"]: row["mode"] for kind in kinds
+              for album in service.edits_queue_page(section="applied", kind=kind, after=None, limit=50)["albums"]
+              if album["album_key"] == "rel-harbor" for row in album["rows"]}
+    assert (listed["album"], listed["year"]) == ("auto", "auto")
+
     assert service.decide_rows(action="undo", section="applied", rows=[year], actor_account_id=None) == 2
     assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "undone"), "year": ("auto", "undone")}
 

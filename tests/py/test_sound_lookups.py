@@ -38,7 +38,7 @@ class _Lane:
                       "compared_artist": "", "compared_album": "", "compared_year": "", **found}
         self.due, self.read = True, 0
         self.approved, self.saves, self.held, self.outcome = None, [], [], "saved"
-        self.compared = 0
+        self.compared = self.given_up = 0
         self.processor = SoundLookupProcessor(store=self, client=_Client(self), ffmpeg_executable="ffmpeg", asks_discogs=True,
                                               save_release=self._save, compare=self._compare, make=self._make, now=lambda: self.now)
 
@@ -54,6 +54,9 @@ class _Lane:
 
     def hold(self, _lookup, until):
         self.held.append(until - self.now)
+
+    def give_up(self, _lookup):
+        self.given_up += 1
 
     def _save(self, **named):
         self.saves.append(named)
@@ -187,17 +190,17 @@ def test_a_look_up_no_longer_open_is_dropped_and_an_album_waits_for_discogs(tmp_
     assert len(waits.asked) == 1 and closed.asked == []
 
 
-@pytest.mark.parametrize("outcome, dropped, held, told", [
-    ("saved", 1, [], []), ("later", 0, [timedelta(minutes=5)], []), ("withdrawn", 0, [timedelta(0)], []),
-    ("refused", 0, [], [("not_found", timedelta(days=30), [])])])
-def test_an_approved_release_is_saved_before_anything_is_asked(tmp_path, outcome, dropped, held, told):
+@pytest.mark.parametrize("outcome, dropped, given_up, held, told", [
+    ("saved", 1, 0, [], []), ("not_open", 0, 1, [], []), ("later", 0, 0, [timedelta(minutes=5)], []),
+    ("withdrawn", 0, 0, [timedelta(0)], []), ("refused", 0, 0, [], [("not_found", timedelta(days=30), [])])])
+def test_an_approved_release_is_saved_before_anything_is_asked(tmp_path, outcome, dropped, given_up, held, told):
     lane = _Lane(tmp_path)
     lane.outcome = outcome
     lane.approved = {**lane.lookup, "release_group_mbid": "group-album", "decided_by_account_id": 7}
     assert lane.step() == f"release_{outcome}"
     assert lane.saves == [{"library_id": 1, "album_key": "a", "actor_account_id": 7, "release_group_mbid": "group-album", "now": NOW}]
-    assert (lane.dropped, lane.held, lane.told, lane.asked) == (dropped, held, told, [])
-    assert lane.compared == (outcome in ("saved", "refused"))  # Its row leaves the Edits Queue.
+    assert (lane.dropped, lane.given_up, lane.held, lane.told, lane.asked) == (dropped, given_up, held, told, [])
+    assert lane.compared == (outcome in ("saved", "refused", "not_open"))  # Its row leaves the Edits Queue.
 
 
 def test_an_albums_suggestion_is_compared_when_it_comes_and_when_it_goes_not_while_it_stays(tmp_path):

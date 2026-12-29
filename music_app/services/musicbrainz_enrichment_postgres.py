@@ -2889,9 +2889,11 @@ _MARK_RENAMED_ALBUMS_SQL = """
             on identified.library_id = identity.library_id and identified.album_key = identity.album_key
           where identity.artist_mbid = %(artist_mbid)s::uuid and identity.tag_differs
             and identity.decision_source <> 'manual') found
-    where exists (select 1 from library.local_album_musicbrainz_correction_rows correction
-                  where correction.library_id = found.library_id and correction.album_key = found.album_key
-                    and correction.field = 'album_artist')
+    -- Looked up album by album: as a join, a large library's stored changes were all read.
+    cross join lateral (select 1 from library.local_album_musicbrainz_correction_rows correction
+                        where correction.library_id = found.library_id and correction.album_key = found.album_key
+                          and correction.field = 'album_artist'
+                        limit 1) changed
 """
 
 

@@ -22,14 +22,17 @@ test('restores renamed physical album tags together with the original mixed year
 from pathlib import Path
 from mutagen.id3 import ID3, TALB, TDRC, TRCK, TPE1, TPE2
 import sys
+silence = (b'\\xff\\xfb\\x90\\x00' + bytes(413)) * 80  # two seconds of MPEG frames
 for number in range(1, 17):
+    track = Path(sys.argv[1]) / f'{number:02}. Студийная запись {number}.mp3'
+    track.write_bytes(silence)
     tags = ID3()
     tags.add(TALB(encoding=3, text=['temporary renamed release']))
     tags.add(TDRC(encoding=3, text=['1988']))
     tags.add(TRCK(encoding=3, text=['18']))
     tags.add(TPE1(encoding=3, text=['temporary artist']))
     tags.add(TPE2(encoding=3, text=['temporary album artist']))
-    tags.save(Path(sys.argv[1]) / f'{number:02}. Студийная запись {number}.mp3')
+    tags.save(track)
 `, albumDirectory], { windowsHide: true });
   let expectedTypoAlbumRows = 1;
   const restoreFixture = (typoArtistAlbum) => restoreDdtStudioRecordsFixture({

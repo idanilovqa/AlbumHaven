@@ -85804,6 +85804,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the menu icon and the arrow stand level with the title on every screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-icons-level-with-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
     "case": "the text never moves in any frame while the screens change, forth and back",
     "profile": null,
     "setupScope": "suite",

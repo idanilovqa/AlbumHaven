@@ -986,6 +986,58 @@ test('the Settings-intent prefetch skips other tabs and an already open modal', 
   assert.deepEqual(requested, []);
 });
 
+// The real preload queue beside the real list load: what the two share is the server that answers them.
+function loadHelperWithAlbumPreloads(answers) {
+  const queueSource = fs.readFileSync(path.join(path.dirname(helperPath), 'track-modal-lightbox-helpers.js'), 'utf8');
+  const albumRequests = [];
+  const loaded = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: true } }; },
+    async fetch() { return answers.shift()(); },
+    TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT: 2,
+    TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT: 24,
+    trackModalQueuedPrewarmKeys: [],
+    trackModalActiveSpeculativePrewarms: 0,
+    trackModalSpeculativePrewarmControllers: new Set(),
+    trackModalAlbumDetailsLoads: new Map(),
+    getCachedHydratedTrackModalAlbum() { return null; },
+    getIndexedAlbum(key) { return { key }; },
+    albumRequiresHydration() { return true; },
+    getTrackModalAlbumKeyAliases(key) { return [key]; },
+    async loadTrackModalAlbumDetails(key) { albumRequests.push(key); },
+  });
+  const queueStart = queueSource.search(/(?:let trackModalPrewarmsHeldBy|function queueTrackModalAlbumDetailsPrewarm\()/);
+  vm.runInContext(queueSource.slice(queueStart, queueSource.indexOf('function cancelTrackModalAlbumDetailsPrewarms(')), loaded.context);
+  return { ...loaded, albumRequests };
+}
+
+for (const [outcome, answer] of [
+  ['answered', () => ({ ok: true, status: 200, async json() { return { complete: true, items: [] }; } })],
+  ['failed', () => { throw new Error('offline'); }],
+]) {
+  test(`opening the account menu holds album preloads back until the list has ${outcome}`, async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    // Later Artist pages of the list hold nothing back: they stay unanswered here.
+    const { context, albumRequests } = loadHelperWithAlbumPreloads([
+      () => gate.then(answer), () => new Promise(() => {}),
+    ]);
+
+    context.prefetchProblematicFilesForSettingsIntent();
+    const list = context.state.utility.loadPromise;
+    ['alpha', 'beta', 'gamma'].forEach((key) => context.queueTrackModalAlbumDetailsPrewarm(key));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(albumRequests, [], 'no preload competes with the list');
+
+    release();
+    await list;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(albumRequests, ['gamma', 'beta', 'alpha'], 'the held preloads leave once, the latest first');
+
+    context.queueTrackModalAlbumDetailsPrewarm('delta');
+    assert.equal(albumRequests.at(-1), 'delta', 'and later ones leave at once');
+  });
+}
+
 test('optimistic problematic-file mutations wait through a paint before rollback', async () => {
   const scheduledFrames = [];
   const { context } = loadHelper({

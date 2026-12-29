@@ -10,6 +10,7 @@ from music_app.services.library_roots import (
     configured_library_root_paths_snapshot,
 )
 from music_app.services.album_local_membership import current_membership_label
+from music_app.services.edited_songs import shown_file_mark
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.utils import repair_display_text
 
@@ -337,6 +338,7 @@ def build_non_album_track_list(
         )
         tracks.append({
             "path": path,
+            **shown_file_mark(entry, path),
             **({"track_ref": str(entry.get("track_ref"))} if entry.get("track_ref") else {}),
             "artist": _normalized_artist(entry),
             "tag_artist": str(entry.get("artist") or ""),

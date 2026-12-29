@@ -78513,6 +78513,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "the album menu holds MusicBrainz Info from its first frame, asks nothing and keeps its box",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-album-menu"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "MusicBrainz Info at 1440 px gives wide content its room and never scrolls sideways",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-dialog-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "MusicBrainz Info at 390 px gives wide content its room and never scrolls sideways",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-dialog-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "an ordinary form keeps the dialog's own width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-dialog-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "on a phone (390 px) a finished split and conversion say what became of the old file, with no Undo",
     "profile": null,
@@ -129121,6 +129181,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a-detail-with-only-the-discogs-edition"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail header's name, artist and year stand at one gap in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "problematic-files-detail-header-spacing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail header's name, artist and year stand at one gap in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "problematic-files-detail-header-spacing"
     ],
     "ownerApproval": "approved"
   },

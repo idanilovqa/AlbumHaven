@@ -1139,6 +1139,7 @@
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/edits-queue-filter.js",
         "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-cover-load-scheduler.js",
         "js/runtime/gallery-cover-preview-cache.js",
@@ -1672,6 +1673,7 @@
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/cover-lookup-notification-helpers.js",
+        "js/runtime/edits-queue-filter.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
@@ -1684,6 +1686,18 @@
         "js/runtime/utility-loaders-and-cover-lookup.js",
         "js/runtime/utility-loop-playback.js",
         "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/edits-queue-filter.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/musicbrainz-corrections.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js"
       ],
       "hostReads": []
     },
@@ -1915,6 +1929,7 @@
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/edits-queue-filter.js",
         "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",

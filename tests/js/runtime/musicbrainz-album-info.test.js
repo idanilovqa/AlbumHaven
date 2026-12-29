@@ -196,50 +196,6 @@ test('typing keeps the link honest: the stored ID keeps its kind, another bare I
   assert.equal(link(), `https://musicbrainz.org/release/${RELEASE}`, 'the stored release again');
 });
 
-const openedPage = (html) => html.match(/data-musicbrainz-info-action>.*?data-open-musicbrainz-url="([^"]*)"/s)[1];
-
-test('the field\'s link opens the page of what its ID is, and a bare ID of unknown kind opens none', () => {
-  const { context } = loadContext();
-  const shown = (release, value) => context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, release }), value);
-  assert.equal(openedPage(shown(RELEASE_ROW)), `https://musicbrainz.org/release/${RELEASE}`);
-  assert.equal(openedPage(shown({ ...RELEASE_ROW, state: 'release_group', release_mbid: null })),
-    `https://musicbrainz.org/release-group/${GROUP}`);
-  // A typed ID the app has not verified: no page is guessed, the action is disabled.
-  const typed = shown(RELEASE_ROW, PREVIOUS);
-  assert.equal(openedPage(typed), '');
-  assert.match(typed.match(/data-musicbrainz-info-action>.*?<\/span>/s)[0], /disabled/);
-  assert.equal(openedPage(shown(null, PREVIOUS)), '');
-  // A pasted page address names its own kind.
-  assert.equal(openedPage(shown(null, `https://musicbrainz.org/release/${RELEASE}?x=1`)), `https://musicbrainz.org/release/${RELEASE}`);
-  assert.equal(openedPage(shown(null, `musicbrainz.org/release-group/${GROUP}`)), `https://musicbrainz.org/release-group/${GROUP}`);
-});
-
-test('typing keeps the link honest: the stored ID keeps its kind, another bare ID waits for its answer', async () => {
-  const { context } = loadContext({ responses: { 'POST /api/musicbrainz/albums/identity/verify': { status: 200, body: {
-    status: 'ok', entity: 'release', title: 'Other', year: 2001, credits: [], release_group_mbid: GROUP, release_mbid: PREVIOUS,
-    tracklist: { agrees: true }, artist_line: { case: 'belongs', previous: null } } } } });
-  const handlers = {};
-  const node = () => ({ textContent: '', innerHTML: '', classList: { toggle: () => {} } });
-  const input = { value: RELEASE };
-  const nodes = { '[data-musicbrainz-info-reference]': input, '[data-musicbrainz-info-helper]': node(),
-    '[data-musicbrainz-info-result]': node(), '[data-musicbrainz-info-action]': node() };
-  const timers = [];
-  context.setTimeout = (run) => timers.push(run);
-  context.clearTimeout = () => {};
-  context.wireMusicBrainzAlbumInfo({ querySelector: (selector) => nodes[selector],
-    addEventListener: (name, handler) => { handlers[name] = handler; } },
-  { setSubmitEnabled: () => {} }, info({ identity: IDENTITY, release: RELEASE_ROW }), 'k1');
-  const link = () => nodes['[data-musicbrainz-info-action]'].innerHTML.match(/data-open-musicbrainz-url="([^"]*)"/)[1];
-  const type = (value) => { input.value = value; handlers.input({ target: input }); };
-  type(PREVIOUS);
-  assert.equal(link(), '', 'not verified yet: no page');
-  timers.pop()();
-  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(link(), `https://musicbrainz.org/release/${PREVIOUS}`, 'verified as a release');
-  type(RELEASE);
-  assert.equal(link(), `https://musicbrainz.org/release/${RELEASE}`, 'the stored release again');
-});
-
 test('S7: a stored Discogs release is shown read-only in its own section', () => {
   const html = loadContext().context.buildMusicBrainzAlbumInfoHtml(info({
     identity: IDENTITY, discogs_release: { id: 4242, title: 'Harbour Lights', year: 1998 } }));

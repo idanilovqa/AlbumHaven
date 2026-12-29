@@ -62,6 +62,7 @@ _LOGGER = logging.getLogger(__name__)
 # 16: "MBID: No matching edition" is "MBID: Edition missing on MusicBrainz", listed once for either reason or both.
 # 17: no "File rating mismatch": the app rating wins over a file's rating tag.
 # 18: sibling disc folders are discs, not copies (duplicate results 7): their albums lose "Duplicate files".
+# Also 18: an empty or damaged file lists "Broken Files", one label for both.
 BUILDER_VERSION = "18"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).

@@ -699,6 +699,7 @@ class HistoryUndo:
         album (album_bonus_join_apply), the albums published, and the undo's entry and mark."""
         from music_app.services import relation_projection_postgres as relations
         from music_app.services.album_bonus_join_apply import apply_bonus_joins
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
         from music_app.services.scoped_relation_projection import (
             _CONTEXT, _first_row, publish_affected_relation_projection)
 
@@ -745,6 +746,9 @@ class HistoryUndo:
             connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
                                              "actor": actor_account_id, **logged})
             connection.commit()
+        if changed:
+            # Undone before the Gallery took in a scan: its albums stay journaled, and this brings them there.
+            queue_journaled_relation_drain(self._config)
         return None
 
     async def _put_back_tags(self, record, work, actor_account_id) -> str | None:

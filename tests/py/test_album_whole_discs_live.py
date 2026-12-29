@@ -18,7 +18,6 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 from music_app.services import relation_projection_postgres as relations
 from music_app.services.album_bonus_joins import add_bonus_joins
 from music_app.services.album_separation_drain import drain
-from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
 
 TITLE = "Solenium and the Quiet Harbour"
 CUT = ("Solenium and the Quiet (CD 1)", "Solenium and the Quiet (CD 2)")
@@ -101,13 +100,11 @@ def test_live_two_cut_titled_folders_are_one_album_of_two_named_discs_under_the_
                 TITLE, set(DISCS), {("disc_number", track_id, "2") for track_id in second["track_ids"]}), step
         if step == "the join":
             _rescan(fixture)
-            # What the app does after a scan: the relations, then the Gallery's own rows. An Undo publishes its albums
-            # into a Gallery that is up to date, and leaves one that is behind to this step.
             relations.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
             drain(fixture.config, connect=isolatedPostgres._connect)
-            ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
             corrections.refresh(album_ids=[first["id"], second["id"]])
 
+    # Pressed after the scan and before the Gallery took it in: nothing but the Undo itself brings the disc there.
     _undo_join(fixture, library_id, "album_disc_join")
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert {event_type: [entry["action"] for entry in _logged(connection, library_id, event_type)]

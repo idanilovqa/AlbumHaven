@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -196,6 +197,43 @@ def test_an_undo_that_cannot_be_done_speaks_of_a_full_disc_as_a_disc_and_of_bonu
     connection.taken = {"away": [11], "bonus_exists": False, "album_ids": [1], "main_title": "Harbor Lights"}
     assert undo._take_apart(record, None) == gone
     assert connection.rolled_back == 2
+
+
+def test_a_join_taken_apart_queues_the_drain_of_what_it_left_for_the_gallery_once_it_is_committed(monkeypatch):
+    from music_app.services import album_bonus_join_apply, gallery_projection_postgres, scoped_relation_projection
+    from music_app.services.musicbrainz_history_undo import _GIVEN_BACK_SQL, _TAKE_APART_SQL
+
+    done, config = [], {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}
+    rows = {scoped_relation_projection._CONTEXT: {"library_id": 1},
+            _TAKE_APART_SQL: {"away": [11], "bonus_exists": True, "album_ids": [1, 2], "main_title": "Harbor Lights"},
+            _GIVEN_BACK_SQL: {"paths": ["/a/01.flac"], "songs": 1, "elsewhere": []}}
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, _params=None):
+            return SimpleNamespace(fetchone=lambda: rows.get(sql), fetchall=lambda: [{"id": 1}, {"id": 2}])
+
+        def commit(self):
+            done.append("committed")
+
+    monkeypatch.setattr(scoped_relation_projection, "publish_affected_relation_projection",
+                        lambda _connection, **_options: done.append("published"))
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain",
+                        lambda used: done.append(("drain", used)))
+    record = {"kind": "bonus_join", "ids": [7], "undo_ref": "bonus_join:7", "undone": False, "library_id": 1,
+              "album_key": "fixture band|harbor lights extras", "rows": [{"album_title": "Harbor Lights Extras"}],
+              "album": {"album_title": "Harbor Lights Extras"}}
+
+    for changed, expected in ((("a", "b"), ["published", "committed", ("drain", config)]), ((), ["committed"])):
+        done.clear()
+        monkeypatch.setattr(album_bonus_join_apply, "apply_bonus_joins", lambda *_args, changed=changed: changed)
+        assert HistoryUndo(config, connect=lambda _url: Connection())._take_apart(record, None) is None
+        assert done == expected
 
 
 # -- Tags ------------------------------------------------------------------------------------------------------------

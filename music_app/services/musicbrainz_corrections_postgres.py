@@ -1898,7 +1898,7 @@ def _kind_page_sql(*, filtered: bool = False) -> str:
                                       'field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
-                                      'state', listed.state, 'made', listed.made,
+                                      'mode', listed.mode, 'state', listed.state, 'made', listed.made,
                                       -- A finished change is a row of another table.
                                       'row_id', case when listed.state <> 'finished' then listed.id end,
                                       'old_files', listed.old_files, 'extra', listed.extra,

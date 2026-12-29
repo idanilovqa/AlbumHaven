@@ -51,7 +51,7 @@ _BEFORE_SQL = store._LISTED_SQL + f"""
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
-                                      'state', listed.state, 'made', listed.made,
+                                      'mode', listed.mode, 'state', listed.state, 'made', listed.made,
                                       'old_files', listed.old_files, 'track_title', track.title, 'extra', listed.extra,
                                       'reason', null, 'local_track_id', listed.local_track_id,
                                       'move_parent', null, 'move_folder', null, 'move_folder_custom', null)

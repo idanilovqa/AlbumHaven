@@ -355,23 +355,33 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
     $digest = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').Substring(0, 16)
     $kind = if ($count -eq 0) { 'warm-up' } else { "pair-$([math]::Ceiling($count / 2))" }
     Write-Host "[trial-version] repetition=$($count + 1) $kind version=$version files=$($hashes.Count) hash=$digest compiled-folders-removed=$($compiled.Count)"
-    Invoke-Checked {
-        & (Join-Path $PSScriptRoot 'ci\run-performance-shard.ps1') `
-            -Targets $TargetList `
-            -FixtureProfile $loaderProfile `
-            -FixtureMode $FixtureMode `
-            -BasePort $PerformanceBasePort `
-            -DatabaseSuffixBase "$($ShardName.Replace('synthetic-production-library', 'synprod').Replace('-', '_'))_$PID" `
-            -ExpectedPostgresMajor $PostgresMajor `
-            -Pgbin $Pgbin `
-            -RepositoryRoot $repositoryRoot `
-            -RunnerTemp $performanceTemp `
-            -GithubEnv (Join-Path $performanceTemp 'database.env') `
-            -PythonPath $PythonPath `
-            -ShardName $ShardName `
-            -PerformanceContract local `
-            @derivedFixture
-    } "Measured targets $TargetList"
+    # Once a second beside either version: how long the disk took per write, how much waited, how much was written.
+    $diskFile = Join-Path $env:RUNNER_TEMP "trial-disk-$count.csv"
+    $disk = Start-Process typeperf.exe -PassThru -WindowStyle Hidden -ArgumentList @(
+        '"\PhysicalDisk(_Total)\Avg. Disk sec/Write"', '"\PhysicalDisk(_Total)\Current Disk Queue Length"',
+        '"\PhysicalDisk(_Total)\Disk Writes/sec"', '-si', '1', '-y', '-o', "`"$diskFile`"")
+    try {
+        Invoke-Checked {
+            & (Join-Path $PSScriptRoot 'ci\run-performance-shard.ps1') `
+                -Targets $TargetList `
+                -FixtureProfile $loaderProfile `
+                -FixtureMode $FixtureMode `
+                -BasePort $PerformanceBasePort `
+                -DatabaseSuffixBase "$($ShardName.Replace('synthetic-production-library', 'synprod').Replace('-', '_'))_$PID" `
+                -ExpectedPostgresMajor $PostgresMajor `
+                -Pgbin $Pgbin `
+                -RepositoryRoot $repositoryRoot `
+                -RunnerTemp $performanceTemp `
+                -GithubEnv (Join-Path $performanceTemp 'database.env') `
+                -PythonPath $PythonPath `
+                -ShardName $ShardName `
+                -PerformanceContract local `
+                @derivedFixture
+        } "Measured targets $TargetList"
+    } finally {
+        Stop-Process -InputObject $disk -Force -ErrorAction SilentlyContinue
+        Get-Content -LiteralPath $diskFile -Tail 120 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "[trial-disk] $_" }
+    }
 }
 
 if ($Gate -eq 'focused') {

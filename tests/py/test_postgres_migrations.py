@@ -853,6 +853,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0967_ask_again_the_albums_release_rules_19_can_change.sql",
         "0968_look_again_at_a_broken_file_when_its_folder_changes.sql",
         "0969_ask_for_a_songs_discogs_match_by_its_album.sql",
+        "0973_let_an_unlink_refuse_one_release_only.sql",
     ]
 
 

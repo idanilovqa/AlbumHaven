@@ -17,19 +17,26 @@ where scan_cache_stale is false
   and (file_size_bytes = 0 or jsonb_typeof(metadata #> '{scan_cache,file_entry,audio_read_problem}') = 'object');
 
 -- Marks the entries of the broken files in these folders: the album's, or the folder's own for a file without one.
+-- Each folder asks the index by its key, and each broken file its song ("offset 0"): joined as tables, the planner may
+-- read every broken file of the library instead.
 create or replace function library.mark_broken_files_of_folders(root_ids bigint[], folders text[])
 returns void language plpgsql security definer set search_path = pg_catalog as $$
 declare selected record;
 begin
   for selected in
-    select distinct tracks.library_id, tracks.album_id, broken.library_root_id, broken.scan_physical_parent
+    select distinct tracks.library_id, tracks.album_id, changed.root_id as library_root_id,
+      changed.folder as scan_physical_parent
     from unnest(root_ids, folders) changed(root_id, folder)
-    join library.local_track_files broken
-      on broken.library_root_id = changed.root_id and broken.scan_physical_parent = changed.folder
-     and broken.scan_cache_stale is false
-     and (broken.file_size_bytes = 0
-       or jsonb_typeof(broken.metadata #> '{scan_cache,file_entry,audio_read_problem}') = 'object')
-    join library.local_tracks tracks on tracks.id = broken.track_id
+    cross join lateral (
+      select files.track_id from library.local_track_files files
+      where files.library_root_id = changed.root_id and files.scan_physical_parent = changed.folder
+        and files.scan_cache_stale is false
+        and (files.file_size_bytes = 0
+          or jsonb_typeof(files.metadata #> '{scan_cache,file_entry,audio_read_problem}') = 'object')
+      offset 0) broken
+    cross join lateral (
+      select named.library_id, named.album_id from library.local_tracks named
+      where named.id = broken.track_id offset 0) tracks
     order by 1, 2, 3, 4
   loop
     if selected.album_id is null then

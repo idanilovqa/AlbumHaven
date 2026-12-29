@@ -3,6 +3,7 @@ carries of what an emptied album holds. What each statement does is proven on Po
 import pytest
 
 from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
+from music_app.services.emptied_album_choices import KINDS
 
 NOTHING = {"holds_album_rating": False, "holds_disc_rating": False, "holds_artist_identity": False}
 
@@ -34,3 +35,21 @@ def test_a_retirement_runs_only_the_statements_the_emptied_albums_need(emptied, 
     assert read.startswith("select exists")
     assert len(rest) == len(expected)
     assert all(statement.startswith(start) for statement, start in zip(rest, expected)), rest
+
+
+def test_an_album_that_holds_every_kind_of_choice_costs_twenty_statements_however_many_were_emptied():
+    """The read, what is dropped, each kind's carry, the ratings' log and carries, and the delete. An album holds
+    either a release picked by hand or an unlink."""
+    everything = {**dict.fromkeys(NOTHING, True), **{kind.holds: True for kind in KINDS},
+                  "holds_release_unlink": False, "successor_key": "owner::next"}
+    for albums in (1, 25, 250):
+        connection = _Connection([{**everything, "id": album} for album in range(albums)])
+        retire_vacated_local_albums(connection, [(album, 1000 + album) for album in range(albums)])
+        assert len(connection.statements) == 20
+
+
+@pytest.mark.parametrize("held", [("holds_chosen_cover",), ("holds_chosen_cover", "holds_additional_artwork")])
+def test_a_choice_costs_its_own_carry_and_the_read_of_what_is_dropped(held):
+    connection = _Connection([{**NOTHING, "id": 41, "successor_key": "owner::next", **dict.fromkeys(held, True)}])
+    retire_vacated_local_albums(connection, [(41, 50)])
+    assert len(connection.statements) == 3 + len(held)

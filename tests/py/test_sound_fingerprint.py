@@ -49,11 +49,17 @@ def no_fpcalc(monkeypatch):
     monkeypatch.setattr(sound_fingerprint, "_FPCALC_FOR", {})
 
 
+# The carried programs by computer. The app runs fewer of them (sound_fingerprint._FPCALC_FOR) than the tests do: a
+# program is shown here to make the pinned texts on its computer before the app is let to run it there.
+CARRIED_FOR = {("win32", "amd64"): "windows-x86_64/fpcalc.exe", ("linux", "x86_64"): "linux-x86_64/fpcalc"}
+
+
 @pytest.fixture
-def carried():
+def carried(monkeypatch):
     """The carried fpcalc and the app's own FFmpeg, where a program is carried for this computer."""
     import imageio_ffmpeg
 
+    monkeypatch.setattr(sound_fingerprint, "_FPCALC_FOR", CARRIED_FOR)
     fpcalc = carried_fpcalc()
     if not fpcalc:
         pytest.skip("no fpcalc is carried for this computer")
@@ -165,7 +171,7 @@ def test_the_carried_programs_are_the_pinned_ones_and_the_notice_names_them():
     for name, pinned in sound_fingerprint.FPCALC_SHA256.items():
         assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == pinned
         assert f"`{name}` | `{pinned}`" in notice
-    assert set(sound_fingerprint._FPCALC_FOR.values()) <= set(sound_fingerprint.FPCALC_SHA256)
+    assert set(sound_fingerprint._FPCALC_FOR.values()) <= set(CARRIED_FOR.values()) == set(sound_fingerprint.FPCALC_SHA256)
     assert {file.name for file in folder.iterdir()} == {
         "NOTICE.md", "LICENSE-MIT.txt", "LICENSE-LGPL-2.1.txt", "windows-x86_64", "linux-x86_64"}
 

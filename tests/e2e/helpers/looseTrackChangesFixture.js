@@ -22,7 +22,8 @@ export const LOOSE_SONGS = [
   { tagged: 'Quiet Watre', released: 'Quiet Water' },
 ];
 
-// Each song a file of its own, a 3 s tone, tagged as a song of no album.
+// Each song a file of its own, a 3 s tone, without an album tag: the scan labels it "Missing album", which makes it a loose
+// track to the matcher. One tagged "Non-Album Tracks" gets no such label.
 const GENERATE = String.raw`
 import json, subprocess, sys
 from pathlib import Path
@@ -35,8 +36,8 @@ for number, song in enumerate(songs, start=1):
     audio = folder / f"{song['tagged']}.mp3"
     subprocess.run([resolve_ffmpeg_executable(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
                     f"sine=frequency={330 + 110 * number}:sample_rate=44100:duration=3", "-c:a", "libmp3lame",
-                    "-metadata", f"artist={artist}", "-metadata", "album=Non-Album Tracks",
-                    "-metadata", f"title={song['tagged']}", "-metadata", "date=2012", str(audio)],
+                    "-metadata", f"artist={artist}", "-metadata", f"title={song['tagged']}",
+                    "-metadata", "date=2012", str(audio)],
                    check=True, capture_output=True, timeout=120)
     files.append(str(audio))
 print(json.dumps({"files": files}))
@@ -71,7 +72,7 @@ for path, song in zip(files, songs, strict=True):
     row = found[path]
     # The values the matcher asks with: asked again with the same ones, it leaves the song's match as it is.
     jobs.store({"library_id": row["library_id"], "track_id": row["track_id"], "title": song["tagged"], "artist": artist,
-                "album": "Non-Album Tracks", "year": "2012", "duration_seconds": row["duration_seconds"] or 0},
+                "album": "", "year": "2012", "duration_seconds": row["duration_seconds"] or 0},
                {"state": "review"},
                [{"field": "title", "state": "review", "current_value": song["tagged"], "proposed_value": song["released"]}],
                reason="matched", observed_at=datetime.now(timezone.utc))

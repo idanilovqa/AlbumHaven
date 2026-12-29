@@ -15,6 +15,7 @@ from tests.py.test_album_bonus_join_apply_live import _headings, _logged, _on, _
 from tests.py.test_album_bonus_join_hidden_live import _connect, _undo_join
 from tests.py.test_album_bonus_join_scan_live import _albums, _entries, _gallery, _rescan
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+from music_app.services import relation_projection_postgres as relations
 from music_app.services.album_bonus_joins import add_bonus_joins
 from music_app.services.album_separation_drain import drain
 
@@ -99,6 +100,7 @@ def test_live_two_cut_titled_folders_are_one_album_of_two_named_discs_under_the_
                 TITLE, set(DISCS), {("disc_number", track_id, "2") for track_id in second["track_ids"]}), step
         if step == "the join":
             _rescan(fixture)
+            relations.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
             drain(fixture.config, connect=isolatedPostgres._connect)
             corrections.refresh(album_ids=[first["id"], second["id"]])
 

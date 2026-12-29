@@ -76,12 +76,10 @@ class ReturnWhilePlayingTest {
         val screen = phone.screen(app)
         phone.playTrack(screen, SHORT_TRACK)
         val marker = phone.js(screen, RECORDER) as String
-        var left: Shown? = null
         phone.waitShowing(screen, "the bar and the row show $SHORT_TRACK playing, three seconds heard") {
             phone.playback().let { it.state == NativePlaybackState.PLAYING && it.positionMs >= 3_000 } &&
-                shown(screen).takeIf { it.plays(SHORT_TRACK) }?.also { left = it } != null
+                shown(screen).plays(SHORT_TRACK)
         }
-        val asLeft = checkNotNull(left)
 
         // Another app's screen covers this one until it stops.
         screen.onActivity {
@@ -106,7 +104,8 @@ class ReturnWhilePlayingTest {
         phone.device.pressBack()
         waitUntil("the app back", 10_000) { app.state == Lifecycle.State.RESUMED }
 
-        // The current song at the phone's own time, at once.
+        // The current song at the phone's own time, at once, and drawn: the page's script can answer before
+        // the page draws its first frame, and a tap then would end the frames checked below without one.
         var now: Shown? = null
         var heard = 0L
         var heardWall = 0L
@@ -117,10 +116,12 @@ class ReturnWhilePlayingTest {
             now = shown(screen)
             val current = playback.state == NativePlaybackState.PLAYING && playback.currentTitle == LONG_TRACK &&
                 now!!.plays(LONG_TRACK) && now!!.within(heard / 1000.0, before = CURRENT_SECONDS, after = CURRENT_SECONDS)
-            if (current) break
+            val drawn = framesAround(screen, returnedWall)
+            if (current && drawn.any { (after, frame) -> after >= 0 && frame.plays(LONG_TRACK) }) break
             assertTrue(
                 "${SystemClock.elapsedRealtime() - returned} ms after the return the page shows $now while the phone plays " +
-                    "${playback.currentTitle} at ${playback.positionMs} ms (${playback.state}); limit $CURRENT_WITHIN_MS ms",
+                    "${playback.currentTitle} at ${playback.positionMs} ms (${playback.state}); limit $CURRENT_WITHIN_MS ms; " +
+                    "drawn, by ms after the return: $drawn",
                 SystemClock.elapsedRealtime() - returned < CURRENT_WITHIN_MS,
             )
             SystemClock.sleep(50)
@@ -163,6 +164,7 @@ class ReturnWhilePlayingTest {
         )
 
         // What the page drew: the page as left, then the current song at its real time, nothing else.
+        val asLeft = asLeft(screen, returnedWall)
         val frames = record.getJSONArray("frames").objects().filter { it.getLong("at") in returnedWall until tappedWall }.map { frame ->
             frame.getLong("at") to Shown(frame.strings("titles"), frame.getString("time"), frame.strings("rows"), frame.getString("rowTime"))
         }
@@ -175,11 +177,16 @@ class ReturnWhilePlayingTest {
                     frame.within(asLeft.barSeconds!!.toDouble(), before = 1.0, after = 1.0) -> Unit
                 else -> throw AssertionError(
                     "${at - returnedWall} ms after the return the page drew $frame; the phone played $LONG_TRACK at " +
-                        "${"%.1f".format(real)} s and the page was left as $asLeft. Every frame: $frames",
+                        "${"%.1f".format(real)} s and the page was left as $asLeft. Every frame: $frames; " +
+                        "drawn, by ms after the return: ${framesAround(screen, returnedWall)}",
                 )
             }
         }
-        assertTrue("the page drew $LONG_TRACK after the return: $frames", current > 0)
+        assertTrue(
+            "the page drew $LONG_TRACK between the return and the tap ${tappedWall - returnedWall} ms after it: $frames; " +
+                "drawn, by ms after the return: ${framesAround(screen, returnedWall)}",
+            current > 0,
+        )
     }
 
     /**
@@ -196,12 +203,10 @@ class ReturnWhilePlayingTest {
         val screen = phone.screen(app)
         phone.playTrack(screen, SHORT_TRACK)
         val marker = phone.js(screen, RECORDER) as String
-        var left: Shown? = null
         phone.waitShowing(screen, "the bar and the row show $SHORT_TRACK playing, three seconds heard") {
             phone.playback().let { it.state == NativePlaybackState.PLAYING && it.positionMs >= 3_000 } &&
-                coverDrawn(screen) && shown(screen).takeIf { it.plays(SHORT_TRACK) }?.also { left = it } != null
+                coverDrawn(screen) && shown(screen).plays(SHORT_TRACK)
         }
-        val asLeft = checkNotNull(left)
         phone.js(screen, BAR_CHANGES)
 
         // Another app's screen covers this one, and the page does not run until the app is back.
@@ -236,7 +241,8 @@ class ReturnWhilePlayingTest {
             if (now.finished(LONG_TRACK) && now.rows.isEmpty() && phone.player(screen).playLabel == "Play" && drawn) break
             assertTrue(
                 "${SystemClock.elapsedRealtime() - returned} ms after the return the page shows $now, its cover " +
-                    "${if (drawn) "drawn" else "not drawn"}, while $LONG_TRACK has finished; limit $CURRENT_WITHIN_MS ms",
+                    "${if (drawn) "drawn" else "not drawn"}, while $LONG_TRACK has finished; limit $CURRENT_WITHIN_MS ms; " +
+                    "drawn, by ms after the return: ${framesAround(screen, returnedWall)}",
                 SystemClock.elapsedRealtime() - returned < CURRENT_WITHIN_MS,
             )
             SystemClock.sleep(50)
@@ -249,6 +255,7 @@ class ReturnWhilePlayingTest {
         assertTrue("its cover still shows", coverDrawn(screen))
         assertEquals("the phone stays finished", NativePlaybackState.ENDED, phone.playback().state)
 
+        val asLeft = asLeft(screen, returnedWall)
         val frames = record!!.getJSONArray("frames").objects().filter { it.getLong("at") >= returnedWall }.map { frame ->
             frame.getLong("at") to Shown(frame.strings("titles"), frame.getString("time"), frame.strings("rows"), frame.getString("rowTime"))
         }
@@ -260,11 +267,15 @@ class ReturnWhilePlayingTest {
                     frame.within(asLeft.barSeconds!!.toDouble(), before = 1.0, after = 1.0) -> Unit
                 else -> throw AssertionError(
                     "${at - returnedWall} ms after the return the page drew $frame; $LONG_TRACK had finished and the page " +
-                        "was left as $asLeft. Every frame: $frames",
+                        "was left as $asLeft. Every frame: $frames; drawn, by ms after the return: ${framesAround(screen, returnedWall)}",
                 )
             }
         }
-        assertTrue("the page drew $LONG_TRACK finished after the return: $frames", finished > 0)
+        assertTrue(
+            "the page drew $LONG_TRACK finished after the return: $frames; " +
+                "drawn, by ms after the return: ${framesAround(screen, returnedWall)}",
+            finished > 0,
+        )
 
         val changes = record.getJSONArray("bar").objects().filter { it.getLong("at") >= heldUntilWall }
             .map { Shown(listOf(it.getString("title")), it.getString("time"), emptyList(), "") }
@@ -272,7 +283,11 @@ class ReturnWhilePlayingTest {
             change.finished(LONG_TRACK) || change.titles.all { SHORT_TRACK in it } &&
                 change.barSeconds?.let { abs(it - asLeft.barSeconds!!) <= 1 } == true
         }
-        assertTrue("the returned page ran through ${replayed.size} earlier states of the player, the first: ${replayed.take(5)}", replayed.isEmpty())
+        assertTrue(
+            "the returned page ran through ${replayed.size} earlier states of the player, the first: ${replayed.take(5)}; " +
+                "drawn, by ms after the return: ${framesAround(screen, returnedWall)}",
+            replayed.isEmpty(),
+        )
     }
 
     /** Whether the middle of the shown player's cover box has the fixture cover's colour on the phone's screen. */
@@ -318,6 +333,27 @@ class ReturnWhilePlayingTest {
     private fun shown(screen: Screen): Shown {
         val shown = phone.js(screen, "window.__ahReturn.shown()") as JSONObject
         return Shown(shown.strings("titles"), shown.getString("time"), shown.strings("rows"), shown.getString("rowTime"))
+    }
+
+    /** What each drawn frame showed, whenever that changed, by milliseconds after the return: below zero before it. */
+    private fun framesAround(screen: Screen, returnedWall: Long): List<Pair<Long, Shown>> =
+        (phone.js(screen, "window.__ahReturn.frames") as JSONArray).objects().map { frame ->
+            frame.getLong("at") - returnedWall to
+                Shown(frame.strings("titles"), frame.getString("time"), frame.strings("rows"), frame.getString("rowTime"))
+        }
+
+    /**
+     * The page as it was left: the last frame drawn before the return. The page plays on, in view,
+     * until the other screen covers it, which takes a slow phone seconds.
+     */
+    private fun asLeft(screen: Screen, returnedWall: Long): Shown {
+        val frames = framesAround(screen, returnedWall)
+        val left = frames.lastOrNull { (after, _) -> after < 0 }?.second
+        assertTrue(
+            "the page was left as $left, with $SHORT_TRACK playing; drawn, by ms after the return: $frames",
+            left != null && left.plays(SHORT_TRACK),
+        )
+        return left!!
     }
 
     private fun JSONObject.strings(name: String) = getJSONArray(name).let { array -> List(array.length()) { array.getString(it) } }

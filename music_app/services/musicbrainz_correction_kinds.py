@@ -1493,6 +1493,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 row["mode"] = "review"
     _hold_crossed_titles(rows, pairs)
     _hold_taken_numbers(rows, album, pairs)
+    # Where every new title only stands on another's song, the album is listed by that one track order change, however
+    # many titles it moves; any other new title keeps it whole. What the guard held back above still waits.
+    if quality != "ambiguous" and rewritten <= {(row["disc_number"], row["track_number"], row["current_value"])
+                                                for row in rows if row["field"] == "title" and row["kind"] == "track_order"}:
+        review_whole = False
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
     # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.
     review_whole = review_whole and any(row["mode"] == "review" and row["kind"] != "original_year" for row in rows)

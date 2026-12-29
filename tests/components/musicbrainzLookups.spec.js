@@ -152,7 +152,8 @@ async function openInfoWindow(page, width, options = null) {
   return dialog;
 }
 const sideways = (page) => page.evaluate(() => [...document.querySelectorAll('#app-form-modal, #app-form-modal *')]
-  .filter((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX !== 'visible')
+  // A table's header kept for screen readers alone is 1 px wide and cut off: nobody can scroll it.
+  .filter((node) => node.clientWidth > 1 && node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX !== 'visible')
   .map((node) => node.id || node.className));
 
 for (const width of [1440, 390]) {

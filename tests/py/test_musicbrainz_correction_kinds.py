@@ -1544,6 +1544,15 @@ def test_titles_on_each_others_songs_are_one_waiting_track_order_change(tagged, 
             for row in compare_album(album)["rows"] if row["field"] == "title"] == expected
 
 
+def test_an_album_whose_titles_are_swapped_is_listed_by_its_track_order_unless_another_title_is_new_too():
+    swapped = compare_album(_perfect(_album(["Night Tide", "Copper Bay"], ["Copper Bay", "Night Tide"], pairing=ORDER_EXACT)))
+    assert [row["kind"] for row in swapped["rows"]] == ["track_order"] * 2 and swapped["review_whole"] is False
+    # A title beside them that is no song of the release keeps the album whole.
+    songs = ["Copper Bay", "Night Tide", "Low Water", "Last Light"]
+    mixed = compare_album(_perfect(_album(["Night Tide", "Copper Bay", "Bonus 3", "Last Light"], songs, pairing=ORDER_EXACT)))
+    assert mixed["review_whole"] is True and {row["mode"] for row in mixed["rows"]} == {"review"}
+
+
 @pytest.mark.parametrize("match", [{"certain_match": True}, {"certain_match": False, "partial_match": "partial"}])
 def test_a_song_placed_by_its_length_alone_waits_for_its_title_also_on_a_certain_match(match):
     from music_app.services.musicbrainz_correction_kinds import paired_tracks, perfect_match

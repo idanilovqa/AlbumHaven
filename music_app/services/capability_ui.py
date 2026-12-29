@@ -47,6 +47,8 @@ ACTION_SELECTORS = MappingProxyType({
         "[data-open-problematic-album-folder]",
         '[data-album-card-action="open-explorer"]',
     ),
+    # The album's MusicBrainz identity, on its card's menu and on its page (it needs no look up to run).
+    "library.album_identity.edit": ('[data-album-card-action="musicbrainz-album-info"]',),
     "library.versions.manage": (
         '[data-album-card-action="mark-version"]',
         "#version-picker-modal", '[data-save-version-picker="1"]',

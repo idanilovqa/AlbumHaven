@@ -278,17 +278,20 @@ def test_live_a_deleted_folder_stays_not_found_while_another_file_is_added(libra
     ("statistics", "other_albums"), [(False, 2000), (True, 300)], ids=["no-statistics", "analyzed"],
 )
 def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(
-    watcher_repair_inventory, statistics, other_albums,
+    watcher_repair_inventory, monkeypatch, statistics, other_albums,
 ):
-    """Each statement of a one-file move finds its rows by key among the other albums, also right after a bulk add,
-    when the tables have no statistics and the planner would rather read them whole.
+    """Each statement of a one-file move finds its rows by key among the other albums, also when the tables have no
+    statistics and the planner would rather read them whole. A save of more than 500 songs gathers them itself where
+    the app's role may; the case without them takes that step away.
 
     Not tested, as it fails: a small library without statistics. Among 300 artists the planner read all of them to
     find one ("identity conflicts"): it expects one row from an index of the library alone then, and that index is
     the smallest. Among 2,000 it must find the artist by key."""
-    from music_app.services import moved_track_files, scan_cache_persistence
+    from music_app.services import bulk_save_statistics, moved_track_files, scan_cache_persistence
 
     fixture = watcher_repair_inventory
+    if not statistics:
+        monkeypatch.setattr(bulk_save_statistics.BulkSaveStatistics, "_may_refresh", lambda _self, _track_count: False)
     tables = ("local_albums", "local_artists", "local_tracks", "local_track_files")
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         for table in tables:  # this disposable database only: no ANALYZE may run behind the test

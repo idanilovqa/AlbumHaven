@@ -402,13 +402,14 @@ require('node:test')('a confirmation takes the page\'s open-window mark with it,
 });
 
 // A small page: every part is a node of one tree in document order, with only what the focus code reads.
-function focusPage() {
+function focusPage({ library = true } = {}) {
   const document = { activeElement: null };
   const order = [];
   const node = (id, parent, { tabIndex = -1, classes = [], attributes = [], ...rest } = {}) => {
     const made = {
       id, parent, tabIndex, hidden: false, isConnected: true, drawn: true, ...rest,
-      classList: { contains: name => classes.includes(name) },
+      classList: { contains: name => classes.includes(name), add() {}, remove() {}, toggle() {} },
+      style: {}, listeners: {}, addEventListener(name, handler) { made.listeners[name] = handler; }, removeEventListener() {},
       contains(other) { for (let at = other; at; at = at.parent) if (at === made) return true; return false; },
       closest(selector) {
         for (let at = made; at; at = at.parent) {
@@ -428,13 +429,16 @@ function focusPage() {
   document.body = node('body', null);
   const shell = node('app-shell', document.body);
   const card = node('card', shell, { tabIndex: 0 });
-  const player = node('player', document.body);
+  const player = node('player', document.body, { zIndex: 4500 });
   const play = node('play', player, { tabIndex: 0 });
   const volume = node('volume', player, { tabIndex: 0 });
-  document.querySelector = selector => (selector === '.global-player' ? player : null);
+  const messages = node('toast-layer', document.body, { zIndex: 5000 });
+  const alert = node('repair-alert', document.body, { zIndex: 140 });
+  document.querySelector = selector => (library ? { '.global-player': player, '#toast-layer': messages, '#repair-alert': alert }[selector] : null);
+  document.getElementById = id => order.find(({ id: own }) => own === id) || null;
   const open = [];
-  const windowOf = (id, { classes } = {}) => {
-    const overlay = node(id, document.body, { classes });
+  const windowOf = (id, { classes, zIndex = 100 } = {}) => {
+    const overlay = node(id, document.body, { classes, zIndex });
     const dialog = node(`${id}-dialog`, overlay, { marks: ['[role="dialog"]'] });
     const first = node(`${id}-first`, dialog, { tabIndex: 0 });
     const scroller = node(`${id}-scroller`, dialog, { marks: ['[data-window-focus]'] });
@@ -442,8 +446,8 @@ function focusPage() {
     return { overlay, dialog, first, scroller, last };
   };
   const context = loadHelper({}, {
-    document, getComputedStyle: () => ({ visibility: 'visible' }),
-    isBackgroundOverlayOpen: () => open.length > 0, getTopmostOpenModal: () => open.at(-1) || null,
+    document, getComputedStyle: ({ zIndex }) => ({ visibility: 'visible', zIndex }),
+    ...(library ? { isBackgroundOverlayOpen: () => open.length > 0, getTopmostOpenModal: () => open.at(-1) || null } : {}),
   });
   const show = ({ overlay }) => { open.push(overlay); context.takeWindowFocus(overlay); };
   const close = ({ overlay }) => { overlay.hidden = true; open.splice(open.indexOf(overlay), 1); context.giveBackWindowFocus(overlay); };
@@ -453,7 +457,7 @@ function focusPage() {
     context.keepTabInWindow({ key: 'Tab', shiftKey, preventDefault() { taken = true; } });
     return taken ? document.activeElement.id : 'the browser';
   };
-  return { document, node, card, play, volume, windowOf, show, close, tab };
+  return { context, document, node, card, play, volume, messages, alert, windowOf, show, close, tab };
 }
 
 require('node:test')('Tab goes round between the topmost window and the player, never through what a window hides', () => {
@@ -494,13 +498,56 @@ require('node:test')('only the topmost window is in the round, without the playe
   page.volume.focus();
   assert.equal(page.tab(), 'confirmation-first');
   page.close(confirmation);
-  for (const alone of [page.windowOf('image-lightbox'), page.windowOf('app-form-modal', { classes: ['app-form-anchored'] })]) {
+  for (const alone of [page.windowOf('image-lightbox', { zIndex: 4600 }), page.windowOf('app-form-modal', { classes: ['app-form-anchored'] })]) {
     page.show(alone);
     alone.last.focus();
     assert.equal(page.tab(), `${alone.overlay.id}-first`);
     assert.equal(page.tab(true), `${alone.overlay.id}-last`);
     page.close(alone);
   }
+});
+
+require('node:test')('a button in a message above the window is in the round, and one the window covers is not', () => {
+  const page = focusPage();
+  const album = page.windowOf('album');
+  page.show(album);
+  page.volume.focus();
+  assert.equal(page.tab(), 'album-first', 'no message has a button');
+  const undo = page.node('undo', page.messages, { tabIndex: 0 });
+  page.node('dismiss', page.alert, { tabIndex: 0 });
+  page.volume.focus();
+  assert.deepEqual([page.tab(), page.tab(), page.tab()], ['undo', 'dismiss', 'album-first']);
+  assert.deepEqual([page.tab(true), page.tab(true), page.tab(true)], ['dismiss', 'undo', 'volume']);
+  const cover = page.windowOf('image-lightbox', { zIndex: 4600 });
+  page.show(cover);
+  cover.last.focus();
+  assert.deepEqual([page.tab(), page.tab()], ['undo', 'image-lightbox-first'], 'the cover hides the player and the lower message');
+  page.close(cover);
+  undo.focus();
+  page.close(album);
+  assert.equal(page.document.activeElement, undo, 'a message that has the focus keeps it');
+});
+
+require('node:test')('a form keeps Tab on the account and administration pages, which load neither the watch nor the listener of the library', () => {
+  const page = focusPage({ library: false });
+  const modal = page.node('app-form-modal', page.document.body, { zIndex: 125 });
+  modal.hidden = true;
+  page.node('app-form-title', modal);
+  const field = page.node('field', page.node('app-form-content', modal), { tabIndex: 0 });
+  page.node('app-form-error', modal);
+  page.node('app-form-cancel', modal, { tabIndex: 0 });
+  const submit = page.node('app-form-submit', modal, { tabIndex: 0 });
+  page.context.showAppFormDialog({ title: 'Change it' });
+  assert.equal(page.document.activeElement, field);
+  const press = (shiftKey) => {
+    let taken = false;
+    modal.listeners.keydown({ key: 'Tab', shiftKey, preventDefault() { taken = true; } });
+    return taken && page.document.activeElement.id;
+  };
+  submit.focus();
+  assert.equal(press(false), 'field');
+  assert.equal(press(true), 'app-form-submit');
+  assert.equal(press(true), false, 'between two of its controls the browser moves the focus');
 });
 
 require('node:test')('closing a window gives the focus back without scrolling, or to the window below, and never to a card that is gone', () => {

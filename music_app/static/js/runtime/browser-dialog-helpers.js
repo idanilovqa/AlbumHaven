@@ -122,6 +122,8 @@ function showAppFormDialog(options = {}) {
   if (closeButton) listen(closeButton, 'click', () => close(null));
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); }
+    // The account and administration pages have this form without the library's listener for Tab.
+    if (event.key === 'Tab') keepTabInWindow(event, modal);
   });
   listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) close(null); });
   options.onMount?.(content, controls);
@@ -187,14 +189,15 @@ function edgeTabStop(area, last) {
   return last ? nodes.findLast(isStop) : nodes.find(isStop);
 }
 
-// Tab goes round between the topmost window and the player, which lies over every window but the full-size cover.
-// Between two controls of one of them the browser moves the focus itself. A menu opened from a window keeps its own keys.
-function keepTabInWindow(event) {
-  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || !isBackgroundOverlayOpen()) return;
-  const overlay = getTopmostOpenModal();
-  if (!overlay) return;
-  const alone = overlay.id === 'image-lightbox' || overlay.classList.contains('app-form-anchored');
-  const areas = [overlay, alone ? null : document.querySelector('.global-player')].filter(Boolean);
+// Tab goes round between the topmost window and what is drawn above it: the player, and the messages, whose buttons
+// have no other way by keyboard. An anchored form leaves the player out. Between two controls of one of them the browser
+// moves the focus itself. A menu opened from a window keeps its own keys.
+function keepTabInWindow(event, overlay = isBackgroundOverlayOpen() ? getTopmostOpenModal() : null) {
+  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || !overlay) return;
+  const layer = node => Number(getComputedStyle(node).zIndex);
+  const above = [overlay.classList.contains('app-form-anchored') ? '' : '.global-player', '#toast-layer', '#repair-alert']
+    .map(selector => selector && document.querySelector(selector)).filter(part => part && layer(part) > layer(overlay));
+  const areas = [overlay, ...above];
   const active = document.activeElement;
   const back = Boolean(event.shiftKey);
   const at = areas.findIndex(area => area.contains(active));

@@ -60,12 +60,13 @@ class OneTimeDecisionPasses:
         self._refresh_at: datetime | None = None
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
-        while self._pending:
-            method, key, line = self._pending[0]
+        # Several lanes can be at the same pass: each takes away the one it ran, never whichever is first by then.
+        while pending := self._pending:
+            method, key, line = ran = pending[0]
             run = getattr(self, f"_{method}", None) or getattr(self._repository, method)
             progress = run(limit=self._batch_size, observed_at=self._now())
             if progress is None or progress["completed"]:
-                self._pending.pop(0)
+                self._pending = [one for one in self._pending if one is not ran]
             if progress is None:
                 continue
             _LOG.info(line.format(**progress))

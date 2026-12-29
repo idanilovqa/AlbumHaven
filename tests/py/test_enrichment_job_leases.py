@@ -77,14 +77,11 @@ def test_a_job_whose_lane_gave_up_is_no_longer_in_work():
     assert leases.jobs_in_work() == []
 
 
-def test_a_step_still_working_after_its_pass_failed_keeps_its_job_when_the_lanes_name_is_used_again():
+def test_a_step_still_working_after_its_pass_was_cancelled_keeps_its_job_when_the_lanes_name_is_used_again():
     release, started, ended = threading.Event(), threading.Event(), threading.Event()
 
     class Processor:
         def process_next(self, *, worker_id):
-            if worker_id.endswith("lane1"):
-                assert started.wait(30)
-                raise RuntimeError("the database went away")
             leases.job_claimed({"id": 17})
             started.set()
             assert release.wait(30)
@@ -99,8 +96,12 @@ def test_a_step_still_working_after_its_pass_failed_keeps_its_job_when_the_lanes
             return {"processed": False}
 
     async def scenario():
-        with pytest.raises(RuntimeError):
-            await _worker(Processor(), None, concurrency=2).run_once()
+        cancelled = asyncio.create_task(_worker(Processor(), None, concurrency=1).run_once())
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
         await _worker(Idle(), None, concurrency=2).run_once()
         after = leases.jobs_in_work()
         release.set()
@@ -131,3 +132,25 @@ def test_only_the_steps_own_jobs_are_renewed_and_nothing_is_sent_without_one():
     assert "state = 'leased' and lease_owner = %(worker_id)s" in sql
     assert params == {"job_ids": [17], "worker_id": "worker-a-lane0", "lease_expires_at": NOW + timedelta(minutes=10)}
     assert leases.jobs_in_work() == []
+
+
+def test_a_lane_that_fails_leaves_no_job_of_another_lane_behind():
+    """The pass ends with the failure, but only once the other lanes ended the jobs they were at; none takes another."""
+    failed, taken, ended = threading.Event(), [], []
+
+    class Lanes:
+        def process_next(self, *, worker_id):
+            taken.append(worker_id)
+            if worker_id == "worker-a-lane0":
+                failed.set()
+                raise RuntimeError("the database went away")
+            assert failed.wait(30)
+            threading.Event().wait(0.2)
+            ended.append(worker_id)
+            return {"processed": True, "state": "succeeded"}
+
+    worker = MusicBrainzEnrichmentWorker(processor=Lanes(), worker_id="worker-a", batch_size=5, concurrency=3)
+    with pytest.raises(RuntimeError, match="went away"):
+        asyncio.run(worker.run_once())
+    assert sorted(taken) == [f"worker-a-lane{lane}" for lane in range(3)]
+    assert sorted(ended) == ["worker-a-lane1", "worker-a-lane2"]

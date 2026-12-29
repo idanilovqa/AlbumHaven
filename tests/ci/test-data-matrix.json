@@ -39670,6 +39670,30 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/galleryBehindOverlays.spec.js",
+    "case": "FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation is not scrolled by wheel, touch, keys or a turn begun before, keeps its place and width, and scrolls again once the last one is closed",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "gallery-search:gallery-behind-overlays"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-behind-an-overlay-is-not-scrolled",
+      "gallery-keeps-place-and-width-through-overlays",
+      "gallery-lock-holds-until-the-last-overlay-closes"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-behind-overlays"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
     "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
     "profile": "functional-core",
@@ -90605,7 +90629,7 @@
     ],
     "expectedContracts": [
       "certain-match-corrects-title-artist-and-year-together",
-      "one-undo-takes-back-every-own-change-of-the-album-and-keeps-them-undone",
+      "undo-takes-back-one-own-change-of-the-album-alone-and-keeps-it-undone",
       "search-finds-album-by-corrected-and-by-tag-title",
       "remix-shows-original-year-then-its-own",
       "re-recording-keeps-its-own-year"

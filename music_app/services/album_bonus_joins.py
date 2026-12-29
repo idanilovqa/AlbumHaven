@@ -537,7 +537,8 @@ def joined_leftovers(entries: list[dict[str, object]], songs: list[dict[str, obj
                      release: Mapping[str, object]) -> list[dict[str, object]]:
     """The album's leftover sets with its joined bonus songs as their records name them: the songs its edition
     lacks, each record's, are BONUS FROM ANOTHER EDITION on the record's edition; a song the edition lists, or
-    one joined without an edition, is no leftover. A record whose edition does not hold its songs keeps the sets as found."""
+    one joined without an edition, is no leftover. A record whose edition does not hold its songs keeps the sets as found.
+    A folder can be in several sets; a song is in one, with its place on that set's edition."""
     from music_app.services.musicbrainz_leftovers import edition_set
 
     left = {int(track_id) for entry in entries for track_id in entry.get("track_ids") or []}
@@ -547,11 +548,13 @@ def joined_leftovers(entries: list[dict[str, object]], songs: list[dict[str, obj
         if not record.get("release_mbid"):
             taken |= ids  # Joined by its files' numbers or name: the album's bonus songs, on no known edition.
             continue
-        lacking = [song for song in songs if int(song["id"]) in ids & left]
+        lacking = [song for song in songs if int(song["id"]) in (ids & left) - taken]
         found = edition_set(lacking, dict(release), dict(record["edition"])) if lacking and record.get("edition") else None
         if found is not None:
             labelled.append(found)
             taken |= set(found["track_ids"])
-    kept = [{**entry, "track_ids": [track_id for track_id in entry["track_ids"] if int(track_id) not in taken]}
+    kept = [{**entry, "track_ids": [track_id for track_id in entry["track_ids"] if int(track_id) not in taken],
+             **({"edition_tracks": [place for place in entry["edition_tracks"] if int(place["track_id"]) not in taken]}
+                if entry.get("edition_tracks") else {})}
             for entry in entries]
     return [entry for entry in kept if entry["track_ids"]] + labelled

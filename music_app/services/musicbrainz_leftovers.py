@@ -46,7 +46,8 @@ _WHOLE_RELEASE_SECONDS = 20 * 60
 
 def album_leftovers(album: dict[str, object], release: dict[str, object], artist_mbids: Iterable[object], mirror,
                     *, observed_at=None, found_releases: dict[str, object] | None = None) -> list[dict[str, object]]:
-    """The album's leftover sets, one entry per folder, in folder order; [] when every song pairs.
+    """The album's leftover sets, one entry per folder, in folder order; [] when every song pairs. A second edition's
+    set is apart from the other songs of its folder (a joined bonus album's, taken out before it was told apart).
     Each release a set is found on is added to ``found_releases`` (stored with its media, so its
     disc shows "CD N • <medium title>")."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
@@ -57,9 +58,10 @@ def album_leftovers(album: dict[str, object], release: dict[str, object], artist
                 if index not in paired["unconfirmed"] and not _whole_release(tracks[index], release_tracks)]
     leftover = {id(track) for track in unpaired}
     unpaired += [copy for copy, song in album.get("copies") or () if id(song) in leftover]
+    second = {track.get("id") for songs in album.get("editions_aside") or () for track in songs}
     sets: dict[str, list[dict[str, object]]] = {}
     for track in unpaired:
-        if track.get("id") and track.get("folder"):
+        if track.get("id") and track.get("folder") and track["id"] not in second:
             sets.setdefault(str(track["folder"]), []).append(track)
     artists = [mbid for mbid in artist_mbids if mbid]
     budget = {"searches": MAX_SEARCHES, "candidates": MAX_CANDIDATES}
@@ -74,26 +76,23 @@ def album_leftovers(album: dict[str, object], release: dict[str, object], artist
             editions = (listed or {}).get("releases") or []
         return editions
 
-    second = {}
+    searched = [(folder, songs, None, False) for folder, songs in sets.items()]
     for songs in album.get("editions_aside") or ():
-        folder = str(songs[0]["folder"])
         lacking = [song for song in songs if not release_holds(release, song)]
         if lacking:
-            second[folder] = _edition_disc(songs, release, of_group()) \
-                or _other_edition(songs, release, of_group(), whole=True)
-            sets[folder] = songs if second[folder] else lacking
-    for folder in sorted(sets):
-        found = second.get(folder) or (
-            _find(sets[folder], release, artists, mirror, budget) if artists else {"outcome": "none"})
+            whole = _edition_disc(songs, release, of_group()) or _other_edition(songs, release, of_group(), whole=True)
+            searched.append((str(songs[0]["folder"]), songs if whole else lacking, whole, True))
+    for folder, songs, found, aside in sorted(searched, key=lambda one: (one[0], one[3])):
+        found = found or (_find(songs, release, artists, mirror, budget) if artists else {"outcome": "none"})
         if found["outcome"] == "none":
-            found = _other_edition(sets[folder], release, of_group()) or found
-        if found["outcome"] == "none" and paired["quality"] == "ambiguous" and folder not in second:
+            found = _other_edition(songs, release, of_group()) or found
+        if found["outcome"] == "none" and paired["quality"] == "ambiguous" and not aside:
             # Which songs the release lacks is not known yet: no "extra" until it is.
             found = {"outcome": "waiting", "diagnostic": "pairing_ambiguous"}
         holder = found.pop("release", None)
         if holder is not None and found_releases is not None:
             found_releases.setdefault(found["release_mbid"], holder)
-        entries.append({"folder": folder, "track_ids": [int(track["id"]) for track in sets[folder]],
+        entries.append({"folder": folder, "track_ids": [int(track["id"]) for track in songs],
                         "release_mbid": None, "release_group_mbid": None, "disc_position": None, "signals": [],
                         "diagnostic": None, **found, **({"observed_at": observed_at} if observed_at else {})})
     return entries

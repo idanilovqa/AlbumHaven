@@ -3229,7 +3229,8 @@ class MusicBrainzAlbumReleaseProcessor:
             # Network-free: the Latin titles search finds tracks by (0255).
             refreshed = self._repository.refresh_latin_titles()
             return {"processed": True, "state": "succeeded"} if refreshed else stored
-        # Here, not above: that module reads this one's version.
+        # Here, not above: these modules read this one's version.
+        from music_app.services.musicbrainz_refused_data import CLASSIFICATION, record_what_is_accepted
         from music_app.services.musicbrainz_waiting_albums import CONTINUES, settle_waiting, waiting_first
 
         job_id = int(job["id"])
@@ -3266,9 +3267,13 @@ class MusicBrainzAlbumReleaseProcessor:
             self._add_discogs_sections(context, outcome)
             unasked |= settle_waiting(context, outcome, continues=job.get("reason") == CONTINUES)
             outcomes.append({**outcome, "artist_mbid": context.get("artist_mbid")})
-        self._repository.record(job_id=job_id, worker_id=worker_id, outcomes=outcomes, observed_at=observed_at)
-        self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
-                                observed_at=observed_at)
+        refused = record_what_is_accepted(
+            self._repository, job_id=job_id, worker_id=worker_id, outcomes=outcomes, observed_at=observed_at,
+            holding_release=[album["id"] for context in contexts for album in context.get("albums") or []
+                             if album.get("stored_release")])
+        self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", observed_at=observed_at,
+                                **({"classification": CLASSIFICATION, "safe_error": refused[:1024]} if refused
+                                   else {"classification": "complete"}))
         if job.get("local_artist_id") and unasked:
             # Albums the job's requests did not reach are asked first by the artist's next job, after a rest.
             # The sweep stays the backstop.

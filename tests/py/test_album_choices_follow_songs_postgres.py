@@ -418,6 +418,8 @@ def test_live_an_automatic_result_gives_way_to_what_a_person_decided(watcher_rep
     assert _lost(fixture, successor, decided) == [], "an automatic result stood in the way"
 
 
+@pytest.mark.xfail(strict=True, reason="Not decided yet: whether each of several albums gets a copy of the choices "
+                                       "about the whole album. Until then they are dropped, and named in Log History.")
 @sets
 def test_live_where_every_choice_is_when_the_songs_go_to_two_albums(
         watcher_repair_inventory, held):  # noqa: F811

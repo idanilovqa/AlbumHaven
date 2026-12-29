@@ -1305,7 +1305,10 @@ class PostgresScanCacheAdapter:
         touched = {"lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"]}
         with self._connect_to_database() as connection:
             if gone_folders is not None:
-                touched["touched_paths"] = sorted({*paths, *gone_paths})
+                # A file in a gone folder is found with its folder.
+                in_gone_folder = tuple(touched["lower_bounds"])
+                touched["touched_paths"] = sorted(
+                    path for path in {*paths, *gone_paths} if not path.startswith(in_gone_folder))
                 rows = [_row_mapping(row) for row in connection.execute(
                     _load_entries_and_touched_covers_sql(), {**params, **touched}).fetchall()]
                 touches_user_covers = bool(rows[0]["touches_user_covers"])
@@ -1315,9 +1318,9 @@ class PostgresScanCacheAdapter:
                     _load_file_entries_sql(targeted_paths=True), params).fetchall()]
                 touches_user_covers = any(
                     row["cover_selection_origin"] == "user" or row["album_metadata"] is not None for row in rows)
-                touched["touched_paths"] = sorted(
-                    {*paths, *gone_paths}.difference(str(row["private_path"]) for row in rows))
-                if touched["touched_paths"] and not touches_user_covers:
+                wanted = {*paths, *gone_paths} if gone_paths else paths
+                if not touches_user_covers and len(rows) < len(wanted):  # a stored path is unique
+                    touched["touched_paths"] = sorted(wanted.difference(str(row["private_path"]) for row in rows))
                     touches_user_covers = bool(_user_cover_batch(connection, 0, by_files=True, params=touched))
         entries = dict(hydrated for row in rows if (hydrated := _hydrated_file_entry(row)) is not None)
         return entries, touches_user_covers
@@ -11513,13 +11516,15 @@ def _track_paths_by_album(track_rows: Iterable[Mapping[str, object]]) -> dict[st
 
 def _load_entries_and_touched_covers_sql() -> str:
     """The stored entries at %(paths)s, each with ``touches_user_covers``: whether `_load_kept_user_covers_sql` finds
-    a choice by these files. One row without a path when no entry is stored."""
+    a choice by these files. One row without a path when no entry is stored; in no order."""
+    entries, _order, _end = _load_file_entries_sql(targeted_paths=True).partition(
+        "order by library.local_track_files.private_path;")
     return f"""
         with chosen as materialized (
           select exists({_load_kept_user_covers_sql(by_files=True)}) as touches_user_covers
         )
         select chosen.touches_user_covers, stored.*
-        from chosen left join ({_load_file_entries_sql(targeted_paths=True).rstrip().removesuffix(";")}) stored on true
+        from chosen left join ({entries}) stored on true
     """
 
 

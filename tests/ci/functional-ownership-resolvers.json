@@ -1131,6 +1131,9 @@
         ]
       ]
     },
+    "library.musicbrainz_genre_missing_backfill": {
+      "kind": "aggregate"
+    },
     "library.musicbrainz_original_year_repair": {
       "kind": "aggregate"
     },
@@ -1222,6 +1225,9 @@
           "album"
         ]
       ]
+    },
+    "library.placeholder_album_passes": {
+      "kind": "aggregate"
     },
     "library.prevented_file_aliases": {
       "owner": [
@@ -1379,6 +1385,14 @@
         [
           "track_id",
           "track"
+        ]
+      ]
+    },
+    "library.untagged_folder_matches": {
+      "owner": [
+        [
+          "folder",
+          "folder"
         ]
       ]
     },

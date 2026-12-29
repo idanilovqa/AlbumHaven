@@ -197,11 +197,14 @@ test('a covered track names the original band right after its title, dimmed, bef
   const title = (track) => context.buildAlbumTrackTableRow(track).cells.title.content;
 
   assert.equal(title({ path: 'a.flac', title: 'Steel Gate', coverOfArtist: 'Ironvale', titleTransliteration: 'Yoake' }),
-    '<span class="album-track-table__title">Steel Gate<span class="album-track-table__cover-of">(Ironvale cover)</span>'
+    '<span class="album-track-table__title">Steel Gate<span class="album-track-table__cover-of"> (Ironvale cover)</span>'
     + '<span class="album-track-table__transliteration" data-latin-language=""><span aria-hidden="true">•</span>Yoake</span></span>');
   assert.equal(title({ path: 'b.flac', title: 'Own Song', coverOfArtist: '  ' }),
     '<span class="album-track-table__title">Own Song</span>');
   assert.match(title({ path: 'c.flac', title: 'x', coverOfArtist: '<b>' }), /\(&lt;b&gt; cover\)/);
+  // Only a covered row's line may wrap on a phone.
+  assert.match(context.buildAlbumTrackTableRow({ title: 'x', coverOfArtist: 'Ironvale' }).className, /__row--covered/);
+  assert.doesNotMatch(context.buildAlbumTrackTableRow({ title: 'x' }).className, /--covered/);
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
   assert.match(css, /\.album-track-table__cover-of\s*\{[^}]*color:\s*var\(--appearance-muted, var\(--muted\)\);/);
 });

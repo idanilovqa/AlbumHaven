@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 from itertools import product
 from typing import Any
 
+from psycopg import Rollback
 from psycopg.rows import dict_row
 
 from music_app.services import edits_queue_states as states
@@ -94,6 +95,41 @@ def write_many(connection: Any, statement: str, params: Mapping[str, object]) ->
         row = cursor.execute(statement, params).fetchone()
         cursor.execute(f"select set_config('{_COUNTS}', '', true)")
     return row
+
+
+def folders_not_held_sql(ctes: str, decided: str) -> str:
+    """For hold_folders: locks the untagged folders (0952) of the songs whose album or artist is ``decided`` (a FROM item
+    of track_id and field), as far as no one else has them, and returns the ids of the others. ``ctes``: a WITH list that
+    has ``active_library``."""
+    return f"""{ctes}, wanted as materialized (
+      select distinct matches.untagged_folder_id as id from {decided} as decided(track_id, field)
+      join active_library on true
+      cross join lateral (  -- by its key, however many songs the planner expects
+        select stored.untagged_folder_id from library.local_track_musicbrainz_matches stored
+        where stored.library_id = active_library.library_id and stored.track_id = decided.track_id offset 0) matches
+      where decided.field in ('album', 'artist') and matches.untagged_folder_id is not null
+    ), taken as materialized (
+      select folders.id from library.untagged_folder_matches folders where folders.id in (select id from wanted)
+      for no key update skip locked
+    )
+    select id from wanted where id not in (select id from taken) order by id
+"""
+
+
+def hold_folders(connection: Any, statement: str, params: Mapping[str, object]) -> None:
+    """The folders of a decision, all of them or none, before its changes (the change's trigger writes the folder), as
+    the folder's own work and a file's removal take them. A scan marks its folders in the order it writes their files,
+    in one transaction: so where one is taken, those held are given back before the wait for it, and nobody can wait for
+    this decision meanwhile. ``statement``: folders_not_held_sql's. The transaction must be open."""
+    while True:
+        with connection.transaction() as attempt, connection.cursor(row_factory=dict_row) as cursor:
+            busy = cursor.execute(statement, params).fetchone()
+            if busy is None:
+                return
+            raise Rollback(attempt)
+        with connection.transaction(force_rollback=True):
+            connection.execute("select 1 from library.untagged_folder_matches where id = %s for no key update",
+                               (busy["id"],))
 
 
 # Before a statement that writes several changes of one track: they are locked in the same order. The condition is read

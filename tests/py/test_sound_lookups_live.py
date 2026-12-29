@@ -7,6 +7,7 @@ from datetime import timedelta
 
 import pytest
 
+from music_app.services.musicbrainz_loose_tracks import LOOSE_TRACK_MATCHER_VERSION as CURRENT
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 from tests.py.test_musicbrainz_loose_track_edits_live import NOW, _seed
@@ -58,21 +59,22 @@ def _change(field, proposed, current=""):
 
 def test_live_only_songs_without_a_certain_match_become_due_and_each_match_is_read_once(watcher_repair_inventory):  # noqa: F811
     fixture = watcher_repair_inventory
-    tracks = _loose(fixture, ("none", "no_certain_song", 1), ("review", "matched", 1), ("certain", "matched", 1),
-                    ("none", "set_apart", 1), ("review", "original_matched", 1), ("none", "no_certain_song", 0))
+    tracks = _loose(fixture, ("none", "no_certain_song", CURRENT), ("review", "matched", CURRENT),
+                    ("certain", "matched", CURRENT), ("none", "set_apart", CURRENT),
+                    ("review", "original_matched", CURRENT), ("none", "no_certain_song", CURRENT - 1))
     store = _store(fixture)
     assert store.find_due(now=LATER) == 6
     assert _due(fixture) == tracks[:2]
     assert store.find_due(now=LATER) == 0  # The cursor stands behind the last match.
-    _run(fixture, "update library.local_track_musicbrainz_matches set matcher_version = 1, observed_at = %s"
-                  " where track_id = %s", (LATER, tracks[5]))
+    _run(fixture, "update library.local_track_musicbrainz_matches set matcher_version = %s, observed_at = %s"
+                  " where track_id = %s", (CURRENT, LATER, tracks[5]))
     assert store.find_due(now=LATER + LEASE) == 1  # Compared again.
     assert _due(fixture) == [tracks[0], tracks[1], tracks[5]]
 
 
 def test_live_a_suggestion_waits_beside_the_names_own_change_and_goes_with_a_certain_match(watcher_repair_inventory):  # noqa: F811
     fixture = watcher_repair_inventory
-    [track] = _loose(fixture, ("review", "matched", 1))
+    [track] = _loose(fixture, ("review", "matched", CURRENT))
     _run(fixture, "insert into library.local_track_musicbrainz_corrections (library_id, track_id, field, state,"
                   " current_value, proposed_value, sort_title) select library_id, id, 'title', 'review', 'a', 'By name', 'x'"
                   " from library.local_tracks where id = %s", (track,))
@@ -103,7 +105,7 @@ def test_live_the_names_asked_again_keep_a_suggestion_by_sound_until_they_are_ce
     from music_app.services.musicbrainz_loose_tracks_postgres import LooseTrackJobs
 
     fixture = watcher_repair_inventory
-    [track] = _loose(fixture, ("none", "no_certain_song", 1))
+    [track] = _loose(fixture, ("none", "no_certain_song", CURRENT))
     store = _store(fixture)
     store.find_due(now=LATER)
     lookup = store.claim(now=LATER, lease=LEASE)

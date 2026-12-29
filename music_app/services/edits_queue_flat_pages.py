@@ -16,7 +16,7 @@ from music_app.services.musicbrainz_corrections_postgres import (
     _row_mapping)
 from music_app.services.musicbrainz_loose_track_edits import KEY_PREFIX, KIND, queue_item
 from music_app.services.musicbrainz_loose_track_edits_postgres import (
-    _CHANGES, _LISTED_NOW, _STATE_SQL, loose_params, next_tracks_sql)
+    _CHANGES, _LISTED_NOW, _STATE_SQL, loose_params, match_of_sql, next_tracks_sql)
 
 SECTIONS = ("review", "applied")
 # A place: the stored artist, title and key. The start of the list stands before every one of them.
@@ -90,8 +90,7 @@ _LOOSE_SQL = _active_library_cte() + f"""
     select page.track_id, page.flat_artist, page.flat_title, listed.queue_section as section, matches.compared_title,
            matches.compared_artist, matches.compared_album, matches.observed_at as asked_at, listed.changes
     from page
-    join library.local_track_musicbrainz_matches matches
-      on matches.library_id = page.library_id and matches.track_id = page.track_id
+    {match_of_sql("page")}
     cross join lateral (
       select changes.queue_section, jsonb_agg(jsonb_build_object(
                'field', changes.field, 'current_value', changes.current_value,

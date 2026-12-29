@@ -15,8 +15,7 @@ https://github.com/acoustid/chromaprint/releases/tag/v1.6.2. Each archive holds 
 | `linux-x86_64/fpcalc` | `4dc7e0bc8fff76d07b15fd124d1fe45ed6b08cdd4d9aa14c6948524d4d7a9d96` | `chromaprint-fpcalc-1.6.2-linux-x86_64.tar.gz` | `c968ad4a0821592a79b158fb2e1f46cbe0a22a0a1dbc0743c67d68e75d15d2bb` |
 
 Album Haven runs a program only when its SHA-256 is the one above
-(`music_app/services/sound_fingerprint.py`). The Linux program is carried and pinned, and is not run by
-Album Haven yet.
+(`music_app/services/sound_fingerprint.py`).
 
 ## Licences
 

@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import Mapping
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 from music_app.services.cue_external_writer import cue_timestamp
@@ -56,6 +57,17 @@ _WRITTEN_BY_APP_SQL = """/* cue_written_by_app */
     ), false) as written"""
 
 
+# One track of a program, and the rating an account holds for its album.
+_RATED_TRACK_SQL = """/* cue_rated_track */
+    select segment.track_id, held.rating
+    from library.cue_track_segments segment
+    join library.local_tracks track on track.id = segment.track_id
+    join library.local_albums album on album.id = track.album_id
+    join app.album_ratings held on held.account_id = %s and held.library_id = album.library_id
+      and held.album_key = album.album_key
+    where segment.program_id = %s order by segment.program_ordinal limit 1"""
+
+
 class CueCorrectionError(ValueError):
     pass
 
@@ -93,10 +105,10 @@ def sheet_field_values(entry: Mapping[str, object]) -> dict[str, str]:
 
 
 def save_sheet_fields_in_background(service: "CueCorrectionService", *, program_id: int,
-                                    sheet_fields: Mapping[str, str]) -> None:
+                                    sheet_fields: Mapping[str, str], rated_by: int | None = None) -> None:
     """The structural save of a sheet's album fields, off the request like an Edit Tags save's finalize."""
     try:
-        service.save_sheet_fields_to_image_album(program_id=program_id, sheet_fields=sheet_fields)
+        service.save_sheet_fields_to_image_album(program_id=program_id, sheet_fields=sheet_fields, rated_by=rated_by)
     except Exception:
         _LOGGER.exception("CUE program %s: its album fields were not saved to its album.", program_id)
 
@@ -138,6 +150,11 @@ class CueCorrectionService:
         self._connect = connect or pooled_connection
         self._external_writer = external_writer
         self._write_enabled = write_enabled or self._library_writes_tags
+
+    def _rating_writer(self, account_id: int):
+        from music_app.services.edit_tags_album_rating import AlbumRatingWriter
+
+        return AlbumRatingWriter(self._config, account_id)
 
     def _library_writes_tags(self, library_id: int) -> bool:
         if self._config.get("SHARED_LIBRARY_BROWSE_ONLY") is True:
@@ -408,7 +425,8 @@ class CueCorrectionService:
                 "content": content}).fetchone()["written"])
 
     def save_sheet_fields_to_image_album(self, *, program_id: int | None, sheet_fields: Mapping[str, str],
-                                         images: list[str] | None = None) -> dict[str, object]:
+                                         images: list[str] | None = None,
+                                         rated_by: int | None = None) -> dict[str, object]:
         """Save a sheet's album fields as an Edit Tags save of its image would, so the change shows on the card,
         in Album Details, search and the artist tree (owner, Sandbox1 2026-12-07: "Any tag change should be
         immediately seen in the app, regardless of the format"). The editor shows it at once optimistically.
@@ -420,10 +438,13 @@ class CueCorrectionService:
         ``images`` names the images when known (an Undo putting back the fields it changed); without a program only
         the images' album is saved. Returns the images and, per field it changed, the value it held before
         (``sheet_field_values``): nothing changed, nothing saved.
+
+        ``rated_by`` names the account that rated the album in the same Apply: its rating is written last, on the
+        album the tracks end in, so an album they join never keeps its own instead.
         """
         from music_app.services.cache import persist_structural_tag_edit_for_config
         from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
-        from music_app.services.scan_cache_persistence import select_scan_cache_adapter
+        from music_app.services.scan_cache_persistence import SaveTransactionHook, select_scan_cache_adapter
 
         if images is None:
             with self._connect(self._database_url) as connection:
@@ -465,6 +486,14 @@ class CueCorrectionService:
                 (program_id,),
             ).fetchall()
             retire_vacated_local_albums(connection, {(row["from_album_id"], row["to_album_id"]) for row in moves})
+            for row in rated:
+                self._rating_writer(rated_by).write_for_track(connection, row["track_id"], row["rating"])
+
+        rated: list[Mapping[str, object]] = []
+
+        def hold_the_typed_rating(connection) -> None:
+            if rated_by is not None and program_id is not None:
+                rated.extend(connection.execute(_RATED_TRACK_SQL, (rated_by, program_id)).fetchall())
 
         persist_structural_tag_edit_for_config(
             self._config,
@@ -472,7 +501,7 @@ class CueCorrectionService:
             previous_file_entries=previous,
             updated_file_entries=updated,
             changed_field_names=changed,
-            before_commit=sheet_tracks_follow_their_image,
+            before_commit=SaveTransactionHook(hold_the_typed_rating, sheet_tracks_follow_their_image),
         )
         return {"images": images, "before": before}
 
@@ -605,6 +634,15 @@ class CueCorrectionService:
             raise CueCorrectionError("Invalid CUE revision.")
 
         sheet_fields: dict[str, str] = {}
+        # Edit Tags' Album Rating is this account's own app rating: never a correction, a sheet's or a file's.
+        rates = kind == "metadata" and "album_rating" in payload
+        if rates:
+            from music_app.services.edit_tags_album_rating import parse_album_rating
+
+            try:
+                rating = parse_album_rating(payload["album_rating"])
+            except ValueError as error:
+                raise CueCorrectionError(str(error)) from error
         with self._connect(self._database_url) as connection:
             target = self._target(
                 connection,
@@ -628,7 +666,7 @@ class CueCorrectionService:
                 fields = payload.get("fields")
                 if (
                     not isinstance(fields, Mapping)
-                    or not fields
+                    or not (fields or rates)
                     or not set(fields).issubset(EDITABLE_METADATA_FIELDS)
                     or any(not isinstance(value, str) or len(value) > 4096 for value in fields.values())
                 ):
@@ -637,7 +675,7 @@ class CueCorrectionService:
                 corrections = self._metadata_corrections(
                     connection, library_id=library_id, program_id=target["program_id"],
                     fields_by_track={target["track_id"]: dict(fields)}, sheet_fields=sheet_fields,
-                )
+                ) if fields else []
 
             correction_id = None
             for track_id, correction_payload in corrections:
@@ -646,12 +684,19 @@ class CueCorrectionService:
                     track_id=track_id, kind=kind, payload=correction_payload)
                 if track_id == target["track_id"]:
                     correction_id = stored
+            if rates:
+                try:
+                    self._rating_writer(account_id).write_for_track(connection, target["track_id"], rating)
+                except psycopg.Error as error:  # the corrections above are rolled back with it
+                    _LOGGER.warning("Album rating save failed: %s", type(error).__name__)
+                    raise CueCorrectionError("The album rating could not be saved. Try again.") from error
         result = {"ok": True, "correction_id": correction_id}
         if sheet_fields:
             _SHEET_FIELDS_EXECUTOR.submit(
                 save_sheet_fields_in_background, self, program_id=target["program_id"], sheet_fields=sheet_fields,
+                **({"rated_by": account_id} if rates else {}),
             )
-        if self._write_enabled(library_id) and payload.get("write_source") is not False:
+        if corrections and self._write_enabled(library_id) and payload.get("write_source") is not False:
             from music_app.services.cue_external_writer import (
                 CueExternalWriteConflict,
                 CueExternalWriteService,

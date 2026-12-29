@@ -22,7 +22,7 @@ async function picture(page, bandCover, testInfo, name) {
   await bandCover.coveredRows.screenshot({ path: testInfo.outputPath(`band-cover-${name}-row.png`) });
 }
 
-async function expectOneCoveredTrack(bandCover, seeded) {
+async function expectOneCoveredTrack(bandCover, seeded, { wraps = false } = {}) {
   const covered = bandCover.coveredRows;
   await expect(bandCover.credits, 'only the cover of another band\'s song is named').toHaveCount(1);
   await expect(bandCover.credits).toHaveText(COVER_TEXT);
@@ -32,14 +32,25 @@ async function expectOneCoveredTrack(bandCover, seeded) {
   const read = await bandCover.readCoveredRow(covered);
   expect(read.title, 'the title stays as tagged').toBe(seeded.covered);
   expect(read.credit).toBe(COVER_TEXT);
-  expect(read.creditBox.left, 'the band follows the title').toBeGreaterThanOrEqual(read.titleBox.right);
-  expect(read.creditBox.top, 'on the title\'s line').toBeLessThan(read.titleBox.bottom);
-  expect(read.creditBox.bottom).toBeGreaterThan(read.titleBox.top);
+  const [first] = read.creditLines;
+  if (wraps) {
+    // The phone's line is too short for both: the band goes on below.
+    expect(read.creditLines.at(-1).bottom, 'the line wraps').toBeGreaterThan(read.titleBox.bottom + 4);
+  } else {
+    expect(read.creditLines, 'on one line').toHaveLength(1);
+    expect(first.left, 'the band follows the title').toBeGreaterThanOrEqual(read.titleBox.right);
+    expect(first.top, 'on the title\'s line').toBeLessThan(read.titleBox.bottom);
+    expect(first.bottom).toBeGreaterThan(read.titleBox.top);
+  }
   expect(read.creditColor, 'dimmed against the title').not.toBe(read.titleColor);
   // The title's own box cuts off what does not fit it.
-  expect(read.creditBox.right, 'whole, not cut off').toBeLessThanOrEqual(read.titleCell.right + 0.5);
-  expect(read.creditBox.top, 'inside its row').toBeGreaterThanOrEqual(read.row.top);
-  expect(read.creditBox.bottom, 'inside its row').toBeLessThanOrEqual(read.row.bottom);
+  for (const line of read.creditLines) {
+    expect(line.left, 'whole, not cut off').toBeGreaterThanOrEqual(read.titleCell.left);
+    expect(line.right, 'whole, not cut off').toBeLessThanOrEqual(read.titleCell.right + 0.5);
+    expect(line.bottom, 'whole, not cut off').toBeLessThanOrEqual(read.titleCell.bottom + 0.5);
+    expect(line.top, 'inside its row').toBeGreaterThanOrEqual(read.row.top);
+    expect(line.bottom, 'inside its row').toBeLessThanOrEqual(read.row.bottom);
+  }
 
   // The other seeded tracks show their plain titles and nothing else.
   for (const [why, title] of [['its own band\'s song', seeded.ownSong],
@@ -91,7 +102,7 @@ test.describe('FTC-MBID-027 phone band cover', () => {
           await trackModalActions.waitForLoadedSummary();
         });
         await stepLogger.step('Only the cover of another band\'s song names its band, after the title, dimmed', async () => {
-          await expectOneCoveredTrack(bandCover, seeded);
+          await expectOneCoveredTrack(bandCover, seeded, { wraps: true });
           await picture(page, bandCover, testInfo, 'phone');
         });
       } finally {

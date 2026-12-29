@@ -4,6 +4,7 @@ database."""
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live 
     ARTIST, TITLES, _file_title, _rows, edit_route)
 from tests.py.test_musicbrainz_corrections_postgres import BOX, _credit, _decide, _medium, _store_release
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
+from tests.py.test_queued_tag_save_of_renamed_songs_postgres import _hold, _wait_until_queued
 
 WRITTEN = f"{TITLES[0]}!"
 
@@ -78,6 +80,34 @@ def test_files_that_changed_places_unseen_leave_the_album_unwritten_and_say_why(
         route.setup_url, "select reason from library.local_album_musicbrainz_correction_failures")]
     assert reasons and all(reason.startswith(f"{Path(first).name} is no longer the file the library read")
                            for reason in reasons), reasons
+
+
+@pytest.mark.real_media_write_reservations
+def test_files_that_change_places_while_the_save_waits_are_refused_in_its_words_and_tried_again(waiting):
+    from music_app.services.media_write_reservations import REPLACED_ERROR
+
+    route, first, second, write = waiting
+    failures = "select reason from library.local_album_musicbrainz_correction_failures"
+    before = {path: Path(path).read_bytes() for path in route.entries}
+    held, written = _hold(first), []
+    writing = threading.Thread(target=lambda: written.append(write()), daemon=True)
+    writing.start()
+    try:
+        _wait_until_queued(route)  # past the writer's own look at the files
+        _change_places(first, second)
+    finally:
+        held.release()
+        writing.join(60)
+
+    assert written == [None], "nothing counts as written"
+    changed = {**before, first: before[second], second: before[first]}
+    assert {path: Path(path).read_bytes() for path in route.entries} == changed, "no file was written"
+    assert [row["reason"] for row in _rows(route.setup_url, failures)] == [REPLACED_ERROR]
+
+    _change_places(first, second)
+    assert write() == 1, "the change still waits, and is written once its own song is back"
+    assert (_file_title(first), _file_title(second)) == (WRITTEN, TITLES[1])
+    assert _rows(route.setup_url, failures) == []
 
 
 def test_files_that_changed_places_and_are_not_compared_yet_are_compared_before_the_write(waiting):

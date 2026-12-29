@@ -14,16 +14,23 @@ from collections.abc import Mapping
 USER_PROVENANCE = "user"
 RATING_ERROR = "Album Rating must be a whole number from 1 to 10, or empty."
 
-# One statement, bounded by the edited tracks: each one's album, the rating this account holds for it, and the
-# write of every rating that changes.
-_WRITE_SQL = """
+# The edited tracks, by their files' paths or (a track a CUE sheet plays has no file of its own) by their ids.
+_TRACKS_BY_PATH = """jsonb_to_recordset(%(typed)s::jsonb) as typed(track text, rating smallint)
+      join library.local_track_files files on files.private_path = typed.track and files.scan_cache_stale is false
+      join library.local_tracks tracks on tracks.id = files.track_id"""
+_TRACKS_BY_ID = """jsonb_to_recordset(%(typed)s::jsonb) as typed(track bigint, rating smallint)
+      join library.local_tracks tracks on tracks.id = typed.track"""
+
+
+def _write_sql(edited_tracks: str) -> str:
+    """One statement, bounded by the edited tracks: each one's album, the rating this account holds for it, and the
+    write of every rating that changes."""
+    return f"""
     with typed as (
       select distinct on (albums.id) albums.library_id, albums.album_key, albums.title, typed.rating
-      from jsonb_to_recordset(%(typed)s::jsonb) as typed(path text, rating smallint)
-      join library.local_track_files files on files.private_path = typed.path and files.scan_cache_stale is false
-      join library.local_tracks tracks on tracks.id = files.track_id
+      from {edited_tracks}
       join library.local_albums albums on albums.id = tracks.album_id
-      order by albums.id, typed.path
+      order by albums.id, typed.track
     ), changed as (
       select typed.*, held.rating as held_rating from typed
       left join app.album_ratings held on held.account_id = %(account_id)s and held.library_id = typed.library_id
@@ -72,13 +79,20 @@ class AlbumRatingWriter:
         if connection is None:
             with self._connect(self._url) as owned, owned.transaction():
                 return self.write(ratings, connection=owned)
+        return self._write(connection, _TRACKS_BY_PATH, {str(path): rating for path, rating in ratings.items()})
+
+    def write_for_track(self, connection, track_id: int, rating: int | None) -> list[dict[str, object]]:
+        """``write`` for one track of a CUE sheet, in ``connection``'s transaction."""
+        return self._write(connection, _TRACKS_BY_ID, {int(track_id): rating})
+
+    def _write(self, connection, edited_tracks: str, ratings: Mapping[object, int | None]) -> list[dict[str, object]]:
         from psycopg.types.json import Jsonb
 
         from music_app.services.log_history_postgres import append_many
 
-        changed = [dict(row) for row in connection.execute(_WRITE_SQL, {
+        changed = [dict(row) for row in connection.execute(_write_sql(edited_tracks), {
             "account_id": self.account_id, "provenance": USER_PROVENANCE,
-            "typed": Jsonb([{"path": str(path), "rating": rating} for path, rating in sorted(ratings.items())])})]
+            "typed": Jsonb([{"track": track, "rating": rating} for track, rating in sorted(ratings.items())])})]
         by_library: dict[int, list[dict[str, object]]] = {}
         for row in changed:
             by_library.setdefault(int(row["library_id"]), []).append(row)

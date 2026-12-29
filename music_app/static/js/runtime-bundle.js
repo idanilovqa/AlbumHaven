@@ -35903,9 +35903,10 @@ function albumTrackTitleText(title) {
 }
 
 
+
 function buildAlbumTrackCoverHtml(band) {
   const name = String(band || '').trim();
-  return name ? `<span class="album-track-table__cover-of">(${escapeHtml(name)} cover)</span>` : '';
+  return name ? `<span class="album-track-table__cover-of"> (${escapeHtml(name)} cover)</span>` : '';
 }
 
 
@@ -35928,6 +35929,7 @@ function applyAlbumTrackRows(root, trackRows) {
       const next = line ? line.nextElementSibling : titleText?.nextElementSibling || (titleText ? null : title.firstElementChild);
       if (next) next.insertAdjacentHTML('beforebegin', coverHtml);
       else title.insertAdjacentHTML('beforeend', coverHtml);
+      row.classList.add('album-track-table__row--covered');
     }
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
@@ -35965,6 +35967,8 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
 
   const latin = String(track.titleTransliteration || '').trim();
   if (latin) classes.push('album-track-table__row--latin');
+  const coverHtml = buildAlbumTrackCoverHtml(track.coverOfArtist);
+  if (coverHtml) classes.push('album-track-table__row--covered');
 
 
   const translation = String(track.titleTranslation || '').trim();
@@ -35989,7 +35993,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : titleText;
 
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${buildAlbumTrackCoverHtml(track.coverOfArtist)}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${coverHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
 
@@ -49229,7 +49233,13 @@ function normalizeUtilityLogHistoryRevision(value) {
 
 async function loadUtilityLogHistory(force = false) {
   const controller = getUtilityLogHistoryController();
-  if (state.utility.logHistoryLoaded && !force) { renderUtilityLogHistory(); return { revision: controller.getState().revision }; }
+  if (state.utility.logHistoryLoaded && !force) {
+
+
+    renderUtilityLogHistory();
+    await controller.refreshNavigation().catch(() => {});
+    return { revision: controller.getState().revision };
+  }
   if (controller.getState().loading) return state.utility.logHistoryLoadPromise;
   const owner = state.utility;
   owner.logHistoryLoadPromise = controller.refresh().then(() => ({ revision: controller.getState().revision })).catch(() => null).finally(() => { owner.logHistoryLoadPromise = null; });
@@ -49966,7 +49976,8 @@ function openUtilityLogHistoryTab(entryId = '') {
     const controller = getUtilityLogHistoryController();
 
 
-    if (!owner.logHistory?.length) controller.refreshNavigation().catch(() => {});
+
+    if (!owner.logHistory?.length && !owner.logHistoryLoaded) controller.refreshNavigation().catch(() => {});
     return controller.selectEvent(entryId).catch(() => null);
   };
   if (owner.activeTab !== 'log-history' && typeof confirmBackgroundAppearanceLeave === 'function'
@@ -64931,7 +64942,7 @@ const CUE_SHEET_FIELDS = ['album', 'album_artist', 'year', 'genre'];
 function applyCueSheetEditsToGallery(tagEditor, updates) {
   const album = tagEditor?.album;
   const sheet = Object.assign({}, ...Object.values(updates).map(fields => Object.fromEntries(
-    CUE_SHEET_FIELDS.filter(field => Object.prototype.hasOwnProperty.call(fields, field))
+    [...CUE_SHEET_FIELDS, 'album_rating'].filter(field => Object.prototype.hasOwnProperty.call(fields, field))
       .map(field => [field, fields[field]]),
   )));
   if (!album || !Object.keys(sheet).length) return false;
@@ -64976,13 +64987,20 @@ async function applyCueMetadataDrafts() {
     tagEditor.tracks || [],
     tagEditor.values || {},
   );
-  const corrections = Object.entries(updates).map(([identity, fields]) => {
+
+  const ratings = Object.values(updates).filter(fields => Object.hasOwn(fields, 'album_rating'));
+  const rating = ratings.at(-1)?.album_rating;
+  const sheetUpdates = Object.entries(updates)
+    .map(([identity, { album_rating: _rating, ...fields }]) => [identity, fields]);
+  const changed = sheetUpdates.filter(([, fields]) => Object.keys(fields).length);
+  const corrections = (changed.length ? changed : sheetUpdates.slice(0, 1)).map(([identity, fields], index) => {
     const track = tagEditor.tracks.find(item => cueEditorTrackIdentity(item) === identity);
     return {
       cue_segment_ref: identity,
       base_revision_sha256: track?.cue_structure?.base_revision_sha256
         || tagEditor.cueBaseRevision,
       fields,
+      ...(ratings.length && index === 0 ? { album_rating: rating } : {}),
     };
   });
   if (!corrections.length) return false;

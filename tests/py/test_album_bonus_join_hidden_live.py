@@ -20,6 +20,8 @@ from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
     _finish_live_reconciliation,
     watcher_repair_inventory,
 )
+from tests.py.live_route_scans import settle_background_writes
+from music_app.services import gallery_membership_catch_up
 from music_app.services.album_bonus_joins import songs_signature
 from music_app.services.album_separation_drain import drain
 
@@ -35,6 +37,9 @@ def _undo_join(fixture, library_id, event_type="album_bonus_join"):
         (joined,) = _logged(connection, library_id, event_type)
     undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
     assert asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None)) == {"undone": True}
+    # What the Undo queued ends here, never in a later test.
+    settle_background_writes()
+    gallery_membership_catch_up.wait_for_background_work()
 
 
 def _decide(connection, library_id, album, count):

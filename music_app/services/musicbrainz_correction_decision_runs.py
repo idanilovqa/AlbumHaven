@@ -17,7 +17,7 @@ from datetime import datetime
 from music_app.services.edits_queue_states import (
     DECIDED_FROM, LEFT_SECTION_SQL, READY_SQL, SECTION_OF, STORED_STATES, UNDONE_WAITED, WRITTEN, QueueFilter,
     in_queue_sql, left_section)
-from music_app.services.loose_track_states import keys_of, listed_keys, write_many
+from music_app.services.loose_track_states import keys_of, listed_keys
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
@@ -27,7 +27,7 @@ from music_app.services.musicbrainz_corrections_postgres import (
 from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_loose_track_edits import KIND as LOOSE_KIND
 from music_app.services.musicbrainz_loose_track_edits_postgres import (
-    DECIDE_NEXT_TRACKS_SQL,
+    decide_next_tracks,
 )
 from music_app.services.musicbrainz_one_file import CUE_KIND, SPLIT_KIND
 
@@ -258,7 +258,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
 
     def _decide_loose_tracks(self, connection, run: Mapping[str, object], now: datetime, *, decision: str | None,
                              states: Mapping[str, tuple[str, ...]]) -> tuple[bool, int, int | None]:
-        batch = write_many(connection, DECIDE_NEXT_TRACKS_SQL, {
+        batch = decide_next_tracks(connection, {
             "library_id": run["library_id"], "after": run["loose_track_id"], "limit": RUN_LOOSE_TRACKS,
             "sections": run["sections"], "loose_left": keys_of(run["states_left"]),
             "loose_keys": listed_keys() if run["states"] is None else keys_of(

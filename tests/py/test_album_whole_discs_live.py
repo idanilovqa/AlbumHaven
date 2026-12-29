@@ -104,6 +104,7 @@ def test_live_two_cut_titled_folders_are_one_album_of_two_named_discs_under_the_
             drain(fixture.config, connect=isolatedPostgres._connect)
             corrections.refresh(album_ids=[first["id"], second["id"]])
 
+    # Pressed after the scan and before the Gallery took it in: nothing but the Undo itself brings the disc there.
     _undo_join(fixture, library_id, "album_disc_join")
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert {event_type: [entry["action"] for entry in _logged(connection, library_id, event_type)]

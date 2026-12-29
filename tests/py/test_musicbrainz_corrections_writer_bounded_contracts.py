@@ -35,8 +35,8 @@ WRITTEN_TITLE = "Lantern Song"
 
 def _rows(result) -> int:
     """The rows a repository call returned: an album's rows and tracks, a page's albums, one settings row."""
-    if isinstance(result, tuple):  # kinds: (the kinds, the total)
-        return len(result[0]) + 1
+    if isinstance(result, int):  # rows_to_write: the total
+        return 1
     if isinstance(result, list):
         return len(result)
     if isinstance(result, dict):
@@ -68,7 +68,7 @@ def _counted_read(name):
     return read
 
 
-for _name in ("write_albums", "album_write", "auto_submit", "kinds", "sheet_catch_up", "one_file_sheet_albums"):
+for _name in ("write_albums", "album_write", "auto_submit", "rows_to_write", "sheet_catch_up", "one_file_sheet_albums"):
     setattr(_CountedRepository, _name, _counted_read(_name))
 
 

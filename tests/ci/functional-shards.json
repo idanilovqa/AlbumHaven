@@ -3778,6 +3778,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/editsQueueFilterLoose.spec.js",
+      "case": "FTC-MBID-072 the Edits Queue filter lists loose tracks' changes by their state in Grouped and Flat; To be written lists exactly the approved ones with the number Write to files shows; a search under a filter lists every change that qualifies, without the notice of a partial list",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/editsQueueSearch.spec.js",
       "case": "FTC-MBID-036 the Edits Queue search finds an applied change by a part of its album's Cyrillic title, whatever the case typed, and lists nothing else",
       "area": "problematic-files",
@@ -3790,6 +3798,14 @@
       "case": "FTC-MBID-043 the cover in the detail of an album listed by a MusicBrainz label opens full size, and Escape returns to the open detail",
       "area": "problematic-files",
       "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueSectionHeaders.spec.js",
+      "case": "FTC-UTIL-PROBLEMS-051 a section of the Edits Queue has its chevron left of its name, and closes and opens by mouse and keyboard without moving its header",
+      "area": "tag-edit",
+      "suite": "metadata-mutations"
     },
     {
       "config": "playwright.config.js",

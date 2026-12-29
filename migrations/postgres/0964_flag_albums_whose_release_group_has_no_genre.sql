@@ -23,16 +23,24 @@
 --    that none is a bonus disc; it now asks 0465's index, which holds only those. Its answer is the same.
 --
 -- Rollback: drop the four triggers and the functions, delete the flags of this reason (0393's triggers mark each
--- album they clear) and re-run 0440's mark_musicbrainz_bonus_disc_group.
+-- album they clear) and re-run 0440's mark_musicbrainz_bonus_disc_group. The reasons' check may keep the one added here.
 
-alter table library.musicbrainz_contribution_flags
-  drop constraint if exists musicbrainz_contribution_flags_reason_check;
-alter table library.musicbrainz_contribution_flags
-  add constraint musicbrainz_contribution_flags_reason_check
-  check (reason in ('missing_from_musicbrainz', 'owner_marked', 'musicbrainz_credit_differs',
-                    'musicbrainz_tracklist_malformed', 'musicbrainz_track_length_missing',
-                    'musicbrainz_lengths_differ', 'musicbrainz_incomplete', 'musicbrainz_no_matching_edition',
-                    'credit_repeats_artist', 'part_number_style', 'musicbrainz_genre_missing'));
+-- The check keeps the reasons it already allows, whichever migrations ran before, and allows this one too.
+do $$
+declare present text;
+begin
+  select pg_get_expr(conbin, conrelid) into present from pg_constraint
+  where conrelid = 'library.musicbrainz_contribution_flags'::regclass
+    and conname = 'musicbrainz_contribution_flags_reason_check';
+  if present is null then
+    raise exception 'musicbrainz_contribution_flags_reason_check is missing';
+  end if;
+  if position(quote_literal('musicbrainz_genre_missing') in present) = 0 then
+    alter table library.musicbrainz_contribution_flags drop constraint musicbrainz_contribution_flags_reason_check;
+    execute format('alter table library.musicbrainz_contribution_flags add constraint'
+      ' musicbrainz_contribution_flags_reason_check check ((%s) or reason = %L)', present, 'musicbrainz_genre_missing');
+  end if;
+end $$;
 
 -- The gallery card's rule (library_browse_postgres._album_genre_sql) for the release group's own names.
 create or replace function integration.musicbrainz_release_group_shows_genre(genres jsonb, tags jsonb)

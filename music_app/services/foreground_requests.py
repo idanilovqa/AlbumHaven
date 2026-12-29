@@ -77,7 +77,7 @@ _STEPS = (
     "status_watcher_health_read", "status_history_revision_read",
     # The Edits Queue's opening read (one took 15.6 s on 1 s of processor time, and nothing said in which part).
     "edits_queue_started", "edits_queue_settings_read", "edits_queue_searched", "edits_queue_loose_tracks_counted",
-    "edits_queue_review_counted", "edits_queue_applied_counted", "edits_queue_review_page_read",
+    "edits_queue_albums_counted", "edits_queue_review_page_read",
     "edits_queue_applied_page_read",
     "handler_finished",
 )

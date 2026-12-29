@@ -280,7 +280,7 @@ def test_the_next_page_and_the_row_jump_pass_over_albums_that_left(monkeypatch):
                                       through=through)["case"]
         return [album["album_key"] for album in found["albums"]], found["more"], found["reached"]
 
-    assert repository.kinds(section="applied")[0] == [{"kind": "case", "albums": 2, "rows": 2}]
+    assert repository.kinds(sections=("applied",))[0]["applied"] == [{"kind": "case", "albums": 2, "rows": 2}]
     assert page(through="scale::9") == (["scale::5"], True, False)
     assert page(after=("album 5", "scale::5"), through="scale::9") == (["scale::9"], False, True)
     assert page(through="scale::8")[2] is True, "a jump to an album that left does not page on"

@@ -79,7 +79,7 @@ RESPELLED = "Harbour Field (Deluxe Edition)"
 
 def _listed(service, repository):
     """rel-harbor's title and edition by the kind they are listed under, with their states; and each kind's count."""
-    kinds = {kind["kind"]: kind["rows"] for kind in repository.kinds(section="applied")[0]}
+    kinds = {kind["kind"]: kind["rows"] for kind in repository.kinds(sections=("applied",))[0]["applied"]}
     listed = {}
     for kind in kinds:
         page = service.edits_queue_page(section="applied", kind=kind, after=None, limit=50)

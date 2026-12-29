@@ -3562,6 +3562,67 @@ test('bounded interaction: the background read of a kind draws only its own plac
   });
 });
 
+test('bounded interaction: a kind that a held scroll bar brings onto the screen is listed once, however many rows the queue lists and however often it is crossed', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const reached = async (listedRows) => {
+    const counter = createInteractionCounter();
+    const rows = Array.from({ length: listedRows }, (_unused, index) => ({ ...CASE_ROW, track_number: index + 1,
+      current_value: `song ${index}`, proposed_value: `Song ${index}` }));
+    const opened = { section: 'all', write_count: listedRows, settings: APPLIED.settings, sections: { review: { kinds: [], pages: {} },
+      applied: { kinds: [{ kind: 'case', albums: 1, rows: listedRows }, { kind: 'spacing', albums: 1, rows: 1 }],
+        pages: { case: { albums: [{ ...ALBUM, rows }], next_after: null } } } } };
+    const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: opened },
+      [`GET ${kindPageUrl('spacing')}`]: { status: 200,
+        body: { albums: [{ ...ALBUM, album_key: 'sample', album_title: 'The Sample', rows: [{ ...CASE_ROW, kind: 'spacing' }] }], next_after: null } } });
+    const traffic = kindPageTraffic(context, { hold: 'spacing' });
+    const released = [];
+    // The scroll bar is held from the start, and the kind stands below the screen.
+    context.window.ProblematicFilesVirtualList = { visibleBottom: () => 900, keepRoomBelow() {}, barHeld: () => true,
+      afterBarReleased: (change) => released.push(change), keepPlaceBelow: (_node, change) => change(),
+      create: () => ({ render() {}, dispose() {}, reveal() {} }) };
+    let crossed = null;
+    const slot = { closest: () => ({}), getBoundingClientRect: () => ({ top: 5000, bottom: 5040, height: 40 }),
+      set outerHTML(markup) { counter.count('domMutations'); counter.count('markupBytes', markup.length); } };
+    context.IntersectionObserver = class {
+      constructor(callback) { this.callback = callback; }
+      observe(node) { if (node === slot) crossed = this.callback; }
+      disconnect() {}
+    };
+    const place = { getAttribute: () => 'spacing', getBoundingClientRect: slot.getBoundingClientRect };
+    const tables = { querySelectorAll: () => [], addEventListener() {},
+      querySelector: (selector) => (selector.includes('kind-body="spacing"') ? place : null) };
+    detail.querySelector = (selector) => {
+      if (selector === '.edits-queue-tables') return tables;
+      return selector.includes('kind-body="spacing"') ? slot : null;
+    };
+    context.installEditsQueueSelection = () => {};
+    await context.loadUtilityEditsQueue(true);
+    traffic.release();
+    await vm.runInContext("editsQueue.pageReads.get('applied:spacing')", context);
+    await settleEditsQueue();
+    assert.equal(typeof crossed, 'function', 'the kind waits for the bar');
+    const before = requests.length;
+    const measured = await counter.measure(async () => {
+      for (let time = 0; time < listedRows; time += 1) crossed([{ isIntersecting: false }]);
+      crossed([{ isIntersecting: true }]);
+      crossed([{ isIntersecting: true }]);
+      released.splice(0).forEach((change) => change());
+      await settleEditsQueue();
+      counter.count('requests', requests.length - before);
+    });
+    assert.equal(measured.domMutations, 1, 'listed as it was reached, and not again at the release');
+    return measured;
+  };
+  await measureScalePair({
+    id: 'js:runtime/musicbrainz-corrections.js#listEditsQueueKindOnceReached',
+    small: 1,
+    large: 500,
+    run: reached,
+    budgets: { requests: 0, domMutations: 1, markupBytes: 1700 },
+    growth: { metric: 'markupBytes', largeMinusSmallMax: 0 },
+  });
+});
+
 test('a release found by sound names itself, links to it and says how many songs are on it', async () => {
   const group = '33333333-3333-4333-8333-333333333333';
   const row = { field: 'release', label: 'Release', disc_number: 0, track_number: 0, current_value: '', proposed_value: group,

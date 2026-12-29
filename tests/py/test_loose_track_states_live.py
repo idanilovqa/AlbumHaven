@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import threading
 import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -183,6 +184,21 @@ def _setting(connection):
     return row["told"] or ""
 
 
+@contextmanager
+def _leased_again(url, backend):
+    """The pool's connection of this backend. The pool holds several and takes one back on a thread of its own."""
+    from music_app.services.postgres_connections import leased_connection
+
+    deadline = time.monotonic() + 30
+    while True:
+        with leased_connection(url) as connection:
+            if connection.info.backend_pid == backend:
+                yield connection
+                return
+        assert time.monotonic() < deadline, "the pool never handed it out again"
+        time.sleep(0.02)
+
+
 def test_live_nothing_of_a_write_that_failed_is_left_on_the_pooled_connection(watcher_repair_inventory):
     """Its error is the statement's own, and the transaction it was tried in goes on: the setting is gone with the
     savepoint, and the statements prepared for the connection still run, from the first of them to those prepared."""
@@ -209,11 +225,10 @@ def test_live_nothing_of_a_write_that_failed_is_left_on_the_pooled_connection(wa
     _agree(fixture, "an ordinary decision after writes that failed")
 
     with pytest.raises(DivisionByZero):
-        with leased_connection(fixture.setup_url) as connection:
-            assert connection.info.backend_pid == backend, "the pool hands out the same connection"
+        with _leased_again(fixture.setup_url, backend) as connection:
             write_many(connection, divided, {"by": 0})
-    with leased_connection(fixture.setup_url) as connection:
-        assert connection.info.backend_pid == backend and _setting(connection) == ""
+    with _leased_again(fixture.setup_url, backend) as connection:
+        assert _setting(connection) == ""
         assert write_many(connection, divided, {"by": 1})["written"] == 10
 
 

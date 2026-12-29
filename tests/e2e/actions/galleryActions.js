@@ -2032,21 +2032,26 @@ export class GalleryActions {
   // MusicBrainz requests the page sent meanwhile. A menu that is whole at once has one list, one size and no request.
   async watchAlbumContextMenuOpen(albumName) {
     const { page } = this.galleryPage;
-    const { contextMenu } = this.galleryPage.albumCard;
+    const { contextMenu, contextMenuEntrySelector } = this.galleryPage.albumCard;
     // The menu's element is made by its first use.
     await this.openAlbumContextMenu(albumName);
     await this.dismissAlbumContextMenu();
-    await contextMenu.evaluate((menu) => {
-      const shown = { entries: new Set(), sizes: new Set() };
+    // parity-check: allow-read-only-measurement-evaluate -- records the lists of entries and the sizes the menu shows; listens only
+    const observation = await contextMenu.evaluateHandle((menu, entrySelector) => {
+      const lists = [];
+      const sizes = [];
       const read = () => {
         if (menu.hidden || !menu.childElementCount) return;
-        shown.entries.add([...menu.querySelectorAll('button')].map((item) => item.textContent.trim()).join(' | '));
+        const list = Array.from(menu.querySelectorAll(entrySelector)).map((item) => item.textContent.trim());
+        if (!lists.some((known) => known.join(' | ') === list.join(' | '))) lists.push(list);
         const box = menu.getBoundingClientRect();
-        shown.sizes.add(`${Math.round(box.width)} x ${Math.round(box.height)}`);
+        const size = `${Math.round(box.width)} x ${Math.round(box.height)}`;
+        if (!sizes.includes(size)) sizes.push(size);
       };
-      new MutationObserver(read).observe(menu, { attributes: true, childList: true, subtree: true });
-      window.albumMenuShown = { shown, read };
-    });
+      const observer = new MutationObserver(read);
+      observer.observe(menu, { attributes: true, childList: true, subtree: true });
+      return { lists, sizes, read, stop: () => observer.disconnect() };
+    }, contextMenuEntrySelector);
     const requests = [];
     const record = (request) => {
       const { pathname } = new URL(request.url());
@@ -2057,10 +2062,11 @@ export class GalleryActions {
     // Longer than the request a late entry waited for took.
     await page.waitForTimeout(1500);
     page.off('request', record);
-    const shown = await page.evaluate(() => {
-      window.albumMenuShown.read();
-      const { entries, sizes } = window.albumMenuShown.shown;
-      return { entries: [...entries].map((list) => list.split(' | ')), sizes: [...sizes] };
+    // parity-check: allow-read-only-measurement-evaluate -- end the read-only MutationObserver capture
+    const shown = await observation.evaluate((menuShown) => {
+      menuShown.read();
+      menuShown.stop();
+      return { entries: menuShown.lists, sizes: menuShown.sizes };
     });
     await this.dismissAlbumContextMenu();
     return { ...shown, requests };

@@ -51,15 +51,18 @@ export class MusicBrainzInfoActions {
     return (await action.isDisabled()) ? '' : action.getAttribute('data-open-musicbrainz-url');
   }
 
-  // Opens the field's page as a click does, and gives the address of the tab it opened.
+  // Opens the field's page as a click does, and gives the address its new tab asks for; whether that site answers is
+  // not this app's.
   async openPageInNewTab() {
-    const page = this.dialog.dialog.page();
-    await page.context().route(/^https:\/\/musicbrainz\.org\//, (route) => route.fulfill({ status: 200, body: 'ok' }));
-    const [opened] = await Promise.all([page.context().waitForEvent('page'), this.dialog.openPage.click()]);
-    await opened.waitForURL(/^https:\/\/musicbrainz\.org\//);
-    const address = opened.url();
+    const context = this.dialog.dialog.page().context();
+    const [opened, asked] = await Promise.all([
+      context.waitForEvent('page'),
+      context.waitForEvent('request', (request) => request.isNavigationRequest()
+        && new URL(request.url()).hostname === 'musicbrainz.org'),
+      this.dialog.openPage.click(),
+    ]);
     await opened.close();
-    return address;
+    return asked.url();
   }
 
   async type(reference) {

@@ -609,6 +609,7 @@ class VirtualArtistGrid {
     this._touchScrollGestureTarget = null;
     this._scrollAnchorVisualPhase = 0;
     this._userScrollIntentGeneration = 0;
+    this._restingPlace = null;
     this._wheelIntentAt = -Infinity;
     this._deferredSetGroups = null;
     this._deferredAppends = [];
@@ -1513,6 +1514,7 @@ class VirtualArtistGrid {
         anchorBox: anchorCard ? 'card' : 'trigger',
         sectionOccurrenceKey: this.getRenderedSectionOccurrenceKey(anchorCardTrigger, this.containerEl),
         offsetTop: anchorRect.top - scrollRect.top,
+        ...(options.asShareOfCard ? this.cardShareAbove(anchorRect, scrollRect) : {}),
       };
     }
     const rows = Array.from(this.containerEl.querySelectorAll('.album-row[data-section-key][data-block-index]'));
@@ -1528,6 +1530,28 @@ class VirtualArtistGrid {
       blockIndex: String(anchorRow.getAttribute('data-block-index') || ''),
       offsetTop: anchorRect.top - scrollRect.top,
     };
+  }
+
+  // How much of a card is above the gallery's top as a share of its height: cards of another size keep the share,
+  // where the same distance could take the whole card out of sight.
+  cardShareAbove(cardRect, scrollRect) {
+    const above = scrollRect.top - cardRect.top;
+    const height = cardRect.bottom - cardRect.top;
+    return above > 0 && height > 0 ? { artworkFraction: above / height, offsetTop: 0 } : { artworkFraction: 0 };
+  }
+
+  // The place the gallery came to rest at, read once after a scroll and kept until the next. A change between the
+  // wide and the phone layout has already given the cards their new size when scripts hear of it: read then, the
+  // place is another album's.
+  keepRestingPlace() {
+    if (this._restingPlace || !(this.scrollEl?.scrollTop > 0)) return;
+    const place = this.captureScrollAnchor({ asShareOfCard: true });
+    if (place?.albumKey) this._restingPlace = place;
+  }
+
+  getRestingPlace() {
+    const place = this._restingPlace;
+    return place && this.sectionByRenderedKey?.has(place.sectionOccurrenceKey) ? place : null;
   }
 
   applyScrollAnchorVisualPhase(nextPhase) {
@@ -1945,6 +1969,10 @@ class VirtualArtistGrid {
       ? (semanticScrollAnchorIsCurrent ? options.semanticScrollAnchor : this.captureScrollAnchor())
       : null;
     this._absoluteScrollRestore = preservedAbsoluteScroll;
+    // A render that goes to a place of its own leaves the one the gallery rested at.
+    if (!preservedAnchor || (semanticScrollAnchorIsCurrent && preservedAnchor.albumKey !== this._restingPlace?.albumKey)) {
+      this._restingPlace = null;
+    }
     this._pinchSettlementAnchor = Number.isFinite(preservedAnchor?.artworkFraction) ? preservedAnchor : null;
     // Only a root gallery with earlier or later pages still to load can hold
     // empty space above or below its sections.
@@ -2605,6 +2633,7 @@ class VirtualArtistGrid {
     const ownsPendingAbsoluteRestore = Boolean(this._absoluteScrollRestore) && !isWheelScroll;
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) {
       this._pinchSettlementAnchor = null;
+      this._restingPlace = null;
       this._userScrollIntentGeneration += 1;
     }
     // A page request keeps the place the user sees, so it is made in this scroll's render frame, after the
@@ -2786,6 +2815,7 @@ class VirtualArtistGrid {
         this.stabilizeReflowAnchor(deferredReflowAnchor);
         return;
       }
+      this.keepRestingPlace();
       if (deferredSetGroups) return;
       // Renders during the scroll skipped the prefetch; the cards the user stopped on get it now.
       // A render that changes the range after measuring reschedules it for the new cards.

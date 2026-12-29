@@ -928,7 +928,8 @@ function initMobileNavigation() {
     syncLayout();
     syncMobileHome();
     if (virtualGrid) { virtualGrid.lastKey = ''; virtualGrid.recalculate(); }
-    renderArtistGroups({ preserveScroll: true });
+    const place = virtualGrid?.getRestingPlace?.();
+    renderArtistGroups({ preserveScroll: true, ...(place ? { semanticScrollAnchor: place } : {}) });
     restorePlayerAppearance();
     updatePlayerUi();
     if (typeof renderMobileHome === 'function') renderMobileHome();

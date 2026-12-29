@@ -2,6 +2,8 @@ import { expect, test } from '../support/baseFixtures.js';
 import {
   addLaterShiftClickChange,
   countShiftClickUndone,
+  describeShiftClickChange,
+  waitForLaterShiftClickChangeSearchable,
   createShiftClickFixture,
   removeShiftClickFixture,
   seedShiftClickChanges,
@@ -89,10 +91,29 @@ test('FTC-MBID-052 a Shift-click across two kinds takes the changes the page has
   });
 
   await stepLogger.step('The queue shows each selected change Undone; the one before, the deselected and the later one stay Applied', async () => {
-    const expectState = (kind, { album, released }, state) => queue.expectChangeState(kind, album, released, state);
+    // A change the queue does not show fails with what the page lists and what the library holds of it.
+    const expectState = async (kind, change, state) => {
+      try {
+        await queue.expectChangeState(kind, change.album, change.released, state);
+      } catch (error) {
+        const tab = queue.utilityEditsQueueTab;
+        // parity-check: allow-read-only-measurement-evaluate -- describes what the page lists, for the failure's message
+        const listed = await tab.tables.evaluate((tables, { kindGroup, row }) => ({
+          inert: tables.hasAttribute('inert'),
+          kinds: [...tables.querySelectorAll(kindGroup)].map((group) => (
+            `${group.dataset.editsQueueKindGroup} ${group.querySelectorAll(row).length}`
+            + `${/Loading…/.test(group.textContent) ? ' loading' : ''}`)),
+          text: tables.innerText.slice(0, 600),
+        }), tab.selectors).catch((failure) => `unreadable: ${failure.message}`);
+        const stored = await describeShiftClickChange(fixture, change.album).catch((failure) => `unreadable: ${failure.message}`);
+        throw new Error(`${error.message}\nSearch "${await tab.searchInput.inputValue().catch(() => '?')}" lists `
+          + `${JSON.stringify(listed)}\nThe library holds: ${stored}`);
+      }
+    };
     await expectState('case', fixture.capitals(FIRST - 1), 'Applied');
     await expectState('case', fixture.capitals(FIRST), 'Undone');
     await expectState('case', fixture.capitals(DESELECTED), 'Applied');
+    await waitForLaterShiftClickChangeSearchable(fixture, UNREAD);
     await queue.search(fixture.capitals(UNREAD).album);
     await expectState('case', fixture.capitals(UNREAD), 'Undone');
     await expectState('case', fixture.later(UNREAD), 'Applied');

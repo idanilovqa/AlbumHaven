@@ -456,6 +456,13 @@ def baseline_sql() -> str:
     return BASELINE_MIGRATION.read_text(encoding="utf-8")
 
 
+def test_no_two_migrations_make_a_temporary_table_of_one_name():
+    """A new database takes every migration in one transaction, where a table "on commit drop" stays until its end."""
+    made = [name for path in MIGRATIONS_DIR.glob("*.sql") for name in re.findall(
+        r"^create temp(?:orary)? table (?:if not exists )?(\w+)", path.read_text(encoding="utf-8"), re.MULTILINE | re.IGNORECASE)]
+    assert len(made) > 1 and sorted(made) == sorted(set(made))
+
+
 def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered():
     migration_names = sorted(
         path.name
@@ -477,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-360:] == [
+    assert migration_names[-365:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -831,13 +838,19 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0949_keep_what_a_selection_or_an_undo_covers.sql",
         "0950_store_the_flat_order_of_the_edits_queue.sql",
         "0951_let_a_join_follow_its_renamed_main_album.sql",
+        "0952_match_untagged_folders_with_musicbrainz.sql",
         "0954_list_damaged_audio_files_in_problematic_files.sql",
         "0955_look_up_songs_by_their_sound.sql",
         "0956_mark_albums_of_proposed_folder_moves.sql",
         "0957_show_one_edition_of_an_album_in_a_series.sql",
+        "0958_mark_albums_whose_musicbrainz_label_was_renamed.sql",
         "0959_index_albums_with_selected_covers.sql",
+        "0961_store_the_edits_queue_by_state.sql",
+        "0962_give_stored_songs_the_artist_beside_them.sql",
         "0963_queue_applied_joins_whose_songs_left.sql",
+        "0964_flag_albums_whose_release_group_has_no_genre.sql",
         "0966_store_discogs_genre_pill_names.sql",
+        "0967_ask_again_the_albums_release_rules_19_can_change.sql",
     ]
 
 

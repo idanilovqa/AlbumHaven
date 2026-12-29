@@ -366,6 +366,8 @@ def _applied_again(library) -> None:
         changed = {row["album_key"] for table in ("clears", "decisions") for row in connection.execute(
             f"delete from library.local_album_musicbrainz_correction_{table} returning album_key").fetchall()}
         library.corrections()._store_derived(connection, sorted(changed))
+        # As the background leaves them after a decision: one row for each of the states' totals.
+        library.corrections()._fold_state_counts(connection)
 
 
 def _clear(library) -> None:
@@ -383,6 +385,11 @@ def _queue_pages(library) -> None:
     first = library.json("GET", f"{_EDITS}/{library.state['kind']}", query=query)
     second = library.json("GET", f"{_EDITS}/{library.state['kind']}", query={**query, "after": first["next_after"]})
     assert first["albums"] and second["albums"] and first["albums"] != second["albums"]
+
+
+def _filter_counts(library) -> None:
+    found = library.json("GET", "/api/musicbrainz/corrections/edits/filter")
+    assert found["ready"] is True and found["counts"]
 
 
 def _flat_pages(library) -> None:
@@ -565,6 +572,7 @@ GROUPS = {
         "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue": (
             _nothing, lambda library: library.request("GET", _EDITS, query={"section": "all"})),
         "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page": (_waiting_kind, _queue_pages),
+        "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_filter": (_nothing, _filter_counts),
         "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page": (_nothing, _flat_pages),
         "py:routes/musicbrainz_corrections_asgi.py#list_correction_albums": (_nothing, _correction_pages),
         "py:routes/musicbrainz_corrections_asgi.py#get_album_correction": (_nothing, _album_row),
@@ -607,6 +615,119 @@ def _measure(library, setup, request) -> OperationCounts:
         request(library)
     settle_background_writes()
     return counts
+
+
+_GROWN = "albums.library_id = %(library_id)s and albums.title like 'Album %%'"
+_CHANGE = "library_id, album_key, field, disc_number, track_number, current_value, proposed_value"
+
+
+def _left_and_loose(library) -> None:
+    """What grows with a library beside its listed changes. Every waiting change is approved and, in a library that
+    writes its tags, still to be written; those of the grown albums are cleared too, so they left the queue and their
+    groups stay. Each grown album's track has a loose change: three approved, of the others every second a certain one
+    that left the queue, the rest waiting."""
+    params = {"library_id": library.library_id, "now": NOW}
+    waiting = (" from library.local_album_musicbrainz_correction_rows correction"
+               " join library.local_albums albums on albums.library_id = correction.library_id"
+               "  and albums.album_key = correction.album_key"
+               " where correction.library_id = %(library_id)s and correction.mode = 'review'")
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection, connection.transaction():
+        connection.execute(
+            "insert into library.library_root_settings (library_id, settings_payload)"
+            " values (%(library_id)s, jsonb_build_object('metadata_corrections', 'write_tags'))"
+            " on conflict (library_id) do update set settings_payload ="
+            "   library.library_root_settings.settings_payload || excluded.settings_payload", params)
+        approved = {row["album_key"] for row in connection.execute(
+            f"insert into library.local_album_musicbrainz_correction_decisions ({_CHANGE}, decision, decided_at)"
+            f" select {', '.join('correction.' + name for name in _CHANGE.split(', '))}, 'approved', %(now)s"
+            + waiting + " on conflict do nothing returning album_key", params).fetchall()}
+        connection.execute(
+            f"insert into library.local_album_musicbrainz_correction_clears ({_CHANGE}, cleared_at)"
+            f" select {', '.join('correction.' + name for name in _CHANGE.split(', '))}, %(now)s"
+            + waiting + f" and {_GROWN} on conflict do nothing", params)
+        tracks = (" from (select tracks.library_id, tracks.id, artists.name as artist, albums.title as album,"
+                  "              row_number() over (order by tracks.id) as place"
+                  "       from library.local_tracks tracks"
+                  "       join library.local_albums albums on albums.id = tracks.album_id"
+                  "       join library.local_artists artists on artists.id = albums.artist_id"
+                  f"       where {_GROWN}) stray")
+        connection.execute(
+            "insert into library.local_track_musicbrainz_matches (library_id, track_id, state, reason, compared_title,"
+            " compared_artist, compared_album, compared_seconds, matcher_version, observed_at)"
+            " select stray.library_id, stray.id, 'review', 'matched', 'Stray', stray.artist, stray.album, 200, 1, %(now)s"
+            + tracks + " on conflict do nothing", params)
+        connection.execute(
+            "insert into library.local_track_musicbrainz_corrections (library_id, track_id, field, state, current_value,"
+            " proposed_value, sort_title, flat_artist, flat_title, decision, decided_at, leaves_at)"
+            " select stray.library_id, stray.id, 'title', case when stray.place > 3 and stray.place %% 2 = 0 then 'certain'"
+            "        else 'review' end, 'Stray', 'Strays', lower(stray.artist) || ' stray', lower(stray.artist), 'stray',"
+            "        case when stray.place <= 3 then 'approved' end, case when stray.place <= 3 then %(now)s::timestamptz end,"
+            "        case when stray.place > 3 and stray.place %% 2 = 0 then '-infinity'::timestamptz else 'infinity' end"
+            + tracks + " on conflict do nothing", params)
+        library.corrections()._store_derived(connection, sorted(approved))
+        library.corrections()._fold_state_counts(connection)
+    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+_APPROVED = {"states": "state_approved"}
+
+
+def _filter_counts_with_loose(library) -> None:
+    counts = library.json("GET", "/api/musicbrainz/corrections/edits/filter")["counts"]
+    loose = [row for row in counts if row["kind"] == "loose_track"]
+    assert {row["state"]: row["rows"] for row in loose if row["rows"]}.get("state_approved") == 3
+    assert sum(row["left_rows"] for row in loose) > 0 and sum(row["left_rows"] for row in counts if row not in loose) > 0
+    library.state["approved_kind"] = max((row for row in counts if row not in loose and row["state"] == "state_approved"),
+                                         key=lambda row: row["rows"])["kind"]
+
+
+def _filtered_kind_pages(library) -> None:
+    query = {"section": "review", "limit": "50", **_APPROVED}
+    albums = library.json("GET", f"{_EDITS}/{library.state['approved_kind']}", query=query)["albums"]
+    tracks = library.json("GET", f"{_EDITS}/loose_track", query=query)["albums"]
+    assert albums and len(tracks) == 3
+
+
+def _filtered_flat_page(library) -> None:
+    page = library.json("GET", "/api/musicbrainz/corrections/flat", query={"limit": "50", **_APPROVED})
+    assert len(page["albums"]) > 3
+
+
+# The filter's reads, each under the entry of its route and within that entry's own limits.
+_FILTER_READS = {
+    "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_filter": _filter_counts_with_loose,
+    "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page": _filtered_kind_pages,
+    "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page": _filtered_flat_page,
+}
+
+
+def test_the_filters_reads_do_not_grow_with_the_loose_changes_or_with_the_groups_that_left_the_queue(library):
+    """The menu's totals, a filtered page of a kind and of the loose tracks, and a filtered Flat page read the same at
+    both sizes while the loose changes and the groups that left the queue grow with the library."""
+    results: dict[int, dict[str, OperationCounts]] = {}
+    for album_count in (SMALL, PRODUCTION):
+        library.grow(album_count)
+        _left_and_loose(library)
+        results[album_count] = {}
+        for interaction_id, request in _FILTER_READS.items():
+            counts = results[album_count][interaction_id] = _measure(library, _nothing, request)
+            print(f"{interaction_id} (filtered) at {album_count} albums: scanned_rows={counts.scanned_rows} "
+                  f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
+    failures = []
+    for interaction_id in _FILTER_READS:
+        entry = _checked_in_entries()[interaction_id]
+        growth = entry.get("growth") or {}
+        try:
+            measure_scale_pair(
+                interaction_id=interaction_id, small=SMALL, large=PRODUCTION,
+                run=lambda size, interaction_id=interaction_id: results[size][interaction_id],
+                budgets=entry.get("budgets") or {},
+                growth=(growth.get("metric"), growth.get("largeMinusSmallMax")), small_reads_by_key=True,
+                # The entry's own limits, and not its proof: that is the test the entry names.
+                registry={"interactions": [entry]})
+        except AssertionError as error:
+            failures.append(str(error))
+    assert not failures, "\n".join(failures)
 
 
 @pytest.mark.parametrize("group", sorted(GROUPS))

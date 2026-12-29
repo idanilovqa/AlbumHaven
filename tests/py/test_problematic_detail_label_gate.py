@@ -168,7 +168,7 @@ def test_live_only_a_current_unlabelled_item_clears_the_problem_reads(monkeypatc
         assert _live_answer(setup_url) == {}
 
     _state(setup_url, current, "ready")
-    for labelled in ('{"problem_reasons": ["Missing year", "MusicBrainz has no info"]}',
+    for labelled in ('{"problem_reasons": ["Missing year", "MBID: Album not found"]}',
                      '{"problem_reasons": ["Missing year"], "musicbrainz_artist_undecided": {}}',
                      '{"problem_reasons": [], "musicbrainz_album_key": "rel-cedar"}'):
         _item(setup_url, albums["cedar"], labelled)

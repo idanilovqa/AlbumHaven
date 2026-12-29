@@ -5,22 +5,25 @@ something else, and list an empty disc number apart from the track order; the ap
 match, a named track's beside its place. All are stored as an album is compared (musicbrainz_corrections_postgres.refresh), so the
 albums with a waiting change of a name, a year or a place are marked once per library, as a run (0456): the refresh
 takes the marks ten albums at a time, counts them in the run, and compares an album that fails again by itself.
+
+A second run marks the albums with an applied joined disc: their stored changes were made while the disc's songs were
+read as the album's own, and numbered them after its last song.
 """
 from __future__ import annotations
 
 from music_app.services.musicbrainz_correction_kinds import LOOKALIKE_MARKS
 
 REASON = "rules-21"
-_DUE_SQL = f"""
+JOINED_DISCS_REASON = "joined-disc-numbers"
+_ANY_DUE_SQL = f"""
     select libraries.id from library.libraries
+    cross join (values ('{REASON}'), ('{JOINED_DISCS_REASON}')) as wanted(reason)
     where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
-                      where earlier.library_id = libraries.id and earlier.reason = '{REASON}')
+                      where earlier.library_id = libraries.id and earlier.reason = wanted.reason)
+    limit 1;
 """
-_ANY_DUE_SQL = _DUE_SQL + " limit 1;"
-# A library with nothing to compare (every new one) is complete at once. Every change is read once per library.
-_MARK_SQL = f"""
-    with due as materialized ({_DUE_SQL}),
-    waiting as materialized (
+# The albums each run marks, of the libraries in ``due``. Every change is read once per library.
+_WAITING_SQL = """
       select distinct correction.library_id, correction.album_key
       from library.local_album_musicbrainz_correction_rows correction
       where correction.library_id in (select id from due)
@@ -28,12 +31,28 @@ _MARK_SQL = f"""
                ('album', 'album_artist', 'edition', 'year', 'title', 'artist', 'track_number', 'disc_number')
              or correction.field = 'disc_number' and correction.current_value in ('', '0')
              or correction.proposed_value ~ %(marks)s)
-    ), albums as materialized (
+"""
+_JOINED_DISCS_SQL = """
+      select distinct joins.library_id, joins.main_album_key as album_key
+      from library.album_bonus_joins joins
+      where joins.library_id in (select id from due)
+        and joins.state = 'joined' and joins.applied_at is not null and joins.bonus_disc is not null
+"""
+
+
+def _mark_sql(picked: str) -> str:
+    """Marks the ``picked`` albums as one run. A library with nothing to compare (every new one) is complete at once."""
+    return f"""
+    with due as materialized (
+      select libraries.id from library.libraries
+      where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
+                        where earlier.library_id = libraries.id and earlier.reason = %(reason)s)
+    ), waiting as materialized ({picked}), albums as materialized (
       select albums.id, albums.library_id from waiting
       join library.local_albums albums on albums.library_id = waiting.library_id and albums.album_key = waiting.album_key
     ), runs as (
       insert into library.musicbrainz_correction_refresh_runs (library_id, reason, total_albums, completed_at)
-      select due.id, '{REASON}', count(albums.id), case when count(albums.id) = 0 then now() end
+      select due.id, %(reason)s, count(albums.id), case when count(albums.id) = 0 then now() end
       from due left join albums on albums.library_id = due.id
       group by due.id
       returning id, library_id
@@ -50,4 +69,6 @@ def libraries_due(connection: object) -> bool:
 
 def mark_albums(connection: object) -> int:
     """Mark them, in the caller's transaction and under the corrections lock. Returns how many albums were marked."""
-    return connection.execute(_MARK_SQL, {"marks": f"[{LOOKALIKE_MARKS}]"}).rowcount
+    runs = ((REASON, _WAITING_SQL, {"marks": f"[{LOOKALIKE_MARKS}]"}), (JOINED_DISCS_REASON, _JOINED_DISCS_SQL, {}))
+    return sum(connection.execute(_mark_sql(picked), {"reason": reason, **values}).rowcount
+               for reason, picked, values in runs)

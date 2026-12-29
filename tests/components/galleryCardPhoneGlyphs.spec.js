@@ -25,8 +25,8 @@ async function mountPhoneCards(page, mode, { missing = false } = {}) {
   }
   await page.evaluate(([displayMode, missing]) => {
     const artboxHtml = missing
-      ? buildAlbumArtboxHtml({ state: 'missing', label: 'The Quiet Hours artwork unavailable. Album not found.',
-        actionHtml: buildSmallAlertHtml({ severity: 'error', message: 'Album not found' }) })
+      ? buildAlbumArtboxHtml({ state: 'missing', label: 'The Quiet Hours artwork unavailable. Files missing.',
+        actionHtml: buildSmallAlertHtml({ severity: 'error', message: 'Files missing' }) })
       : '<span class="album-artbox album-artbox--ready" style="display:block;width:100%;height:100%;background:#ddd"></span>';
     document.getElementById('gallery-fixture').innerHTML = buildGalleryCardHtml({
       identity: 'card-0', renderKey: 'card-0', albumKey: 'album-0', albumVersionKey: 'version-0', albumFallback: '{}',
@@ -79,7 +79,7 @@ for (const mode of ['cards', 'list']) {
 }
 
 for (const mode of ['cards', 'list']) {
-  test(`phone ${mode}: a missing album's triangle sits right above its "Album not found" alert, inside the cover`, async ({ page }) => {
+  test(`phone ${mode}: a missing album's triangle sits right above its "Files missing" alert, inside the cover`, async ({ page }) => {
     const card = await mountPhoneCards(page, mode, { missing: true });
     const [cover, triangle, notFound] = await Promise.all([card.locator('.album-card__artbox-trigger').boundingBox(),
       card.getByRole('button', { name: 'Duplicate files', exact: true }).boundingBox(), card.locator('.album-artbox__action .small-alert').boundingBox()]);

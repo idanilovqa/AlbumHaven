@@ -6,6 +6,7 @@ from datetime import datetime
 
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
+from music_app.services.loose_track_states import HELD_SQL, HOLD_TRACK_SQL
 from music_app.services.musicbrainz_corrections_postgres import leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _positive_id
 from music_app.services.musicbrainz_loose_tracks import JOB_KIND, LOOSE_TRACK_MATCHER_VERSION
@@ -72,11 +73,14 @@ _LOAD_SQL = _active_library_cte() + f"""
            coalesce(nullif(btrim({_TITLE}), ''), tracks.title) as title, coalesce(btrim({_ARTIST}), '') as artist,
            coalesce(btrim({_ALBUM}), '') as album, coalesce(btrim({_YEAR}), '') as year,
            coalesce(tracks.duration_seconds, 0) as duration_seconds,
+           regexp_replace(files.private_path, '^.*[/' || chr(92) || chr(92) || ']', '') as file_name,
+           files.private_path, roots.root_path,
            {LOOSE_FILE_SQL} as loose,
            {_LABEL} = 'Duplicate track outside album folder' or exists (
              select 1 from library.local_tracks songs where {_ORIGINAL}) as known_copy,
            {ORIGINALS_SQL} as originals,
            nullif(btrim({_SET_APART}), '') is not null as set_apart,
+           stored.untagged_folder_id is not null as of_folder,
            artist_match.artist_mbid::text as artist_mbid, remote.canonical_name as artist_name,
            jobs.reason <> 'manual_lookup' and stored.track_id is not null and stored.matcher_version = %(matcher_version)s
              and (stored.compared_title, stored.compared_artist, stored.compared_album, stored.compared_year,
@@ -90,6 +94,7 @@ _LOAD_SQL = _active_library_cte() + f"""
      and jobs.state = 'leased' and jobs.lease_owner = %(worker_id)s
     join library.local_track_files files on files.id = jobs.local_track_file_id and files.scan_cache_stale is false
     join library.local_tracks tracks on tracks.id = files.track_id
+    left join library.library_roots roots on roots.id = files.library_root_id
     left join library.local_artist_musicbrainz_matches artist_match
       on artist_match.library_id = tracks.library_id and artist_match.local_artist_id = tracks.artist_id
      and artist_match.state = 'matched'
@@ -112,10 +117,11 @@ _STORE_SQL = """
 """
 # A change no longer found goes, unless it was written or undone: those stay for their Undo and their days in the queue.
 # One found by the song's sound (0955) goes only for a certain match.
-_DROP_CHANGES_SQL = """
+_DROP_CHANGES_SQL = f"""{HOLD_TRACK_SQL}
     delete from library.local_track_musicbrainz_corrections
     where library_id = %(library_id)s and track_id = %(track_id)s and field <> all(%(fields)s::text[])
       and written_at is null and decision is distinct from 'undone' and (found_by = 'names' or %(state)s = 'certain')
+      and {HELD_SQL}
 """
 # A track is one item of the queue, so all its changes sort alike.
 _FLAT_NAMES = FLAT_NAMES_SQL.format(artist="%(artist)s::text", title="%(album)s::text")
@@ -144,13 +150,14 @@ _STORE_CHANGES_SQL = f"""
            {_FLAT_NAMES}
     from unnest(%(fields)s::text[], %(states)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
       as found(field, state, current_value, proposed_value)
+    order by found.field
     on conflict (library_id, track_id, field) do update
       set state = case when {_AFTER_UNDO} then 'review' else excluded.state end, after_undo = {_AFTER_UNDO},
           leaves_at = case when {_AFTER_UNDO} then 'infinity' else excluded.leaves_at end,
           current_value = excluded.current_value, proposed_value = excluded.proposed_value,
           sort_title = excluded.sort_title, flat_artist = excluded.flat_artist, flat_title = excluded.flat_title,
           decision = null, decided_at = null, found_by = 'names',
-          decided_by_account_id = null, written_at = null, put_back_at = null
+          decided_by_account_id = null, written_at = null, put_back_at = null, write_failed_at = null
       -- The same change found again keeps its decision and its time in the queue; an undone one is not proposed again,
       -- a written one the file shows stays for its Undo, and an old value still owed to the file is put back first.
       where not (

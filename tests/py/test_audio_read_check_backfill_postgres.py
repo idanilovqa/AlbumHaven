@@ -1,4 +1,4 @@
-"""The one-time pass behind "Damaged audio file" (migration 0954), on a dedicated isolated Postgres."""
+"""The one-time pass behind "Broken Files" (migration 0954), on a dedicated isolated Postgres."""
 
 from contextlib import contextmanager
 import os

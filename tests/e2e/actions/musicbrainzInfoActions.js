@@ -45,6 +45,30 @@ export class MusicBrainzInfoActions {
     await expect(this.dialog.helper).not.toHaveText('Verifying with MusicBrainz…');
   }
 
+  // The page the field's open action leads to; '' while the action is disabled.
+  async openedPage() {
+    const action = this.dialog.openPage;
+    return (await action.isDisabled()) ? '' : action.getAttribute('data-open-musicbrainz-url');
+  }
+
+  // Opens the field's page as a click does, and gives the address its new tab asks for; whether that site answers is
+  // not this app's.
+  async openPageInNewTab() {
+    const context = this.dialog.dialog.page().context();
+    const [opened, asked] = await Promise.all([
+      context.waitForEvent('page'),
+      context.waitForEvent('request', (request) => request.isNavigationRequest()
+        && new URL(request.url()).hostname === 'musicbrainz.org'),
+      this.dialog.openPage.click(),
+    ]);
+    await opened.close();
+    return asked.url();
+  }
+
+  async type(reference) {
+    await this.dialog.reference.fill(reference);
+  }
+
   async saveAndWait() {
     await expect(this.dialog.save).toBeEnabled();
     await this.dialog.save.click();

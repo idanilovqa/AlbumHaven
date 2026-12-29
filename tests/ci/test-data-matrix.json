@@ -46618,9 +46618,9 @@
       "writes": {
         "database": [
           "watcher publishes 4 owned albums (PF Missing Album <token>, B, C, Refresh) of artist PF Missing Artist <token>: library.local_artists/local_albums/local_tracks/local_track_files inserts via the targeted inventory mutation (music_app/services/scan_cache_persistence.py:636); polled through queryPersistedAlbumIdentity (utilityProblematicFiles.spec.js:178-196)",
-          "deleting the artist folder makes the watcher mark the files missing (library.local_track_files metadata update), listed as Album not found x3 (utilityProblematicFiles.spec.js:197-213)",
+          "deleting the artist folder makes the watcher mark the files missing (library.local_track_files metadata update), listed as Files missing x3 (utilityProblematicFiles.spec.js:197-213)",
           "afterEach cleanup: tests.e2e.support.watcherFixture marks the owned files deleted and calls library.confirm_missing_album_removal per album (deletes local_albums/local_tracks/local_track_files, updates library.libraries; migrations/postgres/0082_preserve_relations_for_missing_album_removal.sql) (tests/e2e/support/watcherFixture.py:10-71)",
-          "the action labels Re-scan / Keep as missing / Remove from library are only read, never clicked (utilityProblematicFiles.spec.js:254-256)",
+          "the action labels Keep / Remove from library are only read, never clicked (utilityProblematicFiles.spec.js:254-256)",
           "NOT TRACED: whether the watcher publication of these artless albums queues automatic cover refresh against the isolated provider (library.cover_provider_cache_entries rows, cover files in the owned folders)",
           "derived lazy caches while covers render: library.cover_references, app.generated_preview_inventory"
         ],
@@ -46651,7 +46651,7 @@
         "provesConsistency": false,
         "evidence": "the next cases see the baseline 706 PF rows (FTC-UTIL-PROBLEMS-016 asserts it, utilityProblematicFiles.spec.js:544), but the library.local_artists row for PF Missing Artist <token> is not removed by confirm_missing_album_removal (0082 deletes only albums/tracks/files) and possible cover cache rows are unchecked"
       },
-      "integrity": "case asserts populated summary/detail, 3 Album not found rows, selection stability through a watcher refresh (utilityProblematicFiles.spec.js:75-260); next case asserts 706 rows",
+      "integrity": "case asserts populated summary/detail, 3 Files missing rows, selection stability through a watcher refresh (utilityProblematicFiles.spec.js:75-260); next case asserts 706 rows",
       "processGroup": "own-app: restarts the app in afterEach through the managed lifecycle and drives the live watcher on the shared released media dir",
       "boundary": {
         "kind": "owned-bounded-cleanup",
@@ -77609,6 +77609,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicBrainzRemoteKinds.spec.js",
+    "case": "the kinds of remote info an album lacks stand apart under their headings, desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-remote-info-kinds"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicBrainzRemoteKinds.spec.js",
+    "case": "a phone names each track length and keeps the number beside the title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-remote-info-kinds"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicBrainzRemoteKinds.spec.js",
+    "case": "the kinds of remote info an album lacks stand apart under their headings, phone-390",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-remote-info-kinds"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
     "case": "an unchanged header with genres keeps Close and an open genre list when the details answer",
     "profile": null,
@@ -78424,7 +78469,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzLookups.spec.js",
-    "case": "G1: an album MusicBrainz has no info on shows its label and the album lookups",
+    "case": "G1: an album MusicBrainz has no release of shows its label and the album lookups",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78462,6 +78507,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-lookup-results-popup"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "the album menu holds MusicBrainz Info from its first frame, asks nothing and keeps its box",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-album-menu"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "MusicBrainz Info at 1440 px gives wide content its room and never scrolls sideways",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-dialog-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "MusicBrainz Info at 390 px gives wide content its room and never scrolls sideways",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-dialog-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "an ordinary form keeps the dialog's own width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-dialog-width"
     ],
     "ownerApproval": "approved"
   },
@@ -78649,6 +78754,36 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P1-02: on a phone (390 px) an album title and its edition are one row in Solid Black, the edition on its own line, and one Undo takes back both",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-title-and-edition-one-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P1-02: on desktop an album title and its edition are one row in Solid Black, the edition on its own line, and one Undo takes back both",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-title-and-edition-one-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "D2-04: on a phone (390 px) Grouped and Flat list the same changes, no row overlaps another, and a long new value takes at most two lines",
     "profile": null,
     "setupScope": "suite",
@@ -78815,6 +78950,21 @@
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "while the scroll bar is held Flat keeps its length through the rows that arrive, and lists them once it is let go",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-held-scroll-bar"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: a kind whose rows came while the scroll bar was held is listed when the held bar is pulled to it",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -87611,6 +87761,55 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
+    "case": "FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line under it, and an undecided artist says how many share the name",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:short-tags"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-album-not-found-one-tag-one-line",
+      "mbid-edition-missing-only-with-a-known-release-group",
+      "mbid-artist-undecided-short-text"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-short-tags"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/filesMissing.functional.spec.js",
+    "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "watcher:files-missing-kept-and-removed"
+    ],
+    "filesystemScenarios": [
+      "media-copy:files-missing"
+    ],
+    "expectedContracts": [
+      "files-missing-two-buttons-no-musicbrainz-tag",
+      "files-missing-kept-until-the-files-change",
+      "files-missing-removed-after-confirmation"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:files-missing-keep-remove",
+      "filesystemCopy": "media/cases/files-missing"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
     "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
     "profile": "functional-core",
@@ -88555,6 +88754,49 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:musicbrainz-tag-warnings-005"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: No writes nothing, Continue writes that song alone and keeps the match",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-006"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-one-song-artist-asks-first",
+      "mbtw-continue-keeps-match-as-tag-exception"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-006"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-007 Edit MusicBrainz ID is in the right-click menu of an album's card and of its page while no look up can run",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-007"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-edit-entry-without-look-ups"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-007"
     },
     "ownerApproval": "approved"
   },
@@ -90050,6 +90292,33 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/untaggedFolders.functional.spec.js",
+    "case": "FTC-MBID-055 a whole folder of untagged songs is an album by the names of its folders and files, also each work of a cycle, which a release corrects and Undo brings back, a folder in doubt is an album once it is a certain or approved release, and one that is no release stays loose",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "untagged-folders",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:untagged-folders"
+    ],
+    "filesystemScenarios": [
+      "media-copy:untagged-folders"
+    ],
+    "expectedContracts": [
+      "untagged-whole-release-is-its-album-until-undone",
+      "untagged-release-in-part-is-its-album-once-approved",
+      "untagged-songs-of-no-release-stay-loose"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:untagged-folders",
+      "filesystemCopy": "media/cases/untagged-folders"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
     "case": "FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept",
     "profile": "functional-core",
@@ -90232,6 +90501,33 @@
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-failed-kind",
       "filesystemCopy": "media/cases/edits-queue-failed-kind"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueFilter.spec.js",
+    "case": "FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chosen state and section with the numbers its menu shows, in Grouped and Flat; Undo all shown undoes only those, which are then listed under Undone; Clear filter lists the whole queue again, and so does a reload of the page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-filter",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-filter"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-state-and-a-section-list-exactly-their-changes-with-the-menus-numbers",
+      "grouped-and-flat-list-the-same-filtered-changes",
+      "undo-all-shown-undoes-only-the-listed-changes",
+      "clear-filter-lists-the-whole-queue-again",
+      "a-reload-opens-the-whole-queue-without-a-filter"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-filter",
+      "filesystemCopy": "media/cases/edits-queue-filter"
     },
     "ownerApproval": "approved"
   },
@@ -97891,6 +98187,34 @@
         "process": "restart"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-MBID-065 joining an album into another by its Album name leaves one card at Save, in search, on the artist's page and in the tree, also after a reload",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "join-leaves-one-card",
+    "databaseScenarios": [
+      "tag-edit:owned-album-joined-into-another"
+    ],
+    "filesystemScenarios": [
+      "media-copy:join-leaves-one-card"
+    ],
+    "expectedContracts": [
+      "join-shows-one-card-from-save",
+      "join-one-card-after-reload-search-and-tree"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:join-leaves-one-card",
+      "filesystemCopy": "media/cases/join-leaves-one-card"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -126244,6 +126568,37 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-070 two folders that are the two discs of one release are one album under its title, with both discs named, at PC width and at 390 px",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-two-discs-of-one-release"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "two-cut-titled-folders-one-card-under-the-release-title",
+      "both-discs-headed-by-their-musicbrainz-names",
+      "second-disc-songs-numbered-from-one-and-corrected",
+      "rescan-brings-no-second-card",
+      "log-history-names-the-joined-disc",
+      "title-correction-has-undo"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-070",
+      "filesystemCopy": "media/cases/ftc-mbid-070"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
     "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then \"…\" opening the rest over the page",
     "profile": "functional-core",
@@ -127050,6 +127405,284 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/bandCover.functional.spec.js",
+    "case": "FTC-MBID-026 Album Details names the original band after a covered track's title, dimmed, and after no other title",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "band-cover-desktop",
+    "databaseScenarios": [
+      "album-details:owned-band-cover-one-release"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "band-cover-after-title-dimmed",
+      "band-cover-only-for-another-bands-song",
+      "band-cover-on-the-title-line-in-view"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:band-cover-desktop"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-29",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group band-cover-desktop): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 1 release group, 1 release, 1 album decision with its track recordings, 4 recording cover rows and 3 work originals (tests/e2e/helpers/bandCoverFixture.js seedBandCoverFixture), removed in finally (removeBandCoverFixture)"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "the Band Cover Fixture release group, release and decision, and the band-cover-fixture recordings and works"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeBandCoverFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/bandCoverFixture.js removeBandCoverFixture"
+      },
+      "integrity": "Album Details names the seeded original band after the one covered track's title and after no other; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds a MusicBrainz release decision, its recordings' covered works and their original bands, which Album Details reads"
+      },
+      "evidence": [
+        "tests/e2e/specs/bandCover.functional.spec.js",
+        "tests/e2e/helpers/bandCoverFixture.js",
+        "music_app/services/musicbrainz_cover_credits_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the cover read is traced to TRACK_COVERS_SQL only; the in-process Album Details caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Band Cover Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "title": "Band Cover Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release group>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_recording_covers",
+            "key": {
+              "recording_mbid": "md5('band-cover-fixture-recording-<n>')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_work_originals",
+            "key": {
+              "work_mbid": "md5('band-cover-fixture-work-<n>')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/bandCover.functional.spec.js",
+    "case": "FTC-MBID-027 a phone's Album Details page names the original band after a covered track's title, dimmed, and after no other title",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "band-cover-phone",
+    "databaseScenarios": [
+      "album-details:owned-band-cover-one-release"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "band-cover-after-title-dimmed",
+      "band-cover-only-for-another-bands-song",
+      "band-cover-on-the-title-line-in-view"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:band-cover-phone"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-29",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group band-cover-phone): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 1 release group, 1 release, 1 album decision with its track recordings, 4 recording cover rows and 3 work originals (tests/e2e/helpers/bandCoverFixture.js seedBandCoverFixture), removed in finally (removeBandCoverFixture)"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "the Band Cover Fixture release group, release and decision, and the band-cover-fixture recordings and works"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeBandCoverFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/bandCoverFixture.js removeBandCoverFixture"
+      },
+      "integrity": "Album Details names the seeded original band after the one covered track's title and after no other; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds a MusicBrainz release decision, its recordings' covered works and their original bands, which Album Details reads"
+      },
+      "evidence": [
+        "tests/e2e/specs/bandCover.functional.spec.js",
+        "tests/e2e/helpers/bandCoverFixture.js",
+        "music_app/services/musicbrainz_cover_credits_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the cover read is traced to TRACK_COVERS_SQL only; the in-process Album Details caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Band Cover Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "title": "Band Cover Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release group>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_recording_covers",
+            "key": {
+              "recording_mbid": "md5('band-cover-fixture-recording-<n>')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_work_originals",
+            "key": {
+              "work_mbid": "md5('band-cover-fixture-work-<n>')"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/bandCoverFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
     "case": "FTC-GALLERY-HDR-001 on a desktop artist and series headers keep one name line, the count under it and no Family button on a series",
     "profile": "functional-core",
@@ -127551,14 +128184,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
-    "case": "phone cards: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover",
+    "case": "phone cards: a missing album's triangle sits right above its \"Files missing\" alert, inside the cover",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "phone cards: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover"
+      "phone cards: a missing album's triangle sits right above its \"Files missing\" alert, inside the cover"
     ],
     "ownerApproval": "approved"
   },
@@ -127566,14 +128199,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
-    "case": "phone list: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover",
+    "case": "phone list: a missing album's triangle sits right above its \"Files missing\" alert, inside the cover",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "phone list: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover"
+      "phone list: a missing album's triangle sits right above its \"Files missing\" alert, inside the cover"
     ],
     "ownerApproval": "approved"
   },
@@ -127634,6 +128267,81 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "an artist two letters away asks too"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "one song given another artist asks, naming that song's own MusicBrainz artist",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "one song given another artist asks, naming that song's own MusicBrainz artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "every song given another artist lists each MusicBrainz artist once, after the album's own changes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every song given another artist lists each MusicBrainz artist once, after the album's own changes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a song's artist one letter away keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a song's artist one letter away keeps the plain confirm"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a song given its MusicBrainz artist keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a song given its MusicBrainz artist keeps the plain confirm"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a song moved to another album with its artist keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a song moved to another album with its artist keeps the plain confirm"
     ],
     "ownerApproval": "approved"
   },
@@ -127724,6 +128432,141 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a later plain edit gets the plain confirm back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: a scroll bar held by the mouse and stopped is still held, until the button is let go",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scroll-bar-held-until-released"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: lists of rows of several heights keep their length while the bar is held, and the bar is never moved by the page",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-list-keeps-length"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: rows that came above the screen while the bar was held are listed at its release, and the rows on screen stay",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-rows-keep-place-at-release"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: last rows taller than the held list are clipped at its top, and none of them is squeezed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-rows-never-squeezed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: a long kind keeps the room of the page the server brings, so the held bar pulled anywhere over it shows rows",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-long-kind-shows-rows"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: the last kind listed under a bar held at the end of the queue leaves the queue at its end",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-queue-stays-at-its-end"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-READS: a kind listed at another width measures its row and its column names anew, and the kinds still loading take that room",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "queue-room-measured-at-new-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorAlbumChanged.spec.js",
+    "case": "TAG-EDITOR-CHANGED: an album changed under the open editor is told in its footer with Reload, and Apply stays off until the reload",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "tag-editor-album-changed-under-it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorAlbumChanged.spec.js",
+    "case": "TAG-EDITOR-CHANGED: a library change that leaves the album's tracks as they are shows no alert and keeps Apply",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "tag-editor-album-changed-under-it"
     ],
     "ownerApproval": "approved"
   },
@@ -128369,6 +129212,96 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a-detail-with-only-the-discogs-edition"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail header's name, artist and year stand at one gap in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "problematic-files-detail-header-spacing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail header's name, artist and year stand at one gap in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "problematic-files-detail-header-spacing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sectionHeaderChevron.spec.js",
+    "case": "on desktop (1440 px) a detail section's chevron stands left of its name on one line, open and closed, and nothing moves between the two",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-desktop-1440-px-a-detail-section-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sectionHeaderChevron.spec.js",
+    "case": "on desktop (1440 px) the track table's section header and the detail section's header both begin with the chevron",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-desktop-1440-px-the-track-table-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sectionHeaderChevron.spec.js",
+    "case": "on a phone (390 px) a detail section's chevron stands left of its name on one line, open and closed, and nothing moves between the two",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-390-px-a-detail-section"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sectionHeaderChevron.spec.js",
+    "case": "on a phone (390 px) the track table's section header and the detail section's header both begin with the chevron",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-390-px-the-track-table"
     ],
     "ownerApproval": "approved"
   },
@@ -129119,6 +130052,171 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-folder-moves"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on a phone (390 px) the filter shows only the chosen states and sections, with their numbers, and its buttons decide only those",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on a phone (390 px) the short cut beside Write to files shows only what it writes, and all of it again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on a phone (390 px) \"Selected\" shows the selection alone, and a change no longer selected leaves it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on desktop the filter shows only the chosen states and sections, with their numbers, and its buttons decide only those",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on desktop the short cut beside Write to files shows only what it writes, and all of it again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: on desktop \"Selected\" shows the selection alone, and a change no longer selected leaves it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: while the changes are still being counted the menu says so and shows no number",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-SOUND: on a desktop a saved release leaves the open queue by itself: an open dialog, the loaded pages, the selection and what is on screen stay",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-saved-release-leaves-the-open-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-SOUND: on a phone a saved release leaves the open queue by itself: an open dialog, the loaded pages, the selection and what is on screen stay",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-saved-release-leaves-the-open-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-SOUND: on a desktop the last kind closed at the page's end stays where it is when a release above it is saved",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-saved-release-leaves-the-open-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-SOUND: on a phone the last kind closed at the page's end stays where it is when a release above it is saved",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-saved-release-leaves-the-open-queue"
     ],
     "ownerApproval": "approved"
   }

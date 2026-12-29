@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from music_app.services.discogs_metadata import artist_name
+from music_app.services.discogs_metadata import credited_name
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
 
@@ -26,8 +26,8 @@ def _join_phrase(join: object) -> str:
 
 def _credit(artists: object) -> list[dict[str, object]]:
     parts = [artist for artist in artists or [] if isinstance(artist, Mapping)]
-    return [{"name": artist_name(artist.get("anv") or artist.get("name")),
-             "artist_name": artist_name(artist.get("name")),
+    return [{"name": credited_name(artist, artist.get("anv") or artist.get("name")),
+             "artist_name": credited_name(artist, artist.get("name")),
              "join_phrase": "" if index == len(parts) - 1 else _join_phrase(artist.get("join")),
              "discogs_artist_id": artist.get("id")}
             for index, artist in enumerate(parts)]

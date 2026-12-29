@@ -2028,6 +2028,50 @@ export class GalleryActions {
       && point.y >= last.y && point.y <= last.y + last.height;
   }
 
+  // An album's menu from the frame it opens: every list of entries and every size it showed while open, and the
+  // MusicBrainz requests the page sent meanwhile. A menu that is whole at once has one list, one size and no request.
+  async watchAlbumContextMenuOpen(albumName) {
+    const { page } = this.galleryPage;
+    const { contextMenu, contextMenuEntrySelector } = this.galleryPage.albumCard;
+    // The menu's element is made by its first use.
+    await this.openAlbumContextMenu(albumName);
+    await this.dismissAlbumContextMenu();
+    // parity-check: allow-read-only-measurement-evaluate -- records the lists of entries and the sizes the menu shows; listens only
+    const observation = await contextMenu.evaluateHandle((menu, entrySelector) => {
+      const lists = [];
+      const sizes = [];
+      const read = () => {
+        if (menu.hidden || !menu.childElementCount) return;
+        const list = Array.from(menu.querySelectorAll(entrySelector)).map((item) => item.textContent.trim());
+        if (!lists.some((known) => known.join(' | ') === list.join(' | '))) lists.push(list);
+        const box = menu.getBoundingClientRect();
+        const size = `${Math.round(box.width)} x ${Math.round(box.height)}`;
+        if (!sizes.includes(size)) sizes.push(size);
+      };
+      const observer = new MutationObserver(read);
+      observer.observe(menu, { attributes: true, childList: true, subtree: true });
+      return { lists, sizes, read, stop: () => observer.disconnect() };
+    }, contextMenuEntrySelector);
+    const requests = [];
+    const record = (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/api/musicbrainz/lookups/target')) requests.push(`${request.method()} ${pathname}`);
+    };
+    page.on('request', record);
+    await this.openAlbumContextMenu(albumName);
+    // Longer than the request a late entry waited for took.
+    await page.waitForTimeout(1500);
+    page.off('request', record);
+    // parity-check: allow-read-only-measurement-evaluate -- end the read-only MutationObserver capture
+    const shown = await observation.evaluate((menuShown) => {
+      menuShown.read();
+      menuShown.stop();
+      return { entries: menuShown.lists, sizes: menuShown.sizes };
+    });
+    await this.dismissAlbumContextMenu();
+    return { ...shown, requests };
+  }
+
   async chooseAlbumContextMenuItem(albumName, label) {
     await this.openAlbumContextMenu(albumName);
     await this.galleryPage.albumCard.contextMenuItem(label).click();

@@ -191,10 +191,10 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
     summaries = []
     for album_id, reason in [(first, "Mixed album metadata in one folder"),
                              (second, "Mixed album metadata in one folder"),
-                             (empty, "Empty audio file"),
-                             (canonical_empty, "Empty audio file"),
-                             (damaged, "Damaged audio file"),
-                             (short, "Damaged audio file")]:
+                             (empty, "Broken Files"),
+                             (canonical_empty, "Broken Files"),
+                             (damaged, "Broken Files"),
+                             (short, "Broken Files")]:
         rows = _query(connection, candidate_summary=True, selected_album_ids=True,
                       params={"album_ids": [album_id]})
         selected = [item for item in browse._problematic_album_projection_payloads(rows)
@@ -210,13 +210,54 @@ def test_physical_categories_real_sql_candidates_selection_and_detail(physical_c
                    for item in browse._problematic_album_projection_payloads(detail_rows)]
         assert len(details) == 1
         assert reason in details[0]["problem_reasons"]
-        if reason == "Damaged audio file":
+        if album_id in {damaged, short}:
             [row] = details[0]["track_problem_rows"]
             name = next(label for label, (identifier, _key) in owned.items() if identifier == album_id)
             assert row["filename"].startswith(name) and row["reasons"] == [reason], "the album lists the song by name"
     assert sum("Mixed album metadata in one folder" in item["problem_reasons"]
                for item in summaries) == 2
-    assert sum("Empty audio file" in item["problem_reasons"] for item in summaries) == 2
+    assert sum("Broken Files" in item["problem_reasons"] for item in summaries) == 4
+
+
+@pytest.mark.parametrize("code", ["empty-audio-file", "damaged-audio-file",
+                                  browse._encoded_problem_reason_identity("Empty audio file"),
+                                  browse._encoded_problem_reason_identity("Damaged audio file")])
+def test_a_file_excluded_before_the_labels_became_one_stays_excluded(physical_catalog, code):
+    """The stored rule is read as it is: nothing rewrites it, and only the file it names is hidden."""
+    connection, album, owned = physical_catalog
+    broken = {"cause": "HeaderNotFoundError", "tags_read": False}
+    for label, facts in (("Empty Excluded", {"size": 0}), ("Damaged Excluded", {"read_problem": broken}),
+                         ("Empty Listed", {"size": 0}), ("Damaged Listed", {"read_problem": broken})):
+        album(label, label.replace(" ", "-").lower(), **facts)
+    paths = {}
+    for label in owned:
+        file = connection.execute("""
+            select files.private_path, tracks.library_id from library.local_track_files files
+            join library.local_tracks tracks on tracks.id = files.track_id where tracks.album_id = %s
+        """, (owned[label][0],)).fetchone()
+        paths[label] = file["private_path"]
+        if label.endswith("Excluded"):
+            connection.execute("insert into library.ignored_repairs (library_id, repair_key) values (%s, %s)",
+                               (file["library_id"], f"{file['private_path']}::problem-file::{code}"))
+
+    def listed(label):
+        """The album's reasons as the list and as its open entry show them; None for an album not listed."""
+        summary_rows = _query(connection, candidate_summary=True, selected_album_ids=True,
+                              params={"album_ids": [owned[label][0]]})
+        detail_rows = _query(connection, params={"album_key": owned[label][1]})
+        summaries = [browse._problematic_album_summary_payload(item)
+                     for item in browse._problematic_album_projection_payloads(summary_rows)]
+        details = [browse._problematic_album_detail_payload(item)
+                   for item in browse._problematic_album_projection_payloads(detail_rows)]
+        return [payload and payload["problem_reasons"] for payload in (*summaries, *details)]
+
+    assert {label: listed(label) for label in owned} == {
+        "Empty Excluded": [None, None], "Damaged Excluded": [None, None],
+        "Empty Listed": [["Broken Files"]] * 2, "Damaged Listed": [["Broken Files"]] * 2}
+    stored = connection.execute("select repair_key from library.ignored_repairs where repair_key like %s",
+                                (f"%::problem-file::{code}",)).fetchall()
+    assert {f"{paths[label]}::problem-file::{code}" for label in owned if label.endswith("Excluded")} <= {
+        row["repair_key"] for row in stored}
 
 
 @pytest.mark.parametrize("physical_catalog", ["explain"], indirect=True)

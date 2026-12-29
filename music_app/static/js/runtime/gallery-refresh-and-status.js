@@ -503,6 +503,7 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;
+  if (typeof checkOpenTagEditorAlbumAfterLibraryChange === 'function') void checkOpenTagEditorAlbumAfterLibraryChange();
   pollStatusForLiveChange();
 }
 
@@ -574,13 +575,15 @@ const albumCoverReads = new Map();
 // Covers changed, here or on another page or device, and the change named its albums: only those the page holds
 // are read again. Whatever this cannot settle for certain loads the view, as a change that names nothing does.
 async function refreshAlbumsAfterCoverSave(albumKeys) {
-  const accepted = galleryAcceptsNamedCovers();
-  if (accepted && state.status?.covers_in_progress) {
+  const { covers_in_progress: searching, scan_in_progress: scanning, relations_in_progress: relating } = state.status || {};
+  // Whatever the page shows or does meanwhile: a cover the search found never loads the view by itself.
+  if (searching && !scanning && !relating) {
     albumKeys.forEach((key) => coverRunAlbumKeys.add(key));
     invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
     pollStatusForLiveChange();
     return;
   }
+  const accepted = galleryAcceptsNamedCovers();
   const openAlbum = getTrackModalElements().overlay?.hidden === false
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
   const openKey = openAlbum ? getAlbumRequestKey(openAlbum) : '';
@@ -3069,12 +3072,13 @@ async function pollStatus() {
     } else if (statusTreeRevision ? statusTreeRevision !== state.ui.appliedArtistTreeRevision : inventoryAdvanced) {
       state.ui.pendingArtistTreeRefresh = true;
     }
-    // A republished gallery (a MusicBrainz label for a split name, say) reloads the tree once.
+    // A republished gallery (a MusicBrainz label for a split name, say) asks for the tree, never for the view:
+    // a scan and a cover run publish too, and a pending view reload would refuse the read of their named covers.
     // Any change counts: the server's count restarts with its process.
     if (Number.isSafeInteger(knownGalleryProcessRevision)
       && Number.isSafeInteger(normalizedStatus.gallery_process_revision)
       && normalizedStatus.gallery_process_revision !== knownGalleryProcessRevision) {
-      state.ui.pendingInventoryMutationViewRefresh = true;
+      state.ui.pendingArtistTreeRefresh = true;
     }
     // A tree read answered pending asks again only now that a later publication is reported: the deferred root tree
     // and the inventory tree from this poll's own calls below, a view's tree through its resume.
@@ -3277,7 +3281,8 @@ async function pollStatus() {
     if (
       state.ui.pendingInventoryMutationViewRefresh
       && inventoryRefreshAllowed
-      && !coverBusyNow
+      // A cover search alone holds nothing back: a reload left pending would refuse the covers the search names.
+      && !(coverBusyNow && busyNow)
       && !state.busy
       // The reload would cancel a gallery page in flight: a later poll runs it.
       && !isRootGalleryPageRequestLoading()

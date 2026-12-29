@@ -236,7 +236,7 @@ def test_suggested_tag_apply_hydrates_verified_proposal_without_mutating_shared_
             events.append("albums")
             return [{"tracks": [{"path": track_path}, {"path": sibling_path}]}]
 
-        def build_track_file_entries_by_paths(self, paths):
+        def build_track_file_entries_by_paths(self, paths, *, as_scanned=False):
             assert paths == {track_path, sibling_path}
             events.append("entries")
             return {track_path: entry, sibling_path: {"path": sibling_path}}
@@ -2960,7 +2960,7 @@ def _keyed_repair_repository(track_path, keyed_reads):
         def __init__(self, _config):
             pass
 
-        def build_track_file_entries_by_paths(self, paths):
+        def build_track_file_entries_by_paths(self, paths, *, as_scanned=False):
             keyed_reads.append(("files", set(paths)))
             return {track_path: {"path": track_path, "title": "Mojibake Title", "album": "Album",
                                  "album_artist": "Artist"}}
@@ -6177,6 +6177,23 @@ def test_tag_save_writes_files_still_in_the_album_and_skips_one_that_moved(app, 
     assert [track["path"] for track in handled[0]["album"]["tracks"]] == [str(stays)]
     assert str(moved) not in handled[0]["requested_track_paths"]
     assert moved.read_bytes() == b"original tags"
+
+
+def test_a_save_asked_for_whole_changes_nothing_once_one_of_its_files_moved(app, asgi_app, monkeypatch, tmp_path):
+    from starlette.requests import Request
+
+    routes, stays, moved, stale = _moved_file_save(app, monkeypatch, tmp_path)
+    monkeypatch.setattr(routes, "handle_edit_tags_request", lambda **_options: pytest.fail("nothing to write"))
+    request = Request({"type": "http", "app": asgi_app, "method": "POST", "path": "/utilities/edit-tags",
+                       "headers": [], "query_string": b""})
+    payload, status = asyncio.run(routes.run_edit_tags_payload(request, {
+        "confirmed": True, "album": stale,
+        "updates": {str(stays): {"title": "Night Tide"}, str(moved): {"title": "Copper Bay"}},
+    }, history_scope=None, all_or_nothing=True))
+
+    assert status == 409 and payload["error_code"] == "tag_edit_files_moved"
+    assert payload["moved_files"] == ["02 - Moved.mp3"]
+    assert stays.read_bytes() == moved.read_bytes() == b"original tags"
 
 
 def test_tag_save_whose_every_file_moved_changes_nothing(app, asgi_app, monkeypatch, tmp_path):

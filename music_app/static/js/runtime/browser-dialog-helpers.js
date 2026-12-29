@@ -42,7 +42,7 @@ function showAppFormDialog(options = {}) {
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
-    modal.classList?.remove('app-form-reading', 'app-form-sheet'); submit.hidden = false;
+    modal.classList?.remove('app-form-reading', 'app-form-wide', 'app-form-sheet'); submit.hidden = false;
     submit.classList?.remove('ui-button--tonal'); submit.classList?.add('ui-button--primary'); sizeActions(false);
     const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
@@ -77,6 +77,8 @@ function showAppFormDialog(options = {}) {
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
   if (alternate) { alternate.textContent = options.alternateLabel; alternate.hidden = false; }
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
+  // width 'wide': a form with its actions at the reading form's width.
+  if (options.width === 'wide') modal.classList?.add('app-form-wide');
   if (typeof cancelBottomSheetExit === 'function') cancelBottomSheetExit(modal);
   modal.classList?.toggle?.('app-form-sheet', sheet);
   modal.hidden = false; modal.style.zIndex = '125';

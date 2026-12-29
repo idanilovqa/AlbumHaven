@@ -1,4 +1,4 @@
-"""The automatic album "MusicBrainz has no info" flag on real isolated PostgreSQL (D2, S5).
+"""The automatic album "MBID: Album not found" flag on real isolated PostgreSQL (D2, S5).
 
 Raised when a release lookup ends unresolved with no_title_match, cleared when the album
 later resolves; the library owner's own flags and decisions are never touched. Recorded outcomes
@@ -57,6 +57,12 @@ def test_only_a_no_title_match_raises_the_flag_and_the_owner_sees_that_album(mon
     # titled like Harbor Field with other tracks is never matched, and flags "Edition missing on MusicBrainz".
     assert _flags(setup_url) == [("rel-else", "automatic", "missing_from_musicbrainz"),
                                  ("rel-harbor", "automatic", "musicbrainz_no_matching_edition")]
+    # Only an album with a file is listed: one whose files are gone is "Files missing" alone.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_track_files (track_id, private_path)"
+            " select tracks.id, '/fixture/' || tracks.track_key || '.flac' from library.local_tracks tracks"
+            " where tracks.track_key like 'rel-else-%'")
     enrichment = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
     (row,) = enrichment.list_album_attention()

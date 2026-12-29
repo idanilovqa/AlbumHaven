@@ -1,4 +1,4 @@
-"""Where "MusicBrainz: artist undecided" keeps its suggestions (migration 0259)."""
+"""Where "MBID: Artist undecided" keeps its suggestions (migration 0259)."""
 from __future__ import annotations
 
 import json

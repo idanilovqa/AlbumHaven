@@ -6,11 +6,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from music_app.services.discogs_metadata import DiscogsMetadataClient
+from music_app.services.discogs_metadata import DiscogsMetadataClient, VARIOUS_ARTISTS_ID as VARIOUS_ARTISTS
 from music_app.services.musicbrainz_discogs_fallback import job_retry_delay
 
-# Discogs' own "Various" artist: a compilation's credit, never an artist's identity.
-VARIOUS_ARTISTS = 194
 _DERIVED_EVIDENCE = ["derived_from_album_matches"]
 
 

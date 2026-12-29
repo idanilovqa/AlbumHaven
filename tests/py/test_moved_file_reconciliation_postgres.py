@@ -1,7 +1,7 @@
-"""A moved file keeps its track, album and data; a deleted one stays "Album not found" (real Postgres).
+"""A moved file keeps its track, album and data; a deleted one stays "Files missing" (real Postgres).
 
 A folder or file moved to another path or library root used to read as a deletion plus a new file: the scan
-indexed the new path as new tracks and kept the old album and track as missing, a stray "Album not found" in
+indexed the new path as new tracks and kept the old album and track as missing, a stray "Files missing" in
 Problematic Files. The file's stored identity (volume and file ID) proves the move: the old rows take the new
 path, whether the scan that finds the new path also sees the old one gone or a later one does. A file deleted
 for good still stays listed until the user removes it.
@@ -22,7 +22,7 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 from tests.py.test_missing_album_reachability_postgres import _files, _gallery, _rate, _rating, _reconcile, _scan
 from tests.py.test_problematic_albums import _ready_problematic_index
 
-NOT_FOUND = "Album not found"
+NOT_FOUND = "Files missing"
 ARTIST = "Some Artist"
 _SHEET = """PERFORMER "Some Artist"
 TITLE "{title}"
@@ -78,7 +78,7 @@ def _moved(fixture, entry, folder, *, root):
 
 
 def _not_found(fixture):
-    """The "Album not found" entries of the persisted Problematic Files index, by album name."""
+    """The "Files missing" entries of the persisted Problematic Files index, by album name."""
     page = fixture.problematic.build_problematic_files_page(limit=200)
     assert page["projection_cache_status"] == "indexed"
     return sorted(item["name"] for item in page["items"] if NOT_FOUND in item["problem_reasons"])

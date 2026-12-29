@@ -38,6 +38,15 @@ from music_app.services.missing_album_auto_removal import remove_untouched_delet
 from music_app.services.moved_track_files import adopt_moved_files
 from music_app.services.musicbrainz_album_filing import FILED, not_filed_sql
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
+from music_app.services.untagged_folder_albums import (
+    BY_MATCH,
+    BY_NAMES,
+    held_after_edit,
+    held_album,
+    in_its_folders_album,
+    in_their_folders_albums,
+    with_folder_albums,
+)
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
 from music_app.services.cover_mutation import (
     CoverMutationEffect, CoverMutationFinalizationError, CoverMutationCommitUncertainError,
@@ -86,6 +95,7 @@ from music_app.services.ordered_cover_references import (
 )
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
 from music_app.services.edit_tag_timings import collect_persistence_stages, persistence_lap, persistence_stage
+from music_app.services.reread_album_names import rename_reread_albums
 from music_app.services.relation_projection_postgres import (
     RELATION_PROJECTION_BUILDER_VERSION,
     RELATION_PROJECTION_METADATA_KEY,
@@ -1569,6 +1579,7 @@ class PostgresScanCacheAdapter:
                 # later one see the file as it always was there.
                 adopt_moved_files(connection, _identities(file_cache.values()))
             lap("targeted.prepare")
+            file_cache = with_folder_albums(connection, file_cache)
             context_seed_paths = set(file_cache)
             stale_context_paths: set[str] = set()
             for stale_targets in stale_by_root.values():
@@ -1638,7 +1649,7 @@ class PostgresScanCacheAdapter:
                                 entry.get("album_artist") or entry.get("artist"),
                                 entry.get("album"),
                             )
-                            for entry in file_cache.values()
+                            for entry in in_their_folders_albums(file_cache).values()
                         ),
                         *(
                             (
@@ -1692,7 +1703,9 @@ class PostgresScanCacheAdapter:
             )
             file_cache = _with_kept_loose_albums(file_cache, membership_context)
             incoming_entries = dict(file_cache)
-            file_cache = {**membership_context, **file_cache}
+            # With the songs beside them: how many of a folder's are untagged decides whether its names count.
+            file_cache = with_folder_albums(
+                connection, {**membership_context, **file_cache}, stored=membership_context)
             existing_memberships = [
                 _row_mapping(row)
                 for row in connection.execute(
@@ -1748,6 +1761,13 @@ class PostgresScanCacheAdapter:
                     album_rows=album_rows,
                     featured_artist_rows=featured_artist_rows,
                     track_rows=track_rows,
+                )
+                rename_reread_albums(
+                    connection, album_rows, track_rows, file_cache,
+                    store_artists=lambda keys: _execute_pipeline_batches(
+                        connection, _upsert_local_artist_sql(preserve_existing_identity=True),
+                        [row for row in artist_rows if row["artist_key"] in keys],
+                    ),
                 )
                 _execute_semantic_local_album_key_adoptions(
                     connection,
@@ -3869,6 +3889,7 @@ class PostgresScanCacheAdapter:
             def inventory_rows(entries: dict[str, dict[str, object]]):
                 from music_app.services.user_titled_albums import titles_set_by_user_for_build
 
+                entries = with_folder_albums(connection, entries)
                 with titles_set_by_user_for_build(connection, entries.values()):
                     return _inventory_rows_of_a_build(entries)
 
@@ -4005,6 +4026,7 @@ class PostgresScanCacheAdapter:
             cancellation.check()
             for part in statistics.parts(artist_rows):
                 _execute_pipeline_batches(connection, _upsert_local_artist_sql(), part)
+            rename_reread_albums(connection, album_rows, track_rows, file_cache)
             _execute_semantic_local_album_key_adoptions(
                 connection,
                 album_rows,
@@ -6092,9 +6114,11 @@ def _file_cache_with_inferred_blank_album_memberships(
     Only the album containers that hold a blank-Album track are weighed, each
     against its own entries: the evidence `infer_blank_album_membership` reads.
     A file that lacks only its artist is grouped by its folder's album's artist and year
-    (`folder_album_identities`)."""
+    (`folder_album_identities`), and one with neither tag by its folder's matched release
+    (`untagged_folder_albums`)."""
     from music_app.services.album_local_membership import folder_album_identities
 
+    file_cache = in_their_folders_albums(file_cache)
     identities = folder_album_identities(file_cache.values())
     if identities:
         file_cache = {
@@ -6336,21 +6360,28 @@ def _whole_source_album_groups(connection, groups):
 
 
 def joined_album_name(entry: Mapping[str, object]) -> str:
-    """The album the entry's tag puts it on, "" for a loose track whose album the app filled in."""
-    return "" if keeps_loose_album(entry) else str(entry.get("album") or "").strip()
+    """The album the entry's tag, or its folder's release, puts it on, "" for a loose track whose album the app filled
+    in."""
+    return "" if keeps_loose_album(entry) else str(in_its_folders_album(entry).get("album") or "").strip()
 
 
 def is_on_no_album(entry: Mapping[str, object]) -> bool:
     return not joined_album_name(entry) or bool(normalize_exception_value(entry.get("exception_type")))
 
 
-def _take_stored_kept_album(path, kept, previous, updated) -> None:
-    """Both entries of one edited file with the ``kept_loose_album`` its stored entry holds (a loaded state may be
-    older), and the edited one with the label that says why it is on no album."""
+def _take_stored_kept_album(path, kept, previous, updated, *, folder_albums=None) -> None:
+    """Both entries of one edited file with the ``kept_loose_album`` and its folder's album as its stored entry holds
+    them (a loaded state may be older), and the edited one with the label that says why it is on no album."""
     for entries in (previous, updated):
-        entries[path] = {key: value for key, value in entries[path].items() if key != "kept_loose_album"}
+        entries[path] = {key: value for key, value in entries[path].items()
+                         if key not in ("kept_loose_album", BY_NAMES, BY_MATCH)}
         if kept:
             entries[path]["kept_loose_album"] = kept
+    for by, album in (folder_albums or {}).items():
+        if album:
+            previous[path][by] = album
+            if left := held_after_edit(by, album, previous[path], updated[path]):
+                updated[path][by] = left
     if kept:
         updated[path]["local_album_membership_problem"] = (
             KEPT_LOOSE_LABEL if keeps_loose_album(updated[path]) else missing_album_identity_tags(updated[path]))
@@ -6365,11 +6396,15 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
     rows = connection.execute("""
         with edited_files as materialized (
           select files.private_path, files.track_id,
-            files.metadata #>> '{scan_cache,file_entry,kept_loose_album}' as kept_loose_album
+            files.metadata #>> '{scan_cache,file_entry,kept_loose_album}' as kept_loose_album,
+            files.metadata #> '{scan_cache,file_entry,album_from_names}' as album_from_names,
+            files.metadata #> '{scan_cache,file_entry,album_from_folder}' as album_from_folder
           from library.local_track_files files
           where files.private_path=any(%s::text[]))
         -- Keyed by construction: each file's track, album and owner by id (offset 0 keeps each a lookup).
-        select edited_files.private_path, edited_files.kept_loose_album, tracks.id as track_id, tracks.album_id,
+        select edited_files.private_path, edited_files.kept_loose_album, edited_files.album_from_names,
+          edited_files.album_from_folder,
+          tracks.id as track_id, tracks.album_id,
           tracks.metadata as track_metadata,
           albums.album_key, owner.name as album_owner
         from edited_files
@@ -6384,7 +6419,8 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
     by_path = {str(Path(row["private_path"])): row for row in rows}
     for path in paths:
         if (row := by_path.get(str(Path(path)))) is not None:
-            _take_stored_kept_album(path, row.get("kept_loose_album"), previous, updated)
+            _take_stored_kept_album(path, row.get("kept_loose_album"), previous, updated,
+                                    folder_albums={by: row.get(by) for by in (BY_NAMES, BY_MATCH)})
     delta_fields = _structural_changed_fields(previous, updated)
     track_fields = {}
     for path in paths:
@@ -7331,7 +7367,7 @@ def _inventory_rows_from_albums(
     list[dict[str, object]],
 ]:
     from music_app.services.album_local_membership import (
-        NO_ALBUM_ARTIST, missing_album_identity_tags, rejected_local_album_paths)
+        artist_tag_missing, missing_album_identity_tags, rejected_local_album_paths)
 
     # A blank-Album track its album holds by sibling inference
     # (_file_cache_with_inferred_blank_album_memberships) is that album's member, never "Missing album":
@@ -7346,8 +7382,11 @@ def _inventory_rows_from_albums(
     # while its tags as read and its own track artist name none.
     lacking = {
         str(Path(str(entry.get("path") or key))) for key, entry in file_cache.items()
-        if isinstance(entry, dict) and entry.get("album_artist") in NO_ALBUM_ARTIST
-        and missing_album_identity_tags(entry) == "Missing artist"
+        if isinstance(entry, dict) and (
+            artist_tag_missing(entry.get("album_artist"))
+            and (held_album(entry) or missing_album_identity_tags(entry) == "Missing artist")
+            # A placeholder a ripping program wrote in another language, which its folder's album replaces.
+            or held_album(entry) and in_its_folders_album(entry).get("album_artist") != entry.get("album_artist"))
     }
     without_artist = {
         path: album.album_artist
@@ -7356,6 +7395,7 @@ def _inventory_rows_from_albums(
     }
 
     def membership_entry(key: str, entry: dict[str, object]) -> dict[str, object]:
+        entry = in_its_folders_album(entry)
         if without_artist and (path := str(Path(str(entry.get("path") or key)))) in without_artist:
             return {**entry, "album_artist": without_artist[path]}
         held_album_name = (
@@ -7568,11 +7608,14 @@ def _inventory_rows_from_albums(
             file_entry = file_entries_by_path.get(track_key) or {}
             private_path = str(file_entry.get("path") or track_key).strip()
             represented_private_paths.add(private_path)
-            # A song without an artist tag is grouped by its album's artist, and stored under none of its own.
+            # A song without an artist tag is grouped by its album's artist, and stored under none of its own, or
+            # under the one its folder's album gives it.
+            shown_entry = in_its_folders_album(file_entry)
+            named_by_folder = shown_entry.get("artist") != file_entry.get("artist")
             track_artist_name = _text_or_none(
-                file_entry.get("artist") or "Unknown Artist" if track_key in without_artist
+                shown_entry.get("artist") or "Unknown Artist" if track_key in without_artist
                 else getattr(track, "artist", None) or getattr(album, "album_artist", None))
-            raw_track_artist_names = file_entry.get("artists")
+            raw_track_artist_names = shown_entry.get("artists")
             attached_track_artist_names = (
                 _deduped_artist_names(list(raw_track_artist_names))
                 if isinstance(raw_track_artist_names, (list, tuple))
@@ -7584,7 +7627,7 @@ def _inventory_rows_from_albums(
                 else track_artist_name
             )
             # A missing artist is nobody's guest part on the album.
-            guest_names = [] if track_key in without_artist else attached_track_artist_names
+            guest_names = [] if track_key in without_artist and not named_by_folder else attached_track_artist_names
             track_artist_names.extend(guest_names)
             for attached_artist_name in guest_names:
                 if owner_name and same_artist_credit_spelling(owner_name, attached_artist_name):
@@ -12645,7 +12688,7 @@ def _targeted_missing_candidates_sql() -> str:
                   library.local_track_files.metadata ->> 'library_root_id'
                 ) = %(root_id)s
             -- A row written before the scan cache recorded its source is the scan's own, as the full scan's
-            -- candidates take it; otherwise a folder deleted outside the app never reaches "Album not found".
+            -- candidates take it; otherwise a folder deleted outside the app never reaches "Files missing".
             and coalesce(nullif(btrim(library.local_track_files.metadata #>> '{scan_cache,source}'), ''), %(source)s)
               = %(source)s
             and library.local_track_files.private_path

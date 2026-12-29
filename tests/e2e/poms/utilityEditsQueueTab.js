@@ -21,6 +21,12 @@ export class UtilityEditsQueueTab extends BasePage {
     this.searchInput = this.controls.locator('input[type="search"]');
     this.searchClearButton = this.controls.locator('[data-search-clear]');
     this.tables = page.locator('.edits-queue-tables');
+    // The filter: its button in the controls line, its menu of states and sections, and the line over a filtered list.
+    this.filterButton = this.controls.getByRole('button', { name: 'Filters', exact: true });
+    this.filterMenu = page.getByRole('listbox', { name: 'Filters' });
+    this.filteredLine = page.locator('[data-edits-queue-filtered]');
+    this.filterClearButton = this.filteredLine.getByRole('button', { name: 'Clear filter', exact: true });
+    this.stateBadges = page.locator(`${ROW} [data-cdt-column="actions"] .ui-status-badge`);
     this.clearAppliedButton = page.locator('[data-edits-queue-clear-applied]');
     // Undo in the controls line: the whole queue, or the selection with its number.
     this.undoSelectionButton = page.locator('[data-edits-queue-top-action="undo"]');
@@ -41,6 +47,7 @@ export class UtilityEditsQueueTab extends BasePage {
     // For read-only measurements in the page: a row, and the cells every row fills in.
     this.selectors = {
       row: ROW,
+      kindGroup: KIND_GROUP,
       controls: '.edits-queue-controls',
       filledCells: ['artist', 'album', 'field', 'change'].map((column) => `[data-cdt-column="${column}"]`),
     };
@@ -48,6 +55,15 @@ export class UtilityEditsQueueTab extends BasePage {
 
   kindGroup(kind) {
     return this.page.locator(`${KIND_GROUP}[data-edits-queue-kind-group="${kind}"]`);
+  }
+
+  // A choice of the filter's menu, by the name it starts with (its number follows).
+  filterOption(name) {
+    return this.filterMenu.getByRole('option', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}`, 'u') });
+  }
+
+  filterNumber(name) {
+    return this.filterOption(name).locator('.utility-problem-filter-count');
   }
 
   kindRows(kind) {
@@ -62,6 +78,20 @@ export class UtilityEditsQueueTab extends BasePage {
   // A row's state badge beside its buttons (Applied, Undone).
   rowStateBadge(row) {
     return row.locator('[data-cdt-column="actions"] .ui-status-badge');
+  }
+
+  // The state badges of a kind's rows.
+  kindStateBadges(kind) {
+    return this.rowStateBadge(this.kindGroup(kind));
+  }
+
+  // A track order row's line that opens its list, and the moves listed there: those of the layout on screen.
+  trackOrderSummary(row) {
+    return row.locator('.edits-queue-order > summary').filter({ visible: true });
+  }
+
+  trackOrderMoves(row) {
+    return row.locator('.edits-queue-order__moves > li').filter({ visible: true });
   }
 
   // Where a row takes a press for the selection: a cell without a button.

@@ -36,6 +36,10 @@ EVENTS = {
     "album_bonus_join": "Bonus songs joined to album",
     "album_bonus_join_ended": "Bonus songs no longer joined",
     "album_bonus_join_undo": "Bonus songs put back on their album",
+    # The same of a whole disc of the album's release (album_bonus_joins.is_full_disc).
+    "album_disc_join": "Disc joined to album",
+    "album_disc_join_ended": "Disc no longer joined",
+    "album_disc_join_undo": "Disc put back on its album",
 }
 # A field as its change reads in the entry.
 _FIELD_LABELS = {"album": "Album", "edition": "Edition", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",

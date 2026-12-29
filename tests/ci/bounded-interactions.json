@@ -4231,6 +4231,28 @@
       "alreadyShown": true
     },
     {
+      "id": "js:runtime/edits-queue-filter.js#openEditsQueueFilter",
+      "action": "Opening the Edits Queue's filter menu reads its counts",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/edits-queue-filter.js#openEditsQueueFilter:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/edits-queue-filter.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/edits/filter"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/gallery-card-component.js#schedule",
       "action": "requestAnimationFrame timers installed by schedule",
       "entrypoints": [
@@ -6971,6 +6993,28 @@
       "rollback": "Test-only contract; MusicBrainz Info is unchanged. Reverting removes the test and returns this entry to unproven hazards, which the guard rejects."
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#changeEditsQueueRows",
+      "action": "The Edits Queue's loaded rows changed in place, then the queue's counts read once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#changeEditsQueueRows:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/edits"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#clearEditsQueueApplied",
       "action": "Clear applied in the Edits Queue: one request clears the applied section, then the queue is read again",
       "entrypoints": [
@@ -7484,9 +7528,8 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#sendEditsQueueDecisions",
-      "action": "The decisions on given rows, then the queue's counts read once",
+      "action": "The decisions on given rows, 500 a request",
       "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:readEditsQueueJson",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueDecisions:request:sendEditsQueueChange"
       ],
       "owners": [
@@ -7500,8 +7543,7 @@
       "proof": "static",
       "requestOwnership": {
         "allowed": [
-          "/api/musicbrainz/corrections/rows/*",
-          "/api/musicbrainz/corrections/edits"
+          "/api/musicbrainz/corrections/rows/*"
         ],
         "forbidden": []
       }
@@ -7607,6 +7649,38 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#listEditsQueueKindOnceReached",
+      "action": "While the scroll bar is held, a kind whose first rows wait below the screen is listed as soon as the bar brings it there, once: its page is read already, and it takes the room it had",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#listEditsQueueKindOnceReached:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 500
+      },
+      "budgets": {
+        "requests": 0,
+        "domMutations": 1,
+        "markupBytes": 1700
+      },
+      "growth": {
+        "metric": "markupBytes",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: a kind that a held scroll bar brings onto the screen is listed once, however many rows the queue lists and however often it is crossed",
+      "performanceTargets": [],
+      "rollback": "List a kind's first rows only once the held bar is let go (remove listEditsQueueKindOnceReached); this entry is removed with it."
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds",
       "action": "The open Edits Queue kinds the opening left out fill in by themselves: one read on its way at most, in the order shown, a kind in view first; a read is one section's first page of one kind (50 albums at most), so the chain is at most one read per kind and section, whatever the queue holds, and it ends when the Edits Queue is left",
       "entrypoints": [
@@ -7639,28 +7713,6 @@
       "testIdentity": "bounded interaction: the background read of a kind draws only its own place and is the only read on its way, however many rows the queue lists",
       "performanceTargets": [],
       "rollback": "Read every open kind's first page with the opening again (edits_queue_sections without _first_screen_kinds) and remove watchEditsQueueUnreadKinds; this entry is removed with it."
-    },
-    {
-      "id": "js:runtime/musicbrainz-lookups.js#appendAlbumMenuMusicBrainzInfoItem",
-      "action": "Read one album's target by its key when its menu opens, to word and add MusicBrainz Info",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-lookups.js#appendAlbumMenuMusicBrainzInfoItem:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-lookups.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/lookups/target"
-        ],
-        "forbidden": []
-      }
     },
     {
       "id": "js:runtime/musicbrainz-lookups.js#dismissMusicBrainzLookupBatch",
@@ -9602,12 +9654,11 @@
     },
     {
       "id": "js:runtime/problematic-files-virtual-list.js#pressBar",
-      "action": "While a scroll bar is held: four listeners tell when it is let go, once; the lists then draw in the next frame",
+      "action": "While a scroll bar is held: three listeners tell when it is let go, once; the lists then draw in the next frame",
       "entrypoints": [
         "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointercancel",
         "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointermove",
-        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointerup",
-        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:scrollend"
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#pressBar:event:pointerup"
       ],
       "owners": [
         "music_app/static/js/runtime/problematic-files-virtual-list.js"
@@ -15019,14 +15070,32 @@
         "py:music_app/routes/api_wave_a_asgi_routes.py#keep_missing_album:route:POST /api/library/albums/{album_key:path}/keep-missing"
       ],
       "owners": [
-        "music_app/routes/api_wave_a_asgi_routes.py"
+        "music_app/routes/api_wave_a_asgi_routes.py",
+        "music_app/services/missing_album_removal_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 67
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_scans_postgres.py::test_live_keep_missing_album_reads_only_that_album",
+      "testIdentity": "test_live_keep_missing_album_reads_only_that_album",
+      "rollback": "Reading a reason for more than the album named in the request makes scanned_rows grow with the library.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh"
+      ]
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#library_settings_browse",
@@ -17987,6 +18056,38 @@
       "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the bounded data-correction commits together with migration 0260's readers."
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_filter",
+      "action": "Serve GET /edits/filter: the Edits Queue filter's stored totals by state and kind",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#get_edits_queue_filter:route:GET /edits/filter"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py",
+        "music_app/services/edits_queue_states.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 21
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the filter's commits; migration 0961 may stay."
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_flat_page",
@@ -23541,6 +23642,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_corrections_postgres.py#request_correction_refresh",
+      "action": "Run refresh request_correction_refresh",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_corrections_postgres.py#request_correction_refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_corrections_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_corrections_postgres.py#schedule_correction_refresh",
       "action": "Run scheduler schedule_correction_refresh",
       "entrypoints": [
@@ -23950,6 +24067,41 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
+    },
+    {
+      "id": "py:services/musicbrainz_untagged_folders_postgres.py#_publish",
+      "action": "Publish one untagged folder's stored scan entries again, so its songs are grouped by its names or its match",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_untagged_folders_postgres.py#_publish:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_untagged_folders_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 160000
+      },
+      "budgets": {
+        "builder_calls": 0,
+        "sql_statements": 45,
+        "returned_rows": 92,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "filesystem_enumerations": 0
+      },
+      "growth": {
+        "metric": "returned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cache_persistence_seams.py::test_publishing_an_untagged_folder_again_costs_the_same_in_a_library_of_any_size",
+      "testIdentity": "test_publishing_an_untagged_folder_again_costs_the_same_in_a_library_of_any_size",
+      "rollback": "Revert the untagged folder lane's publication with its contract; its folders' songs then stay loose tracks."
     },
     {
       "id": "py:services/one_time_grouping_passes.py#GroupingPasses.run",

@@ -50,12 +50,12 @@ def _renamed_album(monkeypatch, *, certain):
             "select tracks.title from library.local_tracks tracks join library.local_albums albums"
             " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number")]
         album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
-        medium = _medium(1, *((title, "Robin Example") for title in titles))
+        medium = _medium(1, *((title, "Amberlyne") for title in titles))
         for track in medium["tracks"]:
             track["length"] = 200_000
         if not certain:
             medium["tracks"][-1]["length"] = 260_000
-        _store_release(connection, RELEASE, album["title"], _credit("Robin Example"), [medium])
+        _store_release(connection, RELEASE, album["title"], _credit("Amberlyne"), [medium])
         _decide(connection, "rel-cedar", signals=("artist_differs",), **({} if certain else {"tier": "cautious"}))
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
@@ -119,7 +119,7 @@ def test_the_queue_opens_while_background_work_holds_every_connection_of_its_poo
 
     with _busy_background_pool(database_url):
         monkeypatch.setattr(postgres_connections, "_lease_connection", lease)
-        for path in ("/edits?section=all", "/edits?section=all&query=robin%20example",
+        for path in ("/edits?section=all", "/edits?section=all&query=amberlyne",
                      "/edits/album_artist_renamed?section=review", "/flat"):
             rows = _artists(built, path)
             assert len(rows) == songs + 1, path
@@ -179,7 +179,7 @@ def test_a_slow_opening_of_the_queue_is_logged_with_the_time_of_each_of_its_read
     steps = list(ast.literal_eval(line.split(" steps_ms=")[1].split(" leases=")[0]))
     assert [step for step in steps if step.startswith("edits_queue_")] == [
         "edits_queue_started", "edits_queue_settings_read", "edits_queue_searched", "edits_queue_loose_tracks_counted",
-        "edits_queue_review_counted", "edits_queue_applied_counted", "edits_queue_review_page_read",
+        "edits_queue_albums_counted", "edits_queue_review_page_read",
         "edits_queue_applied_page_read"]
 
 
@@ -187,7 +187,7 @@ def test_a_slow_opening_of_the_queue_is_logged_with_the_time_of_each_of_its_read
 def test_an_artist_and_album_artist_changing_alike_are_marked_one_change_in_every_answer(monkeypatch, certain):
     built, songs, _url = _renamed_album(monkeypatch, certain=certain)
     section, state = ("applied", "applied") if certain else ("review", "pending")
-    whole = ["/edits?section=all", "/edits?section=all&query=robin%20example", "/flat"]
+    whole = ["/edits?section=all", "/edits?section=all&query=amberlyne", "/flat"]
 
     def assert_one_change(section, states):
         for path in [*whole, f"/edits/album_artist_renamed?section={section}"]:

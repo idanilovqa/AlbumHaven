@@ -1474,7 +1474,7 @@ def test_live_problematic_index_follows_watcher_additions_removals_and_fixes(wat
     assert "Removed Album" in _indexed_by_name(database_url)
     _watcher_pass(fixture, deleted=[removed["path"]])
     after_removal = _indexed_by_name(database_url).get("Removed Album")
-    assert after_removal is None or after_removal["problem_reasons"] == ["Album not found"]
+    assert after_removal is None or after_removal["problem_reasons"] == ["Files missing"]
     assert _as_served(_indexed_problematic_items(database_url)) == _as_served(
         _evaluated_problematic_items(fixture.config))
 

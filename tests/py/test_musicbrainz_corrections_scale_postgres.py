@@ -17,15 +17,31 @@ from tests.py.test_musicbrainz_corrections_postgres import _kind_page, _touched_
 from tests.py.test_musicbrainz_release_identity_postgres import NOW, _seed
 
 SMALL, PRODUCTION = 10, 15000
+# That many of the production albums have a Discogs release alone, every other one by its artist's search, the rest by
+# their own lookup; the first ones are two discs of one release.
+DISCOGS_ONLY, DISCOGS_DISCS = 4000, 20
 # A few albums' rows, their indexes' neighbours and a page; never a table of the library.
 READ_BUDGET = 1500
+# A refresh of Discogs albums: the rows of its albums' matches and releases, for one album and for one batch, and a
+# batch's of the library's own tables: just above the 27, 236 and 574 read by key.
+DISCOGS_ALBUM_READS, DISCOGS_BATCH_READS = 30, 260
+LIBRARY_BATCH_READS = 630
 _READS_SQL = """
     select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as rows
     from pg_stat_xact_user_tables
     where relname in ('local_albums', 'local_tracks', 'local_album_musicbrainz_releases',
       'local_album_musicbrainz_corrections', 'local_album_musicbrainz_correction_rows',
       'local_album_musicbrainz_correction_decisions', 'local_album_musicbrainz_correction_groups',
-      'musicbrainz_correction_refresh_marks', 'musicbrainz_correction_group_counts', 'musicbrainz_releases');
+      'musicbrainz_correction_refresh_marks', 'musicbrainz_correction_group_counts',
+      'musicbrainz_correction_state_counts', 'musicbrainz_releases');
+"""
+
+
+# The tables a Discogs comparison reads by key: the albums' matches and the releases themselves.
+_DISCOGS_READS_SQL = """
+    select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as rows
+    from pg_stat_xact_user_tables
+    where relname in ('local_album_discogs_releases', 'local_album_discogs_lookups', 'discogs_releases');
 """
 
 
@@ -77,18 +93,52 @@ def _add_albums(setup_url, first, last, *, waiting=3):
         connection.execute("analyze")
 
 
-def _rows_read(setup_url, interaction) -> int:
+def _add_discogs_albums(setup_url):
+    """The Discogs-only albums, each one disc of a two-disc release, none compared yet. Not analyzed: PostgreSQL plans
+    on the tables' sizes alone, as after a first run of the Discogs lookups."""
+    match = ("(library_id, album_key, discogs_release_id, observed_at, disc_position, match_quality, track_pairing{more})"
+             " select albums.library_id, albums.album_key, case when n <= %(discs)s then (n + 1) / 2 else n end, %(now)s,"
+             "        case when n <= %(discs)s then 2 - n %% 2 else 1 end, 'order_exact', jsonb_build_array("
+             "          jsonb_build_object('disc_number', 1, 'track_number', 1, 'release_position', 1, 'release_disc',"
+             "                             case when n <= %(discs)s then 2 - n %% 2 else 1 end)){values}"
+             " from generate_series(1, %(count)s::int) n"
+             " join library.local_albums albums on albums.album_key = 'discogs::' || n where n %% 2 = ")
+    with isolatedPostgres._connect(setup_url) as connection:
+        params = {"count": DISCOGS_ONLY, "discs": DISCOGS_DISCS, "now": NOW}
+        for statement in (
+            "insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
+            " select artists.library_id, artists.id, 'discogs::' || n, 'disc ' || n, 1990, '{}'::jsonb"
+            " from generate_series(1, %(count)s::int) n"
+            " cross join (select id, library_id from library.local_artists where artist_key = 'rel-unmatched') artists",
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number, metadata)"
+            " select library_id, id, artist_id, album_key, 'Song', 1, '{}'::jsonb from library.local_albums"
+            " where album_key like 'discogs::%%' and %(count)s > 0",
+            "insert into integration.discogs_releases (id, title, tracks, artists, refreshed_at)"
+            " select n, 'Disc ' || n, '[{\"position\": \"1-1\", \"disc\": 1, \"title\": \"Song\", \"artists\": []},"
+            "                         {\"position\": \"2-1\", \"disc\": 2, \"title\": \"Song\", \"artists\": []}]'::jsonb,"
+            "        '[{\"id\": 77, \"name\": \"Nobody\", \"join\": \"\"}]'::jsonb, %(now)s"
+            " from generate_series(1, %(count)s::int) n",
+            "insert into library.local_album_discogs_releases " + match.format(more="", values="") + "1",
+            "insert into library.local_album_discogs_lookups " + match.format(
+                more=", state, searched_signature", values=", 'found', 'scale'") + "0",
+            # The comparisons measured are of the albums each step edits.
+            "delete from library.musicbrainz_correction_refresh_marks where %(count)s > 0",
+        ):
+            connection.execute(statement, params)
+
+
+def _rows_read(setup_url, interaction, reads=_READS_SQL) -> int:
     """The rows the interaction reads, in one transaction that is then rolled back."""
     with isolatedPostgres._connect(setup_url) as connection:
         read = []
         with contextlib.suppress(_Rollback):
             with connection.transaction():
-                before = connection.execute(_READS_SQL).fetchone()["rows"]
+                before = connection.execute(reads).fetchone()["rows"]
                 repository = MusicBrainzCorrectionsPostgresRepository(
                     {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
                     connect=lambda _url: contextlib.nullcontext(connection), on_change=lambda _keys: None)
                 interaction(connection, repository)
-                read.append(int(connection.execute(_READS_SQL).fetchone()["rows"] - before))
+                read.append(int(connection.execute(reads).fetchone()["rows"] - before))
                 raise _Rollback
     return read[0]
 
@@ -104,9 +154,39 @@ def _refresh_after_one_edit(connection, repository):
     assert repository.refresh(observed_at=NOW) == 1
 
 
+def _edited_discogs_albums(connection, numbers):
+    return [row["album_id"] for row in connection.execute(
+        "update library.local_tracks set title = 'Sung' where album_id in (select id from library.local_albums"
+        " where album_key = any(%s)) returning album_id", ([f"discogs::{number}" for number in numbers],)).fetchall()]
+
+
+def _takes_disc_number(repository, number):
+    return any(row["field"] == "disc_number" for row in repository.album_rows(album_key=f"discogs::{number}"))
+
+
+def _refresh_one_discogs_disc(connection, repository):
+    _edited_discogs_albums(connection, [1])
+    assert repository.refresh(observed_at=NOW) == 1
+    assert _takes_disc_number(repository, 1), "the library holds the other disc of its release"
+
+
+def _refresh_one_discogs_album(connection, repository):
+    _edited_discogs_albums(connection, [DISCOGS_ONLY])
+    assert repository.refresh(observed_at=NOW) == 1
+    assert not _takes_disc_number(repository, DISCOGS_ONLY), "the only disc of its release in the library"
+
+
+def _refresh_a_batch_of_discogs_albums(connection, repository):
+    # One batch, of both kinds: both discs of a release, and albums that are the only disc of theirs here.
+    numbers = [1, 2, *range(DISCOGS_ONLY - REFRESH_BATCH_MARKS + 3, DISCOGS_ONLY + 1)]
+    album_ids = _edited_discogs_albums(connection, numbers)
+    assert repository.refresh(album_ids=album_ids, observed_at=NOW) == REFRESH_BATCH_MARKS
+    assert [number for number in numbers if _takes_disc_number(repository, number)] == [1, 2]
+
+
 def _totals(_connection, repository):
-    kinds, write_count = repository.kinds(section="applied")
-    assert {row["kind"] for row in kinds} == {"case"} and write_count == 0, "Display only: nothing is approved yet"
+    kinds, write_count = repository.kinds(sections=("applied",))
+    assert {row["kind"] for row in kinds["applied"]} == {"case"} and write_count == 0, "Display only: nothing is approved yet"
 
 
 def _first_page(_connection, repository):
@@ -272,6 +352,31 @@ def test_a_search_of_thousands_of_albums_needing_a_correction_reads_no_page_it_d
     assert search("zq", 0) < 4 * waiting
 
 
+def test_a_refresh_reads_only_its_own_albums_discogs_matches_at_production_album_count(monkeypatch, record_property):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    _add_albums(setup_url, 1, PRODUCTION - DISCOGS_ONLY)
+    _add_discogs_albums(setup_url)
+
+    steps = (_refresh_one_discogs_disc, _refresh_one_discogs_album, _refresh_a_batch_of_discogs_albums)
+    read = {}
+    for statistics in ("before", "after"):
+        for step in steps:
+            for tables, reads in (("library", _READS_SQL), ("discogs", _DISCOGS_READS_SQL)):
+                read[f"{step.__name__}, {tables} tables, {statistics} analyze"] = _rows_read(setup_url, step, reads)
+        if statistics == "before":
+            with isolatedPostgres._connect(setup_url) as connection:
+                connection.execute("analyze")
+    record_property("rows_read", str(read))
+
+    def over(tables, one, batch):
+        return {name: rows for name, rows in read.items() if f", {tables} tables" in name
+                and rows > (batch if "_batch_" in name else one)}
+
+    # Each limit is far below the rows of any one of these tables, so a single read of a whole table goes over it.
+    assert not over("discogs", DISCOGS_ALBUM_READS, DISCOGS_BATCH_READS), read
+    assert not over("library", READ_BUDGET, LIBRARY_BATCH_READS), read
+
+
 def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch):
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     _add_albums(setup_url, 1, SMALL)
@@ -280,14 +385,14 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
 
     def totals():
         return {(section, row["kind"]): (row["albums"], row["rows"])
-                for section in ("applied", "review") for row in repository.kinds(section=section)[0]}
+                for section in ("applied", "review") for row in repository.kinds(sections=(section,))[0][section]}
 
     assert totals() == {("applied", "case"): (7, 7), ("review", "edition_suffix"): (3, 3)}
     def write_counts():
         counts = []
         for on in (True, False):
             library_writes_tags(setup_url, on)
-            counts.append(repository.kinds(section="review")[1])
+            counts.append(repository.kinds(sections=("review",))[1])
         return counts
 
     assert write_counts() == [7, 0], "with Write in tags Write to files counts the automatic rows; Display only none"

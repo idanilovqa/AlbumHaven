@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from typing import Any
 import uuid
 
-from music_app.services.musicbrainz_tag_edit_choice import RECORD_CHOICE_SQL, apply_tag_edit_match_choice
+from music_app.services.musicbrainz_tag_edit_choice import (
+    RECORD_CHOICE_SQL, apply_tag_edit_match_choice, with_waiting_song_answers)
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 from music_app.services.postgres_connections import session_connection
 
@@ -372,6 +373,8 @@ class _TagEditIntentLease:
         """``match_choice``: the save's answer to "This edit no longer matches MusicBrainz" and who gave it,
         stored with the intent so completing it, recovery included, applies the same answer."""
         normalized_changes = _validate_changes(changes)
+        if match_choice is not None:
+            normalized_changes = with_waiting_song_answers(normalized_changes)
         identity = str(library_root_identity or "").strip()
         if not identity:
             raise ValueError("Tag edit intent requires a library root identity.")
@@ -479,6 +482,8 @@ def _validate_changes(changes: list[dict[str, object]]) -> list[dict[str, object
         }
         if raw_change.get("file_before"):
             change["file_before"] = list(raw_change["file_before"])
+        if raw_change.get("file_number") is not None:
+            change["file_number"] = str(raw_change["file_number"])
         if isinstance(raw_change.get("text_correction_write"), Mapping):
             change["text_correction_write"] = dict(raw_change["text_correction_write"])
         normalized.append(change)

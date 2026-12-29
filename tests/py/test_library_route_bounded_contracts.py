@@ -746,7 +746,7 @@ class _EditTagsDatabase:
         self.counts.affected_rows += written
 
     # PostgresLibraryBrowseRepository
-    def build_track_file_entries_by_paths(self, paths):
+    def build_track_file_entries_by_paths(self, paths, *, as_scanned=False):
         found = {path: dict(self.entries[path]) for path in paths if path in self.entries}
         self.statement(read=len(found))
         return found
@@ -1888,7 +1888,7 @@ class _DetailConnection:
         text = str(sql)
         if text.startswith("SET LOCAL"):
             return SimpleNamespace(fetchall=lambda: [])
-        if "'Album not found' as missing" in text:
+        if "%(missing_reasons)s::text[] as missing" in text:
             # problematic_index.listed_as_missing: the index lists this album as present.
             self.current["asked_the_index"] = True
             self.counts.sql_statements += 1
@@ -2097,7 +2097,7 @@ class _SeparateReleaseDetailConnection:
         if text.startswith("SET LOCAL"):
             return SimpleNamespace(fetchall=lambda: [])
         self.counts.sql_statements += 1
-        if "'Album not found' as missing" in text:
+        if "%(missing_reasons)s::text[] as missing" in text:
             self.counts.returned_rows += 1
             return SimpleNamespace(fetchone=lambda: {"missing": False})
         if "library.ignored_repair_intents" in text:

@@ -655,6 +655,14 @@
       ],
       "account": "decided_by_account_id"
     },
+    "library.local_album_musicbrainz_correction_failures": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.local_album_musicbrainz_correction_groups": {
       "owner": [
         [
@@ -1099,6 +1107,9 @@
       "kind": "ephemeral"
     },
     "library.musicbrainz_correction_refresh_runs": {
+      "kind": "aggregate"
+    },
+    "library.musicbrainz_correction_state_counts": {
       "kind": "aggregate"
     },
     "library.musicbrainz_cover_credit_backfills": {

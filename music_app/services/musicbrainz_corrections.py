@@ -16,6 +16,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.edits_queue_states import SECTION_OF, QueueFilter, choices
 from music_app.services.foreground_requests import mark_request_step
 from music_app.services.musicbrainz_correction_kinds import SOUND_KIND
 from music_app.services.musicbrainz_corrections_search import SEARCH_ROW_LIMIT, search_patterns
@@ -138,32 +139,69 @@ class MusicBrainzCorrectionService:
         """Every section's loose tracks and changes, and how many Write to files writes: one read for all sections."""
         return self._loose_tracks.counts(now=self._now()) if self._loose_tracks is not None else ({}, 0)
 
-    def _kinds(self, section: str, loose: tuple[Mapping[str, tuple[int, int]], int]) -> tuple[list[dict[str, object]], int]:
-        """The section's kinds with their counts and what Write to files writes: the albums' kinds, then the loose
-        tracks of the section (``loose``: _loose_counts) as a kind of their own, each track counted once."""
+    def _kinds(self, sections: tuple[str, ...]) -> tuple[dict[str, list[dict[str, object]]], int]:
+        """Each section's kinds with their counts and what Write to files writes: the albums' kinds, then the loose
+        tracks of the section as a kind of their own, each track counted once."""
         from music_app.services.musicbrainz_loose_track_edits import KIND
 
-        kinds, write_count = self._repository.kinds(section=section)
-        counts, due = loose
-        tracks, rows = counts.get(section) or (0, 0)
-        return ([*kinds, {"kind": KIND, "albums": tracks, "rows": rows}] if tracks else kinds), write_count + int(due)
+        counts, due = self._loose_counts()
+        mark_request_step("edits_queue_loose_tracks_counted")
+        kinds, write_count = self._repository.kinds(sections=sections)
+        mark_request_step("edits_queue_albums_counted")
+        for section in sections:
+            tracks, rows = counts.get(section) or (0, 0)
+            if tracks:
+                kinds[section] = [*kinds[section], {"kind": KIND, "albums": tracks, "rows": rows}]
+        return kinds, write_count + int(due)
 
-    def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset(), query: str = "") -> dict[str, object]:
+    def queue_filter_counts(self) -> dict[str, object]:
+        """How many changes stand in each stored state and kind, for the filter's menu, and its choices; ``ready``
+        False, and no count, until every album is stored by state (0961)."""
+        ready, automatic = self._repository.states_ready()
+        # In the queue's order: the kinds holding a change to review first.
+        counts = sorted(self._state_counts(), key=lambda row: (SECTION_OF[str(row["state"])] != "review", str(row["kind"]))) if ready else []
+        return {"ready": ready, "choices": choices(automatic=automatic), "counts": counts}
+
+    def _state_counts(self) -> list[dict[str, object]]:
+        from music_app.services.musicbrainz_loose_track_edits import KIND
+
+        # The loose tracks' changes are counted in the same stored totals, as a kind of their own.
+        return [row for row in self._repository.state_counts() if (row["rows"] or row["left_rows"])
+                and (self._loose_tracks is not None or row["kind"] != KIND)]
+
+    def _filtered_kinds(self, wanted: QueueFilter) -> dict[str, list[dict[str, object]]]:
+        """Each section's kinds with how many of their changes the filter lists. How many albums is not told: an album
+        stands in several states."""
+        kinds: dict[str, dict[str, int]] = {"review": {}, "applied": {}}
+        for row in self._state_counts():
+            state, kind = str(row["state"]), str(row["kind"])
+            rows = int(row["rows"]) + (int(row["left_rows"]) if state in wanted.left else 0)
+            if state in wanted.states and rows and (wanted.kinds is None or kind in wanted.kinds):
+                section = kinds[SECTION_OF[state]]
+                section[kind] = section.get(kind, 0) + rows
+        return {section: [{"kind": kind, "albums": None, "rows": rows} for kind, rows in sorted(found.items())]
+                for section, found in kinds.items()}
+
+    def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset(), query: str = "",
+                             wanted: QueueFilter | None = None) -> dict[str, object] | None:
         """The one-page Edits Queue as it opens: both sections' kinds with their counts (waiting for approval
         first), the first page of the kinds its first screen shows (:func:`_first_screen_kinds`), and the settings
         and Write to files count once. Every other kind's first page is read when it comes into view. With a
-        ``query``, only the changes it finds, all of them."""
+        ``query``, only the changes it finds, all of them; ``wanted``: of the queue or the found, only the filter's;
+        None then until every album is stored by state (0961)."""
         mark_request_step("edits_queue_started")
         settings, seen = self._opening()
         mark_request_step("edits_queue_settings_read")
-        found = self._found(("review", "applied"), query)
+        if wanted is not None and settings.get("states_ready") is not True:
+            return None
+        found = self._found(("review", "applied"), query, wanted)
         mark_request_step("edits_queue_searched")
-        counted, write_count, loose = {}, 0, self._loose_counts()
-        mark_request_step("edits_queue_loose_tracks_counted")
-        for section in ("review", "applied"):
-            # Write to files writes the whole queue, searched or not: its count is the stored one.
-            counted[section], write_count = self._kinds(section, loose)
-            mark_request_step(f"edits_queue_{section}_counted")
+        filtered = wanted is not None and found is None
+        # A filtered queue counts its kinds by state: of the sections' counts it needs one read, for Write to files.
+        # Write to files writes the whole queue, searched or not: its count is the stored one.
+        counted, write_count = self._kinds(("review",) if filtered else ("review", "applied"))
+        if filtered:
+            counted = self._filtered_kinds(wanted)
         first = _first_screen_kinds(counted["review"] + counted["applied"], collapsed)
         sections = {}
         for section in ("review", "applied"):
@@ -172,19 +210,21 @@ class MusicBrainzCorrectionService:
                 continue
             shown = [group["kind"] for group in counted[section] if group["kind"] in first]
             sections[section] = {"kinds": counted[section], "pages": self._pages(
-                section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
+                section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS, wanted=wanted) if shown else {}}
             mark_request_step(f"edits_queue_{section}_page_read")
         return {"sections": sections, "seen": seen, **self._queue_state(settings, write_count, found)}
 
-    def _found(self, sections: tuple[str, ...], query: str) -> Found | None:
+    def _found(self, sections: tuple[str, ...], query: str, wanted: QueueFilter | None = None) -> Found | None:
         """What a search finds in ``sections``, and whether that is only a part of it; None without a search."""
         patterns = search_patterns(query)
-        return self._repository.search(sections=sections, patterns=patterns, limit=SEARCH_ROW_LIMIT) if patterns else None
+        filtered = {} if wanted is None else {"queue_filter": wanted}
+        return self._repository.search(sections=sections, patterns=patterns, limit=SEARCH_ROW_LIMIT, **filtered) if patterns else None
 
     def _section_read(self, section: str, collapsed: frozenset[str],
                       found: Found | None) -> tuple[dict[str, object], int]:
         # Write to files writes the whole queue, searched or not: its count is the stored one.
-        kinds, write_count = self._kinds(section, self._loose_counts())
+        counted, write_count = self._kinds((section,))
+        kinds = counted[section]
         if found is not None:
             # Everything a search found comes with this read, whichever kinds are closed: it has no further pages.
             return _found_section(found[0], section), write_count
@@ -202,74 +242,82 @@ class MusicBrainzCorrectionService:
     def _queue_state(self, settings: Mapping[str, object], write_count: int, found: Found | None) -> dict[str, object]:
         return {"write_count": write_count, "settings": self._settings_payload(settings),
                 "flat_ready": self._flat_pages is not None and settings.get("flat_ready") is True,
+                "states_ready": settings.get("states_ready") is True,
+                "choices": choices(automatic=settings.get("writes_automatic") is True),
                 "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings),
                 "deciding": _open_run(settings),
                 **({} if found is None else {"partial": found[1]})}
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
-        return self._kinds("applied", self._loose_counts())[1]
+        return self._kinds(("applied",))[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
-                         limit: int, through: str | None = None,
-                         seen: tuple[int, datetime] | None = None) -> dict[str, object]:
+                         limit: int, through: str | None = None, seen: tuple[int, datetime] | None = None,
+                         wanted: QueueFilter | None = None) -> dict[str, object]:
         """One kind's next page: at most ``limit`` albums, ending at about EDITS_QUEUE_PAGE_ROWS rows;
         ``reached`` once no page after it holds the album ``through`` (the queue opened at its row). A change
         stored after ``seen`` (_opening) is ``late``."""
         _section(section)
-        page = self._pages(section=section, kinds=[kind], after=after, limit=limit, through=through)[kind]
+        page = self._pages(section=section, kinds=[kind], after=after, limit=limit, through=through,
+                           wanted=wanted)[kind]
         for row in (row for album in page["albums"] for row in album["rows"]) if seen else ():
             row["late"] = (row.get("row_id") or 0) > seen[0] or bool(row.get("asked_at") and row["asked_at"] > seen[1])
         return page
 
-    def edits_queue_flat_page(self, *, after: Mapping[str, object] | None, limit: int,
-                              through: str | None = None) -> dict[str, object]:
+    def edits_queue_flat_page(self, *, after: Mapping[str, object] | None, limit: int, through: str | None = None,
+                              wanted: QueueFilter | None = None) -> dict[str, object]:
         """The Flat view's next page, both sections and the loose tracks together by the stored order (0950)."""
-        page = self._flat_pages.page(after=after, limit=limit, rows=EDITS_QUEUE_PAGE_ROWS, now=self._now(), through=through)
+        page = self._flat_pages.page(after=after, limit=limit, rows=EDITS_QUEUE_PAGE_ROWS, now=self._now(), through=through,
+                                     **({} if wanted is None else {"queue_filter": wanted}))
         return {**page, "albums": _labelled_pages({"flat": {"albums": page["albums"], "more": False}})["flat"]["albums"]}
 
     def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
-               limit: int, through: str | None = None) -> dict[str, dict[str, object]]:
+               limit: int, through: str | None = None,
+               wanted: QueueFilter | None = None) -> dict[str, dict[str, object]]:
         from music_app.services.musicbrainz_loose_track_edits import KIND
 
         through_album = {"through": through} if through is not None else {}
+        filtered = {} if wanted is None else {"queue_filter": wanted}
         album_kinds = [kind for kind in kinds if kind != KIND or self._loose_tracks is None]
         pages = _labelled_pages(
             self._repository.kind_pages(section=section, kinds=album_kinds, after=after, limit=limit,
-                                        rows=EDITS_QUEUE_PAGE_ROWS, **through_album), reached=bool(through_album),
+                                        rows=EDITS_QUEUE_PAGE_ROWS, **through_album, **filtered), reached=bool(through_album),
         ) if album_kinds else {}
         if len(album_kinds) < len(kinds):
-            pages[KIND] = _labelled_pages({KIND: self._loose_page(section, after, limit, through)},
+            pages[KIND] = _labelled_pages({KIND: self._loose_page(section, after, limit, through, **filtered)},
                                           reached=bool(through_album))[KIND]
         return pages
 
     def _loose_page(self, section: str, after: tuple[str, str] | None, limit: int,
-                    through: str | None) -> dict[str, object]:
+                    through: str | None, **filtered) -> dict[str, object]:
         """A page of the section's loose tracks in artist and title order, after the track ``after`` names. A page
         read through an album never holds it: it is reached at once."""
         from music_app.services.musicbrainz_loose_track_edits import queue_item, track_id_of
 
         place = (after[0], track_id_of(after[1]) or 0) if after else None
-        stored, more = self._loose_tracks.page(section=section, after=place, limit=limit, now=self._now())
+        stored, more = self._loose_tracks.page(section=section, after=place, limit=limit, now=self._now(), **filtered)
         return {"albums": [queue_item(row) for row in stored], "more": more,
                 **({"reached": True} if through is not None else {})}
 
     def start_decision_run(self, *, action: str, section: str | None, actor_account_id: int | None,
                            rests: list[Mapping[str, object]] | None = None,
-                           seen: tuple[int, datetime] | None = None) -> dict[str, object] | None:
+                           seen: tuple[int, datetime] | None = None,
+                           wanted: QueueFilter | None = None) -> dict[str, object] | None:
         """Approve, unapprove or undo every change of one Edits Queue section, or with None of each section that
         has this action, as one run in the background; None while another goes, or with nothing to decide. With
         ``rests``, only what follows a page's place (``after``: sort title and key, None for all) in each of these
         kinds, and nothing stored or decided after the page's read (``seen``); of each kind the page knew ``before``
-        changes up to that place and ``changes`` after it, for the run's progress."""
+        changes up to that place that the action still decides and ``changes`` after it, for the run's progress. With ``wanted``,
+        only the changes the filtered queue lists."""
         sections = list(ROW_ACTIONS[action][1]) if section is None else [section]
-        selected = {}
+        selected = {} if wanted is None else {"queue_filter": wanted}
         if rests is not None:
             from music_app.services.musicbrainz_loose_track_edits import track_id_of
 
             sections = sorted({str(rest["section"]) for rest in rests})
             places = [(rest, rest["after"] or ("", "")) for rest in rests]
-            selected = {"seen": seen, "rests": [
+            selected |= {"seen": seen, "rests": [
                 {"section": rest["section"], "kind": rest["kind"], "after_title": title, "after_key": key,
                  "after_track": track_id_of(key) or 0, "before": rest["before"], "changes": rest["changes"]}
                 for rest, (title, key) in places]}

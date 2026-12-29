@@ -1328,8 +1328,9 @@ class _EditTagsReservation:
         self.resource_keys = frozenset(
             getattr(structural_reservation, "resource_keys", ()) or ()
         )
-        # The write-time identity check (design 2026-12-08, section 4) belongs to the structural reservation.
-        self.verified_media_write = getattr(structural_reservation, "verified_media_write", None)
+        # The checks of the files to write (design 2026-12-08, section 4) belong to the structural reservation.
+        for check in ("stored_identity", "songs_checked", "read_again", "verified_media_write"):
+            setattr(self, check, getattr(structural_reservation, check, None))
         self._released = False
 
     def release(self):
@@ -1697,7 +1698,8 @@ def _postgres_repair_album_state(request: Request, track_paths: Iterable[str]) -
     over the runtime state (whose own mirror a worker-run scan never fills)."""
     library_state = _library_state(request)
     repository = PostgresLibraryBrowseRepository(_app_config(request))
-    entries = repository.build_track_file_entries_by_paths(set(track_paths))
+    # As the tags hold them: Problematic Files offers a repair of what the files say, not of what the library shows.
+    entries = repository.build_track_file_entries_by_paths(set(track_paths), as_scanned=True)
     aliases = repository.alias_to_canonical_for_names({
         str(entry.get("album_artist") or "").strip()
         for entry in entries.values() if isinstance(entry, dict) and str(entry.get("album_artist") or "").strip()
@@ -2354,18 +2356,42 @@ async def utilities_repair_album(request: Request) -> JSONResponse:
     payload = await _json_payload(request)
     if payload is None or not payload.get("confirmed"):
         return _json_response(({"ok": False, "error": "Repair was not confirmed"}, 400))
-    return await run_in_threadpool(_repair_album_response, request, payload, history_scope)
-
-
-def _repair_album_response(request: Request, payload: JsonDict, history_scope: HistoryScope | None) -> JSONResponse:
     payload = _normalize_asgi_repair_album_payload(payload)
+    reservation = None
+    if _is_selected_postgres_library_browse_request(request) and _has_repair_album_media_write_rows(payload):
+        # What is repaired is read once the album is held: another save's result, never the state before it.
+        album = payload.get("album") if isinstance(payload.get("album"), dict) else {}
+        paths, _track_error = _require_album_track_paths(album)
+        if paths:
+            reservation = await acquire_structural_tag_edit_reservation_async(
+                structural_tag_edit_resource_keys(album.get("key") or album.get("album_ref"), paths), caller="tag_edit",
+            )
+    return await run_in_threadpool(_repair_album_response, request, payload, history_scope, reservation)
 
+
+def _repair_album_response(
+    request: Request, payload: JsonDict, history_scope: HistoryScope | None, reservation: object | None = None,
+) -> JSONResponse:
+    result = None
+    try:
+        result = _repair_album(request, payload, history_scope, reservation)
+        return _json_response(result)
+    finally:
+        # A repair that wrote files hands the reservation to its save task, which releases it.
+        answer = result[0] if isinstance(result, tuple) else result
+        if reservation is not None and not (isinstance(answer, Mapping) and answer.get("save_task_id")):
+            reservation.release()
+
+
+def _repair_album(
+    request: Request, payload: JsonDict, history_scope: HistoryScope | None, reservation: object | None,
+) -> ResponseValue:
     album, album_error = _require_album_payload(payload)
     if album_error is not None:
-        return _json_response(album_error)
+        return album_error
     requested_track_paths, track_error = _require_album_track_paths(album)
     if track_error is not None:
-        return _json_response(track_error)
+        return track_error
     find_problematic_album, find_albums = _repair_album_embedded_response_matchers(request, payload)
     queue_finalize_save_task = _asgi_bridge_queue_finalize_save_task_builder(request)
     get_state = lambda: _library_state(request)
@@ -2399,12 +2425,13 @@ def _repair_album_response(request: Request, payload: JsonDict, history_scope: H
         log_app_event=lambda config, logger, message, **extra: log_app_event(config, logger, message, history_scope=history_scope, **extra),
         structural_edit_fields=set(_STRUCTURAL_EDIT_FIELDS),
         edit_write_workers=_EDIT_WRITE_WORKERS,
+        structural_tag_edit_reservation=reservation,
     )
     if _is_selected_postgres_library_browse_request(request) and _has_repair_album_media_write_rows(payload):
         if "separate_release_keys" in selected_state:  # the handler's one write to the state it was given
             _library_state(request)["separate_release_keys"] = selected_state["separate_release_keys"]
         result = _selected_postgres_media_write_response(result)
-    return _json_response(result)
+    return result
 
 
 @router.post("/utilities/tag-editor/folder-files")
@@ -2550,13 +2577,14 @@ async def utilities_edit_tags(request: Request) -> JSONResponse:
 async def run_edit_tags_payload(
     request: Request, payload, *, history_scope, started: float | None = None,
     text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
-    request_phases_ms: Mapping[str, float] | None = None,
+    request_phases_ms: Mapping[str, float] | None = None, all_or_nothing: bool = False,
 ) -> ResponseValue:
     """The whole Edit Tags pipeline for one payload: reservation, intent,
     media write, save task, History. The route and Library Data Corrections
     (with a request bound only to the app) both run it. ``text_correction_writes``
     is never taken from the payload: the intent carries it to the commit that
-    completes the save, recovery included.
+    completes the save, recovery included. ``all_or_nothing``, the caller's too: a file that has left the album or
+    cannot be written leaves every file as it was.
 
     Its connections come from the save workload, so a request pool held by
     publications or reads never makes the save wait (6.5, row B3)."""
@@ -2564,13 +2592,14 @@ async def run_edit_tags_payload(
         return await _run_edit_tags_payload(
             request, payload, history_scope=history_scope, started=started,
             text_correction_writes=text_correction_writes, request_phases_ms=request_phases_ms,
+            all_or_nothing=all_or_nothing,
         )
 
 
 async def _run_edit_tags_payload(
     request: Request, payload, *, history_scope, started: float | None = None,
     text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
-    request_phases_ms: Mapping[str, float] | None = None,
+    request_phases_ms: Mapping[str, float] | None = None, all_or_nothing: bool = False,
 ) -> ResponseValue:
     preparation_started = perf_counter()
     request_started = preparation_started if started is None else started
@@ -2692,7 +2721,7 @@ async def _run_edit_tags_payload(
         if moved_paths:
             skipped = set(moved_paths)
             updates = {path: edits for path, edits in updates.items() if str(path or "").strip() not in skipped}
-            if not updates:
+            if not updates or all_or_nothing:
                 return ({
                     "ok": False, "error_code": "tag_edit_files_moved", "moved_files": moved_file_names,
                     # The approved wording.
@@ -2732,6 +2761,7 @@ async def _run_edit_tags_payload(
         "log_app_event": lambda config, logger, message, **extra: log_app_event(config, logger, message, history_scope=history_scope, **extra),
         "structural_edit_fields": set(_STRUCTURAL_EDIT_FIELDS),
         "edit_write_workers": _EDIT_WRITE_WORKERS,
+        "all_or_nothing": all_or_nothing,
         "save_track_exception_override": set_track_exception_override,
         "save_track_exception_overrides": (
             set_track_exception_overrides

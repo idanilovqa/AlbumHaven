@@ -103,7 +103,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.musicBrainzIdentityRows = this.musicBrainzIdentityTable.locator('.compact-data-table-row');
     this.musicBrainzAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'MBID assigned.' });
     this.musicBrainzKeptToast = page.locator('#toast-layer .toast').filter({ hasText: 'Current MBID kept.' });
-    // "MusicBrainz: artist undecided" files one album under the chosen artist.
+    // "MBID: Artist undecided" files one album under the chosen artist.
     this.musicBrainzAssignAlbumArtistButton = this.mainBody.detail.getByRole('button', { name: 'Assign artist', exact: true });
     this.musicBrainzAlbumArtistAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Artist assigned.' });
     this.duplicateCopies = page.locator('.duplicate-copy-review__copy');
@@ -237,6 +237,17 @@ export class UtilityProblematicFilesTab extends BasePage {
         label: String(button.textContent || '').replace(/\s+/g, ' ').trim(),
         right: button.getBoundingClientRect().right,
       }))));
+  }
+
+  missingAlbumAction(label) {
+    return this.page.locator('#utility-problematic-detail .on-page-alert__actions').getByRole('button', { name: label, exact: true });
+  }
+
+  // The line under a MusicBrainz tag, and the album's MusicBrainz look up.
+  get detailMetaLines() { return this.page.locator('#utility-problematic-detail p.utility-detail-meta'); }
+
+  get musicBrainzAlbumLookupButton() {
+    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Search MusicBrainz for the album', exact: true });
   }
 
   // The first album-level problem label, the height the tag display toggle matches.
@@ -594,9 +605,14 @@ export class UtilityProblematicFilesTab extends BasePage {
     return this.page.locator(`[data-problematic-album-key="${key}"]`).first();
   }
 
-  // The selected album's "MusicBrainz has no info" label (S5); list rows carry no issue line.
+  // Every label of the selected album, MusicBrainz's too (``albumProblemPills`` are only those with an exception).
+  get detailAlbumLabels() {
+    return this.page.locator(['.utility-album-problem-labels', '.utility-album-problem-content']
+      .map((place) => `#utility-problematic-detail ${place} .alert-label`).join(', '));
+  }
+
+  // The selected album's "MBID: Album not found" label (S5); list rows carry no issue line.
   get detailMusicBrainzHasNoInfoLabel() {
-    return this.page.locator('#utility-problematic-detail .utility-album-problem-labels .alert-label')
-      .filter({ hasText: 'MusicBrainz has no info' });
+    return this.detailAlbumLabels.filter({ hasText: 'MBID: Album not found' });
   }
 }

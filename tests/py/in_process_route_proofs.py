@@ -69,6 +69,12 @@ _PROOFS = {
         {"pool_leases": 3, "sql_statements": 6, "candidate_rows": 600},
         "candidate_rows",
     ),
+    # The filter's menu: whether the states are complete, and the totals by state and kind.
+    _C + "get_edits_queue_filter": (
+        (10, 15000),
+        {"pool_leases": 2, "sql_statements": 2, "candidate_rows": 0},
+        "candidate_rows",
+    ),
     # One page of the Flat view: the next and the moved albums and the next loose tracks (51 each at most, a track's
     # changes at most four), and the kept albums' rows by key.
     _C + "get_edits_queue_flat_page": (

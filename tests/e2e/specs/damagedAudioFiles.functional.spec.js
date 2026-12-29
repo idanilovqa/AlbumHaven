@@ -6,9 +6,8 @@ import { createDamagedFilesFixture, generatePlayableMp3Source } from '../helpers
 // for the tags nobody could read. The files are made up: zeros where the audio should begin, a file cut off after two
 // bytes, a file of 0 bytes, and a tagged song of a third of a second, which its album lists by name.
 const FOLDER = 'Damaged Audio Fixture';
-const DAMAGED = 'Damaged audio file';
-const EMPTY = 'Empty audio file';
-const NO_SOUND = 'No sound could be read from this file.';
+const BROKEN = 'Broken Files';
+const DAMAGED_SENTENCE = 'The file is damaged.';
 const SHORT_ALBUM = 'Short Song Fixture';
 // Twelve silent frames of MPEG-1 Layer III behind an ID3v2.3 tag.
 const shortSong = (tags) => {
@@ -47,7 +46,10 @@ test('FTC-MBID-057 scanned files without readable sound are listed as damaged or
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
     if (filter) {
-      expect(await utilityProblematicFilesActions.readProblemFilterValues()).toContain(filter);
+      const offered = await utilityProblematicFilesActions.readProblemFilterValues();
+      expect(offered.filter((value) => value === filter), 'the filter lists the label once').toHaveLength(1);
+      expect(offered).not.toContain('Empty audio file');
+      expect(offered).not.toContain('Damaged audio file');
       await utilityProblematicFilesActions.applySingleProblemFilter(filter);
     }
     const cards = (await utilityProblematicFilesActions.readCompleteListItems())
@@ -78,25 +80,25 @@ test('FTC-MBID-057 scanned files without readable sound are listed as damaged or
       await appBarActions.waitForScanAndCoverRefreshIdle();
     });
 
-    await stepLogger.step('The label is a filter, and each file shows its own label and sentence alone', async () => {
-      const { rows, problems } = await openFixtureFolder(DAMAGED);
+    await stepLogger.step('The label is a filter, and each file shows the label and its own sentence alone', async () => {
+      const { rows, problems } = await openFixtureFolder(BROKEN);
       expect([...rows.keys()].sort()).toEqual(['cut.flac', 'empty.mp3', 'zeros.mp3']);
-      for (const [name, reason, sentence] of [
-        ['zeros.mp3', DAMAGED, NO_SOUND], ['cut.flac', DAMAGED, NO_SOUND], ['empty.mp3', EMPTY, 'The file is empty.'],
+      for (const [name, sentence] of [
+        ['zeros.mp3', DAMAGED_SENTENCE], ['cut.flac', DAMAGED_SENTENCE], ['empty.mp3', 'The file is empty.'],
       ]) {
-        expect(rows.get(name).reasons, name).toEqual([reason]);
+        expect(rows.get(name).reasons, name).toEqual([BROKEN]);
         expect(rows.get(name).values, name).toBe(sentence);
       }
-      expect([...new Set(problems)].sort(), 'no "Missing ..." label anywhere in the entry').toEqual([DAMAGED, EMPTY]);
+      expect([...new Set(problems)].sort(), 'no "Missing ..." label anywhere in the entry').toEqual([BROKEN]);
     });
 
     await stepLogger.step('An album lists by name its song of under a second', async () => {
       await settingsModalAppBarActions.closeSettings();
-      const { rows, problems } = await openFixtureFolder(DAMAGED, SHORT_ALBUM);
+      const { rows, problems } = await openFixtureFolder(BROKEN, SHORT_ALBUM);
       expect([...rows.keys()]).toEqual(['01. Blip']);
-      expect(rows.get('01. Blip').reasons).toEqual([DAMAGED]);
-      expect(rows.get('01. Blip').values).toBe(NO_SOUND);
-      expect(problems).toContain(DAMAGED);
+      expect(rows.get('01. Blip').reasons).toEqual([BROKEN]);
+      expect(rows.get('01. Blip').values).toBe(DAMAGED_SENTENCE);
+      expect(problems).toContain(BROKEN);
     });
 
     await stepLogger.step('A playable file in its place is judged by its tags again', async () => {
@@ -106,11 +108,11 @@ test('FTC-MBID-057 scanned files without readable sound are listed as damaged or
       await generatePlayableMp3Source(fixture.pathOf('zeros.mp3'));
       await appBarActions.triggerFullRescanAndWait();
       await appBarActions.waitForScanAndCoverRefreshIdle();
-      const { rows } = await openFixtureFolder(DAMAGED);
-      expect(rows.get('zeros.mp3').reasons).not.toContain(DAMAGED);
+      const { rows } = await openFixtureFolder(BROKEN);
+      expect(rows.get('zeros.mp3').reasons).not.toContain(BROKEN);
       expect(rows.get('zeros.mp3').reasons).toContain('Missing artist and album');
-      expect(rows.get('zeros.mp3').values).not.toContain(NO_SOUND);
-      expect(rows.get('cut.flac').reasons).toEqual([DAMAGED]);
+      expect(rows.get('zeros.mp3').values).not.toContain(DAMAGED_SENTENCE);
+      expect(rows.get('cut.flac').reasons).toEqual([BROKEN]);
     });
   } catch (error) {
     originalFailure = error;

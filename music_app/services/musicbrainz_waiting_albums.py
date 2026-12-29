@@ -9,13 +9,16 @@ An album that holds a release keeps it: a request left out never replaces a matc
 asks it first (``ASKED_AGAIN``), or that it had its turn."""
 from __future__ import annotations
 
-from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
+from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES
 
 WAITING = "budget_exhausted"
 ASKED_FIRST = "asked_first"
 ASKED_AGAIN = "asked_again"
 CONTINUES = "album_release_continues"
 _MOST_TURNS = 3
+# The last matcher version that re-checks albums by a rule of its own: a decision made since still says which of its
+# artist's albums wait. One of scope "named" re-checks only the albums its migration queued.
+_LAST_SWEEP = max(version for version, scope in RELEASE_MATCHER_SCOPES.items() if scope != "named")
 
 
 def asked_again_sql(decision: str) -> str:
@@ -25,8 +28,9 @@ def asked_again_sql(decision: str) -> str:
 
 
 def stored_state_sql(decision: str) -> str:
-    """An album's ``stored_state``: "waiting", "asked_first" or "decided"; null without a decision of this matcher."""
-    return f"""case when {decision}.matcher_version is distinct from {int(RELEASE_MATCHER_VERSION)} then null
+    """An album's ``stored_state``: "waiting", "asked_first" or "decided"; null without a decision, or with one
+    of a matcher before the last that re-checks by a rule."""
+    return f"""case when coalesce({decision}.matcher_version, 0) < {_LAST_SWEEP} then null
                      when {asked_again_sql(decision)} then 'waiting'
                      when '{ASKED_FIRST}' = any({decision}.signals) then '{ASKED_FIRST}' else 'decided' end"""
 

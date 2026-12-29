@@ -286,6 +286,20 @@ test('buildCompactDataTable preserves frame none and reflects cell accessibility
   assert.doesNotMatch(html, /\[object Object\]/);
 });
 
+test('a row at work is marked busy with its one word, drawn over it by the stylesheet; other rows are untouched', () => {
+  const buildCompactDataTable = loadRenderer();
+  const html = buildCompactDataTable({
+    columnsConfig: [{ key: 'change', label: 'Change' }],
+    rows: [{ key: 'saving', busyLabel: 'Saving <now>', cells: { change: 'one' } }, { key: 'plain', cells: { change: 'two' } }],
+  });
+
+  assert.match(html, /data-cdt-row-key="saving" aria-busy="true" data-cdt-busy-label="Saving &lt;now&gt;"/);
+  assert.match(html, /data-cdt-row-key="plain">/);
+  const css = fs.readFileSync(componentCssPath, 'utf8');
+  const [, over] = css.match(/\.compact-data-table-row\[data-cdt-busy-label\]::after \{([^}]*)\}/);
+  assert.match(over, /content: attr\(data-cdt-busy-label\);\s*position: absolute;\s*inset: 0;/);
+});
+
 test('buildCompactDataTable renders configured empty and helper output', () => {
   const buildCompactDataTable = loadRenderer();
   const empty = buildCompactDataTable({

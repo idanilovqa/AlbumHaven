@@ -12,7 +12,10 @@ const LIBRARY = `(select libraries.id from library.libraries libraries
   where owners.owner_key = 'local-bootstrap-owner' and libraries.library_kind = 'local' order by libraries.id limit 1)`;
 
 export function createShiftClickFixture({ long }) {
-  const token = randomUUID().replaceAll('-', '').slice(0, 8);
+  // Letters alone. A search ignores spaces, so a digit at the token's end joins the album's number: "…33" and "012"
+  // hold "330", and the search for album 330 then lists over a hundred albums, its row below the ones on screen.
+  const token = randomUUID().replaceAll('-', '').slice(0, 8)
+    .replace(/[0-9]/g, (digit) => 'ghijklmnop'[digit]);
   const album = (number) => `Tide ${token} ${number3(number)}`;
   return {
     token,
@@ -25,7 +28,7 @@ export function createShiftClickFixture({ long }) {
   };
 }
 
-// The seeded albums as rows: key, album, the song's own title and its release's. The token is eight hex digits.
+// The seeded albums as rows: key, album, the song's own title and its release's. The token is eight letters.
 const CHANGES = ({ token, long }) => `
   select 'shift-${token}::' || lpad(n::text, 3, '0') as key, 'Tide ${token} ' || lpad(n::text, 3, '0') as album,
          case when n <= ${long} then 'quiet harbour ' else 'North  Pier ' end || lpad(n::text, 3, '0') as tagged,
@@ -91,6 +94,32 @@ insert into library.local_album_musicbrainz_correction_groups
 select count(*) from library.local_album_musicbrainz_correction_rows where album_key = '${from}b';`);
   if (added !== '1') throw new Error(`Expected one later change; stored ${added || 'none'}.`);
 }
+
+// The later change is stored here without the text a search reads; the app writes it when it next compares the album.
+// A search sent before that cannot list the change, and the page does not send its search again by itself.
+export async function waitForLaterShiftClickChangeSearchable(fixture, number, { timeout = 60000 } = {}) {
+  const key = `shift-${fixture.token}::${number3(number)}b`;
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const state = await runIsolatedSetupStatement(`
+      select coalesce(string_agg(case when search_text is null then 'no search text' else 'searchable' end, ', '), 'no row')
+      from library.local_album_musicbrainz_correction_rows where album_key = '${key}'`);
+    if (state === 'searchable') return;
+    if (Date.now() > deadline) throw new Error(`Expected the later change to be searchable; its row has: ${state}.`);
+    await new Promise((resolve) => { setTimeout(resolve, 250); });
+  }
+}
+
+// What the library holds of one album's change, for a failure's message: its rows with their search text and decision.
+export const describeShiftClickChange = (fixture, album) => runIsolatedSetupStatement(`
+  select coalesce(string_agg(stored.kind || ' ' || stored.field || ': search text ' || coalesce(stored.search_text, 'none')
+      || ', decision ' || coalesce((select string_agg(decided.decision, '+')
+        from library.local_album_musicbrainz_correction_decisions decided
+        where decided.library_id = stored.library_id and decided.album_key = stored.album_key
+          and decided.field = stored.field), 'none'), ' | '), 'no row')
+  from library.local_album_musicbrainz_correction_rows stored
+  where starts_with(stored.album_key, 'shift-${fixture.token}::')
+    and stored.album_key in (select albums.album_key from library.local_albums albums where albums.title = '${album}')`);
 
 export async function countShiftClickUndone({ token }) {
   return Number(await runIsolatedSetupStatement(`

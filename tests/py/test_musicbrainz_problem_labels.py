@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from music_app.services import musicbrainz_problem_labels as labels
 
-NO_INFO, EXTRA, CORRECTION = "MusicBrainz has no info", "MBID: Extra local tracks", "Data Correction Needed"
+NO_INFO, EXTRA, CORRECTION = "MBID: Album not found", "MBID: Extra local tracks", "Data Correction Needed"
 
 
-def _album(album_id, *flags, needs_correction=False, has_tracks=True):
+def _album(album_id, *flags, needs_correction=False, has_files=True):
     return {"album_id": album_id, "album_key": f"key-{album_id}", "album_title": f"Album {album_id}",
             "artist_name": "Band", "year": 1999, "cover_path": None, "local_artist_id": 4, "labels": list(flags),
-            "needs_correction": needs_correction, "has_tracks": has_tracks, "correction_count": 3, "auto_count": 1,
+            "needs_correction": needs_correction, "has_files": has_files, "correction_count": 3, "auto_count": 1,
             "review_count": 2, "review_whole": False}
 
 
@@ -17,7 +17,7 @@ def test_a_listed_album_gains_its_labels_after_its_own_problems_and_a_flagged_on
     items = [(1, {"key": "key-1", "problem_reasons": ["Missing cover art"]}),
              (None, {"key": "loose:1", "entity_kind": "loose_tracks", "problem_reasons": ["Loose"]})]
     albums = {1: _album(1, NO_INFO, needs_correction=True), 2: _album(2, NO_INFO, EXTRA),
-              3: _album(3, needs_correction=True), 4: _album(4, NO_INFO, has_tracks=False)}
+              3: _album(3, needs_correction=True), 4: _album(4, NO_INFO, has_files=False)}
 
     result = dict((item["key"], item) for _album_id, item in labels.labelled_items(items, albums))
 
@@ -29,7 +29,7 @@ def test_a_listed_album_gains_its_labels_after_its_own_problems_and_a_flagged_on
     assert result["musicbrainz-album:key-2"]["problem_reasons"] == [NO_INFO, EXTRA]
     assert result["musicbrainz-album:key-2"]["entity_kind"] == "musicbrainz_album"
     assert set(result) == {"key-1", "loose:1", "musicbrainz-album:key-2"}, \
-        "a correction alone lists no album, nor does a flag on an album without tracks"
+        "a correction alone lists no album, nor does a flag on an album without files"
 
 
 def test_only_the_owner_sees_the_labels_and_the_opened_detail_keeps_its_rows():
@@ -120,6 +120,47 @@ def test_the_old_label_name_filters_as_the_one_label():
 
     assert _problematic_filter_reason("MBID: No matching edition") == "MBID: Edition missing on MusicBrainz"
     assert _problematic_filter_reason("MBID: Edition missing on MusicBrainz") == "MBID: Edition missing on MusicBrainz"
+
+
+def test_the_names_the_short_tags_replaced_still_filter_as_them():
+    from music_app.services.library_browse_postgres import _problematic_filter_reason
+
+    assert _problematic_filter_reason("MusicBrainz has no info") == NO_INFO
+    assert _problematic_filter_reason("MusicBrainz: artist undecided") == "MBID: Artist undecided"
+    assert not set(labels.RETIRED_LABELS) & labels.LABELS
+    assert labels.stored_names([NO_INFO, "Missing year"]) == [NO_INFO, "Missing year", "MusicBrainz has no info"]
+    # The "is this item labelled" read of an item stored under an old name (the detail's label gate).
+    assert set(labels.RETIRED_LABELS) <= set(labels.ITEM_LABELLED_PARAMETERS["musicbrainz_labels"])
+
+
+def test_an_item_stored_under_the_old_names_reads_as_one_tag_and_shows_no_one_else():
+    stored = {"key": "k", "problem_reasons": ["Missing year", "MusicBrainz has no info",
+                                              "MBID: Edition missing on MusicBrainz"]}
+    named = labels.current_names(stored)
+    assert named["problem_reasons"] == ["Missing year", NO_INFO]
+    assert labels.owner_view(named, False)["problem_reasons"] == ["Missing year"]
+    assert stored["problem_reasons"][1] == "MusicBrainz has no info", "the stored item itself is not changed"
+    current = {"key": "k", "problem_reasons": ["Missing year"]}
+    assert labels.current_names(current) is current
+
+
+def test_an_album_whose_files_are_gone_has_no_musicbrainz_tag():
+    gone = {"key": "key-1", "inventory_status": "missing", "problem_reasons": [labels.FILES_MISSING_REASON]}
+    result = labels.labelled_items([(1, gone)], {1: _album(1, NO_INFO, needs_correction=True, has_files=False),
+                                                 2: _album(2, EXTRA, has_files=False)})
+    assert result == [(1, gone)], "none beside its own tag, and none lists a kept album"
+
+    stored = {"key": "key-1", "musicbrainz_album_key": "key-1", "musicbrainz_edition_gaps": {},
+              "problem_reasons": ["Album not found", "MBID: Missing CD", "MusicBrainz has no info"]}
+    assert labels.current_names(stored) == {"key": "key-1", "problem_reasons": ["Files missing"]}
+
+
+def test_the_old_name_of_files_missing_still_filters():
+    from music_app.services.library_browse_postgres import _problematic_filter_reason
+
+    assert _problematic_filter_reason("Album not found") == "Files missing"
+    assert labels.stored_names(["Files missing"]) == ["Files missing", "Album not found"]
+    assert labels.owner_reasons(["Files missing"], False) == ["Files missing"], "it is no MusicBrainz label"
 
 
 def test_the_index_is_filled_again_for_the_one_label():

@@ -33,7 +33,7 @@ class FakeEventSource {
 
 function load({ locks = 'granted', allows = true, channel = true } = {}) {
   FakeEventSource.instances = [];
-  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], ratedAlbumKeys: [], coverSaves: [], artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
+  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], ratedAlbumKeys: [], coverSaves: [], soundReleases: [], artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
   const timers = [];
   const channels = [];
   const context = {
@@ -72,6 +72,8 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
       calls.ratedAlbumKeys.push([...ratedAlbumKeys].sort());
     },
     refreshAlbumsAfterCoverSave: async (albumKeys) => { calls.coverSaves.push([...albumKeys].sort()); },
+    followEditsQueueSoundReleases: async (states) => { calls.soundReleases.push([...states].map(([key, became]) => [key, became]).sort()); },
+    refreshEditsQueueAfterChange: async () => { calls.soundReleases.push('read again'); },
     loadCustomCollectionArtwork: async (name) => { calls.artwork.push(name); },
     loadUtilityLoops: async (force, options) => { calls.loops += 1; calls.loopLoads.push({ force, ...options }); },
     loadUtilityLibrarySettings: async () => { calls.settings += 1; },
@@ -164,6 +166,29 @@ test('each change kind goes to the owner of the surface that shows it', () => {
   assert.equal(calls.appearance, 1);
   assert.equal(calls.appearanceOptions?.background, true, 'never disables the open editor');
   assert.equal(calls.settings, 1);
+});
+
+test('what becomes of an approved release found by sound goes to the Edits Queue alone, by its album, the newest word last', () => {
+  const { context, calls, runTimers } = load();
+  context.startLibraryLiveEvents(1);
+  const source = FakeEventSource.instances[0];
+  const tell = (refs, revision) => source.emit('change', { kinds: ['sound_releases'], refs }, String(revision));
+
+  tell({ sound_release_saving_album_keys: ['a'] }, 2);
+  tell({ sound_release_saving_album_keys: ['b'] }, 3);
+  tell({ sound_release_album_keys: ['a'] }, 4);
+  tell({ sound_release_held_album_keys: ['c'] }, 5);
+  runTimers();
+  source.emit('change', { kinds: ['loops'], refs: {} }, '6');
+  runTimers();
+  assert.deepEqual(calls.soundReleases, [[['a', 'left'], ['b', 'saving'], ['c', 'held']]], 'together, and once');
+  assert.equal(calls.viewRefreshes, 0, 'no other view is read again');
+
+  tell({ bulk: ['sound_releases'] }, 7);
+  runTimers();
+  source.emit('resync', {}, '8');
+  runTimers();
+  assert.deepEqual(calls.soundReleases.slice(1), ['read again', 'read again'], 'no album named: the queue is read again');
 });
 
 test('unsaved Appearance and Library settings edits are never replaced', () => {

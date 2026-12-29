@@ -85,6 +85,10 @@ def test_an_automatic_change_leaves_seven_days_after_it_was_applied_and_a_new_co
                                   " where mode = 'auto'").fetchone()
         totals = connection.execute("select count(*) as rows from library.musicbrainz_correction_group_counts"
                                     " where section = 'applied'").fetchone()
+        unfolded = connection.execute("select section, grouping from library.musicbrainz_correction_state_counts"
+                                      " group by library_id, section, grouping, leaves_at"
+                                      " having count(*) > 1 or sum(row_count) = 0").fetchall()
+    assert unfolded == [], "each state's total is one row again"
     assert (left["groups"], totals["rows"]) == (0, 0) and kept["rows"] == 3
     assert (_listed(service, "applied"), _listed(service, "review")) == ({}, waiting)
 
@@ -95,7 +99,8 @@ def _counts(setup_url, album_key):
         totals, summed = ([tuple(row.values()) for row in connection.execute(
             f"select section, grouping, sum(album_count)::integer as albums, sum(row_count)::integer as rows from {table}"
             " group by section, grouping having sum(row_count) <> 0 order by section, grouping").fetchall()]
-            for table in ("library.musicbrainz_correction_group_counts",
+            for table in ("(select * from library.musicbrainz_correction_group_counts union all select id, library_id, section,"
+                          " grouping, album_count, row_count, leaves_at from library.musicbrainz_correction_state_counts) counts",
                           "library.local_album_musicbrainz_correction_groups"))
         groups = connection.execute(
             "select section, grouping, row_count from library.local_album_musicbrainz_correction_groups"
@@ -128,7 +133,8 @@ def test_an_album_no_longer_compared_leaves_the_queue_but_for_its_finished_split
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'")
     repository.refresh(observed_at=NOW)
-    assert _counts(setup_url, "rel-cedar") == ({("applied", "one_file_split"): 1} if finished else {})
+    assert _counts(setup_url, "rel-cedar") == (
+        {("applied", "one_file_split"): 1, ("state_written", "one_file_split"): 1} if finished else {})
     assert _listed(service, "review") == {"album_title": (1, 1)}, "the other album's row still waits"
     assert repository.list_summaries()["total"] == 1
     applied = _listed(service, "applied")
@@ -274,7 +280,7 @@ def test_the_next_page_and_the_row_jump_pass_over_albums_that_left(monkeypatch):
                                       through=through)["case"]
         return [album["album_key"] for album in found["albums"]], found["more"], found["reached"]
 
-    assert repository.kinds(section="applied")[0] == [{"kind": "case", "albums": 2, "rows": 2}]
+    assert repository.kinds(sections=("applied",))[0]["applied"] == [{"kind": "case", "albums": 2, "rows": 2}]
     assert page(through="scale::9") == (["scale::5"], True, False)
     assert page(after=("album 5", "scale::5"), through="scale::9") == (["scale::9"], False, True)
     assert page(through="scale::8")[2] is True, "a jump to an album that left does not page on"

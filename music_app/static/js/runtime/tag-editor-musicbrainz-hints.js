@@ -133,9 +133,9 @@ function handleTagEditorMusicBrainzHintClick(event) {
   return true;
 }
 
-// Rows 7-8 (approved E5): Apply on an edit that moves the album away from its match asks first. Only the
-// album and album artist, edited on every track or on a one-track album, and only a difference that asks
-// (never a near spelling or an artist one letter away). True when the confirm is in MusicBrainz mode.
+// Rows 7-8 (approved E5): Apply on an edit that moves the album away from its match asks first: the album and
+// album artist edited on every track or on a one-track album, and a song's artist on any track, only for a difference
+// that asks (never a near spelling or an artist one letter away). True when the confirm is in MusicBrainz mode.
 const TAG_EDIT_CONFIRM_PLAIN = { title: 'Apply tag edits', text: 'Are you sure?', cancel: 'Cancel' };
 const TAG_EDIT_CONFIRM_MUSICBRAINZ = { title: 'This edit no longer matches MusicBrainz',
   text: 'Are you sure to apply these tag edits?', cancel: 'No' };
@@ -144,14 +144,33 @@ function tagEditMusicBrainzDifferences(updates) {
   const release = tagEditorMusicBrainzValues();
   const edited = Object.values(updates || {});
   const tracks = state.tagEditor?.tracks || [];
-  if (!release || !edited.length || (edited.length === 1 && tracks.length > 1)) return [];
+  if (!release || !edited.length) return [];
+  const songs = tagEditSongArtistDifferences(release, updates, tracks);
+  if (edited.length === 1 && tracks.length > 1) return songs;
   return TAG_EDITOR_MUSICBRAINZ_FIELDS.filter(([field]) => field !== 'title').flatMap(([field, label]) => {
     const values = new Set(edited.map((changes) => changes?.[field]));
     const [value] = values;
     if (values.size !== 1 || value === undefined || !release[field]) return [];
     return window.AlbumHavenTagWarnings.assess(field, value, release[field]).confirm
       ? [{ field, label, value: String(value), musicbrainz: String(release[field]) }] : [];
+  }).concat(songs);
+}
+
+// Each change of a song's artist that asks, once per pair of names. A song given another album or album artist while
+// others keep theirs leaves the album: its match says nothing about that song.
+function tagEditSongArtistDifferences(release, updates, tracks) {
+  const edited = Object.entries(updates || {});
+  const partial = edited.length < tracks.length;
+  const found = new Map();
+  edited.forEach(([path, changes]) => {
+    const musicbrainz = release.track_artists?.[path];
+    if (changes?.artist === undefined || !musicbrainz
+      || (partial && (changes.album !== undefined || changes.album_artist !== undefined))) return;
+    const value = String(changes.artist);
+    if (!window.AlbumHavenTagWarnings.assess('artist', value, musicbrainz).confirm) return;
+    found.set(JSON.stringify([musicbrainz, value]), { field: 'artist', label: 'Artist', value, musicbrainz });
   });
+  return [...found.values()];
 }
 
 function syncTagEditConfirmMusicBrainz(updates) {

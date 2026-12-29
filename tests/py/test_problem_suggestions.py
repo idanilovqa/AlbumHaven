@@ -221,6 +221,7 @@ def test_multiple_reversible_plausible_candidates_are_not_resolved_by_enumeratio
     original = 'Ã©'
     candidates = ['é', original.encode('latin-1').decode('cp1251')]
     assert len(set(candidates)) == 2
+    monkeypatch.setattr(suggestions, 'misread_text_reading', lambda text: None)
     monkeypatch.setattr(suggestions, '_repair_text_candidates', lambda text: candidates)
     monkeypatch.setattr(suggestions, 'looks_like_mojibake', lambda text, **_options: text == original)
     monkeypatch.setattr(suggestions, '_text_readability_score', lambda text: 0 if text == original else 20)
@@ -231,7 +232,7 @@ def test_multiple_reversible_plausible_candidates_are_not_resolved_by_enumeratio
 
 @pytest.mark.parametrize('reason', [
     'Album name mismatch', 'Album artist mismatch', 'Year mismatch', 'Inconsistent year',
-    'Missing cover art', 'Poor art quality', 'Duplicate files', 'Album not found',
+    'Missing cover art', 'Poor art quality', 'Duplicate files', 'Files missing',
     'Incomplete track order: Disc 1 missing 2', 'Library watcher overflow', 'Root unavailable',
 ])
 def test_detection_alone_does_not_fabricate_a_tag_proposal(suggestions, reason):

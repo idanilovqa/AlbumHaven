@@ -150,6 +150,11 @@ def test_gallery_actions_follow_folder_and_version_permissions():
     assert not selectors.intersection(projection(["owner"])["denied_selectors"])
 
 
+def test_the_page_tells_the_album_menu_who_may_edit_an_albums_musicbrainz_id():
+    # The menu builds its entry from the page's own list of rights: an action the list lacks is never offered.
+    assert "library.album_identity.edit" in UI_ACTIONS
+
+
 def test_album_fast_cover_fetch_follows_cover_lookup_permission():
     selectors = {"[data-track-modal-fast-cover-fetch]", "[data-open-track-modal-fetch-cover]"}
     for role in ("viewer", "listener", "musician", "admin"):

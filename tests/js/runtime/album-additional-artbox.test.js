@@ -64,6 +64,24 @@ test('the first artbox offers Add another artbox only when it has art and no sec
   assert.match(menu.innerHTML, /data-album-card-action="remove-artbox">Remove artbox</);
 });
 
+test('the album page offers Edit MusicBrainz ID on the album cover, also where nothing else is offered, not on a phone', () => {
+  const ENTRY = /data-album-card-action="musicbrainz-album-info"/;
+  const offered = (album, { slot = 0, allowed = true, phone = false } = {}) => {
+    const { context, menu } = load({ context: { isMobileClient: () => phone, usesMobilePageLayout: () => phone,
+      buildAlbumMenuMusicBrainzInfoItems: (shown) => (allowed && shown?.key
+        ? ['<button data-album-card-action="musicbrainz-album-info"></button>'] : []) } });
+    context.state.modalReleases = [album];
+    const opened = context.showAlbumArtboxContextMenu(10, 20, slot);
+    return [opened, opened && ENTRY.test(menu.innerHTML) && menu.albumContext === album];
+  };
+  const bare = { key: 'no-art', name: 'No art' };
+  assert.deepEqual(offered(testimony()), [true, true], 'beside Add another artbox');
+  assert.deepEqual(offered(bare), [true, true], 'alone');
+  assert.deepEqual(offered(bare, { allowed: false }), [false, false]);
+  assert.deepEqual(offered(bare, { phone: true }), [false, false]);
+  assert.deepEqual(offered(testimony(), { slot: 1 }), [true, false]);
+});
+
 test('a new second artbox shows a plain + Add art box and disappears when Album Details closes', () => {
   const { context, calls } = load();
   context.state.modalReleases = [testimony()];

@@ -41,9 +41,9 @@ UNKNOWN_ARTISTS = (
 _UNKNOWN_ALBUMS = (
     "unknown", "unknown album", "álbum desconocido", "álbum desconhecido", "album inconnu", "unbekanntes album",
     "album sconosciuto", "onbekend album", "okänt album", "nieznany album", "неизвестный альбом")
-# Question marks alone are a title no tag reader could read (matcher 12).
+# Question marks alone are a title no tag reader could read (matcher 12); "[29]" is the song's number.
 _PLACEHOLDER_TITLE = re.compile(
-    rf"^((?:{TRACK_WORDS})\s*\d+|untitled|unknown|audio\s*track\s*\d*|\?+)$", re.IGNORECASE)
+    rf"^((?:{TRACK_WORDS})\s*\d+|untitled|unknown|audio\s*track\s*\d*|\[\d+\]|\?+)$", re.IGNORECASE)
 _MAX_TRACK_NUMBER = 199
 # A player adds the day and time it read the disc: "Unknown Album (3/15/2008 9:40:44 AM)".
 _PLACEHOLDER_ALBUM = re.compile(
@@ -93,6 +93,13 @@ def is_placeholder(field: str, value: object) -> bool:
         return True
     pattern = {"album": _PLACEHOLDER_ALBUM, "artist": _PLACEHOLDER_ARTIST, "title": _PLACEHOLDER_TITLE}[field]
     return bool(pattern.match(text))
+
+
+def names_no_album(value: object) -> bool:
+    """An empty album tag, or one a ripping program wrote ("Unknown Album"). One word alone ("Untitled", "Unknown") may
+    well be an album's title."""
+    text = str(value or "").strip()
+    return not text or " " in text and is_placeholder("album", text)
 
 
 def title_missing(title: object, file_name: str) -> bool:
@@ -183,6 +190,29 @@ def parse_album_folder(relative_folder: str) -> dict[str, object]:
     if album and album.casefold() in _GENERIC_FOLDERS:
         album = None
     return {"artist_hint": artist or None, "album": album or None, "year": int(year) if year else None}
+
+
+# Folders that sort a library by kind of music, or gather it.
+_GENRE_FOLDERS = frozenset({
+    "alternative", "ambient", "blues", "chanson", "classic", "classical", "classics", "country", "dance", "disco",
+    "electronic", "electronica", "folk", "funk", "hard rock", "heavy metal", "hip hop", "hip-hop", "house", "indie",
+    "instrumental", "jazz", "k-pop", "j-pop", "latin", "metal", "new age", "opera", "operas", "oratorios", "other",
+    "ost", "pop", "progressive", "progressive rock", "prog", "prog rock", "punk", "r&b", "rap", "reggae", "rock",
+    "soul", "soundtrack", "spoken word", "symphonies", "techno", "trance", "various genres", "world", "world music",
+    "collection", "collections", "my music", "songs", "library", "audio", "box sets", "boxsets", "коллекция", "сборник",
+    "классика", "рок", "поп", "джаз", "блюз", "опера", "шансон", "народная", "разное", "саундтреки", "музыка",
+})
+
+
+def names_genre(name: str) -> bool:
+    return " ".join(name.casefold().split()) in _GENRE_FOLDERS
+
+
+def names_no_artist_folder(name: str) -> bool:
+    """Whether a folder's name says nothing of an artist: empty, a placeholder, a number, a collection, a disc or a
+    device's own name."""
+    return not _LETTER.search(name) or is_placeholder("artist", name) or name.casefold() in _GENERIC_FOLDERS \
+        or any(pattern.match(name) for pattern in (_COLLECTION_FOLDER, _DISC_FOLDER, _DEVICE_NAME))
 
 
 def overlay_filename_evidence(album: dict[str, object], evidence: dict[str, object] | None) -> dict[str, object]:

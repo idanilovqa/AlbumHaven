@@ -9,7 +9,8 @@ import pytest
 
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from music_app.services.musicbrainz_corrections_search import (
-    QUERY_MAX_LENGTH, QUERY_MAX_WORDS, QUERY_WORD_MIN, SEARCH_ROW_LIMIT, _key, row_search_text, search_patterns, search_text)
+    QUERY_MAX_LENGTH, QUERY_MAX_WORDS, QUERY_WORD_MIN, SEARCH_ROW_LIMIT, _key, joined_kinds, row_search_text,
+    search_patterns, search_text, shared_values)
 from music_app.services.view_search import search_terms_match_fields
 
 NOW = datetime(2026, 5, 1, 12, tzinfo=timezone.utc)
@@ -35,6 +36,21 @@ def test_a_change_is_found_by_its_albums_artist_and_title_its_song_and_both_valu
     assert row_search_text(ALBUM, {"field": "year", "disc_number": 0, "track_number": 0, "current_value": "1998",
                                    "proposed_value": "2001"}) == "miravale\ncopperhills\n1998\n2001"
     assert search_text(["", None, "  ", "-"]) == ""
+
+
+def test_a_title_and_the_edition_changing_with_it_are_one_change_with_one_text_under_the_titles_kind():
+    title = {"field": "album", "kind": "album_title", "mode": "auto", "current_value": "Coper Hills (Live)",
+             "proposed_value": "Copper Hills"}
+    edition = {"field": "edition", "kind": "edition_suffix", "mode": "auto", "current_value": "", "proposed_value": "Live"}
+    year = {"field": "year", "kind": "original_year", "mode": "auto", "current_value": "1998", "proposed_value": "2001"}
+    rows = [title, edition, year]
+
+    assert joined_kinds(rows, 9) == {"album": "album_title", "edition": "album_title"}
+    assert joined_kinds([{**title, "kind": "edition_suffix"}, edition], 9) == {}, "one kind lists them together already"
+    assert joined_kinds([title, {**edition, "mode": "review"}], 9) == {} and joined_kinds([edition, year], 9) == {}
+    texts = {row["field"]: set(row_search_text(ALBUM, row, shared_values(rows)).split("\n")) for row in rows}
+    assert texts["album"] == texts["edition"] == {"miravale", "copperhills", "coperhillslive", "live"}
+    assert texts["year"] == {"miravale", "copperhills", "1998", "2001"}
 
 
 @pytest.mark.parametrize("query,names,found", [
@@ -100,8 +116,9 @@ class Repository:
     def settings(self):
         return {"auto_submit_bulks": False, "changed_at": NOW - timedelta(minutes=30)}
 
-    def kinds(self, *, section):
-        return [{"kind": "case", "albums": 40, "rows": 90}, {"kind": "spacing", "albums": 2, "rows": 2}], 17
+    def kinds(self, *, sections):
+        return {section: [{"kind": "case", "albums": 40, "rows": 90}, {"kind": "spacing", "albums": 2, "rows": 2}]
+                for section in sections}, 17
 
     def kind_pages(self, **kwargs):
         raise AssertionError("a search reads no page of the whole queue")

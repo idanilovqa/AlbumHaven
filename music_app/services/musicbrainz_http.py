@@ -17,6 +17,7 @@ from music_app.services.cover_provider_deadline import (
     automatic_cover_budget_active,
     remaining_automatic_cover_seconds,
 )
+from music_app.services.kept_connections import open_url
 
 _MIN_REQUEST_INTERVAL_SECONDS = 1.05
 _MAX_ATTEMPTS = 3
@@ -258,7 +259,7 @@ def get_json(
             request = urllib.request.Request(url, headers=headers)
             request_timeout = remaining_automatic_cover_seconds(float(timeout or 15.0))
             try:
-                with urllib.request.urlopen(request, timeout=request_timeout) as response:
+                with open_url(request, timeout=request_timeout) as response:
                     body = response.read()
                 payload = json.loads(body.decode("utf-8"))
                 mark_complete()
@@ -377,10 +378,11 @@ def count_json_matches(
             _wait_for_slot()
         request = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=float(timeout or 30.0)) as response:
+            with open_url(request, timeout=float(timeout or 30.0)) as response:
                 count, stopped = count_until(iter(lambda: response.read(chunk_size), b""), pattern, stop_at)
             return count, {"status": "network", "http_status": 200, "stopped_early": stopped}
         except urllib.error.HTTPError as exc:
+            exc.close()
             status_code = int(getattr(exc, "code", 0) or 0)
             block_reason = _block_reason_from_http_error(status_code, b"")
             if throttled and block_reason:

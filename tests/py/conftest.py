@@ -825,9 +825,10 @@ def _block_owner_runtime_and_lastfm_outbound_by_default(monkeypatch: pytest.Monk
     def blocked_public_connection(address: object, *_args: object, **_kwargs: object):
         raise AssertionError(f"Outbound HTTP is blocked in pytest: {address}.")
 
-    from music_app.services import public_http
+    from music_app.services import kept_connections, public_http
 
     monkeypatch.setattr(public_http, "_connect", blocked_public_connection)
+    monkeypatch.setattr(kept_connections, "_connect", blocked_public_connection)
     monkeypatch.setattr(urllib.request, "urlopen", blocked_urlopen)
     monkeypatch.setattr(lastfm, "urlopen", blocked_urlopen)
     monkeypatch.setattr(lastfm, "_post_lastfm", blocked_post_lastfm)

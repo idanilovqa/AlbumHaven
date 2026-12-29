@@ -110,8 +110,8 @@ class _Albums:
     def __init__(self):
         self.decided = []
 
-    def kinds(self, *, section):
-        return [{"kind": "case", "albums": 2, "rows": 3}] if section == "applied" else [], 4
+    def kinds(self, *, sections):
+        return {section: [{"kind": "case", "albums": 2, "rows": 3}] if section == "applied" else [] for section in sections}, 4
 
     def kind_pages(self, *, section, kinds, after, limit, rows, **_through):
         return {kind: {"albums": [], "more": False} for kind in kinds}

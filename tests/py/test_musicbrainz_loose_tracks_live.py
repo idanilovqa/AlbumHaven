@@ -9,6 +9,7 @@ import pytest
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
+from music_app.services import musicbrainz_named_songs
 from tests.py.test_musicbrainz_loose_track_edits_live import NOW, _edits, _picked, _seed
 
 DUE = NOW + timedelta(days=31)
@@ -126,6 +127,7 @@ def test_live_a_claimed_track_is_loaded_with_its_tags_and_once_stored_is_not_ask
     assert {name: track[name] for name in shown} == {
         "title": "Harbour Glass", "artist": "Owner", "album": "", "year": "2026", "duration_seconds": 60, "loose": True,
         "known_copy": False, "set_apart": False, "compared": False}
+    assert musicbrainz_named_songs._folder(track) == "Copper Tide/Strays", "its folder's names are read with its own"
     assert jobs.load(job_id=job_id, worker_id="another") is None, "only the worker that holds the job reads it"
 
     jobs.store(track, {"state": "none"}, [], reason="no_recording", observed_at=datetime.now(timezone.utc))
@@ -218,8 +220,10 @@ def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written
     fixture = watcher_repair_inventory
     loose = fixture.entry("Copper Tide/Strays/Harbour Glass.flac", album="")
     fixture.seed(loose)
-    (file,) = _run(fixture, "select id, track_id from library.local_track_files where private_path = %s", (loose["path"],))
-    _edits(fixture).keep_loose({"file_id": file["id"], "changes": [
+    (file,) = _run(fixture, "select files.id, files.track_id, tracks.library_id from library.local_track_files files"
+                             " join library.local_tracks tracks on tracks.id = files.track_id"
+                             " where files.private_path = %s", (loose["path"],))
+    _edits(fixture).keep_loose({"file_id": file["id"], "track_id": file["track_id"], "library_id": file["library_id"], "changes": [
         {"field": "album", "current_value": "", "proposed_value": "Salt Roads", "put_back": False}]})
 
     def placed():
@@ -252,3 +256,30 @@ def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written
     assert scanned("Salt Roads") == ("Salt Roads", True), "every later scan"
     assert watched("Salt Roads") == ("Salt Roads", True), "no tag of the file says it is loose"
     assert watched("My Harbour Songs") == ("My Harbour Songs", False)
+
+
+def test_live_the_time_of_a_loose_tracks_stored_match_is_printed(watcher_repair_inventory, capsys):
+    """What storing a track's match takes, with a change that moves to another state and with nothing new, for a
+    comparison between commits; it asserts their effect only."""
+    import time
+
+    tracks = _seeded(watcher_repair_inventory, *["review"] * 40)
+    (library,) = _run(watcher_repair_inventory, "select library_id from library.local_tracks where id = %s", (tracks[0],))
+    jobs = _jobs(watcher_repair_inventory)
+    rounds = []
+    for _round in range(2):
+        taken = []
+        for track in tracks:
+            change = dict(zip(("field", "current_value", "proposed_value", "state"), _title(track, f"Harbour Glass {track}!")))
+            started = time.perf_counter()
+            jobs.store({"library_id": library["library_id"], "track_id": track, "title": f"Harbuor Glass {track}",
+                        "artist": "Copper Tide", "album": "", "year": "", "duration_seconds": 200},
+                       {"state": "certain"}, [change], reason="matched", observed_at=DUE)
+            taken.append(time.perf_counter() - started)
+        rounds.append(sorted(taken))
+    with capsys.disabled():
+        print("\n[loose-save] " + "; ".join(
+            f"{name}: median {taken[len(taken) // 2] * 1000:.2f} ms, slowest {taken[-1] * 1000:.2f} ms"
+            for name, taken in zip(("a changed match", "the same match again"), rounds)) + f", {len(tracks)} saves each",
+            flush=True)
+    assert all(_kept(watcher_repair_inventory, track)["title"][0] == f"Harbour Glass {track}!" for track in tracks)

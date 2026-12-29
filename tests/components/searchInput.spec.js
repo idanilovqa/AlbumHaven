@@ -117,8 +117,8 @@ async function mountCompoundConnectedFilter(page, surfaceKind) {
       row.append(surface);
       window.state = { utility: {
         problematicAlbums: [], problematicFilesComplete: true,
-        completeProblemReasonTypes: ['Album artist mismatch', 'Album not found', 'Missing year'],
-        selectedProblemFilters: ['Album not found'], problemDropdownOpen: true,
+        completeProblemReasonTypes: ['Album artist mismatch', 'Files missing', 'Missing year'],
+        selectedProblemFilters: ['Files missing'], problemDropdownOpen: true,
       } };
       renderProblemFilterControls({ problemFilterButton: button, problemFilterMenu: surface });
     } else {

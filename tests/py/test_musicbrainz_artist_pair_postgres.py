@@ -12,9 +12,9 @@ ALBUM, TRACK = "album_artist_renamed", "track_artist_renamed"
 ALBUM_ROWS = "library.local_album_musicbrainz_correction_rows"
 
 
-def _renamed(monkeypatch, *, last_artist="Robin Example"):
-    """rel-cedar matched, each song and length the same, to a release by another artist: its album artist and its
-    tracks' artists change by themselves. ``last_artist`` is the last track's own."""
+def _renamed(monkeypatch, *, last_artist="Amberlyne"):
+    """rel-cedar matched, each song and length the same, to a release crediting its artist under another spelling:
+    its album artist and its tracks' artists change by themselves. ``last_artist`` is the last track's own."""
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
@@ -25,11 +25,11 @@ def _renamed(monkeypatch, *, last_artist="Robin Example"):
         title = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()["title"]
         connection.execute("update library.local_tracks set duration_seconds = 200 where album_id ="
                            " (select id from library.local_albums where album_key = 'rel-cedar')")
-        artists = ["Robin Example"] * (len(titles) - 1) + [last_artist]
+        artists = ["Amberlyne"] * (len(titles) - 1) + [last_artist]
         medium = _medium(1, *zip(titles, artists))
         for track in medium["tracks"]:
             track["length"] = 200_000
-        _store_release(connection, RELEASE, title, _credit("Robin Example"), [medium])
+        _store_release(connection, RELEASE, title, _credit("Amberlyne"), [medium])
         _decide(connection, "rel-cedar", signals=("artist_differs",))
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
@@ -39,7 +39,7 @@ def _renamed(monkeypatch, *, last_artist="Robin Example"):
 
 
 def _counted(repository):
-    return {kind["kind"]: (kind["albums"], kind["rows"]) for kind in repository.kinds(section="applied")[0]}
+    return {kind["kind"]: (kind["albums"], kind["rows"]) for kind in repository.kinds(sections=("applied",))[0]["applied"]}
 
 
 def _listed(service, kind):
@@ -61,7 +61,7 @@ def test_every_track_alike_joins_the_album_artist_in_list_counts_and_search(monk
     assert _counted(repository) == {ALBUM: (1, 1 + tracks)}, "nothing of the album is counted as a track artist"
     assert _listed(service, ALBUM) == [("album_artist", True)] + [("artist", True)] * tracks
     assert _listed(service, TRACK) == []
-    found = service.edits_queue_sections(query="robin")["sections"]["applied"]
+    found = service.edits_queue_sections(query="amberlyne")["sections"]["applied"]
     assert [(kind["kind"], kind["rows"]) for kind in found["kinds"]] == [(ALBUM, 1 + tracks)]
 
 

@@ -53,6 +53,21 @@ def _plain_artist_query(name: str) -> str:
     return _LUCENE_OPERATOR.sub(lambda match: match.group(1).lower(), escaped)
 
 
+# Words of a name that are asked for one by one: a title before its lyrics is among the first.
+_ANY_WORDS = 8
+# How many of them are also asked for misspelt, the longest ones, and from how many letters on. Each stands for all the
+# words near it, and the search server refuses a query of too many (503, every time it is asked).
+_MISSPELT_WORDS, _MISSPELT_LETTERS = 2, 4
+
+
+def _any_words(name: str) -> str:
+    """The first words of a name, any of them, the longest also a letter or two off."""
+    words = [word.lower() for word in re.findall(r"\w+", name.replace("_", " "))[:_ANY_WORDS]]
+    long = sorted((place for place, word in enumerate(words) if len(word) >= _MISSPELT_LETTERS),
+                  key=lambda place: -len(words[place]))[:_MISSPELT_WORDS]
+    return "(" + " OR ".join(f"{word}~" if place in long else word for place, word in enumerate(words)) + ")"
+
+
 _BRACKETED_SUFFIX = re.compile(r"[\(\[][^\)\]]*[\)\]]")
 _NON_WORD = re.compile(r"[^\w]+")
 
@@ -65,6 +80,21 @@ def release_title_key(value: object) -> str:
     """
     text = _BRACKETED_SUFFIX.sub(" ", normalize_name(value))
     return " ".join(_NON_WORD.sub(" ", text).split())
+
+
+def _related_artists(payload: object):
+    """Each artist a relationship names, wherever in the answer it stands (a recording's, its work's)."""
+    if isinstance(payload, list):
+        for item in payload:
+            yield from _related_artists(item)
+    elif isinstance(payload, dict):
+        for relation in payload.get("relations") or []:
+            artist = relation.get("artist") if isinstance(relation, dict) else None
+            if isinstance(artist, dict) and artist.get("id"):
+                yield {"type": _text(relation.get("type")), "mbid": _text(artist["id"]).lower(),
+                       "name": _text(artist.get("name"))}
+        for key in ("relations", "media", "tracks", "recording", "work"):
+            yield from _related_artists(payload.get(key))
 
 
 def _valid_mbid(value: object) -> str | None:
@@ -551,20 +581,29 @@ class MusicBrainzClient:
             return {"classification": "invalid_response", "artist": None, "transport": transport}
         return {"classification": "matched", "artist": artist, "transport": transport}
 
-    def band_relations(self, mbid: object) -> JsonDict:
-        """The artists an artist's "member of band" relationships name, either way: the bands a person plays in
-        and a band's members (matcher 12: a release credited to one of them is the same act's)."""
+    def artist_links(self, mbid: object) -> JsonDict:
+        """An artist's ``aliases`` and the artists its relationships name, either way (``related``:
+        [{type, mbid, name}]): the bands a person plays in, a band's members, a collaboration's artists."""
+        return self._artist_relations("artist", mbid, "aliases artist-rels")
+
+    def release_people(self, release_mbid: object) -> JsonDict:
+        """The artists a release's relationships name (``related``), its recordings' and its works' included: who
+        performed and who composed it."""
+        return self._artist_relations(
+            "release", release_mbid, "artist-rels recordings recording-level-rels work-rels work-level-rels")
+
+    def _artist_relations(self, entity: str, mbid: object, inc: str) -> JsonDict:
         normalized = _valid_mbid(mbid)
         if not normalized:
-            return {"classification": "invalid_request", "artist_mbids": []}
-        query = urllib.parse.urlencode({"fmt": "json", "inc": "artist-rels"})
-        payload, transport = self.get_json(f"{self.base_url}/artist/{normalized}?{query}", self.user_agent)
+            return {"classification": "invalid_request", "aliases": [], "related": []}
+        query = urllib.parse.urlencode({"fmt": "json", "inc": inc})
+        payload, transport = self.get_json(f"{self.base_url}/{entity}/{normalized}?{query}", self.user_agent)
         if not isinstance(payload, dict):
-            return {"classification": _transport_classification(transport), "artist_mbids": [], "transport": transport}
-        mbids = [str(relation["artist"]["id"]).lower() for relation in payload.get("relations") or []
-                 if isinstance(relation, dict) and relation.get("type") == "member of band"
-                 and isinstance(relation.get("artist"), dict) and relation["artist"].get("id")]
-        return {"classification": "complete", "artist_mbids": list(dict.fromkeys(mbids))}
+            return {"classification": _transport_classification(transport), "aliases": [], "related": [],
+                    "transport": transport}
+        aliases = [_text(alias.get("name")) for alias in payload.get("aliases") or [] if isinstance(alias, dict)]
+        return {"classification": "complete", "aliases": [name for name in aliases if name],
+                "related": list(_related_artists(payload))}
 
     def browse_release_group_titles(
         self,
@@ -689,23 +728,27 @@ class MusicBrainzClient:
 
     def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25,
                           track_count: int | None = None, credit_name: object = None,
-                          credit_within: tuple[str, ...] = (), on_release: object = None) -> JsonDict:
+                          credit_within: tuple[str, ...] = (), on_release: object = None,
+                          any_words: bool = False, seconds: float | None = None) -> JsonDict:
         """Recordings titled like a local track and credited to one of ``artist_mbids`` (or,
         without them, to an artist named like ``credit_name``, or with ``credit_within`` by one of
         those names, each a phrase), with each one's credited artists and their names and the releases it is on (for
         a split name's undecided album); with ``track_count``, only on a medium of that many tracks
         and naming only its releases of that many tracks. ``on_release`` asks by a release's title instead of any
-        artist (a loose track whose artist tag is wrong)."""
+        artist (a loose track whose artist tag is wrong), ``seconds`` by a length within 3 s of it. With
+        ``any_words`` a title may hold any of the first words, each also misspelt. "truncated": more were found."""
         query_title, release = _text(title), _text(on_release)
         artists = [mbid for mbid in (_valid_mbid(value) for value in artist_mbids) if mbid]
         name = _text(credit_name)
-        if not query_title or not (artists or name or release):
+        if not query_title or not (artists or name or release or seconds):
             return {"classification": "invalid_request", "recordings": []}
-        query_text = (f'recording:"{_escape_phrase(query_title)}" AND '
+        titled = _any_words(query_title) if any_words else f'"{_escape_phrase(query_title)}"'
+        query_text = (f'recording:{titled} AND '
                       + ("(" + " OR ".join(f"arid:{mbid}" for mbid in artists) + ")" if artists
                          else f'release:"{_escape_phrase(release)}"' if release
                          else "artist:(" + " OR ".join(f'"{_escape_phrase(held)}"' for held in credit_within) + ")"
                          if credit_within
+                         else f"dur:[{max(0, round(seconds * 1000) - 3000)} TO {round(seconds * 1000) + 3000}]" if seconds
                          else f'artist:"{_escape_phrase(name)}"'))
         if track_count:
             query_text += f" AND tracks:{int(track_count)}"
@@ -740,7 +783,8 @@ class MusicBrainzClient:
                     for release in raw.get("releases") or [] if isinstance(release, dict)
                     for group in [release.get("release-group")] if isinstance(group, dict)],
             })
-        return {"classification": "complete" if recordings else "not_found", "recordings": recordings}
+        return {"classification": "complete" if recordings else "not_found", "recordings": recordings,
+                **({"truncated": True} if (_integer(payload.get("count")) or 0) > len(recordings) else {})}
 
     def search_releases_by_barcode(self, barcode: object) -> JsonDict:
         """Releases carrying this barcode (a Discogs release's barcode leads back to MusicBrainz)."""
@@ -1188,8 +1232,10 @@ class MusicBrainzClient:
         return {"classification": "complete", "transliteration_mbid": latin_transliteration_id(payload),
                 "language": language if re.fullmatch(r"[a-z]{3}", language) else "", "translates": translates}
 
-    def search_artists(self, name: object, *, phrase: bool = True, max_pages: int | None = None) -> JsonDict:
-        """Search by exact phrase, or with ``phrase=False`` by escaped plain terms.
+    def search_artists(self, name: object, *, phrase: bool = True, fuzzy: bool = False,
+                       max_pages: int | None = None) -> JsonDict:
+        """Search by exact phrase, with ``phrase=False`` by escaped plain terms, or with ``fuzzy`` by its words, each
+        also misspelt.
 
         The phrase query misses names whose punctuation or spacing differs from
         MusicBrainz ("A.A.Williams"); the plain query ranks those first.
@@ -1197,7 +1243,8 @@ class MusicBrainzClient:
         query_name = _text(name)
         if not query_name:
             return {"classification": "invalid_request", "candidates": [], "truncated": False}
-        query_text = f'artist:"{query_name}"' if phrase else _plain_artist_query(query_name)
+        query_text = _any_words(query_name) if fuzzy else (
+            f'artist:"{query_name}"' if phrase else _plain_artist_query(query_name))
         page_limit = self.max_search_pages if max_pages is None else max(1, min(max_pages, self.max_search_pages))
         candidates: dict[str, JsonDict] = {}
         advertised_count = 0

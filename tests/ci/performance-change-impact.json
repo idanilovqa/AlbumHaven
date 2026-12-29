@@ -114,12 +114,14 @@
     "migrations/postgres/0256_add_album_latin_titles.sql",
     "migrations/postgres/0257_add_musicbrainz_artist_area.sql",
     "music_app/services/musicbrainz_release_identity_postgres.py",
+    "music_app/static/js/runtime/edits-queue-filter.js",
     "music_app/static/js/runtime/musicbrainz-corrections.js",
     "music_app/static/js/runtime/album-track-table.js",
     "migrations/postgres/0196_create_musicbrainz_data_correction_queue.sql",
     "tests/e2e/helpers/musicbrainzCorrectionsFixture.js",
     "music_app/services/scan_state.py",
     "music_app/services/edit_workflows.py",
+    "music_app/services/edited_songs.py",
     "music_app/services/cover_state.py",
     "music_app/services/move_executor.py",
     "music_app/services/save_tasks.py",
@@ -501,6 +503,7 @@
         "music_app/services/musicbrainz_corrections.py",
         "music_app/services/musicbrainz_corrections_postgres.py",
         "music_app/services/musicbrainz_corrections_search.py",
+        "music_app/static/js/runtime/edits-queue-filter.js",
         "music_app/static/js/runtime/musicbrainz-corrections.js",
         "music_app/static/js/runtime/compact-data-table.js",
         "tests/e2e/actions/utilityEditsQueueActions.js",
@@ -542,6 +545,7 @@
         "migrations/postgres/0256_add_album_latin_titles.sql",
         "migrations/postgres/0257_add_musicbrainz_artist_area.sql",
         "music_app/services/musicbrainz_release_identity_postgres.py",
+        "music_app/static/js/runtime/edits-queue-filter.js",
         "music_app/static/js/runtime/musicbrainz-corrections.js",
         "music_app/static/js/runtime/album-track-table.js",
         "tests/e2e/actions/utilityEditsQueueActions.js",
@@ -549,6 +553,7 @@
         "tests/e2e/helpers/musicbrainzCorrectionsFixture.js",
         "music_app/services/scan_state.py",
         "music_app/services/edit_workflows.py",
+        "music_app/services/edited_songs.py",
         "music_app/services/cover_state.py",
         "music_app/services/move_executor.py",
         "music_app/services/save_tasks.py",
@@ -657,7 +662,8 @@
       "paths": [
         "music_app/services/save_tasks.py",
         "music_app/services/edit_state.py",
-        "music_app/services/edit_workflows.py"
+        "music_app/services/edit_workflows.py",
+        "music_app/services/edited_songs.py"
       ],
       "targets": [
         "edit-tags-post-edit"
@@ -668,6 +674,7 @@
         "music_app/routes/api_wave_a_asgi_routes.py",
         "music_app/services/save_tasks.py",
         "music_app/services/edit_workflows.py",
+        "music_app/services/edited_songs.py",
         "music_app/services/edit_state.py",
         "music_app/services/edit_tag_timings.py",
         "music_app/services/tag_edit_intents_postgres.py",

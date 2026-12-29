@@ -40,7 +40,7 @@ def test_live_album_details_link_each_credited_name_that_has_a_gallery(watcher_r
                    titles=["Signal (feat. Ada North)", "Plain", "Duet"],
                    track_artists=["Haven Band", "Haven Band", "Haven Band; Ada North; Nobody Listed"])
     guest_album = _album(fixture, "North Songs", artist="Ada North", titles=["Alone"])
-    # A name with tracks in the library but no album of its own has no gallery to open.
+    # A name with tracks in the library but no album of its own has a gallery too: the albums it appears on.
     elsewhere = _album(fixture, "Other Night", artist="Third Band", titles=["Guest Spot"], track_artists=["Nobody Listed"])
     fixture.seed(*album, *guest_album, *elsewhere)
 
@@ -53,5 +53,5 @@ def test_live_album_details_link_each_credited_name_that_has_a_gallery(watcher_r
     assert rows["Duet"]["secondary_artist"] == "feat. Ada North, Nobody Listed"
     assert rows["Duet"]["secondary_credit"] == [
         {"lead": "feat. ", "name": "Ada North", "join": ", ", "artist": "Ada North"},
-        {"name": "Nobody Listed", "join": "", "artist": None},
+        {"name": "Nobody Listed", "join": "", "artist": "Nobody Listed"},
     ]

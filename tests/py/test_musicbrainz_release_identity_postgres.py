@@ -13,6 +13,7 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     JOB_KIND,
     MusicBrainzReleaseIdentityPostgresRepository,
 )
+from music_app.services.musicbrainz_waiting_albums import stored_state_sql
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
@@ -311,7 +312,6 @@ def test_a_version_scoped_to_parts_re_checks_only_titles_naming_one_without_a_re
     real = done.matching_done_sql("albums", "decision")
     monkeypatch.setattr(stored, "RELEASE_MATCHER_SCOPES", {7: "all", 8: "uncertain", 9: "parts"})
     monkeypatch.setattr(stored, "RELEASE_MATCHER_VERSION", 9)
-    monkeypatch.setattr(done, "RELEASE_MATCHER_VERSION", 9)
     # Its statement was written with the real versions when the module was loaded.
     assert done._DONE_SQL.count(real) == 1
     monkeypatch.setattr(done, "_DONE_SQL", done._DONE_SQL.replace(real, done.matching_done_sql("albums", "decision")))
@@ -362,6 +362,11 @@ def test_a_version_scoped_to_parts_re_checks_only_titles_naming_one_without_a_re
     assert not decided("Harbour", "release", quality="order_exact", note="with instrumental bonus disc", version=9)
     # What an older version left is asked again as before.
     assert decided("Harbour", "release", version=7, quality="reordered")
+    # A later version whose albums a migration lists asks none of these again by itself.
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_SCOPES", {7: "all", 8: "uncertain", 9: "parts", 10: "listed"})
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_VERSION", 10)
+    assert not decided("Harbour Vol. 2", "release_group", version=9)
+    assert decided("Harbour Vol. 2", "release_group", version=8)
 
 
 def test_an_owners_manual_release_choice_is_never_replaced(monkeypatch):
@@ -427,6 +432,30 @@ def test_an_automatic_decision_stores_its_groups_first_year(monkeypatch):
             "select album_key, original_year, edition_year from library.local_album_musicbrainz_releases")}
     assert years["rel-cedar"] == (1993, None)
     assert years["rel-harbor"] == (None, None)
+
+
+def test_a_new_recordings_year_is_stored_kept_by_the_repair_and_given_to_a_manual_choice(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    listed = [{"release_mbid": RELEASE, "title": "Amber Cedar", "artist_credit": [], "tracks": {},
+               "new_recording_year": 2006}]
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: {
+        **_outcome(context), "group_editions": {GROUP: listed}})
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+
+    def stored(source):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_album_musicbrainz_releases set decision_source = %s"
+                               " where album_key = 'rel-cedar'", (source,))
+        repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
+        assert processor.process_next(worker_id="w")["state"] == "succeeded"
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute("select original_year from library.local_album_musicbrainz_releases"
+                                      " where album_key = 'rel-cedar'").fetchone()["original_year"]
+
+    assert stored("automatic") == 2006
+    assert repository.repair_original_years(limit=100, observed_at=NOW)["repaired"] == 0
+    assert stored("manual") == 2006
 
 
 def test_a_wrong_tag_year_is_proposed_to_the_edits_queue_until_it_matches(monkeypatch):
@@ -2212,6 +2241,32 @@ def test_an_album_no_job_finishes_is_asked_first_once_and_then_waits_for_the_usu
         connection.execute("update library.local_album_musicbrainz_releases set signals = '{asked_first}'"
                            " where album_key = 'rel-harbor'")
     assert repository.enqueue(**sweep, observed_at=clock["now"] + timedelta(days=31)) == 1
+
+
+def test_the_albums_an_earlier_matcher_left_waiting_still_wait_unless_all_are_checked_again(monkeypatch):
+    """A version that re-checks only the albums it queued leaves the others' turns as they were."""
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+
+    sweeps = [version for version, scope in module.RELEASE_MATCHER_SCOPES.items() if scope != "named"]
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    monkeypatch.setattr(processor, "_size_new_series", lambda _observed_at: None)
+    assert repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"]) == 1
+    processor.process_next(worker_id="w")
+    states = {}
+    for version in (max(sweeps) - 1, max(sweeps), module.RELEASE_MATCHER_VERSION):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_album_musicbrainz_releases set matcher_version = %s, signals = '{}',"
+                               " state = 'unresolved', release_group_mbid = null, release_mbid = null,"
+                               " diagnostic = case album_key when 'rel-harbor' then 'budget_exhausted'"
+                               " else 'no_title_match' end where album_key in ('rel-harbor', 'rel-cedar')", (version,))
+            states[version] = {row["album_key"]: row["state"] for row in connection.execute(
+                "select album_key, " + stored_state_sql("decision") + " as state"
+                " from library.local_album_musicbrainz_releases decision"
+                " where album_key in ('rel-harbor', 'rel-cedar')").fetchall()}
+    waits = {"rel-harbor": "waiting", "rel-cedar": "decided"}
+    assert states == {max(sweeps) - 1: dict.fromkeys(waits), max(sweeps): waits, module.RELEASE_MATCHER_VERSION: waits}
 
 
 def test_an_unlinked_album_is_looked_up_once_and_not_by_every_sweep(monkeypatch):

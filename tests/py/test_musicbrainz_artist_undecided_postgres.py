@@ -1,4 +1,4 @@
-""""MusicBrainz: artist undecided" on real isolated PostgreSQL: the approved row and its negatives."""
+""""MBID: Artist undecided" on real isolated PostgreSQL: the approved row and its negatives."""
 from __future__ import annotations
 
 from datetime import timedelta

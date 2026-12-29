@@ -106,3 +106,6 @@ def test_cards_carry_the_artist_mbid_their_album_resolves_to(monkeypatch):
     shown = {album["key"]: album.get("album_artist_mbid") for album in payload["albums"]}
     # rel-harbor's artist shares rel-cedar's match, but its own identity wins.
     assert shown == {"rel-cedar": matched, "rel-harbor": own, "card-unmatched": None}
+    # A matched album's card says so, for its menu's wording; one without a match carries nothing.
+    assert {album["key"]: album.get("has_musicbrainz_id") for album in payload["albums"]} == {
+        "rel-cedar": True, "rel-harbor": True, "card-unmatched": None}

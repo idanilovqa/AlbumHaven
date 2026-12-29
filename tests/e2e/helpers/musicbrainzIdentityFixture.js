@@ -116,10 +116,12 @@ export async function createMusicBrainzIdentityFixture() {
     return artist;
   }
 
-  async function queueJob(artist, { state = 'queued', reason, priority = 0, attemptCount = 0, nextAttempt = 'now()' }) {
+  async function queueJob(artist, {
+    state = 'queued', reason, priority = 0, attemptCount = 0, nextAttempt = 'now()', kind = 'musicbrainz_artist_enrichment',
+  }) {
     return sql(`insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, target_kind, job_kind, reason,
         state, priority, attempt_count, next_attempt_at, provider_classification, provider_observed_at, created_at, updated_at)
-      values (${artist.library}, ${artist.artist}, 'artist', 'musicbrainz_artist_enrichment', ${literal(reason)},
+      values (${artist.library}, ${artist.artist}, 'artist', ${literal(kind)}, ${literal(reason)},
         '${state}', ${Number(priority)}, ${attemptCount}, ${nextAttempt}, ${state === 'exhausted' ? "'provider_unavailable'" : 'null'},
         ${state === 'exhausted' ? 'now()' : 'null'}, now(), now()) returning id`);
   }
@@ -227,7 +229,7 @@ export async function createMusicBrainzIdentityFixture() {
       }
     },
     /**
-     * "MusicBrainz: artist undecided" (row 12): a split name whose album the recordings left
+     * "MBID: Artist undecided" (row 12): a split name whose album the recordings left
      * undecided, with stored suggestions (0259); ``suggestions`` are {mbid, found, favoured}.
      */
     async undecidedAlbum(sourceArtist, name, album, owners, suggestions) {
@@ -305,6 +307,37 @@ export async function createMusicBrainzIdentityFixture() {
           where library_id = ${artist.library} and album_key = ${literal(albumKey)};
         commit;`);
     },
+    /** MusicBrainz has no release for the album: what the release matcher's comparison records of it. */
+    async albumUnknown(artist, albumKey) {
+      await sql(`insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)
+        values (${artist.library}, 'album', ${literal(albumKey)}, 'automatic', 'missing_from_musicbrainz')`);
+    },
+    /** The artist's albums are not looked up on Discogs again, so the app keeps the seeded answers: its last look-up
+     * used up its retries, and rests a week. */
+    async discogsLookupsRest(artist) {
+      await queueJob(artist, {
+        state: 'exhausted', kind: 'album_discogs_lookup', reason: 'album_releases_decided', attemptCount: 8,
+        nextAttempt: "now() + interval '7 days'",
+      });
+    },
+    /** MusicBrainz has the album, with no edition of it decided: its release group alone. */
+    async releaseGroupDecision(artist, albumKey, { group, title, artistMbid }) {
+      await sql(`begin;
+        insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)
+          values ('${group}', ${literal(title)}, now()) on conflict (mbid) do nothing;
+        insert into library.local_album_musicbrainz_releases (library_id, album_key, state, artist_mbid,
+            release_group_mbid, decision_source, matcher_version, observed_at)
+          values (${artist.library}, ${literal(albumKey)}, 'release_group', '${artistMbid}', '${group}', 'automatic',
+            ${PINNED_MATCHER_VERSION}, now());
+        commit;`);
+    },
+    /** The album's Discogs look-up found an edition MusicBrainz lacks (0452). */
+    async discogsEditionMusicBrainzLacks(artistName, albumTitle, releaseId) {
+      await this.discogsRelease(releaseId, { title: albumTitle });
+      await this.discogsLookupFound(artistName, albumTitle, releaseId);
+      await sql(`update library.local_album_discogs_lookups set mb_needs_update = 'discogs_edition'
+        where discogs_release_id = ${Number(releaseId)}`);
+    },
     /** Brings the next job for the artist's albums still waiting for their search forward; it is queued to run
      * minutes after the one before. One claimed before its albums' copies are told apart again is put back for two
      * minutes (album_copies_wait.py) and is brought forward too. Changes nothing while neither waits. */
@@ -369,14 +402,16 @@ export async function createMusicBrainzIdentityFixture() {
      * same number, as a release of the album has. */
     async discogsRelease(id, { title, year = null, tracks = [], genres = [], styles = [], formats = [], lengthsOf = null }) {
       const tracklist = tracks.map((track, index) => ({ position: String(index + 1), title: track, length: null }));
-      await sql(`insert into integration.discogs_releases (id, title, release_year, tracks, genres, styles, formats, details_version,
+      await sql(`insert into integration.discogs_releases (id, title, release_year, tracks, genres, styles, genre_pill_names, formats, details_version,
           refreshed_at)
         values (${Number(id)}, ${literal(title)}, ${year === null ? 'null' : Number(year)}, ${literal(JSON.stringify(tracklist))}::jsonb,
           array(select jsonb_array_elements_text(${literal(JSON.stringify(genres))}::jsonb)),
           array(select jsonb_array_elements_text(${literal(JSON.stringify(styles))}::jsonb)),
+          integration.discogs_genre_pill_names(array(select jsonb_array_elements_text(${literal(JSON.stringify(genres))}::jsonb)),
+            array(select jsonb_array_elements_text(${literal(JSON.stringify(styles))}::jsonb))),
           ${literal(JSON.stringify(formats))}::jsonb, 1, now())
         on conflict (id) do update set title = excluded.title, release_year = excluded.release_year, tracks = excluded.tracks, genres = excluded.genres,
-          styles = excluded.styles, formats = excluded.formats, details_version = 1, refreshed_at = now()`);
+          styles = excluded.styles, genre_pill_names = excluded.genre_pill_names, formats = excluded.formats, details_version = 1, refreshed_at = now()`);
       if (lengthsOf) {
         const album = await localAlbum(lengthsOf.artist, lengthsOf.album);
         await sql(`update integration.discogs_releases release set tracks = (
@@ -485,6 +520,19 @@ export async function createMusicBrainzIdentityFixture() {
   };
 }
 
+// U8: a third band of the name that no local album has is the suggested artist.
+async function undecidedHarbourline(fixture) {
+  await fixture.undecidedAlbum('Solo Voice', 'Harbourline', 'Harbourline Tides', [
+    { mbid: '0e2e0001-0000-4000-8000-000000000019', name: 'Harbourline', disambiguation: 'UK band' },
+    { mbid: '0e2e0001-0000-4000-8000-000000000020', name: 'Harbourline', disambiguation: 'Australian duo' },
+    { mbid: '0e2e0001-0000-4000-8000-000000000021', name: 'Harbourline', disambiguation: 'Swedish trio',
+      country: { code: 'SE', name: 'Sweden' } },
+  ], [
+    { mbid: '0e2e0001-0000-4000-8000-000000000021', found: 2, favoured: true },
+    { mbid: '0e2e0001-0000-4000-8000-000000000019', found: 0, favoured: false },
+  ]);
+}
+
 // These cases match their album themselves, once their own files are scanned: nothing is seeded before the app
 // starts. They are listed so their app runs with the MusicBrainz workers on, as every "musicbrainz:" case's does.
 const seedsItself = async () => {};
@@ -497,7 +545,9 @@ const CASES = {
   'FTC-MBID-052': seedsItself,
   'FTC-MBID-061': seedsItself,
   'FTC-MBID-036': seedsItself,
+  'FTC-MBID-055': seedsItself,
   'FTC-MBID-063': seedsItself,
+  'FTC-MBID-071': seedsItself,
   'FTC-MBID-043': seedsItself,
   // Delivery 2 tag warnings: each case's album matched to its release.
   ...TAG_WARNING_CASES,
@@ -571,17 +621,20 @@ const CASES = {
     await fixture.ratingMismatch('東京事変', 'Arcade Fire', 'Reflektor', 6, 7);
     await fixture.ratingMismatch('Борис', 'Orphaned Land', 'Mabool: the Story of the Three Sons of Seven', 10, 5);
   },
-  'FTC-MBID-004': async (fixture) => {
-    // U8: a third band of the name that no local album has is the suggested artist.
-    await fixture.undecidedAlbum('Solo Voice', 'Harbourline', 'Harbourline Tides', [
-      { mbid: '0e2e0001-0000-4000-8000-000000000019', name: 'Harbourline', disambiguation: 'UK band' },
-      { mbid: '0e2e0001-0000-4000-8000-000000000020', name: 'Harbourline', disambiguation: 'Australian duo' },
-      { mbid: '0e2e0001-0000-4000-8000-000000000021', name: 'Harbourline', disambiguation: 'Swedish trio',
-        country: { code: 'SE', name: 'Sweden' } },
-    ], [
-      { mbid: '0e2e0001-0000-4000-8000-000000000021', found: 2, favoured: true },
-      { mbid: '0e2e0001-0000-4000-8000-000000000019', found: 0, favoured: false },
-    ]);
+  'FTC-MBID-004': undecidedHarbourline,
+  // The short tags (musicbrainzShortTags.spec.js): one band's albums MusicBrainz lacks, and an undecided artist.
+  'FTC-MBID-066': async (fixture) => {
+    const { source, band, onDiscogs, nowhere, knownGroup } = SHORT_TAGS;
+    const artist = await fixture.infoAlbums(source, band.name, [onDiscogs.album, nowhere, knownGroup.album], band);
+    await fixture.albumUnknown(artist, artist.keys[onDiscogs.album]);
+    await fixture.discogsEditionMusicBrainzLacks(band.name, onDiscogs.album, onDiscogs.release);
+    await fixture.albumUnknown(artist, artist.keys[nowhere]);
+    await fixture.releaseGroupDecision(artist, artist.keys[knownGroup.album],
+      { group: knownGroup.group, title: knownGroup.album, artistMbid: band.mbid });
+    await fixture.discogsEditionMusicBrainzLacks(band.name, knownGroup.album, knownGroup.release);
+    await fixture.albumsDecided(artist, band.mbid);
+    await fixture.discogsLookupsRest(artist);
+    await undecidedHarbourline(fixture);
   },
   'FTC-MBID-005': async (fixture) => {
     const { artist, album, release } = DISCOGS_STAND_IN.lookup;
@@ -615,7 +668,9 @@ const CASES = {
     await fixture.releaseSuggestions(artist, artist.keys[scenes.suggested], MUSICBRAINZ_INFO.suggestions);
     await fixture.discogsRelease(discogs.only.id, discogs.only);
     await fixture.discogsFallbackRelease(band.name, scenes.discogs, discogs.only.id);
-    await fixture.albumTracks(artist, artist.keys[scenes.pasted], MUSICBRAINZ_INFO.pasted.tracks);
+    const { tracks, misspelt } = MUSICBRAINZ_INFO.pasted;
+    await fixture.albumTracks(artist, artist.keys[scenes.pasted],
+      tracks.map(([title, seconds]) => [title === misspelt.shown ? misspelt.tag : title, seconds]));
     await fixture.albumsDecided(artist, band.mbid);
   },
   // Look-ups by sound (soundLookups.spec.js): of three undecided albums of one band, one's songs are on a release, one's
@@ -692,6 +747,16 @@ function shownRelease({ album, group, release, year }) {
 }
 
 /** What FTC-MBID-021 to 025 seed and their spec expects on the screen. Synthetic names only. */
+// One band's albums that MusicBrainz lacks: one Discogs has, one no database has, and one whose release group
+// MusicBrainz knows but whose edition it lacks.
+export const SHORT_TAGS = {
+  source: 'Soundtrack Signal Guest',
+  band: { mbid: '0e2e0001-0000-4000-8000-000000000066', name: 'Tarn and Beacon', disambiguation: 'lakeside duo' },
+  onDiscogs: { album: 'Tideglass Sessions', release: 9106601 },
+  nowhere: 'Ember Quay',
+  knownGroup: { album: 'Slate Harbour', release: 9106602, group: '0e2e0001-0000-4000-8000-000000000166' },
+  undecided: 'Harbourline Tides',
+};
 export const SHOWN_ALBUMS = {
   source: 'Soundtrack Signal Guest',
   band: { mbid: '0e2e0001-0000-4000-8000-000000000041', name: 'Wexmoor Lights', disambiguation: 'harbour quartet',
@@ -760,6 +825,8 @@ export const MUSICBRAINZ_INFO = {
       ["Netmender's Waltz", 223], ['Starboard Lamp', 199], ['The Long Jetty', 274],
       ['Brine and Cedar', 215], ['Harbourmaster', 236], ['Lanterns on the Quay', 331],
     ],
+    // One song's tag as the files have it: the Edits Queue lists it once the release is saved.
+    misspelt: { tag: 'Last ferry Out', shown: 'Last Ferry Out' },
   },
 };
 

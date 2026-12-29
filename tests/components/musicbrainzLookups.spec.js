@@ -100,6 +100,97 @@ test('F1: the album menu ends after its longest item, every item on its own row,
   await expect(page.locator('#album-card-context-menu .account-menu-separator')).toBeVisible();
 });
 
+test('the album menu holds MusicBrainz Info from its first frame, asks nothing and keeps its box', async ({ page }) => {
+  await mount(page, '<div id="album-card-context-menu" class="album-card-context-menu" style="left: 495px; top: 313px;"></div>');
+  const requests = [];
+  page.on('request', (request) => requests.push(request.url()));
+  const read = () => {
+    const menu = document.getElementById('album-card-context-menu');
+    const box = menu.getBoundingClientRect();
+    return { labels: [...menu.querySelectorAll('button')].map((item) => item.textContent),
+      box: [box.left, box.top, box.width, box.height] };
+  };
+  for (const [album, label] of [
+    [{ key: 'k1', has_musicbrainz_id: true }, 'Edit MusicBrainz ID'], [{ key: 'k2' }, 'Add MusicBrainz Release Group ID'],
+  ]) {
+    await page.evaluate((shown) => {
+      window.AlbumHavenCapabilities = { allows: (action) => action === 'library.album_identity.edit' };
+      document.getElementById('album-card-context-menu').innerHTML = [
+        '<button type="button" class="album-card-context-menu-item">Edit Tags</button>',
+        ...buildAlbumMenuMusicBrainzItems(), ...buildAlbumMenuMusicBrainzInfoItems(shown),
+      ].join('');
+    }, album);
+    const first = await page.evaluate(read);
+    expect(first.labels).toEqual(['Edit Tags', 'Search MusicBrainz for the artist', 'Search MusicBrainz for the album', label]);
+    await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+    expect(await page.evaluate(read)).toEqual(first);
+  }
+  expect(requests).toEqual([]);
+});
+
+// MusicBrainz Info in the shared form dialog: wide where its content needs the room, never scrolling sideways.
+const LONG = 'The Unfinished Correspondence of Evening Lanterns and Other Harbour Songs (Deluxe Anniversary Edition)';
+async function openInfoWindow(page, width, options = null) {
+  const modal = read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, '');
+  await mount(page, modal, { width, height: 844 });
+  await page.addStyleTag({ path: path.join(root, 'music_app/static/css/dialog-component.css') });
+  for (const file of ['runtime/browser-dialog-helpers.js', 'runtime/musicbrainz-album-info.js']) {
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
+  }
+  await page.evaluate(({ long, plain }) => {
+    if (plain) { void showAppFormDialog(plain); return; }
+    const mbid = (n) => `0e2e0001-0000-4000-8000-0000000001${n}`;
+    const info = { album: { album_key: 'k1', title: long, artist: 'Harbourline' }, revision: 'r1', unlinked: false,
+      identity: { artist_mbid: mbid(10), name: `Harbourline and ${long}`, disambiguation: 'Swedish trio' },
+      release: { state: 'release', release_group_mbid: mbid(11), release_mbid: mbid(12), title: long, year: 1998 },
+      discogs_release: { id: 9100901, title: `${long}_${'Unbroken'.repeat(12)}`, year: 1998 }, suggestions: [], sound: null };
+    window.fetch = async () => ({ ok: true, status: 200, json: async () => info });
+    void openMusicBrainzAlbumInfo('k1');
+  }, { long: LONG, plain: options });
+  const dialog = page.locator('#app-form-modal .confirm-modal-dialog');
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+const sideways = (page) => page.evaluate(() => [...document.querySelectorAll('#app-form-modal, #app-form-modal *')]
+  // A table's header kept for screen readers alone is 1 px wide and cut off: nobody can scroll it.
+  .filter((node) => node.clientWidth > 1 && node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX !== 'visible')
+  .map((node) => node.id || node.className));
+
+for (const width of [1440, 390]) {
+  test(`MusicBrainz Info at ${width} px gives wide content its room and never scrolls sideways`, async ({ page }) => {
+    const dialog = await openInfoWindow(page, width);
+    // A stand-in for a later delivery's block: the shared table with two wide columns, as a table of resources is.
+    await page.evaluate((long) => {
+      document.querySelector('.musicbrainz-info').insertAdjacentHTML('beforeend', buildMusicBrainzIdentityTableHtml({
+        rows: [1, 2, 3].map((n) => ({ mbid: `0e2e0001-0000-4000-8000-00000000020${n}`, name: `${long} ${n}`, facts: '1998',
+          evidence: 'Title and 18 tracks agree', url: `https://musicbrainz.org/release-group/0e2e0001-0000-4000-8000-00000000020${n}` })),
+        selectedMbid: null, ariaLabel: 'Stand-in resources', targetLabel: 'Resource / MBID', mobile: 'stack',
+        inputName: 'stand-in', id: 'stand-in-resources', linkTitle: 'Open page' }));
+    }, LONG);
+    const box = await dialog.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    if (width === 1440) expect(box.width).toBe(1000);
+    else expect(box.width).toBe(390);
+    expect(await sideways(page)).toEqual([]);
+    // Nothing inside reaches past the window's content.
+    const past = await page.evaluate(() => {
+      const edge = document.getElementById('app-form-content').getBoundingClientRect().right;
+      return [...document.querySelectorAll('#app-form-content *')].filter((node) => node.getBoundingClientRect().right > edge + 1)
+        .map((node) => node.className || node.tagName);
+    });
+    expect(past).toEqual([]);
+    await expect(page.locator('#stand-in-resources')).toBeVisible();
+    await expect(page.locator('#app-form-submit')).toBeVisible();
+    await expect(page.locator('#app-form-cancel')).toBeVisible();
+  });
+}
+
+test('an ordinary form keeps the dialog\'s own width', async ({ page }) => {
+  const dialog = await openInfoWindow(page, 1440, { title: 'Ordinary', contentHtml: '<p>One line.</p>' });
+  expect((await dialog.boundingBox()).width).toBe(440);
+});
+
 test('G2: Problematic Files adds the lookups beside Assign MBID, and the pasted MBID uses the app field', async ({ page }) => {
   await mount(page, '<div id="utility-modal"><div id="utility-problematic-detail" style="width: 760px; padding: 16px;"></div></div>');
   await page.evaluate(() => {
@@ -128,19 +219,20 @@ test('G2: Problematic Files adds the lookups beside Assign MBID, and the pasted 
   await expect(detail.getByLabel('MusicBrainz artist URL or MBID', { exact: true })).toHaveAttribute('placeholder', 'Paste artist URL or MBID');
 });
 
-test('G1: an album MusicBrainz has no info on shows its label and the album lookups', async ({ page }) => {
+test('G1: an album MusicBrainz has no release of shows its label and the album lookups', async ({ page }) => {
   await mount(page, '<div id="utility-modal"><div id="utility-problematic-detail" style="width: 760px; padding: 16px;"></div></div>');
   await page.evaluate(() => {
     window.state.coverLookup.optimisticAlbumCovers = {};
     document.getElementById('utility-problematic-detail').innerHTML = buildMusicBrainzAlbumProblemDetail({
       key: 'musicbrainz-album:lanterns', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'lanterns',
       name: '...And the Lanterns Followed Us', album_artist: 'Larkspur Profundo', year: 1995,
-      problem_reasons: ['MusicBrainz has no info'], detail_loaded: false,
+      problem_reasons: ['MBID: Album not found'], detail_loaded: false,
     });
   });
   const detail = page.locator('#utility-problematic-detail');
   await expect(detail.locator('.utility-detail-title')).toHaveText('...And the Lanterns Followed Us');
-  await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MusicBrainz has no info');
+  await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MBID: Album not found');
+  await expect(detail.locator('.utility-detail-meta').filter({ hasText: 'MusicBrainz' })).toHaveText(['Not on MusicBrainz.']);
   await expect(detail.locator('.utility-detected-actions button'))
     .toHaveText(['Search MusicBrainz for the album']);
   await expect(detail.locator('[data-musicbrainz-lookup-album="lanterns"]')).toHaveCount(1);

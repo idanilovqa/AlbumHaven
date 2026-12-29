@@ -814,8 +814,12 @@ var TrackSelectionController = class {
     // What a row holds to press, a disclosure too, answers its own click and never selects the row.
     if (event?.target?.closest?.('button, a, input, textarea, select, summary, [contenteditable=true]')) return null;
     const row = event?.target?.closest?.(this.rowSelector);
-    // A row at work is not selected until it is done.
-    return row && row.getAttribute?.('aria-busy') !== 'true' && this.root?.querySelectorAll ? row : null;
+    return row && !this.isAtWork(row) && this.root?.querySelectorAll ? row : null;
+  }
+
+  // A row at work is not selected until it is done.
+  isAtWork(row) {
+    return row?.getAttribute?.('aria-busy') === 'true';
   }
 
   pathForRow(row) {
@@ -1061,7 +1065,9 @@ var TrackSelectionController = class {
   }
 
   handleKeyDown(event) {
-    const row = this.rowFromEvent(event);
+    // A row at work keeps the keyboard: Escape clears the selection from it, and Space on it does nothing, where the
+    // browser would scroll the page.
+    const row = this.isAtWork(event?.target) ? event.target : this.rowFromEvent(event);
     const path = this.pathForRow(row);
     if (!path) return;
     if (event.key === 'Escape' && this.selectedPaths.size) {
@@ -1070,6 +1076,10 @@ var TrackSelectionController = class {
       return;
     }
     if (event.key !== ' ' && event.key !== 'Spacebar') return;
+    if (this.isAtWork(row)) {
+      event.preventDefault?.();
+      return;
+    }
     if (event.shiftKey && this.anchorPath) this.selectRange(this.anchorPath, path, event.ctrlKey || event.metaKey);
     else this.toggle(path);
     event.preventDefault?.();

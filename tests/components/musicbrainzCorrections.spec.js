@@ -1388,9 +1388,15 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
     const box = await saving.boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await saving.getByRole('button', { name: 'Undo', exact: true }).click({ force: true });
-    // Nor does the keyboard: its buttons are off, and the row itself takes no focus.
+    // Nor does the keyboard: its buttons are off, and Space on the row neither selects it nor scrolls the list away.
     for (const button of await saving.getByRole('button').all()) await expect(button).toBeDisabled();
-    expect(await saving.evaluate((row) => { row.focus(); return document.activeElement === row; }), 'the row takes the keyboard').toBe(false);
+    await saving.focus();
+    await expect(saving).toBeFocused();
+    const places = await boxes();
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(await boxes(), 'the keys moved the list').toEqual(places);
     expect(await page.evaluate(() => [editsQueue.selected.size, window.requests])).toEqual([0, 0]);
     await page.screenshot({ path: test.info().outputPath(`saving-${viewport.width}.png`) });
     // It moves on to the next row, and a row not saved after all is as before.

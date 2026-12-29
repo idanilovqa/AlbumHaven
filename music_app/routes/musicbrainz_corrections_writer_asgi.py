@@ -955,7 +955,7 @@ class MusicBrainzCorrectionsWriter:
             _LOGGER.info("The hourly MusicBrainz corrections run did nothing: whoever switched it on no longer "
                          "owns the library.")
             return None
-        _kinds, total = await run_in_threadpool(repository.kinds, section="applied")  # Rows to write.
+        total = await run_in_threadpool(repository.rows_to_write)
         if not total:
             return None
         return self.start_run(actor_account_id=int(settings["changed_by_account_id"]), total_rows=total,

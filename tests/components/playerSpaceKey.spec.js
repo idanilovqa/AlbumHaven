@@ -80,6 +80,9 @@ for (const [name, selector] of [['art', '#player-cover-button'], ['album link', 
   test(`a click on the player's ${name} opens the album and leaves no highlight, also after a key`, async ({ page }) => {
     const control = page.locator(selector);
     await control.click();
+    await expect(control).not.toBeFocused();
+    // The floating player's art opens the album on a double click.
+    if (name === 'compact art') await control.dblclick();
     await page.keyboard.press('Space');
     expect(await observed(page)).toMatchObject({ opened: 1, toggles: 1 });
     await expect(page.locator(':focus-visible')).toHaveCount(0);

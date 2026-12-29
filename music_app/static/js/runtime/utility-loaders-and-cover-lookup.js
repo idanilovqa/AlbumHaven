@@ -1658,7 +1658,13 @@ function normalizeUtilityLogHistoryRevision(value) {
 
 async function loadUtilityLogHistory(force = false) {
   const controller = getUtilityLogHistoryController();
-  if (state.utility.logHistoryLoaded && !force) { renderUtilityLogHistory(); return { revision: controller.getState().revision }; }
+  if (state.utility.logHistoryLoaded && !force) {
+    // Opened again: what was read stays on screen while the list of entries is read anew, so one recorded meanwhile is
+    // in it. The captured console keeps what it shows and says when there is more.
+    renderUtilityLogHistory();
+    await controller.refreshNavigation().catch(() => {});
+    return { revision: controller.getState().revision };
+  }
   if (controller.getState().loading) return state.utility.logHistoryLoadPromise;
   const owner = state.utility;
   owner.logHistoryLoadPromise = controller.refresh().then(() => ({ revision: controller.getState().revision })).catch(() => null).finally(() => { owner.logHistoryLoadPromise = null; });
@@ -2395,7 +2401,8 @@ function openUtilityLogHistoryTab(entryId = '') {
     const controller = getUtilityLogHistoryController();
     // Base navigation has its own ownership generation; it cannot replace this
     // explicitly requested event's console/export capture.
-    if (!owner.logHistory?.length) controller.refreshNavigation().catch(() => {});
+    // Loaded before, opening the tab has read it already.
+    if (!owner.logHistory?.length && !owner.logHistoryLoaded) controller.refreshNavigation().catch(() => {});
     return controller.selectEvent(entryId).catch(() => null);
   };
   if (owner.activeTab !== 'log-history' && typeof confirmBackgroundAppearanceLeave === 'function'

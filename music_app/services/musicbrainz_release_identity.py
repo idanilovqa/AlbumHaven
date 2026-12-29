@@ -66,6 +66,7 @@ from music_app.services.musicbrainz_enrichment import (
     _Earliness,
     _MEDIAN_ALIKE,
     _better_fitting_group,
+    other_recordings,
     _date_order,
     _length_fit,
     _fetch_tracks,
@@ -538,11 +539,16 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
                 and _fetch_tracks(evidence, album, mirror) is None:
             break
 
+    held: dict[object, list[dict[str, object]]] = {}
+    for album, evidence in zip(albums, candidate["albums"]):
+        held.setdefault((evidence.get("group") or {}).get("id"), []).append(album)
     for album, evidence, titled in zip(albums, candidate["albums"], candidate["titled"]):
         signals = evidence.get("signals") or set()
         if _CERTAIN_SIGNALS <= signals and "incomplete" not in signals and not evidence.get("disc") \
                 and evidence.get("release_id"):
-            evidence.update(_better_fitting_group(album, evidence, titled, mirror) or {})
+            evidence.update(_better_fitting_group(
+                album, evidence, titled, mirror,
+                contested=any(other_recordings(album, other) for other in held[evidence["group"]["id"]])) or {})
     results = [_decision(album, evidence) for album, evidence in zip(albums, candidate["albums"])]
     releases: dict[str, dict[str, object]] = {}
     # Every album none of the artist's own groups is titled like: the release-group index by title and

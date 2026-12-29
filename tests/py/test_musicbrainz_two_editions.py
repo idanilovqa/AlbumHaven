@@ -168,6 +168,45 @@ def test_an_album_whose_lengths_all_fit_asks_nothing():
     assert enrichment._better_fitting_group(album, best, [other], mirror) is None and mirror.asked == []
 
 
+def _sibling(own, theirs, *, folder="Harbour", year=1998, group_year="1998", contested=False):
+    """The group chosen for LONG between its own ("1975", all lengths fitting) and a sibling of ``group_year``."""
+    best = _evidence(1, 700, own[0], {"track_list", "track_count", "durations"})
+    best["group"]["first_release_date"] = "1975"
+    other = ({"id": _id(701), "title": "Harbour Meditation", "first_release_date": group_year}, "partial")
+    mirror = Mirror({_id(700): [_edition(1 + 10 * n, songs, date=date) for n, (songs, date) in enumerate(own[1])],
+                     _id(701): [_edition(2, theirs, date=group_year, group=701)]})
+    chosen = enrichment._better_fitting_group(
+        _album(_files(LONG, folder, 10), year=year), best, [other], mirror, contested=contested)
+    return chosen and chosen["group"]["id"], len(mirror.asked)
+
+
+def test_an_album_of_the_sibling_group_s_year_leaves_an_undated_release_of_the_original_s():
+    undated = (LONG, [(LONG, None)])
+    assert _sibling(undated, LONG) == (_id(701), 2)
+    assert _sibling(undated, LONG, year=None, folder="Fen Arbour/1998 - Harbour") == (_id(701), 2)
+
+
+def test_the_original_s_group_keeps_an_album_of_its_year_a_reissue_of_that_year_and_other_lengths():
+    again = [(title, seconds + 9) for title, seconds in LONG]
+    # An original beside its re-recording asks nothing.
+    assert _sibling((LONG, [(LONG, "1975")]), again, year=1975) == (None, 0)
+    # A folder naming both years says nothing against the original.
+    assert _sibling((LONG, [(LONG, "1975")]), LONG, year=1975, folder="1998 - Harbour") == (None, 0)
+    assert _sibling((LONG, [(LONG, "1975"), (LONG, "1998")]), LONG)[0] is None
+    assert _sibling((LONG, [(LONG, "1975")]), again)[0] is None
+    assert _sibling((LONG, [(LONG, "1975")]), LONG, year=None)[0] is None
+
+
+def test_two_recordings_in_one_group_are_each_compared_with_its_sibling():
+    near = [(title, seconds + 2) for title, seconds in LONG]
+    assert _sibling((near, [(near, "1975")]), LONG, year=2004) == (None, 0)
+    assert _sibling((near, [(near, "1975")]), LONG, year=2004, contested=True) == (_id(701), 2)
+    old, new = _album(_files(LONG, "One", 10), year=1975), _album(_files([(t, s + 9) for t, s in LONG], "Two", 30), year=2013)
+    assert enrichment.other_recordings(old, new) and enrichment.other_recordings(new, old)
+    assert not enrichment.other_recordings(old, {**new, "year": 1975})
+    assert not enrichment.other_recordings(old, {**old, "year": 2013})
+
+
 # Which edition the second one is, and when an album is split at all -----------------------------------------
 
 def _second_edition(*editions):

@@ -68,7 +68,7 @@ def _decided(_context, albums, _mirror):
 @pytest.fixture
 def matched(monkeypatch):
     """``matched(songs, joined)``: the album holds its two songs and ``songs`` (title: number) in one folder more, of
-    which ``joined`` names each joined album's edition and titles; matched, its stored sets and its page are given."""
+    which ``joined`` names each join's edition and titles; matched, its stored sets and its page are given."""
     setup_url, repository, ids, albums = _seed(monkeypatch)
     monkeypatch.setattr(identity, "_resolve", _decided)
     monkeypatch.setattr(identity, "identify_by_disc_toc", lambda album, _client: album)
@@ -90,10 +90,10 @@ def matched(monkeypatch):
                 _add_file(connection, root, f"more-{place}", f"/music-root/{EXTRAS}/{title}.flac")
             connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
                                " values (%s, 'Amber Cedar', %s)", (GROUP, NOW))
-            for number, (mbid, held) in enumerate(joined.items()):
+            for number, (mbid, held) in enumerate(joined):
                 connection.execute(
                     "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, media, refreshed_at)"
-                    " values (%s, %s, 'Amber Cedar', %s, %s)",
+                    " values (%s, %s, 'Amber Cedar', %s, %s) on conflict (mbid) do nothing",
                     (mbid, GROUP, json.dumps(_release(mbid, [*MAIN, *held])["media"]), NOW))
                 connection.execute(
                     "insert into library.album_bonus_joins (library_id, bonus_album_key, state, main_album_key,"
@@ -122,7 +122,7 @@ def matched(monkeypatch):
 
 def test_an_albums_own_extras_and_a_joined_albums_songs_in_one_folder_are_both_stored_and_shown(matched):
     stored, page, labels = matched({"Copper Tide": 3, "Willow Stair": 4, "Night Ferry": 5},
-                                   {ARCADE: ["Copper Tide", "Willow Stair"]})
+                                   [(ARCADE, ["Copper Tide", "Willow Stair"])])
 
     assert stored == [("none", None, ["Night Ferry"]), ("other_edition", ARCADE, ["Copper Tide", "Willow Stair"])]
     assert page == {"Copper Tide": BONUS, "Willow Stair": BONUS, "Night Ferry": "LOCAL EXTRAS"}
@@ -131,16 +131,26 @@ def test_an_albums_own_extras_and_a_joined_albums_songs_in_one_folder_are_both_s
 
 def test_the_songs_of_two_joined_albums_in_one_folder_keep_their_own_editions(matched):
     stored, page, labels = matched({"Copper Tide": 3, "Willow Stair": 4},
-                                   {ARCADE: ["Copper Tide"], HARBOUR: ["Willow Stair"]})
+                                   [(ARCADE, ["Copper Tide"]), (HARBOUR, ["Willow Stair"])])
 
     assert stored == [("other_edition", ARCADE, ["Copper Tide"]), ("other_edition", HARBOUR, ["Willow Stair"])]
     assert page == {"Copper Tide": BONUS, "Willow Stair": BONUS}
     assert "MBID: Extra local tracks" not in labels
 
 
+def test_songs_that_two_joins_name_are_one_set(matched):
+    # Joined as a part of the album first, then as an album of their own title: both records name all of them.
+    songs = ["Copper Tide", "Willow Stair"]
+    stored, page, labels = matched({"Copper Tide": 3, "Willow Stair": 4}, [(ARCADE, songs), (ARCADE, songs)])
+
+    assert stored == [("other_edition", ARCADE, songs)]
+    assert page == {"Copper Tide": BONUS, "Willow Stair": BONUS}
+    assert "MBID: Extra local tracks" not in labels
+
+
 def test_a_joined_albums_song_in_a_second_editions_folder_is_not_lost(matched):
     # The folder numbers its files from 1 and repeats an album song: a second edition, with a song of its own.
-    stored, page, labels = matched({"Song 1": 1, "Night Ferry": 2, "Copper Tide": 3}, {ARCADE: ["Copper Tide"]})
+    stored, page, labels = matched({"Song 1": 1, "Night Ferry": 2, "Copper Tide": 3}, [(ARCADE, ["Copper Tide"])])
 
     assert stored == [("none", None, ["Night Ferry"]), ("other_edition", ARCADE, ["Copper Tide"])]
     assert page == {"Night Ferry": "LOCAL EXTRAS", "Copper Tide": BONUS}

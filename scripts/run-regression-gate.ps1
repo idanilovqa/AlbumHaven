@@ -330,23 +330,58 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
             SourceMaxEdge = 960
         }
     }
-    Invoke-Checked {
-        & (Join-Path $PSScriptRoot 'ci\run-performance-shard.ps1') `
-            -Targets $TargetList `
-            -FixtureProfile $loaderProfile `
-            -FixtureMode $FixtureMode `
-            -BasePort $PerformanceBasePort `
-            -DatabaseSuffixBase "$($ShardName.Replace('synthetic-production-library', 'synprod').Replace('-', '_'))_$PID" `
-            -ExpectedPostgresMajor $PostgresMajor `
-            -Pgbin $Pgbin `
-            -RepositoryRoot $repositoryRoot `
-            -RunnerTemp $performanceTemp `
-            -GithubEnv (Join-Path $performanceTemp 'database.env') `
-            -PythonPath $PythonPath `
-            -ShardName $ShardName `
-            -PerformanceContract local `
-            @derivedFixture
-    } "Measured targets $TargetList"
+    # Trial only: the repetitions of one job take the app's changed files from two versions in turn, so both are
+    # measured on the same machine. The first repetition is a warm-up and does not count; the others are four pairs
+    # of neighbours. Each repetition is its own process, starts its own app and builds its own database.
+    $counterPath = Join-Path $env:RUNNER_TEMP 'trial-version-count.txt'
+    $count = if (Test-Path -LiteralPath $counterPath) { [int](Get-Content -Raw -LiteralPath $counterPath) } else { 0 }
+    Set-Content -LiteralPath $counterPath -Value ($count + 1)
+    $version = @('before', 'before', 'after', 'after', 'before', 'after', 'before', 'before', 'after')[$count]
+    $versionRoot = Join-Path $repositoryRoot "trial-versions\$version"
+    $afterRoot = Join-Path $repositoryRoot 'trial-versions\after'
+    $hashes = foreach ($file in Get-ChildItem -LiteralPath $afterRoot -Recurse -File | Sort-Object FullName) {
+        $relative = $file.FullName.Substring($afterRoot.Length + 1)
+        $source = Join-Path $versionRoot $relative
+        $target = Join-Path $repositoryRoot $relative
+        Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $source) {
+            Copy-Item -LiteralPath $source -Destination $target
+            "$relative $((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash)"
+        } else { "$relative absent" }
+    }
+    $compiled = @(Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'music_app') -Recurse -Directory -Filter '__pycache__')
+    $compiled | Remove-Item -Recurse -Force
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($hashes -join "`n"))
+    $digest = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').Substring(0, 16)
+    $kind = if ($count -eq 0) { 'warm-up' } else { "pair-$([math]::Ceiling($count / 2))" }
+    Write-Host "[trial-version] repetition=$($count + 1) $kind version=$version files=$($hashes.Count) hash=$digest compiled-folders-removed=$($compiled.Count)"
+    # Once a second beside either version: how long the disk took per write, how much waited, how much was written.
+    $diskFile = Join-Path $env:RUNNER_TEMP "trial-disk-$count.csv"
+    $disk = Start-Process typeperf.exe -PassThru -WindowStyle Hidden -ArgumentList @(
+        '"\PhysicalDisk(_Total)\Avg. Disk sec/Write"', '"\PhysicalDisk(_Total)\Current Disk Queue Length"',
+        '"\PhysicalDisk(_Total)\Disk Writes/sec"', '-si', '1', '-y', '-o', "`"$diskFile`"")
+    try {
+        Invoke-Checked {
+            & (Join-Path $PSScriptRoot 'ci\run-performance-shard.ps1') `
+                -Targets $TargetList `
+                -FixtureProfile $loaderProfile `
+                -FixtureMode $FixtureMode `
+                -BasePort $PerformanceBasePort `
+                -DatabaseSuffixBase "$($ShardName.Replace('synthetic-production-library', 'synprod').Replace('-', '_'))_$PID" `
+                -ExpectedPostgresMajor $PostgresMajor `
+                -Pgbin $Pgbin `
+                -RepositoryRoot $repositoryRoot `
+                -RunnerTemp $performanceTemp `
+                -GithubEnv (Join-Path $performanceTemp 'database.env') `
+                -PythonPath $PythonPath `
+                -ShardName $ShardName `
+                -PerformanceContract local `
+                @derivedFixture
+        } "Measured targets $TargetList"
+    } finally {
+        Stop-Process -InputObject $disk -Force -ErrorAction SilentlyContinue
+        Get-Content -LiteralPath $diskFile -Tail 120 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "[trial-disk] $_" }
+    }
 }
 
 if ($Gate -eq 'focused') {

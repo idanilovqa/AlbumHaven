@@ -57,11 +57,7 @@ export function observeDocumentWaits(page) {
   };
   const onFinished = (request) => {
     if (!ownDocument(request)) return;
-    try {
-      seen.push(documentWait(request, asked.get(request)));
-    } catch {
-      // A request without a timing has nothing to say.
-    }
+    seen.push(documentWait(request, asked.get(request)));
     if (seen.length > 50) seen.shift();
   };
   page.on('request', onRequest);

@@ -7747,6 +7747,15 @@ function shownAlbumDetailsCoverActions(container) {
 
 
 
+function writeAroundAlbumDetailsElement(kept, drawn) {
+  [...kept.parentNode.childNodes].forEach((node) => { if (node !== kept) node.remove(); });
+  const siblings = [...drawn.parentNode.childNodes];
+  const at = siblings.indexOf(drawn);
+  kept.before(...siblings.slice(0, at));
+  kept.after(...siblings.slice(at + 1));
+}
+
+
 
 
 function writeAroundAlbumDetailsCoverActions(container, content) {
@@ -7771,11 +7780,7 @@ function writeAroundAlbumDetailsCoverActions(container, content) {
   }
   if (kept !== container || drawn !== content) return false;
   levels.forEach(([element, replacement]) => {
-    [...element.parentNode.childNodes].forEach((node) => { if (node !== element) node.remove(); });
-    const siblings = [...replacement.parentNode.childNodes];
-    const at = siblings.indexOf(replacement);
-    element.before(...siblings.slice(0, at));
-    element.after(...siblings.slice(at + 1));
+    writeAroundAlbumDetailsElement(element, replacement);
     if (element === shown) return;
     [...element.attributes].forEach(({ name }) => {
 
@@ -8009,6 +8014,30 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts].join('');
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
   return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+}
+
+
+const albumDetailsHeaderActionsBuilt = new WeakMap();
+
+
+
+function writeAlbumDetailsHeader(container, html) {
+  const template = typeof container.replaceChildren === 'function' ? document.createElement('template') : null;
+  if (!template?.content) {
+    container.innerHTML = html;
+    return;
+  }
+  template.innerHTML = html;
+  const drawn = template.content.querySelector('.album-details-header__actions');
+  const built = drawn.outerHTML;
+  const shown = container.querySelector('.album-details-header__actions');
+  if (shown && albumDetailsHeaderActionsBuilt.get(shown) === built) {
+    shown.parentNode.dataset.albumDetailsLayout = drawn.parentNode.dataset.albumDetailsLayout;
+    writeAroundAlbumDetailsElement(shown, drawn);
+    return;
+  }
+  albumDetailsHeaderActionsBuilt.set(drawn, built);
+  container.replaceChildren(template.content);
 }
 
 
@@ -25857,7 +25886,7 @@ function renderTrackModalLoadingState(album) {
   if (!els.overlay || !album) return;
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (els.header && typeof buildTrackModalHeaderHtml === 'function') {
-    els.header.innerHTML = buildTrackModalHeaderHtml(album);
+    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album));
     els = getTrackModalElements();
   } else {
     els.title.textContent = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
@@ -47036,7 +47065,10 @@ function getTrackTagInitialValues(track, album) {
     custom_collection_name: String(track?.custom_collection_name || ''),
     edition: String(track?.edition || album?.edition || ''),
     album_type: String(track?.album_type || ''),
-    album_rating: String(track?.album_rating ?? album?.album_rating ?? ''),
+
+    album_rating: String((track?.cue_segment_ref || track?.cueSegmentRef
+      ? album?.album_preference?.rating
+      : track?.album_rating ?? album?.album_rating) ?? ''),
   };
 }
 
@@ -57040,7 +57072,8 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
     CUE_SHEET_FIELDS.filter(field => Object.prototype.hasOwnProperty.call(fields, field))
       .map(field => [field, fields[field]]),
   )));
-  if (!album || !Object.keys(sheet).length) return false;
+  const rating = typedCueAlbumRating(updates);
+  if (!album || !(Object.keys(sheet).length || rating)) return false;
 
   const referenced = new Set();
   const source = { ...album, tracks: (album.tracks || []).map((track) => {
@@ -57052,6 +57085,10 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   const tagEditMutationClaim = claimTagEditViewMutation(album, Object.keys(albumUpdates), albumUpdates);
   const optimistic = buildOptimisticUpdatedAlbumsFromEdits(source, albumUpdates).map(updated => ({
     ...updated,
+    ...(rating ? {
+      album_rating: Number(rating.album_rating),
+      album_preference: { ...updated.album_preference, rating: Number(rating.album_rating) || null },
+    } : {}),
     tracks: (updated.tracks || []).map((track) => {
       if (!referenced.has(track?.path)) return track;
       const { path: _reference, ...cueTrack } = track;
@@ -57073,6 +57110,12 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   return true;
 }
 
+
+function typedCueAlbumRating(updates) {
+  const typed = Object.values(updates).filter(fields => Object.hasOwn(fields, 'album_rating')).at(-1);
+  return typed ? { album_rating: typed.album_rating } : null;
+}
+
 async function applyCueMetadataDrafts() {
   const tagEditor = state.tagEditor;
   if (!tagEditor) return false;
@@ -57081,13 +57124,18 @@ async function applyCueMetadataDrafts() {
     tagEditor.tracks || [],
     tagEditor.values || {},
   );
-  const corrections = Object.entries(updates).map(([identity, fields]) => {
+  const sheetUpdates = Object.entries(updates)
+    .map(([identity, { album_rating: _rating, ...fields }]) => [identity, fields]);
+  const changed = sheetUpdates.filter(([, fields]) => Object.keys(fields).length);
+
+  const corrections = (changed.length ? changed : sheetUpdates.slice(0, 1)).map(([identity, fields], index) => {
     const track = tagEditor.tracks.find(item => cueEditorTrackIdentity(item) === identity);
     return {
       cue_segment_ref: identity,
       base_revision_sha256: track?.cue_structure?.base_revision_sha256
         || tagEditor.cueBaseRevision,
       fields,
+      ...(index === 0 ? typedCueAlbumRating(updates) : {}),
     };
   });
   if (!corrections.length) return false;
@@ -59538,8 +59586,6 @@ function buildAlbumDetailsLocalCoverSourceBadge(slot, context = {}) {
   return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl });
 }
 
-const renderedTrackModalHeaderHtml = new WeakMap();
-
 
 
 function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false } = {}) {
@@ -59693,18 +59739,8 @@ function renderTrackModalRelease(album) {
   const coverSourceBeneathHtml = coverSourceBadgeBeneath
     ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
   if (!coverOnly && els.header) {
-    const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
-
-
-
-
-
-    const rendered = renderedTrackModalHeaderHtml.get(els.header);
-    if (!rendered || rendered.built !== headerHtml || rendered.dom !== els.header.innerHTML) {
-      els.header.innerHTML = headerHtml;
-      renderedTrackModalHeaderHtml.set(els.header, { built: headerHtml, dom: els.header.innerHTML });
-      els = getTrackModalElements();
-    }
+    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing }));
+    els = getTrackModalElements();
   }
   if (!coverOnly && els.folder) {
     els.folder.dataset.album = '';

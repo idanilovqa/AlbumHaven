@@ -124,11 +124,11 @@ test('FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain dis
   await expect(ui.detail).toContainText('Partial plays');
   await expect(ui.detail).toContainText('Total listening time');
   await ui.navigation('Foobar2000').click();
-  await expect(ui.foobarLocation).toBeVisible();
-  await expect(ui.foobarRead).toBeVisible();
+  await expect(ui.foobarDatabase).toBeVisible();
+  await expect(ui.foobarStatistics).toBeVisible();
   await ui.instructions.click();
   await expect(ui.guide).toBeVisible();
-  await expect(ui.guideButtons).toHaveCount(1);
+  await expect(ui.guideFiles).toHaveCount(7);
   await expect(ui.guideClose).toBeVisible();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });

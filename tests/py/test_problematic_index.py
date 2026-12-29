@@ -82,7 +82,8 @@ def test_an_inline_refresh_drains_albums_and_loose_groups_on_leases_of_their_own
         _connect_to_database=Lease,
     )
     monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
-    monkeypatch.setattr(problematic_index, "_state", lambda _connection, _library_id: "ready")
+    monkeypatch.setattr(problematic_index, "_state", lambda *_args: "ready")
+    monkeypatch.setattr(problematic_index, "_library_and_state", lambda _connection: (1, "ready"))
     monkeypatch.setattr(problematic_index, "_drain",
                         lambda _repository, connection, *_a, **_k: drained.append(("albums", connection)))
     monkeypatch.setattr(problematic_index, "_drain_groups",
@@ -215,7 +216,8 @@ def _marked_index_repository(pending, opened):
 
 def _ready_index(monkeypatch, evaluations, queued):
     monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
-    monkeypatch.setattr(problematic_index, "_state", lambda _connection, _library_id: "ready")
+    monkeypatch.setattr(problematic_index, "_state", lambda *_args: "ready")
+    monkeypatch.setattr(problematic_index, "_library_and_state", lambda _connection: (1, "ready"))
     monkeypatch.setattr(problematic_index, "_duplicate_results_state", lambda _connection, _library_id: "ready")
     monkeypatch.setattr(problematic_index, "_drain", lambda *_a, **_k: evaluations.append("albums") or 0)
     monkeypatch.setattr(problematic_index, "_drain_groups", lambda *_a, **_k: evaluations.append("groups") or 0)
@@ -336,7 +338,8 @@ def test_an_inline_evaluation_failure_keeps_serving_the_ready_index_and_hands_th
         _connect_to_database=lease,
     )
     monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
-    monkeypatch.setattr(problematic_index, "_state", lambda _connection, _library_id: "ready")
+    monkeypatch.setattr(problematic_index, "_state", lambda *_args: "ready")
+    monkeypatch.setattr(problematic_index, "_library_and_state", lambda _connection: (1, "ready"))
     monkeypatch.setattr(problematic_index, "_drain", failing_drain)
     monkeypatch.setattr(problematic_index, "queue_maintenance", queued.append)
 
@@ -364,7 +367,8 @@ def test_a_failed_backfill_parks_for_its_builder_version_until_an_explicit_retry
     monkeypatch.setattr(problematic_index._EXECUTOR, "submit", lambda function, *args: submitted.append(args))
     monkeypatch.setattr(problematic_index, "_worker_connection", worker_connection)
     monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
-    monkeypatch.setattr(problematic_index, "_state", lambda _connection, _library_id: None)
+    monkeypatch.setattr(problematic_index, "_state", lambda *_args: None)
+    monkeypatch.setattr(problematic_index, "_library_and_state", lambda _connection: (1, None))
     monkeypatch.setattr(problematic_index, "_backfill", failing_backfill)
     clock = [1000.0]
     monkeypatch.setattr(problematic_index.time, "monotonic", lambda: clock[0])

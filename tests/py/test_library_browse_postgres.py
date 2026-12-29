@@ -13449,6 +13449,7 @@ def test_index_evaluators_keep_no_session_state_on_a_pool_lease(monkeypatch, ent
     monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
     monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
     monkeypatch.setattr(problematic_index, "_state", lambda *_args: "ready")
+    monkeypatch.setattr(problematic_index, "_library_and_state", lambda _connection: (1, "ready"))
     monkeypatch.setattr(problematic_index, "_duplicate_results_state", lambda *_args: "ready")
     monkeypatch.setattr(problematic_index, "_worker_connection", lambda _repository: own, raising=False)
     monkeypatch.setattr(problematic_index, "_index_rows", lambda *_a, **_k: pytest.fail("evaluated without the lock"))

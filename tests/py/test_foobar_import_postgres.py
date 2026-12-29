@@ -415,7 +415,8 @@ def test_undoing_the_import_takes_back_only_what_nobody_changed(foobar):
     set_preference(foobar, 1, rating=4)
     # Another source is chosen only after this import is removed, so what it wrote is taken back first.
     with pytest.raises(foobar_import.FoobarSourceError, match="Remove"):
-        foobar_import.choose_source(*source, foobar.library.library_id, str(foobar.folder), ZONE)
+        foobar_import.choose_source(
+            *source, foobar.library.library_id, ZONE, database=str(foobar.folder / "metadb.sqlite"))
 
     remove(foobar)
 

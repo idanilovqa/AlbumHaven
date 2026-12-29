@@ -515,9 +515,21 @@ def _state(connection: Any, library_id: int) -> str | None:
         "select builder_version, status from library.problematic_index_state where library_id = %s",
         (library_id,),
     ).fetchone()
+    return _current_status(row)
+
+
+def _current_status(row: Any) -> str | None:
     if row is None or _value(row, "builder_version") != BUILDER_VERSION:
         return None
     return str(_value(row, "status"))
+
+
+def _library_and_state(connection: Any) -> tuple[int | None, str | None]:
+    """The library and its index's state in one read, for the check every page makes."""
+    row = connection.execute(f"""
+        select found.id, state.builder_version, state.status from ({_LIBRARY_SQL}) found
+        left join library.problematic_index_state state on state.library_id = found.id""").fetchone()
+    return (None, None) if row is None else (int(_value(row, "id")), _current_status(row))
 
 
 def _worker_connection(repository: Any) -> Any:
@@ -585,8 +597,8 @@ def refresh(repository: Any, *, inline_limit: int = INLINE_ALBUM_LIMIT) -> bool:
         # The checks run on a pooled connection (a new one costs ~250 ms); only evaluating
         # marked albums needs a connection of its own.
         with repository._browse_connection_context() as connection:
-            library_id = _library_id(connection)
-            ready = library_id is not None and _state(connection, library_id) == "ready"
+            library_id, status = _library_and_state(connection)
+            ready = status == "ready"
             marks = connection.execute(
                 """select album_id, marked_xid::text as marked_xid from library.problematic_index_dirty_albums
                    where library_id = %s limit %s""",

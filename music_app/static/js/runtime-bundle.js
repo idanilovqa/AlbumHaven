@@ -62445,8 +62445,6 @@ function updateEditsQueueAfterRelease() {
 }
 
 
-
-
 function updateEditsQueueKindsInPlace(tables) {
   const rows = () => new Map([...tables.querySelectorAll('[data-edits-queue-row]')]
     .map((row) => [row.getAttribute('data-edits-queue-row'), row]));
@@ -62457,6 +62455,8 @@ function updateEditsQueueKindsInPlace(tables) {
       return Boolean(list);
     } });
 }
+
+
 
 function updateEditsQueueInPlace() {
   const tables = editsQueueDrawnTables();

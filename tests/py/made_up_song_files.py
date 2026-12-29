@@ -18,7 +18,9 @@ def use_made_up_song_files(monkeypatch) -> None:
     workers = []
     write_media_tags, run_edit_jobs = edit_workflows._write_media_tags, edit_workflows._run_edit_jobs
 
-    def read(repair_jobs, _workers):
+    def read(repair_jobs, _workers, meanwhile=None):
+        if meanwhile is not None:
+            meanwhile()
         held.update({path: {field: _shown(entry, field) for field in repairs} for path, entry, repairs in repair_jobs})
         return edit_workflows.HeldTagsByPath(
             {path: HeldTags({}, dict(repairs)) for path, _entry, repairs in repair_jobs})

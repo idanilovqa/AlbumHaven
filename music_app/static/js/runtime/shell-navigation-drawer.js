@@ -138,20 +138,21 @@ function installMobileLibraryModeRailGestures() {
 }
 
 // The side panel's sections, all of them: each names its tree's heading and when the main panel shows something of
-// its own. The panel works out every selected button from this list, so a new section needs only its entry here.
+// its own (`pageOpen`: a page of tracks covers the gallery). The panel works out every selected button from this list,
+// so a new section needs only its entry here.
 const LIBRARY_NAVIGATION_MODES = {
   artists: { heading: 'Artists' },
   'custom-collections': {
     heading: 'Custom Collections',
-    onScreen: () => libraryLooseTracksPageOpen() && !playlistPageRef(state.ui?.nonAlbumCollectionName),
+    onScreen: (_view, pageOpen) => pageOpen && !playlistPageRef(state.ui?.nonAlbumCollectionName),
   },
   playlists: {
     heading: 'Playlists',
-    onScreen: () => libraryLooseTracksPageOpen() && Boolean(playlistPageRef(state.ui?.nonAlbumCollectionName)),
+    onScreen: (_view, pageOpen) => pageOpen && Boolean(playlistPageRef(state.ui?.nonAlbumCollectionName)),
   },
   'album-tops': {
     heading: 'Album Tops',
-    onScreen: (view) => !libraryLooseTracksPageOpen() && Boolean(resolveViewAlbumTop(view)),
+    onScreen: (view, pageOpen) => !pageOpen && Boolean(resolveViewAlbumTop(view)),
   },
 };
 
@@ -430,7 +431,8 @@ function libraryNavigationMainPanelKey(view = state.view || {}) {
 }
 
 function libraryNavigationModeForMainPanel(view = state.view || {}) {
-  return Object.keys(LIBRARY_NAVIGATION_MODES).find((mode) => LIBRARY_NAVIGATION_MODES[mode].onScreen?.(view)) || 'artists';
+  const pageOpen = libraryLooseTracksPageOpen();
+  return Object.keys(LIBRARY_NAVIGATION_MODES).find((mode) => LIBRARY_NAVIGATION_MODES[mode].onScreen?.(view, pageOpen)) || 'artists';
 }
 
 function searchFoundNoArtist(view = state.view || {}) {

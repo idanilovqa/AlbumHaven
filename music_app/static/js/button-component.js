@@ -19,6 +19,8 @@
     play: 'M9 6.4v11.2l9-5.6-9-5.6Z',
     pause: 'M7.5 6.5h3.25v11H7.5v-11Zm5.75 0h3.25v11h-3.25v-11Z',
     edit: 'm6.5 16.6.55-3.15L15.9 4.6a1.65 1.65 0 0 1 2.35 0l1.15 1.15a1.65 1.65 0 0 1 0 2.35l-8.85 8.85-3.15.55-.9-.9Zm8.3-9.9 2.5 2.5',
+    // A record on its sleeve: an album's own page.
+    album: 'M4 4h16v16H4V4ZM7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0ZM11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0Z',
     close: 'm7 7 10 10M17 7 7 17',
     more: 'M6.5 12h.01M12 12h.01M17.5 12h.01',
     delete: 'M8 8.5v9M12 8.5v9M16 8.5v9M5.5 6h13M9 6V4.5h6V6M7 6l.75 14h8.5L17 6',
@@ -72,7 +74,7 @@
   function renderButton(options = {}) {
     return renderButtonMarkup(
       options,
-      `<span class="ui-button__content">${escape(options.label || '')}</span>`,
+      `${options.icon ? renderIconSvg(options.icon, { className: 'ui-button__icon' }) : ''}<span class="ui-button__content">${escape(options.label || '')}</span>`,
     );
   }
 

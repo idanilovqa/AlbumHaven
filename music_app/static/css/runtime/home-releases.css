@@ -26,7 +26,10 @@
 .home-shop-album__identity { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .home-shop-album__cover { flex: 0 0 72px; width: 72px; height: 72px; border-radius: 8px; overflow: hidden; }
 .home-shop-album__cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.home-shop-album__text { display: grid; gap: 2px; min-width: 0; }
+.home-shop-album__cover[data-home-album-open] { cursor: pointer; }
+.home-shop-album__text { display: grid; gap: 2px; justify-items: start; min-width: 0; }
+.home-shop-album__text > :not(.home-shop-album__open) { max-width: 100%; }
+.mobile-home .home-shop-album__open { margin-top: 6px; }
 .home-shop-album__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .home-shop-album__artist, .home-shop-album__date { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted, currentColor); font-size: 12px; }
 .home-shop-album__editions { display: grid; gap: 6px; align-content: start; justify-items: start; min-width: 0; }
@@ -59,11 +62,29 @@
 .release-site__switch:disabled { opacity: .45; cursor: default; }
 
 
+/* The header's quick search of New, Upcoming and Reviews. */
+.mobile-home .home-section-search { --search-field-height: 32px; flex: 0 0 190px; width: 190px; font-size: 13px; }
+.home-section-search__icon { display: grid; place-items: center; width: 28px; color: var(--muted, currentColor); }
+.mobile-home .home-section-controls[data-home-controls="reviews"] > .home-section-dropdown { flex: 0 0 132px; width: 132px; }
+.home-section-more { display: flex; justify-content: center; padding: 18px 0 28px; }
+
+/* Album Details: the album's reviews under its cover. */
+.album-details-reviews { display: grid; gap: 8px; margin-top: 16px; min-width: 0; }
+.album-details-reviews__title { margin: 0; color: var(--muted, currentColor); font-size: 12px; font-weight: 650; }
+.album-details-reviews > ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.album-details-reviews li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.album-details-reviews .home-review-link { flex: 0 1 auto; margin-left: auto; font-size: 13px; }
+.album-details-reviews li:not(:has(.home-review-verdict)) > .home-review-link { margin-left: 0; }
+
 /* Reviews: the card's own lines under the album. */
 .home-review-card { cursor: pointer; }
 .home-review-foot { display: grid; justify-items: start; gap: 5px; min-width: 0; margin-top: auto; padding-top: 4px; }
 .home-review-foot > .home-card-separator { margin-bottom: 3px; }
-.home-review-verdict { margin: 0; color: var(--star-on); font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.home-review-verdict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0; color: var(--star-on); font-size: 14px; font-weight: 700; overflow-wrap: break-word; }
+.home-review-verdict > span { min-width: 0; }
+/* The same rating on the one scale reviews are sorted by. */
+.home-review-score { flex: 0 0 auto; white-space: nowrap; color: var(--muted, currentColor); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-review-score::after { content: "/100"; opacity: .7; }
 .home-review-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--muted, currentColor); font-size: 12px; text-decoration: none; }
 .home-review-link:is(:hover, :focus-visible) { color: var(--text, currentColor); text-decoration: underline; text-underline-offset: 3px; }
 .home-review-link__icon { flex: 0 0 auto; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

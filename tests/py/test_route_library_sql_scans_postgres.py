@@ -208,6 +208,9 @@ REQUESTS = {
     "py:routes/client_layout_asgi.py#recent_albums": lambda library: library.request("GET", "/home/recent-albums"),
     "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm": lambda library: library.request(
         "POST", "/home/recent-albums/lastfm"),
+    "py:routes/home_releases_asgi.py#home_reviews": lambda library: _home_lists_the_local_album(library, "/home/reviews", "reviews"),
+    "py:routes/home_releases_asgi.py#home_shop_editions": lambda library: _home_lists_the_local_album(
+        library, "/home/shop-editions", "albums"),
     "py:routes/admin_asgi.py#get_preview_storage": lambda library: library.request("GET", "/admin/server/preview-storage"),
     "py:routes/admin_asgi.py#update_preview_storage": lambda library: library.request(
         "PUT", "/admin/server/preview-storage", expect=(200, 202), json_body={
@@ -432,8 +435,35 @@ def _scrobble_is_recent(library) -> None:
         rows = connection.execute("select track_id from integration.recent_lastfm_plays").fetchall()
     assert [row["track_id"] for row in rows] == [library.track_id], "the library's own song is kept, the other play is not"
 
+
+def _home_lists_the_local_album(library, address: str, field: str) -> None:
+    """A review or a shop's edition of an album the library holds names the library's own album."""
+    _status, _headers, body = library.request("GET", address)
+    [listed] = [album for album in decode_json(body)[field] if album["title"] == "Selected Album"]
+    assert listed["album_key"] == library.album_key
+
+
+def _selected_album_in_the_news(library) -> None:
+    from datetime import date
+
+    from music_app.services.release_catalog import PostgresReleaseCatalog
+    from music_app.services.release_identity import release_identity_key
+    from music_app.services.release_reviews import Review
+
+    catalog = PostgresReleaseCatalog(library.app.state.auth_policy_config, connect=_connect)
+    library.app.state.release_catalog = catalog
+    catalog.upsert_reviews([Review("feed:Scans", "Scans", "https://scans.example/1", "Selected Artist", "Selected Album", "4 / 5", "", date.today())])
+    identity = release_identity_key("Selected Artist", "Selected Album")
+    catalog.upsert_shop_links([{
+        "edition_key": f"{identity}|scans", "shop": "Scans", "url": "https://scans.example/2", "identity_key": identity,
+        "artist": "Selected Artist", "title": "Selected Album", "format": "CD", "edition_name": "", "release_date": date.today(),
+        "listed_date": date.today(), "image_url": "", "preorder": False, "site_id": None}])
+
+
 # Uncounted setup before each measured request.
 SETUPS = {
+    "py:routes/home_releases_asgi.py#home_reviews": _selected_album_in_the_news,
+    "py:routes/home_releases_asgi.py#home_shop_editions": _selected_album_in_the_news,
     "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm": _new_scrobbles,
     "py:routes/api_wave_a_asgi_routes.py#utilities_repair_album": _mis_decoded_first_track,
     "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_save_remote": lambda library: library.state.update(

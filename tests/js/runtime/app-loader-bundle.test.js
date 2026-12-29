@@ -135,6 +135,8 @@ const expectedRuntimeOrder = [
   'release-countdown.js',
   'floating-window.js',
   'home-releases.js',
+  'home-reviews.js',
+  'released-albums-notice.js',
   'release-sites.js',
   'mobile-home.js',
   'bootstrap-event-handlers.js',

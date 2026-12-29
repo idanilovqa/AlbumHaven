@@ -7,7 +7,7 @@ from email.message import EmailMessage
 
 import pytest
 
-from music_app.services import release_refresh
+from music_app.services import release_refresh, release_review_archives
 from music_app.services.release_catalog import GENRES
 from music_app.services.release_feeds import FEEDS, read_posts
 from music_app.services.release_announcements import announced_album
@@ -16,6 +16,15 @@ from music_app.services.release_mentions import Post, candidate_titles, mentione
 from music_app.services.release_newsletters import SENDERS, Mail, newsletter_mailbox, parse_mail, read_new_mail
 
 TODAY = date(2026, 12, 26)
+
+
+class _SettledCatalog:
+    """The later steps have nothing to do: archives read, ratings, album pages and covers known."""
+    def archive_states(self): return {name: {"finished_at": TODAY} for name in release_review_archives.ARCHIVES}
+    def reviews_to_check(self, _sources, _limit): return []
+    def add_page_rows(self): return 0
+    def pages_needing_facts(self, _limit): return []
+    def releases_needing_covers(self, _limit): return []
 
 
 def _release(group: str, artist: str, name: str, day: str, **changes) -> dict:
@@ -81,7 +90,7 @@ def test_a_studio_album_with_live_bonus_tracks_is_not_live_but_a_concert_is():
 
 
 def test_release_details_reads_tracks_lengths_and_label():
-    tracks, label = release_refresh.release_details({
+    tracks, label = release_refresh.release_tracks({
         "label-info": [{"label": None}, {"label": {"name": "Karisma"}}],
         "media": [{"position": 1, "tracks": [{"position": 1, "title": "One", "length": 61500},
                                              {"position": 2, "title": "Two", "recording": {"length": 120000}}]},
@@ -364,7 +373,7 @@ def test_just_for_kicks_pages_give_artist_edition_and_stated_date():
 
 def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(monkeypatch):
     texts, lookups = [], []
-    class Catalog:
+    class Catalog(_SettledCatalog):
         def upsert_releases(self, releases): return len(list(releases))
         def upsert_shop_links(self, links): return len(list(links))
         def upsert_reviews(self, reviews, **_kwargs): return len(list(reviews))
@@ -390,7 +399,7 @@ def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(
 
 def test_a_refused_newsletter_waits_for_the_next_run_and_three_refusals_end_the_step(monkeypatch):
     recorded, outcome = [], {}
-    class Catalog:
+    class Catalog(_SettledCatalog):
         def upsert_releases(self, releases): return len(list(releases))
         def upsert_shop_links(self, links): return len(list(links))
         def upsert_reviews(self, reviews, **_kwargs): return len(list(reviews))
@@ -415,7 +424,7 @@ def test_a_refused_newsletter_waits_for_the_next_run_and_three_refusals_end_the_
 
 
 def test_one_failing_or_refusing_source_does_not_stop_the_others():
-    class Catalog:
+    class Catalog(_SettledCatalog):
         def __init__(self):
             self.recorded, self.links, self.reviews, self.sites, self.read = {}, [], [], [], {}
         def upsert_releases(self, releases):

@@ -39,7 +39,7 @@ function syncMobileHome() {
       tabs.className = 'gallery-bar__home-tabs';
       tabs.innerHTML = buildInPageTabsHtml({ id: 'mobile-recents-navigation', label: 'Home sections', selectedKey: 'recent', tabs: homeSectionTabs() });
       // Owner (2026-12-28): adding a site is a "+" icon at the end of the tabs, without text.
-      tabs.insertAdjacentHTML('beforeend', `<div class="home-shop-controls">${buildHomeShopControlsHtml()}</div>`);
+      tabs.insertAdjacentHTML('beforeend', buildHomeSectionControlsHtml());
       if (homeReleasesAllowed('read')) tabs.insertAdjacentHTML('beforeend', buildAddReleaseSiteButtonHtml('home-add-site'));
       const period = document.createElement('div');
       period.className = 'gallery-bar__home-period';

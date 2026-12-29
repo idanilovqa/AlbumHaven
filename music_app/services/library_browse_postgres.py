@@ -4724,6 +4724,20 @@ class PostgresLibraryBrowseRepository:
             params,
         ).fetchall())
 
+    def _load_want_list_rows(
+        self, view_state: Mapping[str, object], *, connection: Any | None = None,
+    ) -> _SearchPreviewRows:
+        """The want list is the added albums alone; no library album or track is searched."""
+        from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
+
+        if connection is None:
+            with self._connect_to_database() as owned_connection:
+                return self._load_want_list_rows(view_state, connection=owned_connection)
+        found = _SearchPreviewRows([])
+        found.missing_album_rows.extend(added_release_gallery.load_scope_added_rows(
+            connection, scope_key=gallery_projection_scope_key(view_state)))
+        return found
+
     def _load_search_rows(
         self,
         query: str,
@@ -4734,6 +4748,8 @@ class PostgresLibraryBrowseRepository:
         include_missing: bool = True,
         connection: Any | None = None,
     ) -> _SearchPreviewRows:
+        if added_release_gallery.is_want_list_query(query):
+            return self._load_want_list_rows(view_state, connection=connection)
         query_utf8_prefilter = (
             query
             if "%" not in query
@@ -7599,7 +7615,9 @@ def _missing_album_projection_payloads(
     """Classify complete stale inventories before applying browse visibility."""
 
     grouped: dict[str, list[dict[str, object]]] = {}
-    query_pattern = _missing_album_query_pattern(query) if query else None
+    # A want-list search already holds exactly its albums; its command is no text to match.
+    want_list = added_release_gallery.is_want_list_query(query)
+    query_pattern = _missing_album_query_pattern(query) if query and not want_list else None
     for row in rows:
         payload = _row_mapping(row)
         album_key = str(payload.get("album_key") or "").strip()
@@ -11600,7 +11618,7 @@ def _top_search_selected_artist(
     select the artist owning the most matching albums instead, counting each
     album once for its owner (a compilation's album owner, not its credits).
     """
-    if not str(query or "").strip():
+    if not str(query or "").strip() or added_release_gallery.is_want_list_query(query):
         return ""
     artists = [str(group.get("artist") or "").strip() for group in artist_groups]
     artists = [artist for artist in artists if artist]

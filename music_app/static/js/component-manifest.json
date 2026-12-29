@@ -101,6 +101,8 @@
       "js/runtime/release-countdown.js",
       "js/runtime/floating-window.js",
       "js/runtime/home-releases.js",
+      "js/runtime/home-reviews.js",
+      "js/runtime/released-albums-notice.js",
       "js/runtime/release-sites.js",
       "js/runtime/mobile-home.js",
       "js/runtime/bootstrap-event-handlers.js",
@@ -1101,6 +1103,7 @@
         "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-cover-load-scheduler.js",
         "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/home-releases.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
@@ -1505,6 +1508,7 @@
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/preview-move-attention.js",
+        "js/runtime/released-albums-notice.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
@@ -1574,6 +1578,8 @@
         "js/runtime/gallery-cover-preview-cache.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/home-releases.js",
+        "js/runtime/home-reviews.js",
         "js/runtime/in-page-tabs.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
@@ -1892,6 +1898,7 @@
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-main-interactions.js",
         "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/home-reviews.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
@@ -1901,6 +1908,30 @@
         "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/trigger-anchor.js",
         "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/home-reviews.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/gallery-card-component.js",
+        "js/runtime/home-releases.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/release-countdown.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/released-albums-notice.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/home-releases.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/track-modal-lightbox-helpers.js"
       ],
       "hostReads": []
     },
@@ -1977,6 +2008,7 @@
         "js/runtime/player-streaming-engine.js",
         "js/runtime/preview-move-attention.js",
         "js/runtime/release-sites.js",
+        "js/runtime/released-albums-notice.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/startup-metrics-helpers.js",

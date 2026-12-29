@@ -282,7 +282,7 @@ def test_reviews_sites_and_switches_are_each_members_own(catalog, owned):
     }])
 
     def seen(account):
-        return [(review["title"], review["verdict"], review["site"]) for review in catalog.list_reviews(account_id=account)
+        return [(review["title"], review["verdict"], review["site"]) for review in catalog.list_reviews(account_id=account, query=artist)["reviews"]
                 if review["artist"] == artist]
 
     def shop_titles(account):
@@ -291,16 +291,14 @@ def test_reviews_sites_and_switches_are_each_members_own(catalog, owned):
     assert seen(adder) == [("Own Pick", "", "A Blog"), ("Reviewed", "8 / 10", "Louder")]
     assert seen(other) == [("Reviewed", "8 / 10", "Louder")]  # another member's site is not theirs
     assert shop_titles(adder) == ["Own Shop Album"] and shop_titles(other) == []
-    reviewed = next(review for review in catalog.list_reviews(account_id=other) if review["artist"] == artist)
-    assert reviewed["image_url"] == f"/home/reviews/{reviewed['id']}/image"
-    assert catalog.review_image_source(reviewed["id"], account_id=other) == "https://cdn.example/r.jpg"
+    [reviewed] = catalog.list_reviews(account_id=other, query=artist)["reviews"]
+    assert (reviewed["score"], reviewed["score_by"], reviewed["image_url"]) == (80, "site", "")
 
     # A switch is the member's own: off for one, still on for the other.
     catalog.set_site_switch(adder, "feed:Louder", enabled=False)
     catalog.set_site_switch(adder, "feed:Louder", enabled=False)
     assert catalog.site_switches(adder) == {"feed:Louder"} and catalog.site_switches(other) == set()
     assert seen(adder) == [("Own Pick", "", "A Blog")] and seen(other) == [("Reviewed", "8 / 10", "Louder")]
-    assert catalog.review_image_source(reviewed["id"], account_id=adder) == ""
     catalog.set_site_switch(adder, key, enabled=False)
     assert seen(adder) == [] and shop_titles(adder) == []
     catalog.set_site_switch(adder, key, enabled=True)
@@ -312,3 +310,62 @@ def test_reviews_sites_and_switches_are_each_members_own(catalog, owned):
     assert catalog.remove_member_site(adder, site["id"]) is True
     assert seen(adder) == [("Reviewed", "8 / 10", "Louder")] and shop_titles(adder) == []
     assert site["id"] not in {row["id"] for row in catalog.member_sites_to_read()}
+
+
+def _review(artist, title, verdict, posted, site="Louder"):
+    from music_app.services.release_reviews import Review
+
+    return Review(f"feed:{site}", site, f"https://{site.lower()}.example/{artist[-10:]}/{title}", artist, title, verdict, "", posted)
+
+
+def test_reviews_are_found_by_name_site_and_year_and_sorted_on_one_scale(catalog, owned):
+    artist, account = owned["artist"], owned["adder"]
+    catalog.upsert_reviews([
+        _review(artist, "Middling", "3 / 5", date(2026, 12, 20)), _review(artist, "Superb", "9.5 / 10", date(2025, 3, 1), "NME"),
+        _review(artist, "Unrated Étude", "", date(2026, 12, 24))])
+    titles = lambda **filters: [review["title"] for review in catalog.list_reviews(  # noqa: E731
+        account_id=account, **{"query": artist, **filters})["reviews"]]
+    assert titles() == ["Unrated Étude", "Middling", "Superb"]
+    assert titles(sort="rating") == ["Superb", "Middling", "Unrated Étude"]
+    assert titles(site="feed:NME") == titles(year=2025) == ["Superb"]
+    assert titles(query=f"{artist} etude") == ["Unrated Étude"]
+    assert titles(query=f"{artist} 100%") == []
+    facets = catalog.review_facets(account_id=account)
+    assert {"key": "feed:NME", "name": "NME"} in facets["sites"] and {2025, 2026} <= set(facets["years"])
+
+
+def test_a_reviewed_album_gets_a_page_of_its_own_which_no_release_list_shows(catalog, owned):
+    artist, account, library = owned["artist"], owned["adder"], owned["library"]
+    catalog.upsert_reviews([_review(artist, "Only Reviewed", "8 / 10", TODAY)])
+    catalog.add_page_rows()
+    scope = {"account_id": account, "library_id": library, "may_remove": False}
+    [review] = catalog.list_reviews(query=artist, **scope)["reviews"]
+    release = catalog.release(review["release_id"], **scope)
+    assert (release["title"], release["facts_known"]) == ("Only Reviewed", False)
+    for tab in ("new", "upcoming"):
+        assert _mine(catalog.list_releases(tab=tab, genres=[], today=TODAY, **scope), artist) == []
+    catalog.save_page_facts(review["release_id"], None)
+    assert catalog.release(review["release_id"], **scope)["facts_known"] is True
+    assert catalog.add_to_library(review["release_id"], library_id=library, account_id=account)
+    [review] = catalog.list_reviews(query=artist, **scope)["reviews"]
+    assert review["added"] is True and review["can_remove"] is True
+    # Announced later, it is an ordinary release.
+    catalog.upsert_releases([_release(artist, "Only Reviewed", TODAY + timedelta(days=20))])
+    assert [row["title"] for row in _mine(catalog.list_releases(tab="upcoming", genres=[], today=TODAY, **scope), artist)] == ["Only Reviewed"]
+
+
+def test_a_wanted_album_that_comes_out_is_announced_until_dismissed(catalog, owned, monkeypatch):
+    artist, account, library = owned["artist"], owned["adder"], owned["library"]
+    soon = date.today() + timedelta(days=5)
+    catalog.upsert_releases([_release(artist, "Soon", soon), _release(artist, "Out Already", date.today() - timedelta(days=5))])
+    setup_url, _runtime = _dedicated_database_urls_or_skip(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        ids = {row["title"]: row["id"] for row in connection.execute(
+            "select id, title from integration.release_catalog where artist = %s", (artist,)).fetchall()}
+    for release_id in ids.values():
+        assert catalog.add_to_library(release_id, library_id=library, account_id=account)
+    assert catalog.released_albums(library, date.today()) == []
+    # An album that was out when it was added is no news.
+    assert [album["title"] for album in catalog.released_albums(library, soon)] == ["Soon"]
+    catalog.dismiss_released_album(ids["Soon"], library)
+    assert catalog.released_albums(library, soon) == []

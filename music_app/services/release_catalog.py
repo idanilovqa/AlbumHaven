@@ -6,19 +6,20 @@ from the daily refresh job (`release_refresh.py`) and from Add to Library.
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, timedelta
 from typing import Any
 
 from music_app.services.added_release_gallery import publish_added_release
 from music_app.services.postgres_connections import pooled_connection as _connect
+from music_app.services.release_identity import release_identity_key
 
 GENRES = ("Prog", "Metal", "Rock", "Folk", "World", "Jazz", "Electronic", "Pop")
 NEW_RELEASE_DAYS = 365
 RELEASE_PAGE_LIMIT = 600
 SHOP_LINK_LIMIT = 2000
-REVIEW_PAGE_LIMIT = 300
-REVIEW_KEEP_DAYS = 365
+REVIEW_PAGE_LIMIT = 60
 MEMBER_SITE_LIMIT = 50
 MEMBER_SITES_PER_RUN = 500
 # A shop row not seen by a refresh for this long has left the shop's feed.
@@ -41,7 +42,8 @@ limit %(limit)s
 _DETAIL_SQL = """
 select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
        c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.tracks,
-       added.release_id is not null as added, added.added_by_account_id
+       added.release_id is not null as added, added.added_by_account_id,
+       c.hidden_reason <> 'page' or c.details_checked_at is not null as facts_known
 from integration.release_catalog c
 left join library.added_releases added on added.release_id = c.id and added.library_id = %(library_id)s
 where c.id = %(id)s
@@ -58,6 +60,11 @@ on conflict (identity_key) do update set
   release_mbid = coalesce(excluded.release_mbid, integration.release_catalog.release_mbid),
   release_date = excluded.release_date,
   date_precision = excluded.date_precision,
+  -- An album known only from a shop or a review ('page') is listed once a source announces it.
+  hidden_reason = case when integration.release_catalog.hidden_reason = 'page' then '' else integration.release_catalog.hidden_reason end,
+  genre = case when integration.release_catalog.hidden_reason = 'page' then excluded.genre else integration.release_catalog.genre end,
+  release_type = case when integration.release_catalog.hidden_reason = 'page' then excluded.release_type
+                      else integration.release_catalog.release_type end,
   cover_url = case when excluded.cover_url <> '' then excluded.cover_url else integration.release_catalog.cover_url end,
   cover_thumbnail_url = case when excluded.cover_thumbnail_url <> '' then excluded.cover_thumbnail_url
                              else integration.release_catalog.cover_thumbnail_url end,
@@ -65,12 +72,13 @@ on conflict (identity_key) do update set
   details_checked_at = case when excluded.release_mbid is distinct from integration.release_catalog.release_mbid
                             then null else integration.release_catalog.details_checked_at end,
   updated_at = now()
-where (integration.release_catalog.release_date, integration.release_catalog.date_precision,
-       integration.release_catalog.cover_url, integration.release_catalog.release_mbid)
-      is distinct from
-      (excluded.release_date, excluded.date_precision,
-       case when excluded.cover_url <> '' then excluded.cover_url else integration.release_catalog.cover_url end,
-       coalesce(excluded.release_mbid, integration.release_catalog.release_mbid))
+where (integration.release_catalog.hidden_reason = 'page'
+       or (integration.release_catalog.release_date, integration.release_catalog.date_precision,
+           integration.release_catalog.cover_url, integration.release_catalog.release_mbid)
+          is distinct from
+          (excluded.release_date, excluded.date_precision,
+           case when excluded.cover_url <> '' then excluded.cover_url else integration.release_catalog.cover_url end,
+           coalesce(excluded.release_mbid, integration.release_catalog.release_mbid)))
   -- What a news post says never replaces what MusicBrainz lists.
   and (excluded.release_group_mbid is not null or integration.release_catalog.release_group_mbid is null)
 """
@@ -89,9 +97,11 @@ on conflict (edition_key, shop) do update set
 """
 
 _SHOP_LIST_SQL = """
-select id, edition_key, shop, url, identity_key, artist, title, format, edition_name, release_date, listed_date,
-       image_url <> '' as has_image, preorder
+select link.id, link.edition_key, link.shop, link.url, link.identity_key, link.artist, link.title, link.format,
+       link.edition_name, link.release_date, link.listed_date, link.image_url <> '' as has_image, link.preorder,
+       album.id as release_id, coalesce(album.cover_url, '') <> '' as has_cover
 from integration.release_shop_links link
+left join integration.release_catalog album on album.identity_key = link.identity_key
 where (
     (link.site_id is null and not exists (
        select 1 from integration.release_site_switches off
@@ -102,7 +112,7 @@ where (
         and not exists (select 1 from integration.release_site_switches off
                         where off.account_id = %(account_id)s and off.source = 'site:' || link.site_id))
   )
-order by coalesce(release_date, listed_date) desc nulls last, identity_key, edition_key, shop
+order by coalesce(link.release_date, link.listed_date) desc nulls last, link.identity_key, link.edition_key, link.shop
 limit %(limit)s
 """
 
@@ -118,29 +128,101 @@ _REVIEW_VISIBLE = """(
                         where off.account_id = %(account_id)s and off.source = 'site:' || review.site_id))
   )"""
 
+_REVIEW_ORDERS = {
+    "newest": "review.posted desc, review.id desc",
+    "rating": "review.score desc nulls last, review.posted desc, review.id desc",
+}
 _REVIEW_LIST_SQL = f"""
-select review.id, review.site_name, review.url, review.artist, review.title, review.verdict, review.posted,
-       (review.image_url <> '' or coalesce(album.cover_url, '') <> '') as has_image
+select review.id, review.site_name, review.url, review.artist, review.title, review.verdict, review.score,
+       review.score_by, review.posted, review.identity_key,
+       album.id as release_id, coalesce(album.cover_url, '') <> '' as has_cover, album.release_date, album.date_precision,
+       added.release_id is not null as added, added.added_by_account_id
 from integration.release_reviews review
 left join integration.release_catalog album on album.identity_key = review.identity_key
+left join library.added_releases added on added.release_id = album.id and added.library_id = %(library_id)s
 where {_REVIEW_VISIBLE}
-order by review.posted desc, review.id desc
-limit %(limit)s
+  {{filters}}
+order by {{order}}
+limit %(limit)s offset %(offset)s
 """
 
 _REVIEW_UPSERT_SQL = """
 insert into integration.release_reviews
-  (source, site_id, site_name, url, identity_key, artist, title, verdict, image_url, posted)
+  (source, site_id, site_name, url, identity_key, artist, title, verdict, score, score_by, image_url, posted)
 values (%(source)s, %(site_id)s, %(site_name)s, %(url)s, %(identity_key)s, %(artist)s, %(title)s, %(verdict)s,
-        %(image_url)s, %(posted)s)
+        %(score)s, %(score_by)s, %(image_url)s, %(posted)s)
 on conflict (source, url) do update set
-  identity_key = excluded.identity_key, artist = excluded.artist, title = excluded.title, verdict = excluded.verdict,
+  identity_key = excluded.identity_key, artist = excluded.artist, title = excluded.title,
+  -- What the review's own page said stands where the feed says nothing.
+  verdict = case when excluded.verdict <> '' then excluded.verdict else integration.release_reviews.verdict end,
+  score = case when excluded.verdict <> '' then excluded.score else integration.release_reviews.score end,
+  score_by = case when excluded.verdict <> '' then excluded.score_by else integration.release_reviews.score_by end,
   image_url = case when excluded.image_url <> '' then excluded.image_url else integration.release_reviews.image_url end,
   site_name = excluded.site_name, seen_at = now()
-where (integration.release_reviews.artist, integration.release_reviews.title, integration.release_reviews.verdict,
-       integration.release_reviews.site_name)
-      is distinct from (excluded.artist, excluded.title, excluded.verdict, excluded.site_name)
+where (integration.release_reviews.artist, integration.release_reviews.title, integration.release_reviews.site_name)
+      is distinct from (excluded.artist, excluded.title, excluded.site_name)
+   or (excluded.verdict <> '' and (integration.release_reviews.verdict, integration.release_reviews.score)
+                                  is distinct from (excluded.verdict, excluded.score::smallint))
 """
+
+# The albums only a shop or a review names, as catalogue rows of their own: they open, take a cover and can be added
+# like any other release, and are listed nowhere. Their facts are looked up afterwards.
+_PAGE_ROWS_SQL = """
+with named as (
+  select distinct on (identity_key) identity_key, artist, title, released, date_precision from (
+    select review.identity_key, review.artist, review.title, review.posted as released, 'year' as date_precision, 1 as rank
+    from integration.release_reviews review
+    where not exists (select 1 from integration.release_catalog known where known.identity_key = review.identity_key)
+    union all
+    select link.identity_key, link.artist, link.title, coalesce(link.release_date, link.listed_date, current_date),
+           case when link.release_date > current_date then 'day' else 'year' end, 0
+    from integration.release_shop_links link
+    where not exists (select 1 from integration.release_catalog known where known.identity_key = link.identity_key)
+  ) found
+  order by identity_key, rank, released desc
+)
+insert into integration.release_catalog
+  (identity_key, artist, title, release_date, date_precision, release_type, genre, hidden_reason)
+select identity_key, artist, title, released, date_precision, 'Album', '', 'page' from named
+on conflict (identity_key) do nothing
+"""
+
+# The library's albums of these artists, by the artist's name without accents and case (local_artists_release_key_idx).
+_LOCAL_ALBUMS_SQL = """
+select albums.album_key, albums.title, wanted.name as artist
+from unnest(%(artists)s::text[]) as wanted(name)
+join library.local_artists artists on library.release_artist_key(artists.name) = library.release_artist_key(wanted.name)
+ and artists.library_id = %(library_id)s
+join library.local_albums albums on albums.artist_id = artists.id and albums.library_id = artists.library_id
+where exists (select 1 from library.local_tracks tracks join library.local_track_files files on files.track_id = tracks.id
+              where tracks.album_id = albums.id)
+order by length(albums.title), albums.album_key
+"""
+
+
+def _local_album_keys(connection: Any, rows: Iterable[Mapping[str, Any]], library_id: int | None) -> dict[str, str]:
+    """The library's own album for each of these rows' identities, so a card opens the files where there are any."""
+    wanted = {str(row["identity_key"]): str(row["artist"]) for row in rows}
+    if not wanted or library_id is None:
+        return {}
+    held: dict[str, str] = {}
+    for album in connection.execute(
+        _LOCAL_ALBUMS_SQL, {"artists": sorted(set(wanted.values())), "library_id": library_id}
+    ).fetchall():
+        held.setdefault(release_identity_key(album["artist"], album["title"]), str(album["album_key"]))
+    return {key: held[key] for key in wanted if key in held}
+
+
+def _folded(word: str) -> str:
+    """As library.fold_search_accents folds the stored names."""
+    return "".join(char for char in unicodedata.normalize("NFD", word.casefold()) if not unicodedata.combining(char))
+
+
+def _review_payload(row: Mapping[str, Any]) -> dict[str, object]:
+    return {
+        "id": int(row["id"]), "site": row["site_name"], "url": row["url"], "artist": row["artist"], "title": row["title"],
+        "verdict": row["verdict"], "score": row["score"], "score_by": row["score_by"], "date": row["posted"].isoformat(),
+    }
 
 
 def _release_payload(row: Mapping[str, Any], *, account_id: int, may_remove: bool) -> dict[str, object]:
@@ -197,6 +279,7 @@ class PostgresReleaseCatalog:
             return None
         payload = _release_payload(row, account_id=account_id, may_remove=may_remove)
         payload["tracks"] = row["tracks"] if isinstance(row["tracks"], list) else []
+        payload["facts_known"] = row["facts_known"]
         return payload
 
     def cover_source(self, release_id: int, *, thumbnail: bool) -> str:
@@ -215,9 +298,10 @@ class PostgresReleaseCatalog:
             ).fetchone()
         return str(row["image_url"] or "") if row else ""
 
-    def shop_editions(self, *, account_id: int) -> list[dict[str, object]]:
+    def shop_editions(self, *, account_id: int, library_id: int | None = None) -> list[dict[str, object]]:
         with self._connection() as connection:
             rows = connection.execute(_SHOP_LIST_SQL, {"account_id": account_id, "limit": SHOP_LINK_LIMIT}).fetchall()
+            local = _local_album_keys(connection, rows, library_id)
         albums: dict[str, dict[str, object]] = {}
         editions: dict[tuple[str, str], dict[str, object]] = {}
         for row in rows:
@@ -225,7 +309,9 @@ class PostgresReleaseCatalog:
             if album is None:
                 album = albums[row["identity_key"]] = {
                     "artist": row["artist"], "title": row["title"], "date": "", "listed_date": "",
-                    "image_url": "", "preorder": False, "editions": [],
+                    "image_url": f"/home/releases/{row['release_id']}/cover?size=thumb" if row["has_cover"] else "",
+                    "preorder": False, "editions": [], "release_id": row["release_id"],
+                    "album_key": local.get(row["identity_key"], ""),
                 }
             for field, value in (("date", row["release_date"]), ("listed_date", row["listed_date"])):
                 if value and not album[field]:
@@ -243,27 +329,62 @@ class PostgresReleaseCatalog:
 
     # --- reviews and a member's own sites ----------------------------------------------------------------------
 
-    def list_reviews(self, *, account_id: int) -> list[dict[str, object]]:
+    def list_reviews(
+        self, *, account_id: int, library_id: int | None = None, may_remove: bool = False, query: str = "",
+        site: str = "", year: int | None = None, sort: str = "newest", offset: int = 0,
+    ) -> dict[str, object]:
+        """One page of the reviews this member sees, with whether more follow."""
+        filters, parameters = [], {
+            "account_id": account_id, "library_id": library_id, "limit": REVIEW_PAGE_LIMIT + 1, "offset": max(0, offset)}
+        for word in query.split()[:6]:
+            name = f"word{len(filters)}"
+            filters.append(f"and library.fold_search_accents(review.artist || ' ' || review.title) like %({name})s")
+            escaped = _folded(word).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            parameters[name] = f"%{escaped}%"
+        if site:
+            filters.append("and review.source = %(site)s")
+            parameters["site"] = site
+        if year is not None:
+            filters.append("and review.posted >= %(from)s and review.posted < %(until)s")
+            parameters.update({"from": date(year, 1, 1), "until": date(year + 1, 1, 1)})
         with self._connection() as connection:
-            rows = connection.execute(_REVIEW_LIST_SQL, {"account_id": account_id, "limit": REVIEW_PAGE_LIMIT}).fetchall()
-        return [{
-            "id": int(row["id"]), "site": row["site_name"], "url": row["url"], "artist": row["artist"],
-            "title": row["title"], "verdict": row["verdict"], "date": row["posted"].isoformat(),
-            "image_url": f"/home/reviews/{int(row['id'])}/image" if row["has_image"] else "",
-        } for row in rows]
+            rows = connection.execute(
+                _REVIEW_LIST_SQL.format(filters=" ".join(filters), order=_REVIEW_ORDERS[sort]), parameters).fetchall()
+            more, rows = len(rows) > REVIEW_PAGE_LIMIT, rows[:REVIEW_PAGE_LIMIT]
+            local = _local_album_keys(connection, rows, library_id)
+        return {"more": more, "reviews": [{
+            **_review_payload(row), "release_id": row["release_id"], "album_key": local.get(row["identity_key"], ""),
+            "added": row["added"], "can_remove": row["added"] and (may_remove or row["added_by_account_id"] == account_id),
+            "release_date": row["release_date"].isoformat() if row["date_precision"] == "day" else "",
+            "image_url": f"/home/releases/{row['release_id']}/cover?size=thumb" if row["has_cover"] else "",
+        } for row in rows]}
 
-    def review_image_source(self, review_id: int, *, account_id: int) -> str:
+    def review_facets(self, *, account_id: int) -> dict[str, object]:
+        """The sites and years this member's reviews come from, for the filters."""
         with self._connection() as connection:
-            row = connection.execute(
-                f"""
-                select coalesce(nullif(album.cover_thumbnail_url, ''), nullif(album.cover_url, ''), review.image_url) as url
-                from integration.release_reviews review
-                left join integration.release_catalog album on album.identity_key = review.identity_key
-                where review.id = %(id)s and {_REVIEW_VISIBLE}
-                """,
-                {"id": review_id, "account_id": account_id},
-            ).fetchone()
-        return str(row["url"] or "") if row else ""
+            rows = connection.execute(
+                f"""select review.source, min(review.site_name) as name, extract(year from review.posted)::int as year
+                    from integration.release_reviews review where {_REVIEW_VISIBLE} group by 1, 3""",
+                {"account_id": account_id},
+            ).fetchall()
+        sites = {row["source"]: row["name"] for row in rows}
+        return {
+            "sites": [{"key": key, "name": name} for key, name in sorted(sites.items(), key=lambda site: site[1].casefold())],
+            "years": sorted({row["year"] for row in rows}, reverse=True),
+        }
+
+    def album_reviews(self, identity_key: str, *, account_id: int) -> list[dict[str, object]]:
+        """Every review of one album this member sees (release_reviews_identity_idx)."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""select review.id, review.site_name, review.url, review.artist, review.title, review.verdict,
+                           review.score, review.score_by, review.posted
+                    from integration.release_reviews review
+                    where review.identity_key = %(identity_key)s and {_REVIEW_VISIBLE}
+                    order by review.score desc nulls last, review.posted desc limit 20""",
+                {"identity_key": identity_key, "account_id": account_id},
+            ).fetchall()
+        return [_review_payload(row) for row in rows]
 
     def member_sites(self, account_id: int) -> list[dict[str, object]]:
         with self._connection() as connection:
@@ -387,6 +508,33 @@ class PostgresReleaseCatalog:
             ).fetchone()
         return "forbidden" if still_there else "absent"
 
+    def released_albums(self, library_id: int, today: date) -> list[dict[str, object]]:
+        """The wanted albums that came out since they were added, until their notice is dismissed."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                select c.id, c.artist, c.title, c.release_date, c.cover_url <> '' as has_cover
+                from library.added_releases added
+                join integration.release_catalog c on c.id = added.release_id
+                where added.library_id = %s and added.released_seen_at is null and c.date_precision = 'day'
+                  and c.release_date <= %s and c.release_date > added.added_at::date
+                order by c.release_date desc, c.id limit 20
+                """,
+                (library_id, today),
+            ).fetchall()
+        return [{
+            "id": int(row["id"]), "artist": row["artist"], "title": row["title"],
+            "date": row["release_date"].isoformat(),
+            "image_url": f"/home/releases/{int(row['id'])}/cover" if row["has_cover"] else "",
+        } for row in rows]
+
+    def dismiss_released_album(self, release_id: int, library_id: int) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "update library.added_releases set released_seen_at = now() where library_id = %s and release_id = %s",
+                (library_id, release_id),
+            )
+
     # --- refresh writes ----------------------------------------------------------------------------------------
 
     def upsert_releases(self, releases: Iterable[Mapping[str, object]]) -> int:
@@ -427,7 +575,8 @@ class PostgresReleaseCatalog:
             connection.execute(
                 """
                 update integration.release_catalog
-                set details_checked_at = now(), updated_at = now(), label = %s, hidden_reason = %s,
+                set details_checked_at = now(), updated_at = now(), label = %s,
+                    hidden_reason = case when hidden_reason = 'page' then hidden_reason else %s end,
                     tracks = %s::jsonb, track_count = %s, length_seconds = %s
                 where id = %s
                 """,
@@ -453,12 +602,105 @@ class PostgresReleaseCatalog:
                 count += connection.execute(_REVIEW_UPSERT_SQL, {
                     "source": review.source, "site_id": site_id, "site_name": review.site_name, "url": review.url,
                     "identity_key": review.identity_key, "artist": review.artist, "title": review.title,
-                    "verdict": review.verdict, "image_url": review.image_url, "posted": review.posted,
+                    "verdict": review.verdict, "score": review.score, "score_by": "site" if review.score is not None else "",
+                    "image_url": review.image_url, "posted": review.posted,
                 }).rowcount
-            connection.execute(
-                "delete from integration.release_reviews where posted < current_date - %s::integer", (REVIEW_KEEP_DAYS,)
-            )
         return count
+
+    def reviews_to_check(self, sources: Iterable[str], limit: int) -> list[dict[str, object]]:
+        """Reviews without a rating whose own page may print one and was not read yet, the newest first."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select id, url, site_id from integration.release_reviews
+                   where page_checked_at is null and verdict = '' and (source = any(%s) or site_id is not null)
+                   order by posted desc, id desc limit %s""", (list(sources), limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_page_verdict(self, review_id: int, verdict: str, score: int | None) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """update integration.release_reviews set page_checked_at = now(),
+                     verdict = case when %(verdict)s <> '' then %(verdict)s else verdict end,
+                     score = coalesce(%(score)s, score),
+                     score_by = case when %(score)s::smallint is null then score_by else 'site' end
+                   where id = %(id)s""", {"id": review_id, "verdict": verdict, "score": score})
+
+    # --- older reviews, read once ------------------------------------------------------------------------------
+
+    def archive_states(self) -> dict[str, dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute("select * from integration.release_review_archives").fetchall()
+        return {row["source"]: dict(row) for row in rows}
+
+    def save_archive_page(self, source: str, *, page: int, found: int, oldest: date | None, finished: bool) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """insert into integration.release_review_archives as archive
+                     (source, next_page, pages_read, reviews_found, oldest, finished_at)
+                   values (%(source)s, %(page)s + 1, 1, %(found)s, %(oldest)s, case when %(finished)s then now() end)
+                   on conflict (source) do update set
+                     next_page = excluded.next_page, pages_read = archive.pages_read + 1,
+                     reviews_found = archive.reviews_found + excluded.reviews_found,
+                     oldest = least(archive.oldest, excluded.oldest), finished_at = excluded.finished_at, updated_at = now()""",
+                {"source": source, "page": page, "found": found, "oldest": oldest, "finished": finished})
+
+    # --- albums known only from a shop or a review -------------------------------------------------------------
+
+    def add_page_rows(self) -> int:
+        with self._connection() as connection:
+            return connection.execute(_PAGE_ROWS_SQL).rowcount
+
+    def pages_needing_facts(self, limit: int) -> list[dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select id, artist, title, release_date from integration.release_catalog
+                   where hidden_reason = 'page' and details_checked_at is null order by release_date desc, id desc limit %s""",
+                (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_page_facts(self, release_id: int, facts: Mapping[str, object] | None) -> None:
+        """What MusicBrainz or Discogs lists about the album; None when neither knows it."""
+        with self._connection() as connection:
+            if facts is None:
+                connection.execute("update integration.release_catalog set details_checked_at = now() where id = %s", (release_id,))
+                return
+            tracks = facts.get("tracks") or []
+            connection.execute(
+                """update integration.release_catalog set details_checked_at = now(), updated_at = now(),
+                     release_mbid = coalesce(%(release_mbid)s::uuid, release_mbid), release_type = %(release_type)s,
+                     release_date = coalesce(%(release_date)s, release_date),
+                     date_precision = coalesce(%(date_precision)s, date_precision), label = %(label)s,
+                     cover_url = case when cover_url = '' then %(cover_url)s else cover_url end,
+                     cover_thumbnail_url = case when cover_url = '' then %(cover_thumbnail_url)s else cover_thumbnail_url end,
+                     tracks = %(tracks)s::jsonb, track_count = %(track_count)s, length_seconds = %(length_seconds)s
+                   where id = %(id)s""",
+                {**{key: facts.get(key) for key in ("release_mbid", "release_date", "date_precision")},
+                 **{key: facts.get(key) or "" for key in ("label", "cover_url", "cover_thumbnail_url")},
+                 "release_type": facts.get("release_type") or "Album", "id": release_id,
+                 "tracks": json.dumps(tracks) if tracks else None, "track_count": len(tracks) or None,
+                 "length_seconds": sum(int(track.get("length_seconds") or 0) for track in tracks) or None})
+
+    def releases_needing_covers(self, limit: int) -> list[dict[str, object]]:
+        """Albums without a cover that were not looked for this month, with the pictures shops and reviews show."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select c.id, c.artist, c.title, array(
+                       select image_url from integration.release_shop_links link
+                       where link.identity_key = c.identity_key and image_url <> ''
+                       union all
+                       select image_url from integration.release_reviews review
+                       where review.identity_key = c.identity_key and image_url <> '') as pictures
+                   from integration.release_catalog c
+                   where c.cover_url = '' and (c.cover_checked_at is null or c.cover_checked_at < now() - interval '30 days')
+                   order by c.cover_checked_at nulls first, c.release_date desc, c.id desc limit %s""", (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_cover(self, release_id: int, url: str) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """update integration.release_catalog set cover_checked_at = now(),
+                     cover_url = case when %(url)s <> '' then %(url)s else cover_url end where id = %(id)s""",
+                {"id": release_id, "url": url})
 
     def member_sites_to_read(self) -> list[dict[str, object]]:
         with self._connection() as connection:

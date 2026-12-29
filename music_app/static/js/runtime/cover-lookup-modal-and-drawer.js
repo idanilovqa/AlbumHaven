@@ -3205,12 +3205,15 @@ function renderCoverLookupDrawer({
     : loadedTerminalCount;
   // A preview move that needs the server owner counts as one more notification (owner, 11-10).
   const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
+  // So does each wanted album that came out (released-albums-notice.js).
+  const releasedCount = typeof getReleasedAlbumsCount === 'function' ? getReleasedAlbumsCount() : 0;
   const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
-    : tasks.length) + attentionCount;
+    : tasks.length) + attentionCount + releasedCount;
   if (summary) {
     summary.textContent = [
       attentionCount ? 'Needs your attention' : '',
+      releasedCount ? `${releasedCount} released` : '',
       activeCount ? `${activeCount} active` : '',
       terminalCount ? `${terminalCount} finished` : '',
     ].filter(Boolean).join(' · ') || 'No activity';
@@ -3249,6 +3252,11 @@ function renderCoverLookupDrawer({
       || !hasPendingCoverLookupDrawerTerminalPublication(tasks)
     );
   const preserveSelectedNotificationText = preserveTextSelection || preserveActiveAction;
+  if (!tasks.length && releasedCount && state.coverLookup.tasksHydrated && !state.coverLookup.tasksLoadFailed) {
+    body.innerHTML = '';
+    syncCoverLookupElapsedTimer();
+    return;
+  }
   if (!tasks.length) {
     if (!preserveSelectedNotificationText) {
       body.innerHTML = state.coverLookup.tasksLoadFailed

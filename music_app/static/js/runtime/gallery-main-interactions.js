@@ -1219,7 +1219,8 @@ function renderGalleryMainContext(bar, context) {
     summary.textContent = '';
     oldInfo?.remove();
   } else if (context.kind === 'gallery' || context.kind === 'family') {
-    name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
+    name.textContent = context.kind !== 'gallery' ? `${context.primaryArtist} family`
+      : String(state.view?.query || '').trim().toLowerCase() === ':want' ? 'Want list' : 'Gallery';
     summary.textContent = context.artistCount == null || context.albumCount == null
       ? ''
       : `${galleryMainPlural(context.artistCount, 'artist')} · ${galleryMainPlural(context.albumCount, 'album')}`;

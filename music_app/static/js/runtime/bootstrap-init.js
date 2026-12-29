@@ -10,6 +10,7 @@ document.querySelectorAll('[data-account-menu-component]').forEach((component) =
 attachCoverLookupModalEvents();
 attachCoverLookupDeleteConfirmEvents();
 if (typeof startPreviewMoveAttention === 'function') startPreviewMoveAttention();
+if (typeof startReleasedAlbumsNotice === 'function') startReleasedAlbumsNotice();
 if (typeof loadCoverLookupNotificationCounts === 'function') {
   void loadCoverLookupNotificationCounts({ toast: false });
 }

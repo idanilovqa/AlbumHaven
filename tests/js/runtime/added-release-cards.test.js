@@ -25,12 +25,12 @@ function load(globals = {}) {
     albumHasDisplayCover: album => Boolean(album.cover_preview_url),
     buildAlbumDisplayCoverUrl: album => album.cover_preview_url,
     formatAlbumDuration: seconds => `${Math.round(seconds / 60)}m`,
-    getSurfaceFramedAlbumCardKey: () => '',
+    getSurfaceFramedAlbumCardKey: () => '', getCachedHydratedTrackModalAlbum: () => null,
     showToast() {},
     ...globals,
   });
   for (const name of ['alert-components.js', 'album-artbox.js', 'gallery-main-components.js', 'gallery-main-state.js', 'gallery-card-component.js',
-    'release-countdown.js', 'virtual-artist-grid.js', 'home-releases.js']) {
+    'release-countdown.js', 'virtual-artist-grid.js', 'home-releases.js', 'home-reviews.js']) {
     vm.runInContext(fs.readFileSync(path.join(runtime, name), 'utf8'), context);
   }
   return { context, fire: (type, event) => { for (const listener of listeners[type] || []) listener(event); } };

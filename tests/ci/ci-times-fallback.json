@@ -1601,7 +1601,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/phoneHeaderSlots.functional.spec.js|FTC-PHONE-HEADER-SLOTS-001 the hamburger and main text keep one place on Home, an artist, Loose Tracks and Settings at 412px": [
       3.8
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/phoneOwnerRegressions.functional.spec.js|FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/phoneOwnerRegressions.functional.spec.js|FTC-MOBILE-HOME-004 phone Home shows Recent selected and its period from its first frame and never the removed Top lists": [
       3.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/phoneOwnerRegressions.functional.spec.js|FTC-MOBILE-HOME-005 phone search shows its results dot with the first results frame and Home after the search clears it at once within budget": [

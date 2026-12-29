@@ -2681,7 +2681,8 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
-    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
+    actionsHtml: (album.remote_release === true && typeof buildReleaseLibraryActionHtml === 'function' ? buildReleaseLibraryActionHtml(album) : '')
+      + buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
   });
 }
 
@@ -3082,6 +3083,7 @@ function renderTrackModalRelease(album) {
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
     preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);
   }
+  if (typeof syncAlbumDetailsReviews === 'function') syncAlbumDetailsReviews(album);
   if (coverOnly) return;
   // Moving to another album keeps Album Details open, so the tab title is renamed here too.
   if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();

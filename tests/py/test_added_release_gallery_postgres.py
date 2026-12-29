@@ -110,6 +110,21 @@ def test_live_an_added_album_is_in_the_gallery_the_artist_page_search_and_tree_u
     assert browse.build_root_counts_payload(query_params={}) == before
 
 
+def test_live_the_want_list_search_shows_every_added_album_and_no_other_until_it_is_removed(library, release):
+    artist = f"Newcomer {uuid.uuid4().hex[:8]}"
+    first, second = (release(library, artist, title) for title in ("Wanted One", "Wanted Two"))
+    browse = _browse(library)
+    for release_id in (first, second):
+        _add(library, release_id)
+    with isolatedPostgres._connect(library.setup_url) as connection:  # an album that came out stays on the list
+        connection.execute("update integration.release_catalog set release_date = current_date - 3 where id = %s", (first,))
+    wanted = {f"added-release::{first}", f"added-release::{second}"}
+    assert set(_albums(browse.build_search_payload(query_params={"q": ":want"}))) == wanted
+    assert set(_albums(browse.build_search_payload(query_params={"q": " :WANT "}))) == wanted
+    _remove(library, first)
+    assert set(_albums(browse.build_search_payload(query_params={"q": ":want"}))) == {f"added-release::{second}"}
+
+
 def test_live_an_added_album_follows_the_main_library_source(library, release):
     _publish_custom_scopes(library)
     release_id = release(library, f"Newcomer {uuid.uuid4().hex[:8]}", "Sourced")

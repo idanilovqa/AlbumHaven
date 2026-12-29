@@ -3099,6 +3099,26 @@ test('partial bootstrap gallery chrome reports empty results after all sources a
   assert.equal(summary.textContent, '0 artists · 0 albums');
 });
 
+test('a :want search names the Gallery "Want list", and any other search keeps "Gallery"', () => {
+  const name = { textContent: '' };
+  const summary = { textContent: '' };
+  const bar = { hidden: false, offsetHeight: 54,
+    querySelector: selector => selector === '[data-gallery-context-name]' ? name
+      : selector === '[data-gallery-context-summary]' ? summary : null };
+  const context = loadRuntime({ state: { gallery: {}, ui: { searchDraftQuery: '' }, view: { query: ' :Want ', artist_groups: [] } }, document: {
+    querySelectorAll: () => [],
+    querySelector: selector => selector === '[data-gallery-bar-instance="gallery"]' ? bar : null,
+    getElementById: id => id === 'albums-scroll' ? { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }) } : null,
+  } });
+  context.updateGalleryMainControls = () => {};
+  context.state.gallery.mainState = context.createGalleryMainState();
+  context.updateGalleryMainChrome();
+  assert.equal(name.textContent, 'Want list');
+  context.state.view.query = 'want';
+  context.updateGalleryMainChrome();
+  assert.equal(name.textContent, 'Gallery');
+});
+
 test('gallery bar stays visible throughout active search transitions', () => {
   assert.match(bootstrapGalleryEventHandlersSource,
     /function updateGallerySearchDraftQuery\(nextQuery\)[\s\S]*?syncGalleryBarSearchVisibility\(\);/);

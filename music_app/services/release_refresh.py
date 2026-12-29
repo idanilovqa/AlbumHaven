@@ -12,11 +12,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from types import SimpleNamespace
 
 from music_app.services import musicbrainz_http
 from music_app.services.cover_provider_discogs import discogs_api_get_json
+from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes
+from music_app.services.cover_refresh_provider import AutomaticCoverSearchRun, search_primary_remote_cover
+from music_app.services.release_album_facts import (
+    COVER_ART_ARCHIVE, SEARCHED_COVER_EDGE, SourceBusy, album_facts, find_cover, release_tracks,
+)
 from music_app.services.release_announcements import Announcement
 from music_app.services.release_catalog import PostgresReleaseCatalog
 from music_app.services.release_feeds import FEEDS, read_posts
@@ -24,6 +30,8 @@ from music_app.services.release_member_sites import fetch_public_text, check_mem
 from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import Mail, newsletter_mailbox, read_new_mail
+from music_app.services.release_review_archives import read_archives
+from music_app.services.release_review_pages import page_verdict, verdict_score
 from music_app.services.release_shops import (
     JUST_FOR_KICKS, SHOPIFY_SHOPS, WOOCOMMERCE_SHOPS, just_for_kicks_links, shopify_links, woocommerce_links,
 )
@@ -31,7 +39,6 @@ from music_app.services.release_shops import (
 RELEASE_REFRESH_JOB_KIND = "releases.refresh"
 REFRESH_INTERVAL_SECONDS = 24 * 60 * 60
 LISTENBRAINZ_API = "https://api.listenbrainz.org/1"
-COVER_ART_ARCHIVE = "https://coverartarchive.org"
 FRESH_RELEASE_DAYS = 90  # the most the ListenBrainz endpoint serves each way
 # A released album needs this many ListenBrainz listeners of its artist; an announced one is always kept.
 PAST_RELEASE_MIN_LISTENERS = 3500
@@ -41,6 +48,14 @@ NEWSLETTER_TITLES_PER_RUN = 120
 NEWSLETTER_REFUSALS_PER_RUN = 3
 ANNOUNCED_ALBUMS_PER_RUN = 80
 NEW_ALBUM_DAYS = 365
+# Sites that print a rating on the review's page and not in the feed.
+RATED_ON_PAGE = ("feed:NME Album Reviews", "feed:Rolling Stone Album Reviews", "feed:Clash Album Reviews")
+REVIEW_PAGES_PER_RUN = 300
+ALBUM_FACTS_PER_RUN = 200
+# This many refusals one after another end the step.
+ALBUM_FACTS_REFUSALS = 5
+COVERS_PER_RUN = 200
+COVER_SEARCHES_AT_ONCE = 4
 _RESPONSE_BYTES = 30_000_000
 _READ_ATTEMPTS = 3
 _SOURCE_PAUSE_SECONDS = 2.0
@@ -290,19 +305,6 @@ def announced_release(
 
 # --- MusicBrainz track lists ------------------------------------------------------------------------------------
 
-def release_details(payload: Mapping[str, object]) -> tuple[list[dict[str, object]], str]:
-    tracks = []
-    for medium in payload.get("media") or []:
-        for track in medium.get("tracks") or []:
-            length = track.get("length") or (track.get("recording") or {}).get("length")
-            tracks.append({
-                "disc": int(medium.get("position") or 1), "position": int(track.get("position") or len(tracks) + 1),
-                "title": str(track.get("title") or ""), "length_seconds": round(length / 1000) if length else None,
-            })
-    labels = [((info.get("label") or {}).get("name") or "") for info in payload.get("label-info") or []]
-    return tracks, next((label for label in labels if label), "")
-
-
 def is_live_release(tracks: list[dict[str, object]]) -> bool:
     """Live when at least half of the tracks say so: a studio album with a few live bonus tracks is not."""
     marked = sum(1 for track in tracks if _LIVE_TITLE.search(str(track.get("title") or "")))
@@ -480,7 +482,7 @@ def refresh_releases(
             )
             if payload is None and metadata.get("status") not in {"not_found", "cached_miss"}:
                 break  # blocked or unreachable: the rest waits for the next run
-            tracks, label = release_details(payload or {})
+            tracks, label = release_tracks(payload or {})
             catalog.save_details(
                 int(release["id"]), tracks=tracks, label=label, hidden_reason="live" if is_live_release(tracks) else "",
             )
@@ -489,6 +491,79 @@ def refresh_releases(
         return done
 
     source("musicbrainz-details", details)
+
+    source("review-archives", lambda: read_archives(
+        catalog, fetch_text, today, pause=lambda: pause(_SOURCE_PAUSE_SECONDS), checkpoint=checkpoint, progress=progress))
+
+    def review_pages() -> int:
+        """The rating a review's page prints and its feed leaves out."""
+        rated = 0
+        for review in catalog.reviews_to_check(RATED_ON_PAGE, REVIEW_PAGES_PER_RUN):
+            checkpoint()
+            pause(1.0)
+            try:
+                read = fetch_site_text if review["site_id"] else fetch_text
+                verdict = page_verdict(read(review["url"]))
+            except SourceRefused:
+                raise
+            except Exception:  # a page that is gone says nothing about the next one
+                verdict = ""
+            catalog.save_page_verdict(review["id"], verdict, verdict_score(verdict))
+            rated += bool(verdict)
+        return rated
+
+    source("review-pages", review_pages)
+
+    def fetch_picture(url: str) -> bytes | None:
+        return fetch_remote_cover_bytes(url, user_agent=user_agent)[0]
+
+    source("album-pages", catalog.add_page_rows)
+
+    def page_facts() -> int:
+        done = refused = 0
+        for album in catalog.pages_needing_facts(ALBUM_FACTS_PER_RUN):
+            checkpoint()
+            try:
+                facts = album_facts(config, album["artist"], album["title"], fetch=fetch_picture)
+            except SourceBusy:
+                refused += 1
+                if refused == ALBUM_FACTS_REFUSALS:
+                    break
+                continue  # it waits for the next run, or for whoever opens the album
+            refused = 0
+            catalog.save_page_facts(album["id"], facts)
+            done += 1
+            progress(phase="album-facts", processed=done)
+        return done
+
+    source("album-facts", page_facts)
+
+    def covers() -> int:
+        run = AutomaticCoverSearchRun()
+        run.disable_spotify(quota_response=False)  # its quota belongs to the library's own covers
+
+        def search(artist: str, title: str):
+            return search_primary_remote_cover(
+                artist, title, None, None, user_agent, allow_apple_web_fallback=False, has_local_cover=False,
+                search_run=run, minimum_cover_edge=SEARCHED_COVER_EDGE)[0]
+
+        def cover_of(album: Mapping[str, object]) -> str:
+            return find_cover(album["artist"], album["title"], album["pictures"], fetch=fetch_picture, search=search)
+
+        found = done = 0
+        waiting = catalog.releases_needing_covers(COVERS_PER_RUN)
+        with ThreadPoolExecutor(COVER_SEARCHES_AT_ONCE, thread_name_prefix="release-cover") as pool:
+            for start in range(0, len(waiting), COVER_SEARCHES_AT_ONCE):
+                checkpoint()
+                batch = waiting[start:start + COVER_SEARCHES_AT_ONCE]
+                for album, url in zip(batch, pool.map(cover_of, batch)):
+                    catalog.save_cover(album["id"], url)
+                    found += bool(url)
+                    done += 1
+                progress(phase="covers", processed=done)
+        return found
+
+    source("covers", covers)
     return summary
 
 

@@ -2,19 +2,21 @@ import { expect } from '@playwright/test';
 import { MobileHeaderPage } from './mobileHeaderPage.js';
 
 export class MobileHeaderRegressionPage extends MobileHeaderPage {
-  async expectHomeSectionsUnderRecent() {
+  async expectHomePeriodOnNameLine() {
     const button = await this.libraryButton.boundingBox();
     const bar = await this.mainGalleryBar.boundingBox();
     expect(button.width).toBeGreaterThanOrEqual(40);
     expect(button.height).toBeGreaterThanOrEqual(40);
     expect(button.x).toBeCloseTo(bar.x, 0);
-    // Owner-approved 2026-11-30: the Recent tab box is the reference at the bar's edge; Top tracks, the first of the
-    // sections under it, lines up under the Recent tab box.
+    // Owner (2026-12-29): the Recent tab starts at the bar's edge; the period dropdown is small and ends the name's line.
     const recent = await this.recentTab.boundingBox();
-    const topTracks = await this.home.getByRole('tab', { name: 'Top tracks', exact: true }).boundingBox();
+    const name = await this.galleryContextName.boundingBox();
+    const period = await this.homePeriodBox.boundingBox();
     expect(recent.x).toBeCloseTo(bar.x, 0);
-    expect(topTracks.y).toBeGreaterThan(recent.y + recent.height - 1);
-    expect(Math.abs(topTracks.x - recent.x), 'Top tracks under Recent').toBeLessThanOrEqual(1);
+    expect(period.x + period.width).toBeCloseTo(bar.x + bar.width, 0);
+    expect(period.width, 'a small dropdown').toBeLessThanOrEqual(144);
+    expect(name.x + name.width, 'beside the name').toBeLessThanOrEqual(period.x);
+    expect(period.y + period.height, 'above the tabs').toBeLessThanOrEqual(recent.y);
   }
 
   async labelGeometry(artist) {

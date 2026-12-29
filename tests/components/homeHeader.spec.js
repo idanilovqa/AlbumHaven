@@ -10,18 +10,24 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const stylesheets = [...expandTemplate('index.html').matchAll(/<link rel="stylesheet" href="[^"]*?(css\/[\w./-]+\.css)/g)].map(link => link[1]);
 const RUNTIME = ['alert-components.js', 'album-artbox.js', 'in-page-tabs.js', 'gallery-main-components.js', 'gallery-main-state.js',
   'trigger-anchor.js', 'gallery-main-interactions.js', 'gallery-card-component.js', 'release-countdown.js', 'virtual-artist-grid.js',
-  'player-and-waveform.js', 'home-releases.js', 'mobile-home.js'];
+  'player-and-waveform.js', 'search-input.js', 'home-releases.js', 'home-reviews.js', 'mobile-home.js'];
 const album = (number, seconds) => ({ key: `local::${number}`, name: `Album ${number}`, album_artist: 'Gypsum Quay', year: 1993,
   preview_only: true, track_count_preview: 35, total_duration_seconds: seconds, play_count: 20, rating: number % 2 ? 10 : null });
 
 async function openHome(page, { width, name = 'Listener' }) {
   await page.setViewportSize({ width, height: 844 });
   await page.route('http://home.test/home/shop-editions', route => route.fulfill({ json: { ok: true, albums: [
-    { artist: 'Gypsum Quay', title: 'Salt', date: '2027-01-20', image_url: '/gone.jpg', preorder: true, editions: [{ format: 'LP', name: 'LP', shops: [{ shop: 'Burning Shed', url: 'https://example.test/a' }] }] },
+    { artist: 'Gypsum Quay', title: 'Salt', release_id: 7, date: '2027-01-20', image_url: '/gone.jpg', preorder: true, editions: [{ format: 'LP', name: 'LP', shops: [{ shop: 'Burning Shed', url: 'https://example.test/a' }] }] },
     { artist: 'Gypsum Quay', title: 'Lime', date: '2027-01-21', image_url: '', preorder: true, editions: [{ format: 'CD', name: 'CD', shops: [{ shop: 'Just For Kicks', url: 'https://example.test/b' }] }] },
   ] } }));
   await page.route('http://home.test/gone.jpg', route => route.fulfill({ status: 502, body: '' }));
-  await page.route(/home\.test\/(?!gone|home\/shop)/, route => (route.request().url().includes('/home/recent-albums')
+  await page.route(/home\.test\/home\/reviews/, (route) => {
+    const asked = new URL(route.request().url()).searchParams;
+    const review = (id, more) => ({ id, site: 'Louder', url: `https://example.test/${id}`, artist: 'Gypsum Quay', title: `Review ${id}`, verdict: '', score: null, date: '2026-12-20', image_url: '', release_id: id, album_key: '', release_date: '', added: false, ...more });
+    route.fulfill({ json: { ok: true, more: false, sites: [{ key: 'feed:Louder', name: 'Louder' }], years: [2026, 2025],
+      reviews: asked.get('year') === '2025' ? [review(3)] : [review(1, { verdict: 'Strongly recommended', score: 95 }), review(2, { verdict: '4 / 5', score: 80, release_date: '2126-01-02' })] } });
+  });
+  await page.route(/home\.test\/(?!gone|home\/shop|home\/reviews)/, route => (route.request().url().includes('/home/recent-albums')
     ? route.fulfill({ json: { ok: true, albums: [album(1, 7565), album(2, 2714), album(3, 4259)] } })
     : route.fulfill({ contentType: 'text/html', body: `<!doctype html><html data-appearance-mode="dark"><body>
       <main id="shell-main-surface" class="shell-main-surface"><header class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery" data-gallery-bar-layout="mobile-primary">
@@ -31,6 +37,7 @@ async function openHome(page, { width, name = 'Listener' }) {
         <section id="mobile-home" class="mobile-home" data-account-name="${name}" hidden></section></main>
       <div class="gallery-anchored-menu" id="home-recent-period-menu" data-trigger-anchor-context="content" role="group" aria-label="Recent period" hidden></div>
       <div class="gallery-anchored-menu" id="home-shop-sort-menu" data-trigger-anchor-context="content" role="group" aria-label="Sort shop editions" hidden></div>
+      ${['site', 'year', 'sort'].map(kind => `<div class="gallery-anchored-menu" id="home-review-${kind}-menu" data-trigger-anchor-context="content" role="group" aria-label="Review ${kind}" hidden></div>`).join('')}
       </body></html>` })));
   await page.goto('http://home.test/');
   for (const file of stylesheets) await page.addStyleTag({ content: read(`static/${file}`) });
@@ -52,7 +59,7 @@ async function openHome(page, { width, name = 'Listener' }) {
 for (const width of [1660, 390, 320]) {
   test(`Home's Recent period is a small dropdown in the header at ${width} px`, async ({ page }) => {
     await openHome(page, { width, name: 'The Improbable Orchestra of the Seventeen Quiet Harbours and Their Friends' });
-    const control = page.locator('.home-section-dropdown');
+    const control = page.locator('.gallery-bar__home-period .home-section-dropdown');
     const field = page.getByRole('combobox', { name: 'Recent period' });
     await expect(field).toHaveValue('Last 7 days');
     const box = await control.boundingBox();
@@ -99,7 +106,7 @@ for (const width of [1660, 1100, 390]) {
     await expect(page.getByRole('combobox', { name: 'Recent period' })).toBeHidden();
     const bar = await page.locator('[data-gallery-bar]').boundingBox();
     const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
-    const sortBox = await page.locator('.home-shop-controls .home-section-dropdown').boundingBox();
+    const sortBox = await page.locator('[data-home-controls="shops"] .home-section-dropdown').boundingBox();
     const pill = await vinyl.boundingBox();
     expect(sortBox.width).toBeCloseTo(168, 0);
     expect(pill.width, 'a pill is as wide as its word').toBeLessThanOrEqual(80);
@@ -136,4 +143,44 @@ test('a Recent card shows its length in hours from one hour on, and its plays un
   const cardBox = await card.boundingBox();
   expect(cardBox.y + cardBox.height - plays.y - plays.height).toBeLessThanOrEqual(14);
   expect(plays.height).toBeGreaterThan(line.height + 12);
+});
+
+for (const width of [1660, 1100, 390]) {
+  test(`Reviews keeps its search, site, year and order in the header at ${width} px, and shows a rating on one scale`, async ({ page }) => {
+    await openHome(page, { width });
+    await page.getByRole('tab', { name: 'Reviews' }).click();
+    const controls = page.locator('[data-home-controls="reviews"]');
+    const search = page.getByRole('searchbox', { name: 'Search reviews' });
+    const year = page.getByRole('combobox', { name: 'Review year' });
+    await expect(page.locator('.home-review-card')).toHaveCount(2);
+    const bar = await page.locator('[data-gallery-bar]').boundingBox();
+    const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
+    const searchBox = await controls.locator('.home-section-search').boundingBox();
+    const yearBox = await controls.locator('.home-section-dropdown').nth(1).boundingBox();
+    expect(searchBox.width, 'a small search field').toBeCloseTo(190, 0);
+    expect(yearBox.width).toBeCloseTo(132, 0);
+    expect(Math.abs((searchBox.y + searchBox.height / 2) - (yearBox.y + yearBox.height / 2)), 'one line').toBeLessThanOrEqual(2);
+    expect(yearBox.y + yearBox.height, 'inside the header').toBeLessThanOrEqual(bar.y + bar.height + 0.5);
+    if (width === 1660) expect(searchBox.x, 'to the right of the tabs').toBeGreaterThanOrEqual(tabs.x + tabs.width);
+    await expect(page.locator('.home-review-card').first().locator('.home-review-verdict')).toHaveText('Strongly recommended95');
+    await expect(page.locator('.home-review-card .release-countdown')).toHaveCount(1);
+    await expect(page.locator('.home-review-link').first()).toHaveAttribute('href', 'https://example.test/1');
+    const score = await page.locator('.home-review-score').first().boundingBox();
+    expect(score.height, 'the scale stays on one line').toBeLessThanOrEqual(20);
+
+    await year.click();
+    await page.locator('#home-review-year-menu').getByRole('button', { name: '2025' }).click();
+    await expect(year).toHaveValue('2025');
+    await expect(page.locator('.home-review-card h3')).toHaveText(['Review 3']);
+    await expect(search).toBeVisible();
+  });
+}
+
+test('a shop edition offers its album page only where there is one', async ({ page }) => {
+  await openHome(page, { width: 1660 });
+  await page.getByRole('tab', { name: 'Shop editions' }).click();
+  await expect(page.locator('.home-shop-album')).toHaveCount(2);
+  const open = page.getByRole('button', { name: 'Album page' });
+  await expect(open).toHaveCount(1);
+  await expect(open.locator('svg')).toBeVisible();
 });

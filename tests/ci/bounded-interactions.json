@@ -5605,11 +5605,12 @@
     },
     {
       "id": "js:runtime/home-releases.js#bindHomeReleases",
-      "action": "Home, installed once when it is first shown: a click opens a section, filter, dropdown or release; right-click and a long press open a release card's menu; Escape, a press elsewhere and a scroll close it; a changed countdown style redraws the release sections",
+      "action": "Home, installed once when it is first shown: a click opens a section, filter, dropdown or release; right-click and a long press open a release card's menu; Escape, a press elsewhere and a scroll close it; typing in a quick search asks once it rests; a changed countdown style redraws the release sections",
       "entrypoints": [
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:album-haven:release-countdown-change",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:click",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:contextmenu",
+        "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:input",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:keydown",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:pointercancel",
         "js:music_app/static/js/runtime/home-releases.js#bindHomeReleases:event:pointerdown",
@@ -5724,12 +5725,15 @@
       "proof": "contract",
       "requestOwnership": {
         "allowed": [
+          "/home/album-reviews",
           "/home/recent-albums",
           "/home/recent-albums/lastfm",
           "/home/release-sites",
           "/home/release-sites/*",
           "/home/release-sources",
           "/home/release-sources/switch",
+          "/home/released-albums",
+          "/home/released-albums/*",
           "/home/releases",
           "/home/releases/*",
           "/home/releases/*/library",
@@ -16183,7 +16187,8 @@
       "id": "py:routes/client_layout_asgi.py#refresh_recent_from_lastfm",
       "action": "Serve POST /home/recent-albums/lastfm: read at most 5 pages of the account's new scrobbles and keep the ones whose song is in the library",
       "entrypoints": [
-        "py:music_app/routes/client_layout_asgi.py#refresh_recent_from_lastfm:route:POST /home/recent-albums/lastfm"
+        "py:music_app/routes/client_layout_asgi.py#refresh_recent_from_lastfm:route:POST /home/recent-albums/lastfm",
+        "py:music_app/services/recent_lastfm.py#RecentLastfmPlays.refresh:refresh:name"
       ],
       "owners": [
         "music_app/routes/client_layout_asgi.py",
@@ -16362,19 +16367,34 @@
     },
     {
       "id": "py:routes/home_releases_asgi.py#home_shop_editions",
-      "action": "Serve GET /home/shop-editions",
+      "action": "Serve GET /home/shop-editions: names the library album of each listed edition, by artist",
       "entrypoints": [
         "py:music_app/routes/home_releases_asgi.py#home_shop_editions:route:GET /home/shop-editions"
       ],
       "owners": [
-        "music_app/routes/home_releases_asgi.py"
+        "music_app/routes/home_releases_asgi.py",
+        "music_app/services/release_catalog.py"
       ],
       "rules": [
         "BI-04",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 40
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Leave out _local_album_keys; a card then opens the release instead of the library album."
     },
     {
       "id": "py:routes/home_releases_asgi.py#remove_release_from_library",
@@ -23791,26 +23811,182 @@
       }
     },
     {
-      "id": "js:runtime/home-releases.js#loadHomeReviews",
-      "action": "Open Home's Reviews section",
+      "id": "js:runtime/home-reviews.js#loadHomeReviews",
+      "action": "Open Home's Reviews section, choose a site, a year or an order, search by name, or show more",
       "entrypoints": [
-        "js:music_app/static/js/runtime/home-releases.js#loadHomeReviews:request:fetchHomeJson"
+        "js:music_app/static/js/runtime/home-reviews.js#loadHomeReviews:request:fetchHomeJson"
       ],
       "owners": [
-        "music_app/static/js/runtime/home-releases.js"
+        "music_app/static/js/runtime/home-reviews.js"
       ],
       "rules": [
         "BI-03",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
         "allowed": [
           "/home/reviews"
         ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 20,
+        "production": 600
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/release-countdown.test.js",
+      "testIdentity": "request capture: filters, sorting and more reviews each ask for one page",
+      "performanceTargets": [],
+      "rollback": "Remove home-reviews.js and the Reviews tab."
+    },
+    {
+      "id": "js:runtime/home-reviews.js#loadAlbumDetailsReviews",
+      "action": "Draw Album Details: the reviews of its album are asked for once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/home-reviews.js#loadAlbumDetailsReviews:request:fetchHomeJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/home-reviews.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/home/album-reviews"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 20,
+        "production": 600
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/release-countdown.test.js",
+      "testIdentity": "request capture: Album Details asks for the reviews of an album once, however often it is drawn",
+      "performanceTargets": [],
+      "rollback": "Remove the syncAlbumDetailsReviews call; Album Details then shows no reviews."
+    },
+    {
+      "id": "js:runtime/home-reviews.js#handleHomeSearchInput",
+      "action": "Type in a Home quick search: Reviews ask the server and the release lists filter what they hold, once the typing rests",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/home-reviews.js#handleHomeSearchInput:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/home-reviews.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/released-albums-notice.js#refreshReleasedAlbumsNotice",
+      "action": "Read the wanted albums that came out, at start and once after each midnight",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/released-albums-notice.js#refreshReleasedAlbumsNotice:request:fetchHomeJson",
+        "js:music_app/static/js/runtime/released-albums-notice.js#refreshReleasedAlbumsNotice:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/released-albums-notice.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/home/released-albums"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 20,
+        "production": 600
+      },
+      "budgets": {
+        "requests": 1,
+        "timers": 1,
+        "renderCommits": 1
+      },
+      "growth": {
+        "metric": "timers",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/released-albums-notice.test.js",
+      "testIdentity": "request capture: the daily read of released albums sends one request, draws once and arms one timer",
+      "performanceTargets": [],
+      "rollback": "Remove released-albums-notice.js; the notification panel then never says that an album came out."
+    },
+    {
+      "id": "js:runtime/released-albums-notice.js#dismissReleasedAlbum",
+      "action": "Dismiss an Album released notification",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/released-albums-notice.js#dismissReleasedAlbum:request:fetchHomeJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/released-albums-notice.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home/released-albums/*"
+        ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/released-albums-notice.js#startReleasedAlbumsNotice",
+      "action": "Open or dismiss an Album released notification by pointer or keyboard",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/released-albums-notice.js#startReleasedAlbumsNotice:event:click",
+        "js:music_app/static/js/runtime/released-albums-notice.js#startReleasedAlbumsNotice:event:keydown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/released-albums-notice.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "py:routes/home_releases_asgi.py#add_release_site",
@@ -23862,25 +24038,40 @@
     },
     {
       "id": "py:routes/home_releases_asgi.py#home_reviews",
-      "action": "Serve GET /home/reviews",
+      "action": "Serve GET /home/reviews: names the library album of each review on the page, by artist",
       "entrypoints": [
         "py:music_app/routes/home_releases_asgi.py#home_reviews:route:GET /home/reviews"
       ],
       "owners": [
-        "music_app/routes/home_releases_asgi.py"
+        "music_app/routes/home_releases_asgi.py",
+        "music_app/services/release_catalog.py"
       ],
       "rules": [
         "BI-04",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 40
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Leave out _local_album_keys; a card then opens the release instead of the library album."
     },
     {
-      "id": "py:routes/home_releases_asgi.py#home_review_image",
-      "action": "Serve GET /home/reviews/{review_id:int}/image",
+      "id": "py:routes/home_releases_asgi.py#home_album_reviews",
+      "action": "Serve GET /home/album-reviews",
       "entrypoints": [
-        "py:music_app/routes/home_releases_asgi.py#home_review_image:route:GET /home/reviews/{review_id:int}/image"
+        "py:music_app/routes/home_releases_asgi.py#home_album_reviews:route:GET /home/album-reviews"
       ],
       "owners": [
         "music_app/routes/home_releases_asgi.py"
@@ -23889,7 +24080,39 @@
         "BI-04",
         "BI-13"
       ],
-      "workClass": "page",
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/home_releases_asgi.py#home_released_albums",
+      "action": "Serve GET /home/released-albums",
+      "entrypoints": [
+        "py:music_app/routes/home_releases_asgi.py#home_released_albums:route:GET /home/released-albums"
+      ],
+      "owners": [
+        "music_app/routes/home_releases_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/home_releases_asgi.py#dismiss_home_released_album",
+      "action": "Serve DELETE /home/released-albums/{release_id:int}",
+      "entrypoints": [
+        "py:music_app/routes/home_releases_asgi.py#dismiss_home_released_album:route:DELETE /home/released-albums/{release_id:int}"
+      ],
+      "owners": [
+        "music_app/routes/home_releases_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {

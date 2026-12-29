@@ -12,6 +12,7 @@ from datetime import date
 from music_app.services.release_announcements import Announcement, announced_album
 from music_app.services.release_mentions import Post, plain_text
 from music_app.services.release_reviews import Review, post_review, review_subject
+from music_app.services.release_review_pages import pitchfork_reviews
 
 # genre: used for an album whose artist has no tags; '' for a feed that covers several genres.
 FEEDS = tuple({"name": name, "genre": genre, "url": url} for name, genre, url in (
@@ -40,6 +41,7 @@ FEEDS = tuple({"name": name, "genre": genre, "url": url} for name, genre, url in
     ("Stereofox", "", "https://api.stereofox.com/feed/"),
     ("A Closer Listen", "Electronic", "https://acloserlisten.com/feed/"),
     ("Pitchfork", "", "https://pitchfork.com/feed/rss"),
+    ("Pitchfork Album Reviews", "", "https://pitchfork.com/reviews/albums/"),
     ("Drowned in Sound", "", "https://www.drownedinsound.org/rss/"),
     ("Sound Voyager", "Prog", "https://soundvoyager.blogspot.com/feeds/posts/default"),
     ("Blabbermouth", "Metal", "https://blabbermouth.net/feed"),
@@ -57,6 +59,7 @@ FEEDS = tuple({"name": name, "genre": genre, "url": url} for name, genre, url in
     ("Stereogum", "", "https://www.stereogum.com/feed/"),
     ("Dork", "", "https://readdork.com/feed/"),
     ("Clash", "", "https://www.clashmusic.com/feed/"),
+    ("Clash Album Reviews", "", "https://www.clashmusic.com/reviews/feed/"),
     ("The Line of Best Fit", "", "https://www.thelineofbestfit.com/feed"),
     ("PopCrush", "Pop", "https://popcrush.com/feed/"),
     ("The FADER", "", "https://www.thefader.com/feed"),
@@ -64,7 +67,11 @@ FEEDS = tuple({"name": name, "genre": genre, "url": url} for name, genre, url in
 ))
 _TEXT_FIELDS = {"title", "description", "encoded", "summary", "content"}
 # Every post of these feeds is an album review.
-REVIEW_FEEDS = frozenset({"The Prog Mind", "Sound Voyager", "NME Album Reviews", "Rolling Stone Album Reviews"})
+REVIEW_FEEDS = frozenset({
+    "The Prog Mind", "Sound Voyager", "NME Album Reviews", "Rolling Stone Album Reviews", "Clash Album Reviews",
+})
+# Not a feed: the site's own list of its reviews.
+PITCHFORK_LIST = "Pitchfork Album Reviews"
 _FIRST_IMAGE = re.compile(r"""<img\b[^>]*?\bsrc\s*=\s*["'](https://[^"'\s>]+)""", re.I)
 
 
@@ -90,6 +97,8 @@ def _fields(element) -> dict[str, str]:
                 fields.setdefault("image", child.get("url"))
             if not (child.text or "").strip():
                 continue
+        if name == "category":
+            fields["categories"] = "\n".join(filter(None, [fields.get("categories"), (child.text or child.get("term") or "").strip()]))
         fields[name] = child.text or ""
     return fields
 
@@ -110,6 +119,11 @@ def read_posts(
     feed: dict[str, str], document: str, today: date,
 ) -> tuple[list[Post], list[Announcement], list[Review]]:
     """``feed["reviews"]``: "all" when every post is a review, "most" to decide that from the headlines."""
+    if feed["name"] == PITCHFORK_LIST:
+        return [], [], [Review(
+            f"feed:{PITCHFORK_LIST}", "Pitchfork", listed["url"], listed["artist"], listed["title"], listed["verdict"],
+            listed["image"], _posted({"published": listed["date"]}, today),
+        ) for listed in pitchfork_reviews(document)]
     entries = feed_entries(document)[1]
     every_post = feed.get("reviews") == "all" or feed["name"] in REVIEW_FEEDS
     if feed.get("reviews") == "most":

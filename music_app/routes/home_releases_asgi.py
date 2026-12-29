@@ -3,6 +3,7 @@ album that is not in the library."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import date
 from functools import partial
 
@@ -15,7 +16,9 @@ from music_app.routes.auth_asgi import _policy_config
 from music_app.routes.bounded_json import read_bounded_json_object
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes, remote_cover_card_preview
 from music_app.services.policy_asgi import _library_scope, allowed_actions_for_request
+from music_app.services.release_album_facts import SourceBusy, album_facts
 from music_app.services.release_catalog import GENRES, PostgresReleaseCatalog
+from music_app.services.release_identity import release_identity_key
 from music_app.services.release_member_sites import (
     check_member_site, fetch_public_text, site_address, site_host,
 )
@@ -68,12 +71,32 @@ async def home_releases(request: Request) -> JSONResponse:
     )
 
 
+def _release_with_facts(
+    catalog: PostgresReleaseCatalog, config: Mapping[str, object], release_id: int, **scope: object,
+) -> dict[str, object] | None:
+    """An album only a shop or a review names is looked up in MusicBrainz or Discogs when it is first opened, unless
+    the daily job was there before. When they do not answer, the page shows what the site said."""
+    release = catalog.release(release_id, **scope)
+    if release is None or release["facts_known"]:
+        return release
+    agent = str(config.get("MUSICBRAINZ_USER_AGENT") or "AlbumHaven")
+    try:
+        facts = album_facts(
+            config, str(release["artist"]), str(release["title"]),
+            fetch=lambda url: fetch_remote_cover_bytes(url, user_agent=agent)[0])
+    except SourceBusy:
+        return release
+    catalog.save_page_facts(release_id, facts)
+    return catalog.release(release_id, **scope)
+
+
 @router.get("/home/releases/{release_id:int}")
 async def home_release(request: Request, release_id: int) -> JSONResponse:
     library_id, account_id, may_remove = _scope(request, "library.releases.read")
     try:
         release = await run_in_threadpool(
-            _catalog(request).release, release_id, library_id=library_id, account_id=account_id, may_remove=may_remove,
+            _release_with_facts, _catalog(request), request.app.state.config, release_id, library_id=library_id,
+            account_id=account_id, may_remove=may_remove,
         )
     except Exception as error:
         return await _unavailable(error)
@@ -96,6 +119,30 @@ async def add_release_to_library(request: Request, release_id: int) -> JSONRespo
     if not added:
         return JSONResponse({"ok": False, "error": "release_not_found"}, status_code=404, headers=_NO_STORE)
     return JSONResponse({"ok": True, "added": True, "can_remove": True}, headers=_NO_STORE)
+
+
+@router.get("/home/released-albums")
+async def home_released_albums(request: Request) -> JSONResponse:
+    library_id, _account_id, _may_remove = _scope(request, "library.releases.read")
+    if library_id is None:
+        return JSONResponse({"ok": False, "error": "library_required"}, status_code=400, headers=_NO_STORE)
+    try:
+        albums = await run_in_threadpool(_catalog(request).released_albums, library_id, date.today())
+    except Exception as error:
+        return await _unavailable(error)
+    return JSONResponse({"ok": True, "albums": albums}, headers=_NO_STORE)
+
+
+@router.delete("/home/released-albums/{release_id:int}")
+async def dismiss_home_released_album(request: Request, release_id: int) -> JSONResponse:
+    library_id, _account_id, _may_remove = _scope(request, "library.releases.add")
+    if library_id is None:
+        return JSONResponse({"ok": False, "error": "library_required"}, status_code=400, headers=_NO_STORE)
+    try:
+        await run_in_threadpool(_catalog(request).dismiss_released_album, release_id, library_id)
+    except Exception as error:
+        return await _unavailable(error)
+    return JSONResponse({"ok": True}, headers=_NO_STORE)
 
 
 @router.delete("/home/releases/{release_id:int}/library")
@@ -209,11 +256,43 @@ async def switch_release_source(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "key": key, "enabled": enabled}, headers=_NO_STORE)
 
 
+def _reviews_page(catalog: PostgresReleaseCatalog, *, account_id: int, offset: int, **filters: object) -> dict[str, object]:
+    page = catalog.list_reviews(account_id=account_id, offset=offset, **filters)
+    return page if offset else {**page, **catalog.review_facets(account_id=account_id)}
+
+
 @router.get("/home/reviews")
 async def home_reviews(request: Request) -> JSONResponse:
-    account_id = request.state.current_actor.account_id
+    """One page of reviews; the first also names the sites and years to filter by."""
+    library_id, account_id, may_remove = _scope(request, "library.releases.read")
+    asked = request.query_params
+    year, offset, sort = asked.get("year") or "", asked.get("offset") or "0", asked.get("sort") or "newest"
+    if (
+        sort not in {"newest", "rating"} or not offset.isdecimal() or len(offset) > 6
+        or (year and not (year.isdecimal() and 1950 <= int(year) <= 2100))
+    ):
+        return _invalid("invalid_reviews_request")
     try:
-        reviews = await run_in_threadpool(_catalog(request).list_reviews, account_id=account_id)
+        page = await run_in_threadpool(
+            _reviews_page, _catalog(request), account_id=account_id, library_id=library_id, may_remove=may_remove,
+            query=(asked.get("q") or "")[:120], site=(asked.get("site") or "")[:300], year=int(year) if year else None,
+            sort=sort, offset=int(offset),
+        )
+    except Exception as error:
+        return await _unavailable(error)
+    return JSONResponse({"ok": True, **page}, headers=_NO_STORE)
+
+
+@router.get("/home/album-reviews")
+async def home_album_reviews(request: Request) -> JSONResponse:
+    """The reviews of one album, for its details, whether the library holds it or not."""
+    account_id = request.state.current_actor.account_id
+    artist, title = ((request.query_params.get(name) or "").strip()[:300] for name in ("artist", "title"))
+    if not artist or not title:
+        return _invalid("invalid_reviews_request")
+    try:
+        reviews = await run_in_threadpool(
+            _catalog(request).album_reviews, release_identity_key(artist, title), account_id=account_id)
     except Exception as error:
         return await _unavailable(error)
     return JSONResponse({"ok": True, "reviews": reviews}, headers=_NO_STORE)
@@ -221,9 +300,9 @@ async def home_reviews(request: Request) -> JSONResponse:
 
 @router.get("/home/shop-editions")
 async def home_shop_editions(request: Request) -> JSONResponse:
-    account_id = request.state.current_actor.account_id
+    library_id, account_id, _may_remove = _scope(request, "library.releases.read")
     try:
-        albums = await run_in_threadpool(_catalog(request).shop_editions, account_id=account_id)
+        albums = await run_in_threadpool(_catalog(request).shop_editions, account_id=account_id, library_id=library_id)
     except Exception as error:
         return await _unavailable(error)
     return JSONResponse({"ok": True, "albums": albums}, headers=_NO_STORE)
@@ -251,16 +330,6 @@ async def home_release_cover(request: Request, release_id: int) -> Response:
     except Exception:
         return Response(status_code=503, headers=_NO_STORE)
     return await _image(request, source, preview=thumbnail)
-
-
-@router.get("/home/reviews/{review_id:int}/image")
-async def home_review_image(request: Request, review_id: int) -> Response:
-    account_id = request.state.current_actor.account_id
-    try:
-        source = await run_in_threadpool(_catalog(request).review_image_source, review_id, account_id=account_id)
-    except Exception:
-        return Response(status_code=503, headers=_NO_STORE)
-    return await _image(request, source, preview=True)
 
 
 @router.get("/home/shop-editions/{link_id:int}/image")

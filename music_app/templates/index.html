@@ -297,6 +297,9 @@
   <div class="gallery-anchored-menu" id="mobile-settings-subsection-menu" data-trigger-anchor-context="content" role="group" aria-label="Settings subsections" hidden></div>
   <div class="gallery-anchored-menu" id="home-recent-period-menu" data-trigger-anchor-context="content" role="group" aria-label="Recent period" hidden></div>
   <div class="gallery-anchored-menu" id="home-shop-sort-menu" data-trigger-anchor-context="content" role="group" aria-label="Sort shop editions" hidden></div>
+  <div class="gallery-anchored-menu" id="home-review-site-menu" data-trigger-anchor-context="content" role="group" aria-label="Review site" hidden></div>
+  <div class="gallery-anchored-menu" id="home-review-year-menu" data-trigger-anchor-context="content" role="group" aria-label="Review year" hidden></div>
+  <div class="gallery-anchored-menu" id="home-review-sort-menu" data-trigger-anchor-context="content" role="group" aria-label="Sort reviews" hidden></div>
 
   {{ on_page_alert('This page could not be loaded. Please try again.', severity='error', hidden=true, class_name='settings-navigation-error', attributes={'data-settings-navigation-error': ''}) }}
   <main class="settings-host settings-shell" data-settings-host hidden>
@@ -367,6 +370,7 @@
     </div>
     {# Owner (11-10): a preview move that needs the server owner shows here first. #}
     {% if account_menu_allowed_actions.allows('system.preview_storage.read') %}<div class="cover-lookup-drawer-attention" id="preview-move-attention" hidden></div>{% endif %}
+    {% if account_menu_allowed_actions.allows('library.releases.read') %}<div class="cover-lookup-drawer-attention" id="released-albums-notice" hidden></div>{% endif %}
     <div class="cover-lookup-drawer-body" id="cover-lookup-drawer-body"></div>
   </aside>
 

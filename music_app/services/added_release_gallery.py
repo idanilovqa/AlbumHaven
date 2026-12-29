@@ -20,6 +20,8 @@ from psycopg.types.json import Jsonb
 from music_app.services.release_identity import artist_identity, release_identity_key
 
 ADDED_RELEASE_KEY_PREFIX = "added-release::"
+# The search command that shows the want list: every added album, released or not, until it is removed.
+WANT_LIST_QUERY = ":want"
 
 _BOOTSTRAP_LIBRARY_SQL = """(
   select libraries.id from app.bootstrap_owners owners
@@ -50,6 +52,10 @@ _LOCAL_TITLES_SQL = """array(
     select 1 from library.local_tracks tracks
     join library.local_track_files files on files.track_id = tracks.id
     where tracks.album_id = albums.id))"""
+
+
+def is_want_list_query(query: object) -> bool:
+    return str(query or "").strip().casefold() == WANT_LIST_QUERY
 
 
 def added_release_key(release_id: int) -> str:

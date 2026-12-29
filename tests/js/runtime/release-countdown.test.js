@@ -74,7 +74,7 @@ test('the countdown style and position come from the device layout preference, w
 
 test('Home offers the release sections only to an account that may read releases', () => {
   let allowed = false;
-  const context = load({ window: { AlbumHavenCapabilities: { allows: action => allowed && action === 'library.releases.read' } } }, 'home-releases.js');
+  const context = load({ window: { AlbumHavenCapabilities: { allows: action => allowed && action === 'library.releases.read' } } }, 'home-releases.js', 'home-reviews.js');
   assert.deepEqual(Array.from(context.homeSectionTabs(), tab => tab.key), ['recent']);
   assert.equal(context.buildHomeReleasePanelsHtml(), '');
   allowed = true;
@@ -83,7 +83,7 @@ test('Home offers the release sections only to an account that may read releases
 });
 
 test('shop editions sort pre-orders first then newest, filter by format and availability, and group by shop', () => {
-  const context = load({ window: {} }, 'home-releases.js');
+  const context = load({ window: {} }, 'home-releases.js', 'home-reviews.js');
   const edition = (format, ...shops) => ({ format, name: `${format} edition`, shops: shops.map(shop => ({ shop, url: `https://${shop}.example/` })) });
   const albums = [
     { artist: 'The Zephyrs', title: 'Out long ago', date: '2026-01-10', editions: [edition('CD', 'burning')] },
@@ -120,13 +120,13 @@ test('a Recent card opens the gallery card menu with the full album, and a later
     trackModalAlbumDetailsAtOnce: () => null,
     loadTrackModalAlbumDetails: key => new Promise((resolve) => { loads.push({ key, resolve }); }),
     showAlbumCardContextMenu: (x, y, album) => menus.push([x, y, album.key]),
-  }, 'home-releases.js');
+  }, 'home-releases.js', 'home-reviews.js');
   vm.runInContext('homeReleasesState.shown = true; bindHomeReleases();', context);
   const card = { isConnected: true, querySelector: () => ({ getAttribute: () => 'album-1' }) };
   let stopped = 0;
   const rightClick = () => listeners.contextmenu({
     clientX: 5, clientY: 6, preventDefault() {}, stopImmediatePropagation() { stopped += 1; },
-    target: { closest: selector => (selector === '[data-home-recent-grid] .album-card' ? card : null) },
+    target: { closest: selector => (selector.startsWith('[data-home-recent-grid] .album-card') ? card : null) },
   });
   const settle = () => new Promise(resolve => setImmediate(resolve));
   rightClick();
@@ -141,38 +141,116 @@ test('a Recent card opens the gallery card menu with the full album, and a later
   assert.equal(menus.length, 1);
 });
 
-test('a review card shows the album, the verdict as written and a link to the review; Reviews asks once', async () => {
-  const requests = [];
-  const panel = { innerHTML: '' };
+const REVIEW_PAGE = { ok: true, more: true, sites: [{ key: 'feed:NME', name: 'NME' }], years: [2026, 2025], reviews: [
+  { id: 3, site: 'A <Blog>', url: 'https://blog.example/low-water', artist: 'Northlight', title: 'Low Water', verdict: '4.0 / 5', score: 80, score_by: 'site', date: '2026-12-27', image_url: '/home/releases/9/cover?size=thumb', release_id: 9, album_key: '', release_date: '2126-02-01', added: false },
+  { id: 4, site: 'Voyager', url: 'https://voyager.example/x', artist: 'Mira Vale', title: 'Lanterns', verdict: '', score: null, date: '2026-12-20', image_url: '', release_id: 10, album_key: 'local-10', release_date: '' },
+] };
+function reviewsPage(changes = {}) {
+  const requests = [], opened = [], panel = { innerHTML: '', querySelector: () => null };
+  const listeners = {};
   const context = load({
-    window: { AlbumHavenCapabilities: { allows: () => true }, addEventListener() {} },
-    document: { getElementById: () => null },
-    fetch: async (url) => { requests.push(url); return { ok: true, json: async () => ({ ok: true, reviews: [
-      { id: 3, site: 'A <Blog>', url: 'https://blog.example/low-water', artist: 'Northlight', title: 'Low Water', verdict: '4.0 / 5', date: '2026-12-27', image_url: '/home/reviews/3/image' },
-      { id: 4, site: 'Voyager', url: 'https://voyager.example/x', artist: 'Mira Vale', title: 'Lanterns', verdict: '', date: '2026-12-20', image_url: '' },
-    ] }) }; },
+    window: { AlbumHavenCapabilities: { allows: () => true }, addEventListener: (type, listener) => { (listeners[type] ||= []).push(listener); } },
+    document: { getElementById: () => null, querySelector: () => null }, URLSearchParams,
+    fetch: async (url) => { requests.push(url); return { ok: true, json: async () => REVIEW_PAGE }; },
     buildAlbumArtboxHtml: ({ state, coverHtml }) => `<figure data-state="${state}">${coverHtml}</figure>`,
-    buildGalleryCardHtml: ({ title, artist, artboxHtml }) => `<section class="album-card">${artboxHtml}<div class="album-body"><h3>${title}</h3><p>${artist}</p><span class="track-count">0 tracks</span></div></section>`,
-    ButtonComponent: { renderIconSvg: () => '<svg></svg>' },
-    setTimeout: () => 1, clearTimeout() {},
-  }, 'home-releases.js');
-  const host = { querySelector: selector => (selector === '[data-home-section="reviews"]' ? panel : null), querySelectorAll: () => [], contains: () => false };
+    buildGalleryCardHtml: ({ title, artist, artboxHtml }) => `<section class="album-card"><div class="album-cover-frame">${artboxHtml}</div><div class="album-body"><h3>${title}</h3><p>${artist}</p><span class="track-count">0 tracks</span></div></section>`,
+    ButtonComponent: { renderIconSvg: () => '<svg></svg>', renderButton: ({ label }) => `<button>${label}</button>` },
+    trackModalAlbumDetailsAtOnce: () => null, openTrackModal: album => opened.push(album.key), formatAlbumDuration: String,
+    setTimeout: () => 1, clearTimeout() {}, ...changes,
+  }, 'home-releases.js', 'home-reviews.js');
+  const host = { querySelector: selector => (selector === '[data-home-section="reviews"]' ? panel : null), querySelectorAll: () => [], contains: () => true };
   context.syncHomeReleases(host, true);
+  return { context, requests, opened, panel, fire: (type, event) => { for (const listener of listeners[type] || []) listener(event); } };
+}
+const settleTurns = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+const reviewRequests = requests => requests.filter(url => url.startsWith('/home/reviews'));
+
+test('a review card shows the album, the verdict as written and on one scale, and a link to the review; Reviews asks once', async () => {
+  const { context, requests, panel } = reviewsPage();
   context.showHomeSection('reviews');
   context.showHomeSection('reviews');
-  for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(requests.filter(url => url === '/home/reviews'), ['/home/reviews']);
+  await settleTurns();
+  assert.deepEqual(reviewRequests(requests), ['/home/reviews?sort=newest&offset=0']);
   const [first, second] = panel.innerHTML.split('</section>');
-  assert.match(first, /class="album-card home-review-card" data-home-review-url="https:\/\/blog\.example\/low-water"/);
-  assert.match(first, /<img[^>]+src="\/home\/reviews\/3\/image"[\s\S]*Low Water[\s\S]*Northlight/);
-  assert.match(first, /<p class="home-review-verdict">4\.0 \/ 5<\/p><a class="home-review-link" href="https:\/\/blog\.example\/low-water" target="_blank" rel="noopener noreferrer">A &#60;Blog&#62;/);
+  assert.match(first, /home-review-card" data-home-album-card data-home-release-id="9"/);
+  assert.match(first, /<img[^>]+src="\/home\/releases\/9\/cover\?size=thumb"[\s\S]*Low Water[\s\S]*Northlight/);
+  assert.match(first, /<span>4\.0 \/ 5<\/span><span class="home-review-score"[^>]*>80<\/span>/);
+  assert.match(first, /class="home-review-link" href="https:\/\/blog\.example\/low-water" target="_blank" rel="noopener noreferrer"[^>]*>A &#60;Blog&#62;/);
+  assert.match(first, /release-countdown/, 'an album reviewed before it is out counts down');
   assert.doesNotMatch(first, /0 tracks/);
+  assert.match(second, /data-home-local-album="local-10"/);
   assert.match(second, /data-state="empty"[\s\S]*Lanterns/);
-  assert.doesNotMatch(second, /home-review-verdict/);
+  assert.doesNotMatch(second, /home-review-verdict|release-countdown/);
   // A site switched off or added: the section is asked again when it is next shown.
   context.refreshHomeAfterSiteChange();
-  for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve));
-  assert.equal(requests.filter(url => url === '/home/reviews').length, 2);
+  await settleTurns();
+  assert.equal(reviewRequests(requests).length, 2);
+});
+
+test('a review card opens its album, the library\'s own or the release; the site\'s name is left to its link', async () => {
+  const { context, opened, fire } = reviewsPage();
+  context.showHomeSection('reviews');
+  await settleTurns();
+  const click = (dataset, link) => {
+    const card = { dataset, matches: () => false };
+    let kept = true;
+    fire('click', { detail: 1, preventDefault() { kept = false; }, stopImmediatePropagation() {}, target: {
+      closest: selector => (selector === '[data-home-album-card]' ? card : selector === 'a[href]' && link ? {} : null) } });
+    return kept;
+  };
+  assert.equal(click({ homeReleaseId: '9' }), false);
+  assert.equal(click({ homeReleaseId: '10', homeLocalAlbum: 'local-10' }), false);
+  assert.deepEqual(opened, ['home-release:9', 'local-10']);
+  assert.equal(click({ homeReleaseId: '9' }, true), true, 'the link opens the review');
+  assert.equal(opened.length, 2);
+});
+
+test('request capture: filters, sorting and more reviews each ask for one page', async () => {
+  const { measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/home-reviews.js#loadHomeReviews', {
+    setup: () => reviewsPage(),
+    async act({ context, requests }) {
+      const before = requests.length;
+      await context.loadHomeReviews();
+      return { requests: requests.slice(before).map(url => ({ url, method: 'GET' })) };
+    },
+  });
+  const { context, requests } = reviewsPage();
+  context.showHomeSection('reviews');
+  await settleTurns();
+  await context.loadHomeReviews({ more: true });
+  assert.equal(reviewRequests(requests)[1], '/home/reviews?sort=newest&offset=2');
+});
+
+test('the quick search asks once the typing rests, and the release lists filter what they hold', async () => {
+  const timers = [];
+  const { context, requests, fire } = reviewsPage({ setTimeout: (callback) => timers.push(callback), clearTimeout: (id) => { if (id) timers[id - 1] = null; } });
+  context.showHomeSection('reviews');
+  await settleTurns();
+  for (const value of ['n', 'no', 'north']) {
+    const input = { value, dataset: { homeSearch: 'reviews' } };
+    fire('input', { target: { closest: () => input } });
+  }
+  timers.filter(Boolean).forEach(callback => callback());
+  await settleTurns();
+  assert.deepEqual(reviewRequests(requests).slice(1), ['/home/reviews?sort=newest&offset=0&q=north']);
+  assert.equal(context.homeNameMatches({ artist: 'Björk', title: 'Homogenic' }, 'homo bjork'), true);
+  assert.equal(context.homeNameMatches({ artist: 'Björk', title: 'Homogenic' }, 'post'), false);
+});
+
+test('request capture: Album Details asks for the reviews of an album once, however often it is drawn', async () => {
+  const { measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/home-reviews.js#loadAlbumDetailsReviews', {
+    setup: () => reviewsPage(),
+    async act({ context, requests }, pass) {
+      const before = requests.length;
+      for (let draw = 0; draw < 3; draw += 1) context.syncAlbumDetailsReviews({ album_artist: 'Northlight', name: 'Low Water' });
+      await settleTurns();
+      const asked = requests.slice(before).filter(url => url.startsWith('/home/album-reviews'));
+      assert.deepEqual(asked, pass === 1 ? ['/home/album-reviews?artist=Northlight&title=Low+Water'] : []);
+      return { requests: asked.map(url => ({ url, method: 'GET' })) };
+    },
+  });
 });
 
 // Bounded-interaction contracts (tests/ci/bounded-interactions.json).
@@ -193,7 +271,7 @@ test('request capture: Home asks once for each section, release and library chan
         document: { getElementById: () => null },
         fetch: (url, options) => capture.fetch(url, options),
         setTimeout: () => 1, clearTimeout() {}, openTrackModal() {}, showToast() {}, formatAlbumDuration: String,
-      }, 'home-releases.js');
+      }, 'home-releases.js', 'home-reviews.js');
       // A host with no panels: the sections load and keep their answers, and nothing is drawn.
       return { context, capture, host: { querySelector: () => null, querySelectorAll: () => [], contains: () => false } };
     },
@@ -232,7 +310,7 @@ test('request capture: a right-click on a Recent card asks for that one album, w
           return album;
         },
         showAlbumCardContextMenu: (_x, _y, album) => menus.push(album.key),
-      }, 'home-releases.js');
+      }, 'home-releases.js', 'home-reviews.js');
       vm.runInContext(`homeReleasesState.shown = true; homeReleasesState.recent.albums = Array.from({ length: ${listed} }, (_unused, index) => ({ key: 'album-' + index })); bindHomeReleases();`, context);
       return { capture, listeners, menus };
     },
@@ -241,7 +319,7 @@ test('request capture: a right-click on a Recent card asks for that one album, w
       const card = { isConnected: true, querySelector: () => ({ getAttribute: () => 'album-1' }) };
       listeners.contextmenu({
         clientX: 5, clientY: 6, preventDefault() {}, stopImmediatePropagation() {},
-        target: { closest: selector => (selector === '[data-home-recent-grid] .album-card' ? card : null) },
+        target: { closest: selector => (selector.startsWith('[data-home-recent-grid] .album-card') ? card : null) },
       });
       for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve));
       assert.equal(menus.length, pass);
@@ -325,7 +403,7 @@ test('Recent is read again only when Last.fm had new plays, and keeps its list w
         const found = url.endsWith('/lastfm') ? answer : { albums: [] };
         return { ok: Boolean(found), status: found ? 200 : 502, json: async () => found };
       },
-    }, 'home-releases.js');
+    }, 'home-releases.js', 'home-reviews.js');
     await context.refreshHomeRecentFromLastfm();
     assert.equal(asked[0], 'POST /home/recent-albums/lastfm');
     assert.equal(asked.length - 1, reads);
@@ -338,7 +416,7 @@ test('an added album opens as its catalogue release, without the library address
   const context = load({
     window: { addEventListener() {} }, document: { getElementById: () => null },
     getIndexedAlbum: () => added, openTrackModal: album => opened.push(album),
-  }, 'home-releases.js');
+  }, 'home-releases.js', 'home-reviews.js');
   context.openHomeReleaseDetails(988, { card: { dataset: { galleryCardKey: added.key } } });
   assert.equal(opened[0].key, 'home-release:988');
   assert.equal(opened[0].album_ref, undefined);

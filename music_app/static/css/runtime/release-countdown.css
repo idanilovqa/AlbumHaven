@@ -243,6 +243,10 @@ html .rc-bar.rc-n1 .rc-label, .rc-n1 .rc-label { color:#6fdc8d;letter-spacing:.0
 .rc-r3 .rc-cell:nth-child(3) .rc-face::after { -webkit-mask-position:5px 17px;mask-position:5px 17px }
 .rc-r3 .rc-cell:nth-child(4) .rc-face::after { -webkit-mask-position:19px 3px;mask-position:19px 3px }
 .rc-r3 .rc-unit:nth-child(odd) .rc-cell:first-child .rc-face::before { transform:scaleX(-1) }
+/* Three cards in a phone's row: the three numbers fit the card instead of being cut at its sides. */
+@container (max-width:135px) {
+  .rc-over>.rc-bar .rc-units { font-size:7.8px;--rc-ug:.8em }
+}
 .release-date .rc-unit.rc-comma { margin-left:-6px }
 @media (max-width: 900px) {
   .release-date { gap:8px;font-size:11px }

@@ -28,7 +28,7 @@ const ADMIN_MENU_FIRST_TAP = defineTimingBudget({ metricId: 'phone.adminMenuFirs
 test.describe('phone owner regressions', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
-  test('FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected', { tag: '@area:gallery-search' }, async ({
+  test('FTC-MOBILE-HOME-004 phone Home shows Recent selected and its period from its first frame and never the removed Top lists', { tag: '@area:gallery-search' }, async ({
     galleryActions,
     page,
     stepLogger,
@@ -40,35 +40,26 @@ test.describe('phone owner regressions', () => {
       await galleryActions.goto(artistPage(INFO_ARTIST));
       await galleryActions.waitForGalleryReady();
       await expect(mobileLayout.home).toBeHidden();
-      const recorder = await startFrameStateRecorder(page, mobileLayout.homeTabProbes);
+      const recorder = await startFrameStateRecorder(page, mobileLayout.homeHeaderProbes);
       await mobileLayout.homeLink.tap();
       await expect(mobileLayout.home).toBeVisible();
-      await expect(mobileLayout.homeTab('tracks')).toHaveAttribute('aria-selected', 'true');
-
-      // NEW-001: a finger on a disabled tab selects nothing.
-      for (const key of ['albums', 'artists']) {
-        const box = await mobileLayout.homeTab(key).boundingBox();
-        await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-      }
+      await expect(mobileLayout.recentTab).toHaveAttribute('aria-selected', 'true');
       await page.waitForTimeout(500);
       frames = await recorder.finish();
     });
 
-    await stepLogger.step('Every frame keeps Top albums and Top Artists disabled and Top tracks selected', async () => {
-      const mounted = frames.filter(({ state }) => state.tracks.present);
-      expect(mounted.length, 'Home tabs were recorded').toBeGreaterThan(0);
+    await stepLogger.step('Every frame of Home has Recent selected, its period in the header and no Top lists', async () => {
+      const mounted = frames.filter(({ state }) => state.home.visible);
+      expect(mounted.length, 'Home was recorded').toBeGreaterThan(0);
       for (const { at, state } of mounted) {
-        for (const key of ['albums', 'artists']) {
-          expect(state[key], `${key} at ${at} ms`).toMatchObject({ disabled: true, 'aria-disabled': 'true', 'aria-selected': 'false' });
-        }
-        expect(state.tracks, `tracks at ${at} ms`).toMatchObject({ disabled: false, 'aria-selected': 'true' });
-        expect(state.albumsPanel.visible, `Top albums panel at ${at} ms`).toBe(false);
-        expect(state.artistsPanel.visible, `Top Artists panel at ${at} ms`).toBe(false);
+        expect(state.recentTab, `Recent at ${at} ms`).toMatchObject({ visible: true, 'aria-selected': 'true' });
+        expect(state.period.visible, `period at ${at} ms`).toBe(true);
+        expect(state.recentPanel.present, `Recent list at ${at} ms`).toBe(true);
+        expect(state.topLists.present, `Top lists at ${at} ms`).toBe(false);
       }
-      await expect(mobileLayout.homeTab('albums')).toBeDisabled();
-      await expect(mobileLayout.homeTab('artists')).toBeDisabled();
-      await expect(mobileLayout.homePanelFor('tracks')).toBeVisible();
-      await expect(mobileLayout.homePanelFor('tracks')).toHaveText('Nothing to show yet. Work in progress.');
+      await expect(mobileLayout.homePeriod).toHaveValue('Last 7 days');
+      await expect(mobileLayout.homePanel).toBeVisible();
+      await expect(mobileLayout.home.getByText(/Top (tracks|albums|artists)|Nothing to show yet/i)).toHaveCount(0);
     });
   });
 

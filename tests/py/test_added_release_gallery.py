@@ -36,6 +36,20 @@ def test_only_an_added_key_names_a_release():
     assert added.split_added_keys(["artist::wanted", "added-release::7"]) == (["artist::wanted"], ["added-release::7"])
 
 
+def test_only_the_command_itself_asks_for_the_want_list():
+    assert all(added.is_want_list_query(query) for query in (":want", " :Want "))
+    assert not any(added.is_want_list_query(query) for query in ("want", ":wanted", ":want more", "", None))
+
+
+def test_a_want_list_search_matches_no_text():
+    from music_app.services.library_browse_postgres import _missing_album_projection_payloads
+
+    rows = added.load_published_added_rows(_Connection([[_row()]]), ["added-release::7"])
+    state = {"visible_library_categories": ["main_library"]}
+    assert [album["key"] for album in _missing_album_projection_payloads(rows, view_state=state, query=":want")] == ["added-release::7"]
+    assert _missing_album_projection_payloads(rows, view_state=state, query="no such album") == []
+
+
 @pytest.mark.parametrize(("precision", "shown"), [("day", "2027-03-12"), ("month", "2027-03"), ("year", "2027")])
 def test_the_release_date_is_as_precise_as_it_is_known(precision, shown):
     [row] = added.load_published_added_rows(_Connection([[_row(date_precision=precision)]]), ["added-release::7"])

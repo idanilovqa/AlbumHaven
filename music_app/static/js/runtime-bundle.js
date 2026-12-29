@@ -8293,6 +8293,12 @@ function syncMobileAlbumComposition(album) {
     if (identity) overview.before(identity);
     overview.remove();
   }
+
+  const freshLibraryAction = overlay.querySelector('.album-details-header .album-details-release-library');
+  const placedLibraryAction = body.querySelector(':scope > .album-details-release-library');
+  if (freshLibraryAction || String(album.key || '').split(':').pop() !== placedLibraryAction?.dataset.releaseLibrary) placedLibraryAction?.remove();
+  if (mobile && freshLibraryAction) (inline ? overview : cover).after(freshLibraryAction);
+  else if (!mobile && placedLibraryAction?.isConnected) overlay.querySelector('.album-details-header__actions')?.prepend(placedLibraryAction);
   if (mobile) {
     const descriptor = mobilePageState.pages.find(page => page.kind === 'album');
     if (descriptor) Object.assign(descriptor, mobilePageDescriptor('album', album));
@@ -11056,7 +11062,8 @@ function renderGalleryMainContext(bar, context) {
     summary.textContent = '';
     oldInfo?.remove();
   } else if (context.kind === 'gallery' || context.kind === 'family') {
-    name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
+    name.textContent = context.kind !== 'gallery' ? `${context.primaryArtist} family`
+      : String(state.view?.query || '').trim().toLowerCase() === ':want' ? 'Want list' : 'Gallery';
     summary.textContent = context.artistCount == null || context.albumCount == null
       ? ''
       : `${galleryMainPlural(context.artistCount, 'artist')} · ${galleryMainPlural(context.albumCount, 'album')}`;
@@ -51491,12 +51498,15 @@ function renderCoverLookupDrawer({
     : loadedTerminalCount;
 
   const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
+
+  const releasedCount = typeof getReleasedAlbumsCount === 'function' ? getReleasedAlbumsCount() : 0;
   const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
-    : tasks.length) + attentionCount;
+    : tasks.length) + attentionCount + releasedCount;
   if (summary) {
     summary.textContent = [
       attentionCount ? 'Needs your attention' : '',
+      releasedCount ? `${releasedCount} released` : '',
       activeCount ? `${activeCount} active` : '',
       terminalCount ? `${terminalCount} finished` : '',
     ].filter(Boolean).join(' · ') || 'No activity';
@@ -51535,6 +51545,11 @@ function renderCoverLookupDrawer({
       || !hasPendingCoverLookupDrawerTerminalPublication(tasks)
     );
   const preserveSelectedNotificationText = preserveTextSelection || preserveActiveAction;
+  if (!tasks.length && releasedCount && state.coverLookup.tasksHydrated && !state.coverLookup.tasksLoadFailed) {
+    body.innerHTML = '';
+    syncCoverLookupElapsedTimer();
+    return;
+  }
   if (!tasks.length) {
     if (!preserveSelectedNotificationText) {
       body.innerHTML = state.coverLookup.tasksLoadFailed
@@ -59518,7 +59533,8 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
-    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
+    actionsHtml: (album.remote_release === true && typeof buildReleaseLibraryActionHtml === 'function' ? buildReleaseLibraryActionHtml(album) : '')
+      + buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
   });
 }
 
@@ -59919,6 +59935,7 @@ function renderTrackModalRelease(album) {
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
     preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);
   }
+  if (typeof syncAlbumDetailsReviews === 'function') syncAlbumDetailsReviews(album);
   if (coverOnly) return;
 
   if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
@@ -77744,10 +77761,10 @@ const homeReleasesState = {
   shown: false,
   section: 'recent',
   recent: { period: 'week', albums: null, status: 'idle', request: 0 },
-  new: { releases: null, genres: [], selected: [], status: 'idle', request: 0 },
-  upcoming: { releases: null, genres: [], selected: [], status: 'idle', request: 0 },
+  new: { releases: null, genres: [], selected: [], status: 'idle', request: 0, query: '' },
+  upcoming: { releases: null, genres: [], selected: [], status: 'idle', request: 0, query: '' },
   shops: { albums: null, status: 'idle', request: 0, sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
-  reviews: { reviews: null, status: 'idle', request: 0 },
+  reviews: { reviews: null, status: 'idle', request: 0, more: false, query: '', site: '', year: '', sort: 'newest', sites: [], years: [] },
   recentMenuRequest: 0,
   longPress: null,
   swallowClickId: '',
@@ -77927,14 +77944,15 @@ function renderHomeReleases(section) {
   const sectionState = homeReleasesState[section];
   if (!panel) return;
   const pills = buildHomeGenrePillsHtml(sectionState);
-  if (!sectionState.releases?.length) {
-    panel.innerHTML = pills + buildHomeStatusHtml(sectionState.releases ? 'empty' : sectionState.status,
-      section === 'upcoming' ? 'No upcoming releases.' : 'No new releases.');
+  const releases = sectionState.releases?.filter(release => homeNameMatches(release, sectionState.query));
+  if (!releases?.length) {
+    panel.innerHTML = pills + buildHomeStatusHtml(releases ? 'empty' : sectionState.status,
+      sectionState.query ? 'No releases match.' : section === 'upcoming' ? 'No upcoming releases.' : 'No new releases.');
     return;
   }
   const preference = readReleaseCountdownPreference();
   const groups = [];
-  for (const release of sectionState.releases) {
+  for (const release of releases) {
     const key = `${release.date}|${release.date_precision || 'day'}`;
     if (groups.at(-1)?.key !== key) groups.push({ key, date: release.date, precision: release.date_precision || 'day', releases: [] });
     groups.at(-1).releases.push(release);
@@ -77964,12 +77982,29 @@ async function loadHomeReleases(section) {
   }
   renderHomeReleases(section);
 }
+
 function findHomeRelease(id) {
+  const wanted = Number(id);
   for (const section of ['upcoming', 'new']) {
-    const release = homeReleasesState[section].releases?.find(candidate => Number(candidate.id) === Number(id));
-    if (release) return { section, release };
+    const release = homeReleasesState[section].releases?.find(candidate => Number(candidate.id) === wanted);
+    if (release) return release;
   }
-  return null;
+  const listed = homeReleasesState.reviews.reviews?.find(review => Number(review.release_id) === wanted)
+    || homeReleasesState.shops.albums?.find(album => Number(album.release_id) === wanted);
+  return listed ? {
+    id: wanted, artist: listed.artist, title: listed.title, date: listed.release_date || '',
+    cover_thumbnail_url: String(listed.image_url || ''), added: listed.added === true, can_remove: listed.can_remove === true,
+  } : null;
+}
+
+function openHomeAlbum(card) {
+  const localKey = card.dataset.homeLocalAlbum;
+  if (!localKey) { openHomeReleaseDetails(card.dataset.homeReleaseId); return; }
+  const listed = homeReleasesState.reviews.reviews?.find(review => review.album_key === localKey)
+    || homeReleasesState.shops.albums?.find(album => album.album_key === localKey);
+  openTrackModal(trackModalAlbumDetailsAtOnce(localKey) || {
+    key: localKey, name: String(listed?.title || ''), album_artist: String(listed?.artist || ''), tracks: [], preview_only: true,
+  }, { originCardKey: localKey });
 }
 
 
@@ -77989,7 +78024,7 @@ function homeReleaseDetailsAlbum(release) {
     total_duration_seconds: total, total_duration_display: total ? formatAlbumDuration(total) : '',
     cover_preview_url: String(release.cover_thumbnail_url || release.cover_url || ''),
     remote_release_cover_url: String(release.cover_url || release.cover_thumbnail_url || ''),
-    remote_release: true, allowed_actions: {},
+    remote_release: true, allowed_actions: {}, release_added: release.added === true, release_can_remove: release.can_remove === true,
   };
 }
 
@@ -78002,7 +78037,7 @@ async function loadHomeReleaseDetails(id) {
 }
 
 function openHomeReleaseDetails(id, { card = null } = {}) {
-  const release = findHomeRelease(id)?.release;
+  const release = findHomeRelease(id);
   const added = card ? getIndexedAlbum(card.dataset.galleryCardKey) : null;
   const album = release ? homeReleaseDetailsAlbum(release) : {
 
@@ -78029,9 +78064,10 @@ function warmHomeRelease(id) {
 }
 function bindHomeReleaseWarmth() {
   window.addEventListener('pointerover', (event) => {
-    const card = event.target?.closest?.('.album-card');
+    const card = event.target?.closest?.('.album-card, [data-home-album-card]');
     if (!card || card === homeReleaseWarm.card) return;
     homeReleaseWarm.card = card;
+    if (card.dataset.homeLocalAlbum) return;
     const id = card.dataset.homeReleaseId || ADDED_RELEASE_KEY.exec(card.dataset.galleryCardKey || '')?.[1];
     if (id) warmHomeRelease(id);
   }, { capture: true, passive: true });
@@ -78062,7 +78098,7 @@ function hideHomeReleaseMenu() {
   menu.scrollOrigin = null;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
-function showHomeReleaseMenu(x, y, id, release = findHomeRelease(id)?.release) {
+function showHomeReleaseMenu(x, y, id, release = findHomeRelease(id)) {
   if (!release) return false;
   const item = release.added === true
     ? (release.can_remove === true ? ['remove', 'Remove from Library'] : null)
@@ -78081,21 +78117,39 @@ function showHomeReleaseMenu(x, y, id, release = findHomeRelease(id)?.release) {
 async function setHomeReleaseInLibrary(id, add) {
   try {
     const payload = await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}/library`, { method: add ? 'POST' : 'DELETE' });
+    const known = { added: payload.added === true, can_remove: payload.added === true && payload.can_remove === true };
     for (const section of ['new', 'upcoming']) {
       const release = homeReleasesState[section].releases?.find(candidate => Number(candidate.id) === Number(id));
       if (!release) continue;
-      release.added = payload.added === true;
-      release.can_remove = release.added && payload.can_remove === true;
+      Object.assign(release, known);
       renderHomeReleases(section);
     }
+    for (const listed of [...(homeReleasesState.reviews.reviews || []), ...(homeReleasesState.shops.albums || [])]) {
+      if (Number(listed.release_id) === Number(id)) Object.assign(listed, known);
+    }
+    syncReleaseLibraryAction(id, known);
     refreshGalleryAfterReleaseChange();
     showToast(add ? 'Added to your library.' : 'Removed from your library.', 'success', 2600);
   } catch (_error) {
     showToast(add ? 'Unable to add this release.' : 'Unable to remove this release.', 'error', 3200);
   }
 }
+
+function buildReleaseLibraryActionHtml(album) {
+  const id = HOME_RELEASE_KEY.exec(String(album?.key || ''))?.[1];
+  const added = album?.release_added === true;
+  if (!id || typeof album.release_added !== 'boolean' || !(added ? album.release_can_remove : homeReleasesAllowed('add'))) return '';
+  const label = added ? 'Remove from Library' : 'Add to Library';
+  return ButtonComponent.renderButton({ size: 'small', icon: added ? 'delete' : 'add', label, className: 'album-details-release-library', attributes: { 'data-release-library': id, 'data-release-library-add': added ? '0' : '1' } });
+}
+function syncReleaseLibraryAction(id, { added, can_remove: canRemove }) {
+  const button = document.querySelector(`[data-release-library="${Number(id)}"]`);
+  const album = getCachedHydratedTrackModalAlbum(`home-release:${Number(id)}`);
+  if (album) Object.assign(album, { release_added: added, release_can_remove: canRemove });
+  if (button) button.outerHTML = buildReleaseLibraryActionHtml({ key: `home-release:${Number(id)}`, release_added: added, release_can_remove: canRemove });
+}
 function homeReleaseCardId(target) {
-  const card = target?.closest?.('.home-release-card[data-home-release-id]');
+  const card = target?.closest?.('.home-release-card[data-home-release-id], [data-home-album-card][data-home-release-id]:not([data-home-local-album])');
   return card && homeReleasesState.host?.contains(card) ? card.dataset.homeReleaseId : '';
 }
 function clearHomeReleaseLongPress() {
@@ -78103,53 +78157,6 @@ function clearHomeReleaseLongPress() {
   homeReleasesState.longPress = null;
 }
 
-
-function buildHomeReviewCardHtml(review) {
-  const id = Number(review.id);
-  const title = String(review.title || '');
-  const image = String(review.image_url || '').trim();
-  const artboxHtml = buildAlbumArtboxHtml({
-    state: image ? 'ready' : 'empty',
-    label: `Album cover for ${title}`,
-    coverHtml: homeCoverImageHtml(image),
-  });
-  const posted = new Date(`${review.date}T00:00:00`);
-  const day = Number.isFinite(posted.getTime()) ? posted.toLocaleDateString(undefined, { day: 'numeric', month: 'long' }) : '';
-  const verdict = String(review.verdict || '').trim();
-  const card = buildGalleryCardHtml({
-    identity: `home-review:${id}`, renderKey: `home-review:${id}`, albumKey: `home-review:${id}`, albumFallback: '',
-    openLabel: `Open the review of ${title}`, title, artist: review.artist, year: '', ratingHtml: '',
-    trackCount: 0, lengthDisplay: '', artboxHtml, sourceCategories: [], displayMode: 'cards',
-  }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(day)}</span>`)
-    .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-review-url="${escapeHtml(review.url)}"`);
-  const link = `<a class="home-review-link" href="${escapeHtml(review.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(review.site)}${ButtonComponent.renderIconSvg('external', { className: 'home-review-link__icon' })}</a>`;
-  return card.replace(/<\/div>\s*<\/section>\s*$/, `<div class="home-review-foot"><span class="home-card-separator" aria-hidden="true"></span>${verdict ? `<p class="home-review-verdict">${escapeHtml(verdict)}</p>` : ''}${link}</div></div></section>`);
-}
-function renderHomeReviews() {
-  const panel = homeReleasesState.host?.querySelector('[data-home-section="reviews"]');
-  if (!panel) return;
-  const { reviews, status } = homeReleasesState.reviews;
-  panel.innerHTML = reviews?.length
-    ? `<div class="album-row mobile-home-grid home-review-grid">${reviews.map(buildHomeReviewCardHtml).join('')}</div>`
-    : buildHomeStatusHtml(reviews ? 'empty' : status, 'No reviews yet.');
-}
-async function loadHomeReviews() {
-  const section = homeReleasesState.reviews;
-  const request = ++section.request;
-  section.status = 'loading';
-  if (!section.reviews) renderHomeReviews();
-  try {
-    const payload = await fetchHomeJson('/home/reviews');
-    if (request !== section.request) return;
-    section.reviews = Array.isArray(payload.reviews) ? payload.reviews : [];
-    section.status = 'ready';
-  } catch (_error) {
-    if (request !== section.request) return;
-    section.reviews = null;
-    section.status = 'failed';
-  }
-  renderHomeReviews();
-}
 
 function refreshHomeAfterSiteChange() {
   for (const section of ['reviews', 'shops']) {
@@ -78231,9 +78238,16 @@ function buildHomeShopAlbumHtml(album, scope = '') {
   const more = album.editions.length - HOME_SHOP_VISIBLE_EDITIONS;
   const moreButton = more > 0 && !expanded
     ? ButtonComponent.renderButton({ size: 'small', label: `${more} more`, attributes: { 'data-home-shop-more': key } }) : '';
-  return `<article class="home-shop-album"><div class="home-shop-album__identity"><div class="home-shop-album__cover">${cover}</div><div class="home-shop-album__text"><strong class="home-shop-album__title">${escapeHtml(album.title || '')}</strong><span class="home-shop-album__artist">${escapeHtml(album.artist || '')}</span><span class="home-shop-album__date">${escapeHtml(homeShopDateLabel(album.date))}</span></div></div><div class="home-shop-album__editions"><ul>${editions}</ul>${moreButton}</div></article>`;
+  const opens = Boolean(album.album_key || album.release_id);
+  const openAttributes = `${album.release_id ? ` data-home-release-id="${Number(album.release_id)}"` : ''}${album.album_key ? ` data-home-local-album="${escapeHtml(album.album_key)}"` : ''}`;
+  const openButton = opens ? ButtonComponent.renderButton({ size: 'small', icon: 'album', label: 'Album page', className: 'home-shop-album__open', attributes: { 'data-home-album-open': '1' } }) : '';
+  return `<article class="home-shop-album"${opens ? ` data-home-album-card${openAttributes}` : ''}><div class="home-shop-album__identity"><div class="home-shop-album__cover"${opens ? ' data-home-album-open' : ''}>${cover}</div><div class="home-shop-album__text"><strong class="home-shop-album__title">${escapeHtml(album.title || '')}</strong><span class="home-shop-album__artist">${escapeHtml(album.artist || '')}</span><span class="home-shop-album__date">${escapeHtml(homeShopDateLabel(album.date))}</span>${openButton}</div></div><div class="home-shop-album__editions"><ul>${editions}</ul>${moreButton}</div></article>`;
 }
 
+function buildHomeSectionControlsHtml() {
+  const controls = { new: () => buildHomeSearchHtml('new', 'Search new releases'), upcoming: () => buildHomeSearchHtml('upcoming', 'Search upcoming releases'), shops: buildHomeShopControlsHtml, reviews: buildHomeReviewControlsHtml };
+  return homeReleasesAllowed('read') ? Object.entries(controls).map(([section, build]) => `<div class="home-section-controls" data-home-controls="${section}"${section === homeReleasesState.section ? '' : ' hidden'}>${build()}</div>`).join('') : '';
+}
 function buildHomeShopControlsHtml() {
   const { shops } = homeReleasesState;
   const pill = (label, selected, name, value) => buildHomeFilterPillHtml(label, selected, { [name]: value });
@@ -78241,7 +78255,7 @@ function buildHomeShopControlsHtml() {
 }
 
 function refreshHomeShops() {
-  const controls = homeReleasesState.host?.querySelector('.home-shop-controls');
+  const controls = homeReleasesState.host?.querySelector('[data-home-controls="shops"]');
   if (controls) {
     const { scrollLeft } = controls;
     controls.innerHTML = buildHomeShopControlsHtml();
@@ -78291,35 +78305,42 @@ function homeSectionLoaded(section) {
 function showHomeSection(section) {
   if (!homeSectionTabs().some(tab => tab.key === section)) return;
   homeReleasesState.section = section;
+  homeReleasesState.host?.querySelectorAll('[data-home-controls]').forEach((controls) => { controls.hidden = controls.dataset.homeControls !== section; });
   if (!homeReleasesState.shown || homeSectionLoaded(section)) return;
   if (section === 'recent') void loadHomeRecent();
   else if (section === 'shops') void loadHomeShops();
   else if (section === 'reviews') void loadHomeReviews();
   else void loadHomeReleases(section);
 }
+
+const HOME_DROPDOWNS = Object.freeze({
+  'home-recent-period-menu': { choices: () => HOME_RECENT_PERIODS, section: 'recent', field: 'period', load: () => loadHomeRecent() },
+  'home-shop-sort-menu': { choices: () => HOME_SHOP_SORTS, section: 'shops', field: 'sort', load: () => renderHomeShops() },
+  'home-review-site-menu': { choices: () => homeReviewSiteChoices(), section: 'reviews', field: 'site', load: () => loadHomeReviews() },
+  'home-review-year-menu': { choices: () => homeReviewYearChoices(), section: 'reviews', field: 'year', load: () => loadHomeReviews() },
+  'home-review-sort-menu': { choices: () => HOME_REVIEW_SORTS, section: 'reviews', field: 'sort', load: () => loadHomeReviews() },
+});
 function openHomeDropdown(input) {
   const menu = document.getElementById(input.dataset.homeDropdown);
-  if (!menu) return;
-  const recent = menu.id === 'home-recent-period-menu';
-  const choices = recent ? HOME_RECENT_PERIODS : HOME_SHOP_SORTS;
-  const selected = recent ? homeReleasesState.recent.period : homeReleasesState.shops.sort;
-  menu.innerHTML = choices.map(([key, label]) => `<button class="gallery-menu-action" type="button" data-home-dropdown-choice="${key}" aria-pressed="${key === selected}">${escapeHtml(label)}</button>`).join('');
+  const dropdown = HOME_DROPDOWNS[menu?.id];
+  if (!dropdown) return;
+  const recent = dropdown.section === 'recent';
+  const choices = dropdown.choices();
+  const selected = homeReleasesState[dropdown.section][dropdown.field];
+  menu.innerHTML = choices.map(([key, label]) => `<button class="gallery-menu-action" type="button" data-home-dropdown-choice="${escapeHtml(key)}" aria-pressed="${key === selected}">${escapeHtml(label)}</button>`).join('');
   openGalleryMainSurface(menu.id, input, menu, recent ? 'right' : 'left');
 }
 function chooseHomeDropdown(choice) {
   const menu = choice.closest('.gallery-anchored-menu');
   const key = choice.dataset.homeDropdownChoice;
   closeGalleryMainSurface(true);
-  if (menu?.id === 'home-recent-period-menu' && HOME_RECENT_PERIODS.some(([value]) => value === key)) {
-    if (homeReleasesState.recent.period === key) return;
-    homeReleasesState.recent.period = key;
-    const input = document.getElementById('home-recent-period');
-    if (input) input.value = homeChoiceLabel(HOME_RECENT_PERIODS, key);
-    void loadHomeRecent();
-  } else if (menu?.id === 'home-shop-sort-menu' && HOME_SHOP_SORTS.some(([value]) => value === key)) {
-    homeReleasesState.shops.sort = key;
-    refreshHomeShops();
-  }
+  const dropdown = HOME_DROPDOWNS[menu?.id];
+  const sectionState = dropdown && homeReleasesState[dropdown.section];
+  if (!sectionState || sectionState[dropdown.field] === key || !dropdown.choices().some(([value]) => value === key)) return;
+  sectionState[dropdown.field] = key;
+  const input = homeReleasesState.host?.querySelector(`[data-home-dropdown="${menu.id}"]`);
+  if (input) input.value = homeChoiceLabel(dropdown.choices(), key);
+  void dropdown.load();
 }
 function handleHomeReleasesClick(event) {
   const target = event.target;
@@ -78359,13 +78380,17 @@ function handleHomeReleasesClick(event) {
     refreshHomeShops();
     return;
   }
-  const review = target.closest('.home-review-card[data-home-review-url]');
-  if (review) {
+  if (target.closest('[data-home-reviews-more]')) { void loadHomeReviews({ more: true }); return; }
+  const album = target.closest('[data-home-album-card]');
+  if (album) {
 
-    event.stopImmediatePropagation();
-    if (target.closest('a[href]')) return;
+
+    if (target.closest('a[href]')) { event.stopImmediatePropagation(); return; }
+    if (album.matches('.home-shop-album') && !target.closest('[data-home-album-open]')) return;
     event.preventDefault();
-    window.open(review.dataset.homeReviewUrl, '_blank', 'noopener');
+    event.stopImmediatePropagation();
+    if (homeReleasesState.swallowClickId && homeReleasesState.swallowClickId === album.dataset.homeReleaseId) { homeReleasesState.swallowClickId = ''; return; }
+    openHomeAlbum(album);
     return;
   }
   const releaseId = homeReleaseCardId(target);
@@ -78381,8 +78406,9 @@ function bindHomeReleases() {
   if (homeReleasesState.bound) return;
   homeReleasesState.bound = true;
   window.addEventListener('click', handleHomeReleasesClick, true);
+  window.addEventListener('input', handleHomeSearchInput, true);
   window.addEventListener('contextmenu', (event) => {
-    const recentCard = event.target.closest?.('[data-home-recent-grid] .album-card');
+    const recentCard = event.target.closest?.('[data-home-recent-grid] .album-card, .home-review-card[data-home-local-album]');
     if (recentCard) {
       hideHomeReleaseMenu();
       event.preventDefault();
@@ -78483,11 +78509,14 @@ function decorateAddedReleaseCardHtml(html, album) {
     const type = String(album.release_type || 'Album');
     html = html.replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(type.length > 2 ? type[0].toUpperCase() + type.slice(1).toLowerCase() : type)}</span>`);
   }
-  const target = html.includes('data-gallery-display="cards"') ? addedReleaseCountdownTarget(album) : 0;
+  return withReleaseCountdown(html, html.includes('data-gallery-display="cards"') ? addedReleaseCountdownTarget(album) : 0);
+}
+
+function withReleaseCountdown(html, target) {
   if (!target) return html;
   const { style, position } = readReleaseCountdownPreference();
   const positionClass = { under: 'rc-under', bottom: 'rc-bottom-bar', over: 'rc-over' }[position];
-  const card = html.replace('<section class="album-card"', `<section class="album-card has-release-countdown ${positionClass}"`);
+  const card = html.replace('<section class="album-card', `<section class="album-card has-release-countdown ${positionClass}`);
   const bar = buildReleaseCountdownHtml(style, target);
   return position === 'bottom' ? card.replace(/<\/section>\s*$/, `${bar}</section>`) : card.replace('</button>', `</button>${bar}`);
 }
@@ -78524,6 +78553,8 @@ function bindAddedReleaseCards() {
   const idOf = card => ADDED_RELEASE_KEY.exec(card.dataset.galleryCardKey)?.[1] || '';
   const claim = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
   window.addEventListener('click', (event) => {
+    const action = event.target?.closest?.('[data-release-library]');
+    if (action) { claim(event); void setHomeReleaseInLibrary(action.dataset.releaseLibrary, action.dataset.releaseLibraryAdd === '1'); return; }
     const card = cardOf(event);
     if (!card) return;
     claim(event);
@@ -78573,6 +78604,277 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 }
 
 // END js/runtime/home-releases.js
+
+// BEGIN js/runtime/home-reviews.js
+
+
+
+const HOME_REVIEW_SORTS = Object.freeze([['newest', 'Newest first'], ['rating', 'Highest rated']]);
+const HOME_SEARCH_DELAY_MS = 250;
+
+function homeReviewSiteChoices() {
+  return [['', 'All sites'], ...homeReleasesState.reviews.sites.map(site => [site.key, site.name])];
+}
+function homeReviewYearChoices() {
+  return [['', 'All years'], ...homeReleasesState.reviews.years.map(year => [String(year), String(year)])];
+}
+
+
+function buildHomeSearchHtml(section, label) {
+  const icon = path => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false">${path}</svg>`;
+  return `<div class="search-field home-section-search"><div class="search-field-control ui-input-action"><input type="search" id="home-search-${section}" placeholder="Band or album" aria-label="${escapeHtml(label)}" autocomplete="off" value="${escapeHtml(homeReleasesState[section].query)}" data-home-search="${section}"><span class="search-field-action"><button class="search-field-button" type="button" aria-label="Clear search" title="Clear search" data-search-clear hidden>${icon('<path d="m6 6 12 12"></path><path d="m18 6-12 12"></path>')}</button><span class="home-section-search__icon">${icon('<circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path>')}</span></span></div></div>`;
+}
+function buildHomeReviewControlsHtml() {
+  const { site, year, sort } = homeReleasesState.reviews;
+  return buildHomeSearchHtml('reviews', 'Search reviews')
+    + buildHomeDropdownHtml({ id: 'home-review-site', menuId: 'home-review-site-menu', label: 'Review site', value: homeChoiceLabel(homeReviewSiteChoices(), site) })
+    + buildHomeDropdownHtml({ id: 'home-review-year', menuId: 'home-review-year-menu', label: 'Review year', value: homeChoiceLabel(homeReviewYearChoices(), year) })
+    + buildHomeDropdownHtml({ id: 'home-review-sort', menuId: 'home-review-sort-menu', label: 'Sort reviews', value: homeChoiceLabel(HOME_REVIEW_SORTS, sort) });
+}
+
+function homeReviewDay(date, options) {
+  const posted = new Date(`${date}T00:00:00`);
+  return Number.isFinite(posted.getTime()) ? posted.toLocaleDateString(undefined, options) : '';
+}
+
+function buildReviewVerdictHtml(review) {
+  const verdict = String(review.verdict || '').trim();
+  const score = Number.isInteger(review.score) ? review.score : null;
+  const common = score === null ? '' : `<span class="home-review-score" title="${review.score_by === 'claude' ? 'Estimated by Claude from the text of the review' : 'On the common scale of 0 to 100'}">${score}</span>`;
+  return verdict || common ? `<p class="home-review-verdict"><span>${escapeHtml(verdict)}</span>${common}</p>` : '';
+}
+function buildReviewLinkHtml(review) {
+  if (!/^https?:\/\//i.test(String(review.url || ''))) return '';
+  return `<a class="home-review-link" href="${escapeHtml(review.url)}" target="_blank" rel="noopener noreferrer" title="Read the review at ${escapeHtml(review.site)}">${escapeHtml(review.site)}${ButtonComponent.renderIconSvg('external', { className: 'home-review-link__icon' })}</a>`;
+}
+function buildHomeReviewCardHtml(review) {
+  const title = String(review.title || '');
+  const image = String(review.image_url || '').trim();
+  const albumKey = String(review.album_key || '') || (review.release_id ? `home-release:${Number(review.release_id)}` : '');
+  const thisYear = String(review.date || '').startsWith(String(new Date().getFullYear()));
+  const card = buildGalleryCardHtml({
+    identity: `home-review:${Number(review.id)}`, renderKey: `home-review:${Number(review.id)}`, albumKey, albumFallback: '',
+    openLabel: `Open ${title}`, title, artist: review.artist, year: '', ratingHtml: '', trackCount: 0, lengthDisplay: '',
+    artboxHtml: buildAlbumArtboxHtml({ state: image ? 'ready' : 'empty', label: `Album cover for ${title}`, coverHtml: homeCoverImageHtml(image) }),
+    sourceCategories: [], displayMode: 'cards',
+  }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(homeReviewDay(review.date, thisYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short', year: 'numeric' }))}</span>`)
+    .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-album-card${review.release_id ? ` data-home-release-id="${Number(review.release_id)}"` : ''}${review.album_key ? ` data-home-local-album="${escapeHtml(review.album_key)}"` : ''}`)
+    .replace(/<\/div>\s*<\/section>\s*$/, `<div class="home-review-foot"><span class="home-card-separator" aria-hidden="true"></span>${buildReviewVerdictHtml(review)}${buildReviewLinkHtml(review)}</div></div></section>`);
+
+  return withReleaseCountdown(card, addedReleaseCountdownTarget({ release_date: review.release_date }));
+}
+function renderHomeReviews() {
+  const panel = homeReleasesState.host?.querySelector('[data-home-section="reviews"]');
+  if (!panel) return;
+  const { reviews, status, more, query, site, year } = homeReleasesState.reviews;
+  stopReleaseCountdownTimer();
+  if (!reviews?.length) {
+    panel.innerHTML = buildHomeStatusHtml(reviews ? 'empty' : status, query || site || year ? 'No reviews match.' : 'No reviews yet.');
+    return;
+  }
+  const moreButton = more ? `<div class="home-section-more">${ButtonComponent.renderButton({ size: 'small', label: status === 'loading' ? 'Loading…' : 'Show more reviews', attributes: { 'data-home-reviews-more': '1' } })}</div>` : '';
+  panel.innerHTML = `<div class="album-row mobile-home-grid home-review-grid">${reviews.map(buildHomeReviewCardHtml).join('')}</div>${moreButton}`;
+  if (panel.querySelector('.release-countdown')) {
+    drawReleaseCountdowns(panel);
+    startReleaseCountdownTimer(panel);
+  }
+}
+async function loadHomeReviews({ more = false } = {}) {
+  const section = homeReleasesState.reviews;
+  const request = ++section.request;
+  section.status = 'loading';
+  if (!section.reviews) renderHomeReviews();
+  const offset = more ? section.reviews.length : 0;
+  const asked = new URLSearchParams({ sort: section.sort, offset: String(offset) });
+  if (section.query) asked.set('q', section.query);
+  if (section.site) asked.set('site', section.site);
+  if (section.year) asked.set('year', section.year);
+  try {
+    const payload = await fetchHomeJson(`/home/reviews?${asked}`);
+    if (request !== section.request) return;
+    const reviews = Array.isArray(payload.reviews) ? payload.reviews : [];
+    section.reviews = more ? [...section.reviews, ...reviews] : reviews;
+    section.more = payload.more === true;
+    if (Array.isArray(payload.sites)) Object.assign(section, { sites: payload.sites, years: payload.years || [] });
+    section.status = 'ready';
+  } catch (_error) {
+    if (request !== section.request) return;
+    if (!more) section.reviews = null;
+    section.status = 'failed';
+  }
+  renderHomeReviews();
+}
+
+
+function handleHomeSearchInput(event) {
+  const input = event.target?.closest?.('[data-home-search]');
+  if (!input) return;
+  const section = input.dataset.homeSearch;
+  const sectionState = homeReleasesState[section];
+  clearTimeout(sectionState.searchTimer);
+  sectionState.searchTimer = setTimeout(() => {
+    const query = input.value.trim();
+    if (query === sectionState.query) return;
+    sectionState.query = query;
+    if (section === 'reviews') void loadHomeReviews();
+    else renderHomeReleases(section);
+  }, HOME_SEARCH_DELAY_MS);
+}
+function homeNameMatches(item, query) {
+  if (!query) return true;
+  const fold = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const name = fold(`${item.artist} ${item.title}`);
+  return fold(query).split(/\s+/).every(word => name.includes(word));
+}
+
+
+const albumDetailsReviews = { key: '', reviews: null, request: 0 };
+function buildAlbumDetailsReviewsHtml(reviews) {
+  return `<h4 class="album-details-reviews__title">Reviews</h4><ul>${reviews.map(review => `<li>${buildReviewVerdictHtml(review)}${buildReviewLinkHtml(review)}</li>`).join('')}</ul>`;
+}
+function placeAlbumDetailsReviews() {
+  const cover = document.getElementById('track-modal-cover');
+  if (!cover) return;
+  let section = document.getElementById('album-details-reviews');
+  const { reviews } = albumDetailsReviews;
+  if (!reviews?.length) { section?.remove(); return; }
+  if (!section) {
+    section = document.createElement('section');
+    section.id = 'album-details-reviews';
+    section.className = 'album-details-reviews';
+  }
+  const html = buildAlbumDetailsReviewsHtml(reviews);
+  if (section.dataset.reviewsKey !== albumDetailsReviews.key || section.innerHTML === '') {
+    section.dataset.reviewsKey = albumDetailsReviews.key;
+    section.innerHTML = html;
+  }
+
+  const host = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? cover.closest('.track-modal-body') : cover;
+  if (host && section.parentElement !== host) {
+    const covers = host === cover ? cover.querySelectorAll('.track-modal-cover-shell, .track-modal-cover-source-beneath') : [];
+    if (covers.length) covers[covers.length - 1].after(section);
+    else host.append(section);
+  }
+}
+
+function syncAlbumDetailsReviews(album) {
+  if (!homeReleasesAllowed('read')) return;
+  const artist = String(album?.album_artist || '').trim(), title = String(album?.name || '').trim();
+  const key = `${artist}|${title}`;
+  if (albumDetailsReviews.key !== key) {
+    Object.assign(albumDetailsReviews, { key, reviews: null });
+    if (artist && title) void loadAlbumDetailsReviews(artist, title);
+  }
+  placeAlbumDetailsReviews();
+}
+async function loadAlbumDetailsReviews(artist, title) {
+  const request = ++albumDetailsReviews.request;
+  try {
+    const { reviews } = await fetchHomeJson(`/home/album-reviews?${new URLSearchParams({ artist, title })}`);
+    if (request !== albumDetailsReviews.request) return;
+    albumDetailsReviews.reviews = Array.isArray(reviews) ? reviews : [];
+    placeAlbumDetailsReviews();
+  } catch (error) {
+
+    if (request === albumDetailsReviews.request) albumDetailsReviews.key = '';
+    console.warn('[AlbumHaven][Reviews] The reviews of this album could not be read.', error);
+  }
+}
+
+// END js/runtime/home-reviews.js
+
+// BEGIN js/runtime/released-albums-notice.js
+
+
+
+const releasedAlbumsNotice = { albums: [], timer: 0, started: false };
+
+function getReleasedAlbumsCount() {
+  return releasedAlbumsNotice.albums.length;
+}
+
+function buildReleasedAlbumNoticeHtml(album) {
+  const id = Number(album.id), image = String(album.image_url || '');
+  const day = new Date(`${album.date}T00:00:00`);
+  const noPicture = buildAlbumArtboxHtml({ state: 'missing', compact: true, className: 'cover-lookup-task-cover' });
+  const cover = image
+    ? `<img class="cover-lookup-task-cover" src="${escapeHtml(image)}" alt="" loading="lazy" onerror="this.outerHTML=this.dataset.noPicture" data-no-picture="${escapeHtml(noPicture)}">`
+    : noPicture;
+  return `<div class="cover-lookup-task-card is-completed">
+    <div class="cover-lookup-task-open" role="button" tabindex="0" data-released-album="${id}" aria-label="${escapeHtml(`Album released: ${album.title} — ${album.artist}`)}">
+      ${cover}
+      <span class="cover-lookup-task-copy">
+        <span class="cover-lookup-task-title">${escapeHtml(album.title)}</span>
+        <span class="cover-lookup-task-byline">${escapeHtml(album.artist)}</span>
+        <span class="cover-lookup-task-meta"><span class="cover-lookup-task-status-label is-completed">Album released</span><span class="cover-lookup-task-elapsed is-completed">${escapeHtml(Number.isFinite(day.getTime()) ? day.toLocaleDateString(undefined, { day: 'numeric', month: 'long' }) : '')}</span></span>
+      </span>
+    </div>
+    ${homeReleasesAllowed('add') ? `<div class="cover-lookup-task-actions">${ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Dismiss notification', title: 'Dismiss notification', className: 'cover-lookup-task-clear', attributes: { 'data-dismiss-released-album': String(id) } })}</div>` : ''}
+  </div>`;
+}
+
+function renderReleasedAlbumsNotice() {
+  const slot = document.getElementById('released-albums-notice');
+  if (!slot) return;
+  slot.innerHTML = releasedAlbumsNotice.albums.map(buildReleasedAlbumNoticeHtml).join('');
+  slot.hidden = !releasedAlbumsNotice.albums.length;
+  if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+}
+
+function millisecondsToNextDay(now = new Date()) {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 1).getTime() - now.getTime();
+}
+
+async function refreshReleasedAlbumsNotice() {
+  try {
+    const { albums } = await fetchHomeJson('/home/released-albums');
+    releasedAlbumsNotice.albums = Array.isArray(albums) ? albums : [];
+    renderReleasedAlbumsNotice();
+  } catch (error) {
+    console.warn('[AlbumHaven][Releases] The released albums could not be read.', error);
+  }
+  releasedAlbumsNotice.timer = setTimeout(refreshReleasedAlbumsNotice, millisecondsToNextDay());
+}
+
+async function dismissReleasedAlbum(id) {
+  const before = releasedAlbumsNotice.albums;
+  releasedAlbumsNotice.albums = before.filter(album => Number(album.id) !== id);
+  renderReleasedAlbumsNotice();
+  try {
+    await fetchHomeJson(`/home/released-albums/${id}`, { method: 'DELETE' });
+  } catch (_error) {
+    releasedAlbumsNotice.albums = before;
+    renderReleasedAlbumsNotice();
+    showToast('The notification could not be dismissed.', 'error', 2800);
+  }
+}
+
+function handleReleasedAlbumsClick(event) {
+  const dismiss = event.target?.closest?.('[data-dismiss-released-album]');
+  if (dismiss) { void dismissReleasedAlbum(Number(dismiss.dataset.dismissReleasedAlbum)); return; }
+  const open = event.target?.closest?.('[data-released-album]');
+  const album = open && releasedAlbumsNotice.albums.find(candidate => Number(candidate.id) === Number(open.dataset.releasedAlbum));
+  if (!album) return;
+  openTrackModal({
+    ...homeReleaseDetailsAlbum({ ...album, cover_thumbnail_url: album.image_url, added: true }), tracks: [], preview_only: true,
+  }, {});
+}
+
+
+function startReleasedAlbumsNotice() {
+  const slot = document.getElementById('released-albums-notice');
+  if (releasedAlbumsNotice.started || !slot) return;
+  releasedAlbumsNotice.started = true;
+  slot.addEventListener('click', handleReleasedAlbumsClick);
+  slot.addEventListener('keydown', (event) => {
+    if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches?.('[data-released-album]')) return;
+    event.preventDefault();
+    handleReleasedAlbumsClick(event);
+  });
+  void refreshReleasedAlbumsNotice();
+}
+
+// END js/runtime/released-albums-notice.js
 
 // BEGIN js/runtime/release-sites.js
 
@@ -78796,7 +79098,7 @@ function syncMobileHome() {
       tabs.className = 'gallery-bar__home-tabs';
       tabs.innerHTML = buildInPageTabsHtml({ id: 'mobile-recents-navigation', label: 'Home sections', selectedKey: 'recent', tabs: homeSectionTabs() });
 
-      tabs.insertAdjacentHTML('beforeend', `<div class="home-shop-controls">${buildHomeShopControlsHtml()}</div>`);
+      tabs.insertAdjacentHTML('beforeend', buildHomeSectionControlsHtml());
       if (homeReleasesAllowed('read')) tabs.insertAdjacentHTML('beforeend', buildAddReleaseSiteButtonHtml('home-add-site'));
       const period = document.createElement('div');
       period.className = 'gallery-bar__home-period';
@@ -79007,6 +79309,7 @@ document.querySelectorAll('[data-account-menu-component]').forEach((component) =
 attachCoverLookupModalEvents();
 attachCoverLookupDeleteConfirmEvents();
 if (typeof startPreviewMoveAttention === 'function') startPreviewMoveAttention();
+if (typeof startReleasedAlbumsNotice === 'function') startReleasedAlbumsNotice();
 if (typeof loadCoverLookupNotificationCounts === 'function') {
   void loadCoverLookupNotificationCounts({ toast: false });
 }

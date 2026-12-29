@@ -1936,6 +1936,41 @@ test('EQ-READS: a kind whose rows came while the scroll bar was held is listed w
   expect(await page.evaluate((kind) => document.querySelector(`[data-edits-queue-kind-body="${kind}"]`).style.height, last)).toBe('');
 });
 
+test('EQ-READS: a scroll bar held by the mouse and stopped is still held, until the button is let go', async ({ page }) => {
+  await mountSlowQueue(page, { width: 1440, height: 900 });
+  const bar = await page.evaluate(() => {
+    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+    window.scrollEnds = 0;
+    window.addEventListener('scrollend', () => { window.scrollEnds += 1; }, true);
+    const box = queueScroller.getBoundingClientRect();
+    const width = queueScroller.offsetWidth - queueScroller.clientWidth;
+    return { width, x: box.right - width / 2, top: box.top, track: box.height };
+  });
+  expect(bar.width, 'the queue shows its scroll bar').toBeGreaterThan(0);
+  const seen = () => page.evaluate(() => ({
+    held: ProblematicFilesVirtualList.barHeld(editsQueue.drawn.tables), at: Math.round(queueScroller.scrollTop), scrollEnds }));
+  await page.mouse.move(bar.x, bar.top + 12);
+  await page.mouse.down();
+  expect((await seen()).held, 'pressed on its bar').toBe(true);
+
+  // Pulled down and stopped, the button still down: three times, as a hand looking for a place does.
+  const pauses = [];
+  for (const share of [0.3, 0.6, 0.45]) {
+    await page.mouse.move(bar.x, bar.top + 12 + share * (bar.track - 24), { steps: 6 });
+    await page.waitForTimeout(700);
+    pauses.push(await seen());
+  }
+  console.log(`[held-bar-pauses] ${JSON.stringify(pauses)}`);
+  expect(pauses[0].at, 'the bar did scroll the queue').toBeGreaterThan(0);
+  expect(pauses.map(({ held }) => held), 'a pause is no release').toEqual([true, true, true]);
+
+  await page.mouse.up();
+  await page.mouse.move(bar.x - 200, bar.top + 200);
+  await settleFrames(page);
+  expect((await seen()).held, 'let go').toBe(false);
+});
+
 test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {
   await mount(page, { width: 1440, height: 900 });
   await mountFlatQueue(page, { ready: false });

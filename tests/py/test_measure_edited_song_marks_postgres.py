@@ -17,6 +17,9 @@ from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live 
 )
 from tests.py.test_queued_tag_save_of_renamed_songs_postgres import _nine_seconds, _publish, _shown_tracks
 
+# The real queue and the check at the write are part of what a save costs, so nothing stands in for them.
+pytestmark = pytest.mark.real_media_write_reservations
+
 ROUNDS = 30
 
 

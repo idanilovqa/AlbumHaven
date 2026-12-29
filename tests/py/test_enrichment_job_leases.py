@@ -131,3 +131,25 @@ def test_only_the_steps_own_jobs_are_renewed_and_nothing_is_sent_without_one():
     assert "state = 'leased' and lease_owner = %(worker_id)s" in sql
     assert params == {"job_ids": [17], "worker_id": "worker-a-lane0", "lease_expires_at": NOW + timedelta(minutes=10)}
     assert leases.jobs_in_work() == []
+
+
+def test_a_lane_that_fails_leaves_no_job_of_another_lane_behind():
+    """The pass ends with the failure, but only once the other lanes ended the jobs they were at; none takes another."""
+    failed, taken, ended = threading.Event(), [], []
+
+    class Lanes:
+        def process_next(self, *, worker_id):
+            taken.append(worker_id)
+            if worker_id == "worker-a-lane0":
+                failed.set()
+                raise RuntimeError("the database went away")
+            assert failed.wait(30)
+            threading.Event().wait(0.2)
+            ended.append(worker_id)
+            return {"processed": True, "state": "succeeded"}
+
+    worker = MusicBrainzEnrichmentWorker(processor=Lanes(), worker_id="worker-a", batch_size=5, concurrency=3)
+    with pytest.raises(RuntimeError, match="went away"):
+        asyncio.run(worker.run_once())
+    assert sorted(taken) == [f"worker-a-lane{lane}" for lane in range(3)]
+    assert sorted(ended) == ["worker-a-lane1", "worker-a-lane2"]

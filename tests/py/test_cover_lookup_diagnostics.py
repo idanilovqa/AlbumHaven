@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 import json
-import time
+import threading
 
 from music_app.services import cover_lookup_diagnostics
 
@@ -413,8 +413,11 @@ def test_provider_diagnostics_route_through_registry_and_preserve_candidate_coun
 
 
 def test_run_cover_lookup_diagnostic_runs_scenarios_in_parallel(monkeypatch):
+    # Each scenario waits until the other has started, so running them one after another breaks the barrier.
+    both_started = threading.Barrier(2, timeout=10)
+
     def fake_run_scenario(scenario, *, user_agent):
-        time.sleep(0.2)
+        both_started.wait()
         return {
             "id": scenario["id"],
             "label": scenario["label"],
@@ -435,15 +438,12 @@ def test_run_cover_lookup_diagnostic_runs_scenarios_in_parallel(monkeypatch):
         {"id": "two", "label": "Two", "album": {"artist": "B", "album": "B"}},
     ]
 
-    started = time.perf_counter()
     report = cover_lookup_diagnostics.run_cover_lookup_diagnostic(
         scenarios,
         user_agent="AlbumHavenTests/1.0",
     )
-    elapsed = time.perf_counter() - started
 
     assert [scenario["id"] for scenario in report["scenario_runs"]] == ["one", "two"]
-    assert elapsed < 0.35
 
 
 def test_build_scenario_warnings_flags_slow_and_failed_providers():

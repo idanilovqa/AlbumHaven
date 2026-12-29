@@ -162,11 +162,12 @@ def _other_threads():
             yield f"{thread.name} is in {at.name} ({Path(at.filename).name}:{at.lineno})"
 
 
-def _exchange_over_tls(server_context, client_context, *, timeout=5):
+def _exchange_over_tls(server_context, client_context, *, client_timeout=5):
     """One verified handshake, a ping and its pong. A failure says what both sides did, and when."""
     server_socket, client_socket = socket.socketpair()
-    server_socket.settimeout(timeout)
-    client_socket.settimeout(timeout)
+    # The server keeps its own wait: a client that starts late must not find a server that has already left.
+    server_socket.settimeout(5)
+    client_socket.settimeout(client_timeout)
     began = time.perf_counter()
     steps = []
 
@@ -204,7 +205,7 @@ def _exchange_over_tls(server_context, client_context, *, timeout=5):
                 connection.close()
                 wait([future], timeout=5)
                 raise AssertionError("The TLS exchange failed.\n" + "\n".join(steps)) from error
-        future.result(timeout=timeout)
+        future.result(timeout=5)
 
 
 def test_a_failed_tls_exchange_says_what_its_server_did(tmp_path):
@@ -219,7 +220,7 @@ def test_a_failed_tls_exchange_says_what_its_server_did(tmp_path):
 
     client_context = ssl.create_default_context(cafile=options["ssl_certfile"])
     with pytest.raises(AssertionError) as failure:
-        _exchange_over_tls(SilentServer(), client_context, timeout=0.2)
+        _exchange_over_tls(SilentServer(), client_context, client_timeout=0.2)
     report = str(failure.value)
     for step in ("the server thread runs", "the client's first bytes reached the server", "the client raised",
                  "is in wrap_socket (test_server_tls.py", "the server raised ConnectionError: made-up server failure"):

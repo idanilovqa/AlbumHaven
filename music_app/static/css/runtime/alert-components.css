@@ -1,3 +1,7 @@
+/* No tap may flash the browser's own colour, on any kind of control. Every control inherits this from the
+   document, and this is the one stylesheet every page loads: the library, Settings, sign-in and password pages. */
+html { -webkit-tap-highlight-color: transparent; }
+
 .small-alert,
 .alert-label,
 .on-page-alert {

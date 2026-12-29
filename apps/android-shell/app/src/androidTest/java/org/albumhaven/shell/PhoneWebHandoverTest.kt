@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.albumhaven.shell.RealServerPhone.Companion.LONG_TRACK
 import org.albumhaven.shell.RealServerPhone.Companion.PLAYING_ELSEWHERE
 import org.albumhaven.shell.playback.NativePlaybackState
+import org.json.JSONArray
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -75,13 +76,17 @@ class PhoneWebHandoverTest {
         waitUntil("the phone playing") {
             phone.playback().state == NativePlaybackState.PLAYING && phone.player(app).playLabel == "Pause"
         }
+        // The web may take over within half a second of the pause, so the page itself keeps each label it shows.
+        phone.js(app, RECORD_PLAY_LABELS)
         phone.tap(app, "#player-play")
         waitUntil("the phone paused", 5_000) { phone.playback().state == NativePlaybackState.PAUSED }
         // The pause fades out over a few milliseconds of output first.
         Thread.sleep(500)
         val pausedAt = SystemClock.elapsedRealtime()
         val heldAt = phone.playback().positionMs
-        assertEquals("Play", phone.player(app).playLabel)
+        val labels = { phone.js(app, "window.playLabelsShown") as JSONArray }
+        waitUntil({ "the phone's Play after the pause: ${labels()}" }, 5_000) { labels().length() > 1 }
+        assertEquals("the labels shown: ${labels()}", "Play", labels().getString(1))
 
         // Silent from the pause on: through the claim given back and the web's press. A real output's
         // playback head may settle once, a few milliseconds into the fade's silent tail, and a yielded
@@ -117,6 +122,18 @@ class PhoneWebHandoverTest {
         private const val WEB_WAIT_MS = 300_000L
         private const val TAKEOVER_WAIT_MS = 30_000L
         private const val AFTER_TAKEOVER_MS = 3_000L
+
+        /** Keeps every label Play has shown from now on, the present one first, also two set in one go. */
+        private const val RECORD_PLAY_LABELS = """(() => {
+          const play = document.querySelector('#player-play');
+          const label = () => play.getAttribute('aria-label');
+          const shown = window.playLabelsShown = [label()];
+          new MutationObserver((changes) => changes.forEach((_, index) => {
+            const next = index + 1 < changes.length ? changes[index + 1].oldValue : label();
+            if (next !== shown[shown.length - 1]) shown.push(next);
+          })).observe(play, { attributeFilter: ['aria-label'], attributeOldValue: true });
+          return true;
+        })()"""
 
         @JvmStatic
         @AfterClass

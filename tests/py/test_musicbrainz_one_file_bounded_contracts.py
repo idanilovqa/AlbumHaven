@@ -84,6 +84,11 @@ def test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_p
         return {"published": True, "deferred": False}
 
     monkeypatch.setattr(scoped_relation_projection, "publish_affected_relation_projection_or_defer", publish)
+    # Queued once, off the request: the journal's drain is a background entry of its own.
+    from music_app.services import gallery_projection_postgres
+
+    drains = []
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", drains.append)
 
     def run(album_count: int) -> OperationCounts:
         root = (tmp_path / f"library-{album_count}").resolve()
@@ -108,8 +113,9 @@ def test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_p
         assert (status, payload) == (200, {"undone": True})
         assert not sheet.exists() and image.exists()
         assert queued[-1] == str(image)
-        assert published == [({1}, "file_change")]
+        assert published == [({1}, "file_change")] and len(drains) == 1
         published.clear()
+        drains.clear()
         return counts
 
     measure_scale_pair(run=run, **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#undo_written_cue"))

@@ -390,7 +390,8 @@ class OneFileSteps(FileConversion):
                  old_files=replaced_files_postgres, stored_levels: Callable[[Path], object | None] | None = None,
                  file_changes=None, recount: Callable[[str], None] | None = None,
                  read_entry: Callable[[Path, tuple[str, str]], Mapping[str, object]] | None = None,
-                 ) -> None:
+                 queue_drain: Callable[[], object] | None = None) -> None:
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
         from music_app.services.postgres_connections import leased_connection
 
         self._config = config
@@ -407,6 +408,9 @@ class OneFileSteps(FileConversion):
             lambda connection, library_id, album_key, action, album_id=None: apply_album_file_change(
                 config, connection, library_id=library_id, album_key=album_key, action=action, album_id=album_id))
         self._queue_reconcile = queue_reconcile
+        # After a commit that changed an album: published before the Gallery took in a scan, it stays journaled, and
+        # this brings it there.
+        self._queue_drain = queue_drain or (lambda: queue_journaled_relation_drain(config))
         self._ffmpeg = ffmpeg
         self._cut, self._length, self._tag = cut, length, tag
         self._convert = convert or convert_album
@@ -538,6 +542,7 @@ class OneFileSteps(FileConversion):
                 if previous is not None and not _old_sheet_active(cue_path, inactive):
                     return CUE_FAILED  # As above: left open for recovery.
                 return self._failed(step, CUE_FAILED)
+        self._queue_drain()
         if recorded is not None and written is not None:
             recorded.append(int(_mapping(written)["id"]))
         return None
@@ -622,6 +627,8 @@ class OneFileSteps(FileConversion):
                                                  "undo_ref": undo_ref, **logged})
             if changed:
                 self._publish_change(connection, library_id, album_key, "CUE sheet undone", written.get("album_id"))
+        if changed:
+            self._queue_drain()
         self._queue(audio)
         return None
 
@@ -782,6 +789,7 @@ class OneFileSteps(FileConversion):
             if applied is None and self._file_changes.originals_playing(connection, library_id, {source},
                                                                         config=self._config):
                 return
+        self._queue_drain()
         self._take_out(step, move)
 
     def _take_out(self, step: int, move: Mapping[str, object]) -> None:
@@ -1012,6 +1020,7 @@ class OneFileSteps(FileConversion):
             with self._connect(self._database_url) as connection:
                 self._file_changes.apply_handed_off(connection, library_id, step_id, entries,
                                                     action=_action(move), config=self._config)
+            self._queue_drain()
             self._take_out(step_id, move)
             return None
         reason = (f"{file_name(source)} was gone before its {_noun(move)} was published, and "

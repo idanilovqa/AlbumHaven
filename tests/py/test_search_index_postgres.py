@@ -262,6 +262,58 @@ def test_live_one_wrong_stored_row_makes_both_comparisons_fail(library, monkeypa
     assert json.dumps(from_rows, sort_keys=True, default=str) != json.dumps(live, sort_keys=True, default=str)
 
 
+def test_live_a_search_during_the_first_fill_answers_as_today_never_with_fewer_albums(library, monkeypatch):
+    """The one-time fill is stopped between two of its batches: some albums have their rows, the others do not yet.
+    Every search then still gives the live statement's answer. Read from the half-filled rows it would lose albums."""
+    from music_app.services import search_index
+
+    repository = library.repository
+
+    def answer(query):
+        payload = repository.build_search_payload(query_params={"q": query, "surface": "albums"})
+        return json.dumps(payload, sort_keys=True, default=str)
+
+    with monkeypatch.context() as live:
+        live.setattr(search_index, "usable", lambda _connection: False)
+        todays = {query: answer(query) for query in QUERIES}
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        albums = connection.execute("select count(*) as albums from library.local_albums").fetchone()["albums"]
+        for table in ("search_index_state", "search_index_track_texts", "search_index_albums"):
+            connection.execute(f"delete from library.{table}")
+    evaluate = search_index.evaluate
+    during = []
+
+    def between_two_batches(connection, library_id, album_ids):
+        if not during:
+            during.append(None)  # the first batch is written and committed before the searches below
+            return evaluate(connection, library_id, album_ids)
+        if len(during) == 1:
+            with isolatedPostgres._connect(library.setup_url) as reader:
+                state = reader.execute("select status, done_albums from library.search_index_state").fetchone()
+            during.append({
+                "state": dict(state),
+                "answers": {query: answer(query) for query in QUERIES},
+                "from_rows": len(json.loads(_search_rows(library, "e", from_rows=True))["rows"]),
+                "live": len(json.loads(_search_rows(library, "e", from_rows=False))["rows"]),
+            })
+        return evaluate(connection, library_id, album_ids)
+
+    monkeypatch.setattr(search_index, "BATCH", 2)
+    monkeypatch.setattr(search_index, "evaluate", between_two_batches)
+    search_index._maintain(repository)
+    search_index.wait_for_background_work()  # the searches asked for a pass; it found the lock held or nothing to do
+
+    assert len(during) == 2 and albums > 2, (albums, during)
+    middle = during[1]
+    assert middle["state"] == {"status": "building", "done_albums": 2}
+    assert middle["from_rows"] < middle["live"], "the half-filled rows lose albums, so the comparison can fail"
+    different = [query for query in QUERIES if middle["answers"][query] != todays[query]]
+    assert not different, f"these searches answered differently while the fill was running: {different}"
+    with isolatedPostgres._connect(library.runtime_url) as connection:
+        assert search_index.usable(connection), "the fill then completes and the rows answer"
+    assert {query: answer(query) for query in QUERIES} == todays
+
+
 def test_live_a_search_never_waits_for_another_evaluator(library):
     """A scan's or a save's pass holds the evaluation lock: the search leaves its marks and reads the live tables."""
     from music_app.services import search_index

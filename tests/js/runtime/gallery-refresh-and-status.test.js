@@ -10436,12 +10436,17 @@ function coverRunPage(size, { liveStream = true } = {}) {
     refreshCurrentViewAfterBackgroundCompletion: async () => { calls.viewReloads += 1; return true; },
   });
   let revision = 1;
-  async function status(running, { changed = false } = {}) {
+  async function status(running, { changed = false, published } = {}) {
     if (changed) revision += 1;
     const answer = { covers_in_progress: running, covers_outcome: running ? 'running' : 'completed',
-      covers_change_revision: revision, scan_in_progress: false, relations_in_progress: false, live_events_head: 1 };
-    context.fetch = async (url) => (String(url).startsWith('/album-covers')
-      ? answerCovers(url) : { ok: true, json: async () => answer });
+      covers_change_revision: revision, scan_in_progress: false, relations_in_progress: false, live_events_head: 1,
+      ...(published === undefined ? {} : { gallery_process_revision: published }) };
+    context.fetch = async (url, options) => {
+      if (String(url).startsWith('/album-covers')) return answerCovers(url);
+      if (options?.headers?.['X-Album-Haven-View-Purpose'] !== 'artist-tree') return { ok: true, json: async () => answer };
+      calls.treeReads = (calls.treeReads || 0) + 1;
+      return { ok: true, json: async () => ({ artists_sidebar: [{ artist: 'Artist', artist_display: 'Artist (Poland)' }] }) };
+    };
     await context.pollStatus();
     await flushMicrotasks();
   }
@@ -10487,6 +10492,37 @@ test('an inventory change during a cover run is shown at once, and the covers na
   assert.deepEqual(calls.batches, ['/album-covers?ids=1,2']);
   assert.deepEqual([calls.reads, calls.viewReloads, reloads()], [[], 1, false]);
 });
+
+// A scan's end does both while its cover search runs: it republishes the gallery, which asks for the artist tree
+// alone, and it changes the inventory, which loads the view. Neither may cost the covers the search names.
+for (const [name, steps] of [
+  ['before', ['republication', 'change']], ['after', ['change', 'republication']], ['together with', ['both']],
+]) {
+  test(`a republication ${name} an inventory change during a cover run: one tree read, one view load, one covers read`, async () => {
+    const { context, calls, reloads, status, named } = coverRunPage(3);
+    context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+    context.buildApiUrl = () => '/view-data?surface=albums';
+    context.state.view.artists_sidebar = [{ artist: 'Artist', artist_display: 'Artist' }];
+    let published = 4;
+    await status(false, { published });
+    await status(true, { published });
+    await named(['album-0']);
+    for (const step of steps) {
+      if (step !== 'republication') context.requestLibraryChangeViewRefresh(6);
+      if (step !== 'change') published += 1;
+      await status(true, { published });
+      assert.equal(reloads(), false, `${step}: a reload left waiting would refuse the covers`);
+    }
+    assert.deepEqual([calls.treeReads, calls.viewReloads, calls.batches], [1, 1, []], 'both are shown during the search');
+    assert.equal(context.state.view.artists_sidebar[0].artist_display, 'Artist (Poland)');
+    await named(['album-1']);
+    await status(true, { published });
+    await status(false, { changed: true, published });
+    await status(false, { published });
+    assert.deepEqual([calls.treeReads, calls.viewReloads, calls.batches], [1, 1, ['/album-covers?ids=1,2']]);
+    assert.deepEqual([calls.shown, reloads()], [[['album-0', 'new-1'], ['album-1', 'new-2']], false]);
+  });
+}
 
 // Every other reload of the page after a change goes through this one call, so what it keeps, a reload during a cover
 // run keeps too: the scroll offset ('preserveScroll root window refresh asks the gallery to hold its scroll offset',

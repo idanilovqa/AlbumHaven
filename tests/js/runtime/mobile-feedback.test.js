@@ -1641,8 +1641,8 @@ test('shared mobile Settings hamburger uses the bare aligned GalleryBar action',
   const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/mobile-layout.css'), 'utf8');
   assert.match(template, /action_button\('Settings sections'[^\n]*presentation='bare'/);
   // Owner 2026-11-16: hamburger, then Back, then artbox, then the title; buttons sit on the title line, never overlap.
-  // The page header is the named-slot GalleryBar grid: each 40px action is centred on the title line.
-  assert.match(css, /\[data-gallery-bar-layout="mobile-primary"\] > :is\(\.mobile-bar-action, \.page-gallery-bar__back\)\s*\{[^}]*grid-row:\s*1;[^}]*inline-size:\s*40px;[^}]*margin-block:\s*calc\(\(var\(--gallery-bar-title-line\) - 40px\) \/ 2\)/s);
+  // The page header is the named-slot GalleryBar grid: each 40px action is on the title line, its icon level with the letters.
+  assert.match(css, /\[data-gallery-bar-layout="mobile-primary"\] > :is\(\.mobile-bar-action, \.page-gallery-bar__back\)\s*\{[^}]*grid-row:\s*1;[^}]*inline-size:\s*40px;[^}]*margin-block:\s*calc\(\(var\(--gallery-bar-title-line\) - 40px\) \/ 2 \+ var\(--gallery-bar-icon-drop\)\) calc\(\(var\(--gallery-bar-title-line\) - 40px\) \/ 2 - var\(--gallery-bar-icon-drop\)\)/s);
   assert.match(css, /\[data-gallery-bar-layout="mobile-primary"\] > \.mobile-bar-action:not\(\.page-gallery-bar__back\)\s*\{\s*grid-column:\s*menu;/);
   const order = ['mobile-settings-button', 'mobile-page-library-button', 'mobile-back-button', 'mobile-page-collection-artwork', 'mobile-page-cover', 'mobile-page-title']
     .map((id) => template.search(new RegExp(`id=['"]${id}['"]`)));

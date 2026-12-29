@@ -4,6 +4,7 @@ const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const ciTimes = require('../../scripts/ci/ci-times.cjs');
 const { FUNCTIONAL_LIMITS, functionalUnit, planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+const { FUNCTIONAL_CASE_COUNT } = require('../../scripts/ci/validate-functional-shards.cjs');
 const { proveRegistry } = require('../../scripts/ci/prove-functional-registry.cjs');
 
 const registry = readRegistry();
@@ -74,19 +75,25 @@ test('a new case with no time is planned with its file\'s estimate, once, on its
     && registry.matrixRows.some((row) => row.case === ownedCase.case && row.stateMode === 'read-only' && row.setupScope === 'suite'));
   const added = { ...template, case: 'FTC-NEW-001 a case added after the last run' };
   const row = registry.matrixRows.find((candidate) => candidate.case === template.case && candidate.test === template.test);
-  const withNew = { ...registry, cases: [...registry.cases, added], matrixRows: [...registry.matrixRows, { ...row, case: added.case }] };
+  const registryWith = (ownedCase) => ({ ...registry, cases: [...registry.cases, ownedCase],
+    matrixRows: [...registry.matrixRows, { ...row, case: ownedCase.case }] });
   const store = fallback();
-  const previous = planFunctional({ cases: registry.cases, store, registry });
-  // The fallback's lanes may be full to the limit. One lane has room here: its slowest case has since become quick.
-  const lane = previous.jobs.find((job) => job.lanes.length === 2).lanes[0];
-  const seconds = (unit) => Math.max(...store.units[unit]);
-  const slowest = lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit))
-    .reduce((slower, unit) => (seconds(unit) > seconds(slower) ? unit : slower));
-  const roomy = { ...store, units: { ...store.units, [slowest]: [1] } };
-  const plan = planFunctional({ cases: withNew.cases, store: roomy, registry: withNew, previousPlan: previous });
+  // The fallback's lanes may be full to the limit. One lane has room here: a case of the same file, a little longer than
+  // the new one is estimated, has left since. The summed time hardly changes, so no lane more or fewer is due.
+  const left = { ...template, case: 'FTC-OLD-001 a case removed after the last run' };
+  const siblings = registry.cases.filter((ownedCase) => ownedCase.test === added.test).map(functionalUnit);
+  const { seconds } = ciTimes.unitSeconds(store, functionalUnit(added), { siblings });
+  const before = registryWith(left);
+  const previous = planFunctional({ cases: before.cases, registry: before,
+    store: { ...store, units: { ...store.units, [functionalUnit(left)]: [seconds + 15] } } });
+  const withNew = registryWith(added);
+  const plan = planFunctional({ cases: withNew.cases, store, registry: withNew, previousPlan: previous });
   assert.deepEqual(plan.estimated, [{ unit: functionalUnit(added), source: 'sibling estimate' }]);
   assert.equal(plan.jobs.flatMap((job) => job.units).filter((unit) => unit === functionalUnit(added)).length, 1);
   assert.deepEqual(plan.moves, [], 'the other cases keep their lanes');
+  const laneSets = (made) => lanesOf(made).map((lane) => lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit)).sort().join()).sort();
+  const packedAnew = planFunctional({ cases: withNew.cases, store, registry: withNew });
+  assert.notDeepEqual(laneSets(plan), laneSets(packedAnew), 'packed anew, the cases would lie elsewhere: keeping them is what is proven');
 });
 
 test('a lane over the limit moves cases and names why; one that cannot fit is warned about', () => {
@@ -321,7 +328,7 @@ test('on a full run the gate compares the functional cases that ran with the tes
   // The plan agrees with itself, so the exactly-once check alone stays green.
   assert.deepEqual(planCi.verifyRan(lacking, reportsOf(lacking)), []);
   assert.deepEqual(planCi.functionalCoverageErrors({ plan: lacking, reports: reportsOf(lacking), mode: 'full', registry }), [
-    `functional reports ran 429 cases, but the tested commit's registry holds 430`,
+    `functional reports ran ${FUNCTIONAL_CASE_COUNT - 1} cases, but the tested commit's registry holds ${FUNCTIONAL_CASE_COUNT}`,
     `functional case ${functionalUnit(dropped)} of the tested commit's registry did not run`,
   ]);
   const full = planFor(all);

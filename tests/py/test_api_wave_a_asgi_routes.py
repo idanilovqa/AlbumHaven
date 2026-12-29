@@ -237,7 +237,7 @@ def test_suggested_tag_apply_hydrates_verified_proposal_without_mutating_shared_
             events.append("albums")
             return [{"tracks": [{"path": track_path}, {"path": sibling_path}]}]
 
-        def build_track_file_entries_by_paths(self, paths):
+        def build_track_file_entries_by_paths(self, paths, *, as_scanned=False):
             assert paths == {track_path, sibling_path}
             events.append("entries")
             return {track_path: entry, sibling_path: {"path": sibling_path}}
@@ -2916,7 +2916,7 @@ def _keyed_repair_repository(track_path, keyed_reads):
         def __init__(self, _config):
             pass
 
-        def build_track_file_entries_by_paths(self, paths):
+        def build_track_file_entries_by_paths(self, paths, *, as_scanned=False):
             keyed_reads.append(("files", set(paths)))
             return {track_path: {"path": track_path, "title": "Mojibake Title", "album": "Album",
                                  "album_artist": "Artist"}}

@@ -7870,6 +7870,15 @@ function shownAlbumDetailsCoverActions(container) {
 
 
 
+function writeAroundAlbumDetailsElement(kept, drawn) {
+  [...kept.parentNode.childNodes].forEach((node) => { if (node !== kept) node.remove(); });
+  const siblings = [...drawn.parentNode.childNodes];
+  const at = siblings.indexOf(drawn);
+  kept.before(...siblings.slice(0, at));
+  kept.after(...siblings.slice(at + 1));
+}
+
+
 
 
 function writeAroundAlbumDetailsCoverActions(container, content) {
@@ -7894,11 +7903,7 @@ function writeAroundAlbumDetailsCoverActions(container, content) {
   }
   if (kept !== container || drawn !== content) return false;
   levels.forEach(([element, replacement]) => {
-    [...element.parentNode.childNodes].forEach((node) => { if (node !== element) node.remove(); });
-    const siblings = [...replacement.parentNode.childNodes];
-    const at = siblings.indexOf(replacement);
-    element.before(...siblings.slice(0, at));
-    element.after(...siblings.slice(at + 1));
+    writeAroundAlbumDetailsElement(element, replacement);
     if (element === shown) return;
     [...element.attributes].forEach(({ name }) => {
 
@@ -8132,6 +8137,30 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts].join('');
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
   return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+}
+
+
+const albumDetailsHeaderActionsBuilt = new WeakMap();
+
+
+
+function writeAlbumDetailsHeader(container, html) {
+  const template = typeof container.replaceChildren === 'function' ? document.createElement('template') : null;
+  if (!template?.content) {
+    container.innerHTML = html;
+    return;
+  }
+  template.innerHTML = html;
+  const drawn = template.content.querySelector('.album-details-header__actions');
+  const built = drawn.outerHTML;
+  const shown = container.querySelector('.album-details-header__actions');
+  if (shown && albumDetailsHeaderActionsBuilt.get(shown) === built) {
+    shown.parentNode.dataset.albumDetailsLayout = drawn.parentNode.dataset.albumDetailsLayout;
+    writeAroundAlbumDetailsElement(shown, drawn);
+    return;
+  }
+  albumDetailsHeaderActionsBuilt.set(drawn, built);
+  container.replaceChildren(template.content);
 }
 
 
@@ -13324,7 +13353,7 @@ function detachAtStreamingPlace(code) {
     publishStreamingDiagnostics();
     return true;
   }
-  const restart = jumpWhileDetached(track, startSeconds);
+  const restart = jumpWhileDetached(track, startSeconds, `connection lost (${code ?? 'no code'})`);
   if (press) void restart.then(press.resolve, press.reject);
   publishStreamingDiagnostics();
   return true;
@@ -13524,7 +13553,7 @@ function seekStreamingAudioHere(detached, startFrame) {
 
 
 
-function jumpWhileDetached(track, startSeconds) {
+function jumpWhileDetached(track, startSeconds, restartReason = 'jump without a connection') {
   const engine = streamingEngineState();
   const detached = engine.detached;
   stopStreamingReconnectTimers(detached);
@@ -13536,7 +13565,7 @@ function jumpWhileDetached(track, startSeconds) {
   engine.headHeldGeneration = retargetWaitingStreamingReopen(startFrame) ? null : engine.generation;
   waitForStreamingTransport();
   refreshPlayerAfterStreamingTransportChange();
-  return startStreamingTrack(track, { startSeconds, autoplay: !detached.paused, keepDetached: true });
+  return startStreamingTrack(track, { startSeconds, autoplay: !detached.paused, keepDetached: true, restartReason });
 }
 
 
@@ -14357,6 +14386,7 @@ function restartStreamingStartAtTrackRate(roleState) {
     return startStreamingTrack(roleState.track, {
       startSeconds,
       autoplay: autoplay && engine.mode !== 'paused',
+      restartReason: 'sample rate guessed wrong',
     });
   }).catch((error) => failStreamingEngine('socket', error, 'rate-mismatch'));
 }
@@ -14372,7 +14402,9 @@ function handleStreamingRateMismatch(roleState, message) {
     engine.roles.continuity = null;
     engine.pendingSeek = null;
     refreshStreamingActiveRoles();
-    startStreamingTrack(roleState.track, { startSeconds: roleState.continuityOptions.startSeconds })
+    startStreamingTrack(roleState.track, {
+      startSeconds: roleState.continuityOptions.startSeconds, restartReason: 'sample rate changed',
+    })
       .then(replacement.resolve, replacement.reject);
     return;
   }
@@ -14972,6 +15004,7 @@ function failStreamingEncodedRole(roleState, reason, failedCodec = null) {
       ? continuityOptions.startSeconds
       : Number(engine.snapshot.currentTime) || 0,
     autoplay: !engine.snapshot.paused,
+    restartReason: `decoder failed (${reason})`,
   });
   void replay.catch((error) => failStreamingEngine('decoder', error, 'decoder-fallback-error'));
 }
@@ -16428,7 +16461,7 @@ function cutOverToAuthorizedStreamingTrack(prepared) {
 
     if (engine.roles.current === prepared) pending.resolve?.(prepared);
 
-    else void startStreamingTrack(prepared.track).then(pending.resolve, pending.reject);
+    else void startStreamingTrack(prepared.track, { restartReason: 'prepared song gone' }).then(pending.resolve, pending.reject);
     return;
   }
   prepared.continuityOptions = { kind: 'seek', startSeconds: 0, endSeconds: 0 };
@@ -16455,6 +16488,28 @@ function startBrowserStreamingTrack(track, options = {}) {
   return start;
 }
 
+const STREAMING_UNNAMED_START = 'not named';
+
+
+
+
+function noteStreamingFreshStart(track, startSeconds, reason) {
+  const engine = streamingEngineState();
+  const current = engine.roles.current;
+  const endsSound = Boolean(current) && engine.snapshot.paused === false;
+  if (reason === STREAMING_UNNAMED_START && !endsSound) return;
+  console.info(`[AlbumHaven][Playback] A song starts afresh: ${JSON.stringify({
+    reason,
+    endsSound,
+    sameSong: current ? current.track?.path === track.path : null,
+    playedToSeconds: Number(engine.snapshot.currentTime) || 0,
+    startSeconds,
+    generation: engine.generation,
+    transport: streamingTransportState(engine),
+    connectionsLost: Number(engine.diagnostics.transportDetaches) || 0,
+  })}`);
+}
+
 async function openBrowserStreamingTrack(track, {
   startSeconds = 0,
   autoplay = true,
@@ -16462,6 +16517,7 @@ async function openBrowserStreamingTrack(track, {
   onAutoplayStarted = null,
   keepTransportRecovery = false,
   keepDetached = false,
+  restartReason = STREAMING_UNNAMED_START,
 } = {}, pending = null) {
   const engine = streamingEngineState();
   settlePendingBufferedSeek('superseded', { retainForAcknowledgement: true });
@@ -16628,6 +16684,7 @@ async function openBrowserStreamingTrack(track, {
   if (heard?.firstFrameNotified && engine.snapshot.paused === false) {
     engine.lastHeard = getSoundingStreamingPlayback();
   }
+  noteStreamingFreshStart(track, startSeconds, restartReason);
   for (const roleState of oldRoles) {
     if (!closeStreamingRoleStream(roleState, 'replacement')) return null;
   }
@@ -16790,7 +16847,7 @@ async function pauseBrowserStreaming() {
     settlePendingStreamingCutover();
     engine.pendingSeek = null;
 
-    return startStreamingTrack(currentTrack, { startSeconds, autoplay: false });
+    return startStreamingTrack(currentTrack, { startSeconds, autoplay: false, restartReason: 'paused during a switch' });
   }
 
   if (engine.outputDrain) {
@@ -20175,7 +20232,7 @@ async function adoptAndroidNativePlayback(persistedState) {
   if (live.state === 'playing') native.ownership = 'owned';
   native.mode = { playing: 'playing', paused: 'paused', loading: 'starting', buffering: 'buffering' }[live.state];
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(live.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(live),
     duration: Number(track.durationSeconds) || Math.max(0, Number(live.durationMs) || 0) / 1000,
     paused: !playing,
     ended: false,
@@ -20447,7 +20504,7 @@ function followAndroidNativeSystemStep(payload) {
   native.streamId += 1;
   native.firstFrameNotified = false;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,
@@ -20467,9 +20524,27 @@ function followAndroidNativeSystemStep(payload) {
 
 
 
+
+
+const ANDROID_NATIVE_POSITION_MAX_WAIT_MS = 10_000;
+
+function androidNativeSecondsNow(payload) {
+  const native = androidNativePlayback;
+  const read = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const readAtMs = Number(payload.positionAtMs) || 0;
+  const waitedMs = Date.now() - readAtMs;
+  if (payload.state !== 'playing' || !readAtMs
+      || waitedMs < 0 || waitedMs > ANDROID_NATIVE_POSITION_MAX_WAIT_MS) return read;
+  const loopEnd = native.loop && read <= native.loop.endSeconds ? native.loop.endSeconds : 0;
+  const end = loopEnd || Math.max(0, Number(payload.durationMs) || 0) / 1000 || Infinity;
+  return Math.max(read, Math.min(end, read + waitedMs / 1000));
+}
+
+
+
 function androidNativeReportedSeconds(payload) {
   const native = androidNativePlayback;
-  const reported = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const reported = androidNativeSecondsNow(payload);
   const hold = native.seekHold;
   if (!hold) return reported;
   if (hold.streamId !== native.streamId || performance.now() > hold.untilMs
@@ -20622,7 +20697,7 @@ function handleAndroidNativeCurrentItem(payload) {
   native.index = payload.currentIndex;
   native.streamId += 1;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,
@@ -22034,7 +22109,9 @@ async function settlePlaybackHandover(takenOver = null) {
   const { starting } = handedOver;
   if (!handedOver.wasPlaying) retryPlaybackRelease();
   else if (starting && typeof playTrackFromPayload === 'function') {
-    await playTrackFromPayload(starting.track, { startSeconds: Number(starting.seconds) || 0 });
+    await playTrackFromPayload(starting.track, {
+      startSeconds: Number(starting.seconds) || 0, restartReason: 'handed over, but still this tab\'s to play',
+    });
   } else if (typeof togglePlayerPlayback === 'function') {
     togglePlayerPlayback({ focusTimelineOnResume: false });
   }
@@ -25932,7 +26009,7 @@ function renderTrackModalLoadingState(album) {
   if (!els.overlay || !album) return;
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (els.header && typeof buildTrackModalHeaderHtml === 'function') {
-    els.header.innerHTML = buildTrackModalHeaderHtml(album);
+    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album));
     els = getTrackModalElements();
   } else {
     els.title.textContent = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
@@ -26700,6 +26777,25 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
   return true;
 }
 
+let trackModalPrewarmsHeldBy = null;
+
+
+
+
+function trackModalPrewarmsAreHeld() {
+  const listLoad = state?.utility?.loading ? state.utility.loadPromise : null;
+  if (!listLoad) return false;
+  if (trackModalPrewarmsHeldBy !== listLoad) {
+    trackModalPrewarmsHeldBy = listLoad;
+    const release = () => {
+      if (trackModalPrewarmsHeldBy === listLoad) trackModalPrewarmsHeldBy = null;
+      drainQueuedTrackModalAlbumDetailsPrewarms();
+    };
+    listLoad.then(release, release);
+  }
+  return true;
+}
+
 function queueTrackModalAlbumDetailsPrewarm(albumKey) {
   const normalizedAlbumKey = String(albumKey || '').trim();
   if (!normalizedAlbumKey) return;
@@ -26723,7 +26819,7 @@ function queueTrackModalAlbumDetailsPrewarm(albumKey) {
     existingLoad.catch(() => {});
     return;
   }
-  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT) {
+  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT || trackModalPrewarmsAreHeld()) {
 
     trackModalQueuedPrewarmKeys = [normalizedAlbumKey, ...trackModalQueuedPrewarmKeys.filter(
       (key) => key !== normalizedAlbumKey,
@@ -26751,6 +26847,7 @@ function drainQueuedTrackModalAlbumDetailsPrewarms() {
   while (
     trackModalQueuedPrewarmKeys.length
     && trackModalActiveSpeculativePrewarms < TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT
+    && !trackModalPrewarmsAreHeld()
   ) {
     queueTrackModalAlbumDetailsPrewarm(trackModalQueuedPrewarmKeys.shift());
   }
@@ -29440,6 +29537,16 @@ function cancelRootGalleryPageRequest() {
   rootGalleryPageRequest = null;
 }
 
+
+
+
+
+function releaseRootGalleryPageRequest(request, answeredForAnotherView, askAgain) {
+  if (rootGalleryPageRequest !== request) return;
+  rootGalleryPageRequest = null;
+  if (answeredForAnotherView && !request.controller.signal.aborted) void askAgain();
+}
+
 function mergeRootGalleryPageGroups(existing, incoming) {
   const groups = (existing || []).map(group => ({ ...group, albums: [...(group.albums || [])] }));
   const byArtist = new Map(groups.map(group => [rootGalleryGroupKey(group), group]));
@@ -29657,6 +29764,7 @@ async function loadNextRootGalleryPage() {
   url.searchParams.set('gallery_page_size', '50');
   url.searchParams.set('gallery_cursor', request.cursor);
   url.searchParams.set('omit_sidebar', '1');
+  let answeredForAnotherView = false;
   try {
     let response = await fetchGalleryViewResponse(`${url.pathname}${url.search}`, request.controller.signal);
     let restarted = false;
@@ -29676,7 +29784,10 @@ async function loadNextRootGalleryPage() {
     }
     const ownsDataResponse = restarted ? ownsRootBrowseIdentity : ownsResponse;
     const data = await readGalleryResponse(response, ownsDataResponse);
-    if (!ownsDataResponse()) return false;
+    if (!ownsDataResponse()) {
+      answeredForAnotherView = true;
+      return false;
+    }
     rootGalleryContinuationRetry.delayMs = 0;
     setGalleryEndOffline('');
     if (!data.gallery_page || !data.gallery_page.revision
@@ -29739,7 +29850,7 @@ async function loadNextRootGalleryPage() {
     }
     return false;
   } finally {
-    if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
+    releaseRootGalleryPageRequest(request, answeredForAnotherView, loadNextRootGalleryPage);
   }
 }
 
@@ -29800,6 +29911,7 @@ async function loadPreviousRootGalleryPage() {
     && state.view.gallery_page?.revision === request.revision
   );
 
+  let answeredForAnotherView = false;
   try {
     const url = new URL(request.url, window.location.href);
     url.searchParams.set('gallery_page_size', '50');
@@ -29807,9 +29919,11 @@ async function loadPreviousRootGalleryPage() {
     url.searchParams.set('gallery_page_direction', 'previous');
     url.searchParams.set('omit_sidebar', '1');
     const response = await fetchGalleryViewResponse(`${url.pathname}${url.search}`, request.controller.signal);
-    if (response.status === 409 || !ownsResponse()) return false;
+    answeredForAnotherView = !ownsResponse();
+    if (response.status === 409 || answeredForAnotherView) return false;
     const data = await readGalleryResponse(response, ownsResponse);
-    if (!ownsResponse() || !Array.isArray(data.artist_groups)
+    answeredForAnotherView = !ownsResponse();
+    if (answeredForAnotherView || !Array.isArray(data.artist_groups)
       || data.gallery_page?.revision !== request.revision
       || (data.gallery_page?.has_previous && !data.gallery_page.previous_cursor)
       || data.gallery_page?.previous_cursor === request.cursor) return false;
@@ -29849,7 +29963,7 @@ async function loadPreviousRootGalleryPage() {
     }
     return false;
   } finally {
-    if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
+    releaseRootGalleryPageRequest(request, answeredForAnotherView, loadPreviousRootGalleryPage);
   }
 }
 
@@ -29914,49 +30028,95 @@ function pollStatusForLiveChange() {
 
 
 
-function galleryAcceptsOneAlbumsCover() {
+function galleryAcceptsNamedCovers() {
   const status = state.status || {};
   return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
     && !state.ui.pendingInventoryMutationViewRefresh
-    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !status.scan_in_progress && !status.relations_in_progress
     && !hasPendingTagEditViewMutations()
     && !String(state.ui.nonAlbumCollectionName || '').trim()
     && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
 }
 
 
+const ALBUM_COVERS_LIMIT = 100;
 
-let oneAlbumCoverReads = 0;
-async function refreshAlbumsAfterCoverSave(albumKeys) {
+let coverRunAlbumKeys = new Set();
+
+
+
+function heldAlbumsOfStoredKeys(albumKeys) {
 
   const storedKey = (key) => String(key || '').split('::year::')[0];
-  const keys = new Set(albumKeys.map(storedKey));
+  const releases = new Map(albumKeys.map((key) => [storedKey(key), new Map()]));
+  for (const album of listHeldAlbums()) {
+    const key = getAlbumRequestKey(album);
+    releases.get(storedKey(key))?.set(key, album);
+  }
+  const held = new Map();
+  for (const key of albumKeys) {
+    const named = releases.get(storedKey(key));
+
+    if (key.includes('::year::') && named.has(key)) held.set(key, named.get(key));
+    else if (named.size > 1) return null;
+    else named.forEach((album, heldKey) => held.set(heldKey, album));
+  }
+  return held;
+}
+
+async function readAlbumCovers(held) {
+  if (!held.length) return [];
+  const response = await fetch(`/album-covers?ids=${held.map(([, album]) => Number(album.album_id)).join(',')}`);
+  const answer = await response.json().catch(() => null);
+  const covers = new Map((answer?.covers || []).map((cover) => [Number(cover.album_id), cover]));
+  return held.map(([key, album]) => {
+    const cover = response.ok ? covers.get(Number(album.album_id)) : null;
+    if (!cover) throw new Error('The covers of the changed albums could not be read.');
+    return [key, cover];
+  });
+}
+
+
+const albumCoverReads = new Map();
+
+
+
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  const { covers_in_progress: searching, scan_in_progress: scanning, relations_in_progress: relating } = state.status || {};
+
+  if (searching && !scanning && !relating) {
+    albumKeys.forEach((key) => coverRunAlbumKeys.add(key));
+    invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+    pollStatusForLiveChange();
+    return;
+  }
+  const accepted = galleryAcceptsNamedCovers();
   const openAlbum = getTrackModalElements().overlay?.hidden === false
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
-  let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
-    .map((album) => [getAlbumRequestKey(album), album]));
+  const openKey = openAlbum ? getAlbumRequestKey(openAlbum) : '';
+  const held = accepted ? heldAlbumsOfStoredKeys(albumKeys) : null;
 
-  if (albumKeys.every((key) => key.includes('::year::') && held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
-
-  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
-    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
+  const cards = [...held || []].filter(([key]) => key !== openKey);
+  const several = cards.length > 1 ? cards : [];
+  if (!held || (held.has(openKey) && albumRequiresHydration(openAlbum))
+    || several.length > ALBUM_COVERS_LIMIT || several.some(([, album]) => !(Number(album.album_id) > 0))) {
     requestLibraryChangeViewRefresh();
     return;
   }
   invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
   pollStatusForLiveChange();
   if (!held.size) return;
-
-  oneAlbumCoverReads += 1;
-  const read = oneAlbumCoverReads;
+  const read = {};
+  held.forEach((_album, key) => albumCoverReads.set(key, read));
   const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
   try {
-    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
-      albumId: album.album_id || album.id, canonicalRefresh: true,
-    })]));
-    if (read !== oneAlbumCoverReads
+    const alone = [...held].filter(([key]) => key === openKey || !several.length);
+    const [covers, ...albums] = await Promise.all([readAlbumCovers(several), ...alone.map(async ([key, album]) => [
+      key, await loadTrackModalAlbumDetails(key, { albumId: album.album_id || album.id, canonicalRefresh: true }),
+    ])]);
+    if ([...held.keys()].some((key) => albumCoverReads.get(key) !== read)
       || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
-      || !galleryAcceptsOneAlbumsCover()) {
+      || !galleryAcceptsNamedCovers()) {
       requestLibraryChangeViewRefresh();
       return;
     }
@@ -29965,11 +30125,23 @@ async function refreshAlbumsAfterCoverSave(albumKeys) {
       await refreshAlbumsAfterCoverSave(albumKeys);
       return;
     }
-    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
+    showSavedAlbumCovers(new Map([...covers, ...albums]));
   } catch (error) {
-    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    console.error('[AlbumHaven][LiveEvents] Failed to read the albums of changed covers.', error);
     requestLibraryChangeViewRefresh();
+  } finally {
+    held.forEach((_album, key) => { if (albumCoverReads.get(key) === read) albumCoverReads.delete(key); });
   }
+}
+
+
+
+
+function coverRunNeedsWholeView(liveChanges, runEnded, coversChanged) {
+  const named = liveChanges !== null && liveChanges !== Number(state.liveCoverChangesAtIdle || 0);
+  const awaited = state.ui.coverRunAwaitsLiveChange === true;
+  state.ui.coverRunAwaitsLiveChange = runEnded && coversChanged && !named && liveChanges !== null;
+  return !named && !state.ui.coverRunAwaitsLiveChange && (runEnded ? coversChanged : awaited);
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -32546,15 +32718,19 @@ async function pollStatus() {
     const coverChangeRevision = normalizedStatus.covers_change_revision;
     const coversChangedSinceIdle = !Number.isSafeInteger(coverChangeRevision)
       || coverChangeRevision !== state.coverChangeRevisionAtIdle;
-    if (wasCoverPollingBusy && !coverBusyNow) {
-      if (coversChangedSinceIdle && shouldAutoRefreshViewAfterCoverCompletion()) {
-        if (!state.ui.pendingCoverCompletionViewRefreshPromise) {
-          clearPendingCoverCompletionViewRefresh();
-          state.ui.pendingCoverCompletionViewRefresh = true;
-        }
-        await dispatchPendingCoverCompletionViewRefresh(true);
-        if (!ownsStatus()) return;
+    const coverRunEnded = wasCoverPollingBusy && !coverBusyNow;
+    const liveCoverChanges = typeof liveCoverChangesSeen === 'function'
+      ? liveCoverChangesSeen(data.live_events_head) : null;
+    if (!coverBusyNow && coverRunNeedsWholeView(liveCoverChanges, coverRunEnded, coversChangedSinceIdle)
+      && shouldAutoRefreshViewAfterCoverCompletion()) {
+      if (!state.ui.pendingCoverCompletionViewRefreshPromise) {
+        clearPendingCoverCompletionViewRefresh();
+        state.ui.pendingCoverCompletionViewRefresh = true;
       }
+      await dispatchPendingCoverCompletionViewRefresh(true);
+      if (!ownsStatus()) return;
+    }
+    if (coverRunEnded) {
 
       if (state.utility.loaded && coversChangedSinceIdle) {
         await loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
@@ -32567,6 +32743,12 @@ async function pollStatus() {
     }
     state.wasCoverPollingBusy = coverBusyNow;
     if (!coverBusyNow) state.coverChangeRevisionAtIdle = coverChangeRevision;
+    if (!coverBusyNow && !state.ui.coverRunAwaitsLiveChange) state.liveCoverChangesAtIdle = liveCoverChanges;
+    if (!coverBusyNow && coverRunAlbumKeys.size) {
+      const albumKeys = [...coverRunAlbumKeys];
+      coverRunAlbumKeys = new Set();
+      void refreshAlbumsAfterCoverSave(albumKeys);
+    }
     state.ui.pendingCoverCompletionViewRefreshPromise = null;
     if (busyNow && liveScanRefreshDue
       && (state.ui.pendingInventoryMutationViewRefresh || state.ui.pendingArtistTreeRefresh)) {
@@ -32580,7 +32762,8 @@ async function pollStatus() {
     if (
       state.ui.pendingInventoryMutationViewRefresh
       && inventoryRefreshAllowed
-      && !coverBusyNow
+
+      && !(coverBusyNow && busyNow)
       && !state.busy
       && !hasPendingSidebarNavigation()
     ) {
@@ -32686,9 +32869,16 @@ const libraryLiveEvents = {
   pendingRatedAlbumKeys: new Set(),
 
   pendingCoverAlbumKeys: new Set(),
+
+  coverChanges: 0,
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
+
+
+function liveCoverChangesSeen(head) {
+  return libraryLiveEvents.started && readLibraryLiveEventsCursor(head) !== null ? libraryLiveEvents.coverChanges : null;
+}
 
 function readLibraryLiveEventsCursor(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -32703,6 +32893,7 @@ function noteLibraryLiveChange(message) {
     libraryLiveEvents.cursor = Math.max(libraryLiveEvents.cursor ?? 0, revision);
   }
   if (message?.type === 'resync') {
+    libraryLiveEvents.coverChanges += 1;
     libraryLiveEvents.pendingKinds.add('resync');
     noteLibraryLiveInventoryRevision(Infinity);
   } else {
@@ -32710,6 +32901,7 @@ function noteLibraryLiveChange(message) {
     const bulk = new Set(Array.isArray(refs.bulk) ? refs.bulk : []);
     for (const kind of Array.isArray(message?.kinds) ? message.kinds : []) {
       libraryLiveEvents.pendingKinds.add(String(kind));
+      if (String(kind) === 'covers') libraryLiveEvents.coverChanges += 1;
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
@@ -37238,9 +37430,13 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     const restoreOwnedScroll = () => {
       if (retainedContent && !retainedContent.isConnected && 'isConnected' in retainedContent) return;
       if (retainedContent) {
+
+        const loadingLine = list.querySelector?.('[data-problematic-list-footer]');
+        const loadingLineHeight = loadingLine
+          ? Math.max(0, retainedContent.offsetTop - loadingLine.offsetTop) : 0;
         const naturalScrollHeight = Math.max(
           0,
-          Number(list.scrollHeight || 0) - retainedContentHeight,
+          Number(list.scrollHeight || 0) - retainedContentHeight - loadingLineHeight,
         );
         retainedContentHeight = Math.max(0, targetScrollHeight - naturalScrollHeight);
         retainedContent.style.flex = `0 0 ${retainedContentHeight}px`;
@@ -44327,7 +44523,10 @@ async function loadProblematicFiles(force = false, options = {}) {
         const freshSelectedSummary = summaryItems.find(item => item.key === selectedKey);
         const sameProblems = (left, right) => JSON.stringify([...(left?.problem_reasons || [])].sort())
           === JSON.stringify([...(right?.problem_reasons || [])].sort());
+
+
         const selectedDetail = selectedAlbum
+          && !problematicSaveOwnsAlbum(selectedKey)
           && (selectedAlbum.detail_loaded === true || selectedAlbum.musicbrainz_detail)
           && (!freshSelectedSummary || sameProblems(selectedAlbum, freshSelectedSummary))
           ? selectedAlbum : null;
@@ -44838,6 +45037,16 @@ async function loadNextProblematicServerSearchPage() {
   return request;
 }
 
+
+function problematicSaveOwnsAlbum(albumKey) {
+  return Boolean(albumKey) && String(state.utility.problematicMutation?.albumKey || '') === albumKey;
+}
+
+
+function problematicSaveTookAlbumOff(albumKey) {
+  return (state.utility.problematicSettledSaves || []).some((save) => save.originalKey === albumKey && !save.answer);
+}
+
 async function loadProblematicAlbumDetail(albumKey, force = false, options = {}) {
   const normalizedKey = String(albumKey || '').trim();
   if (!normalizedKey) return null;
@@ -44889,7 +45098,8 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
       } finally {
         parseMs = roundProblematicUtilityMs(getProblematicUtilityNow() - parseStartedAt);
       }
-      if (!response.ok && options.allowMissing === true && responseStatus === 404) {
+      if (responseStatus === 404 && (options.allowMissing === true || problematicSaveOwnsAlbum(normalizedKey)
+        || problematicSaveTookAlbumOff(normalizedKey))) {
         return null;
       }
       if (!response.ok) {
@@ -46978,7 +47188,10 @@ function getTrackTagInitialValues(track, album) {
     custom_collection_name: String(track?.custom_collection_name || ''),
     edition: String(track?.edition || album?.edition || ''),
     album_type: String(track?.album_type || ''),
-    album_rating: String(track?.album_rating ?? album?.album_rating ?? ''),
+
+    album_rating: String((track?.cue_segment_ref || track?.cueSegmentRef
+      ? album?.album_preference?.rating
+      : track?.album_rating ?? album?.album_rating) ?? ''),
   };
 }
 
@@ -50135,24 +50348,26 @@ function savedAlbumCoverFields(savedAlbum) {
 
 
 
-function showSavedAlbumCover(albumKey, savedAlbum) {
-  const savedFields = savedAlbumCoverFields(savedAlbum);
+function showSavedAlbumCovers(savedAlbums) {
+  const savedFieldsByKey = new Map([...savedAlbums].map(([key, album]) => [key, savedAlbumCoverFields(album)]));
   const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || null;
-  let changedAlbum = null;
+  const changedAlbums = new Map();
   listHeldAlbums().forEach((album) => {
-    if (getAlbumRequestKey(album) !== albumKey) return;
+    const albumKey = getAlbumRequestKey(album);
+    const savedFields = savedFieldsByKey.get(albumKey);
+    if (!savedFields) return;
 
     const fields = { ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields };
     if (Object.keys(fields).every((field) => (
       JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
     ))) return;
     Object.assign(album, fields);
-    changedAlbum = album;
+    changedAlbums.set(albumKey, album);
   });
-  if (!changedAlbum) return;
+  if (!changedAlbums.size) return;
   preserveDocumentScrollPosition(() => {
-    refreshRenderedAlbumCoverOnly(changedAlbum);
-    if (openAlbum && getAlbumRequestKey(openAlbum) === albumKey && getTrackModalElements().overlay?.hidden === false
+    changedAlbums.forEach((album) => refreshRenderedAlbumCoverOnly(album));
+    if (openAlbum && changedAlbums.has(getAlbumRequestKey(openAlbum)) && getTrackModalElements().overlay?.hidden === false
       && !albumDetailsShowsCovers(document.getElementById('track-modal-cover'), openAlbum)) {
       renderTrackModalRelease(openAlbum);
     }
@@ -56980,7 +57195,8 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
     CUE_SHEET_FIELDS.filter(field => Object.prototype.hasOwnProperty.call(fields, field))
       .map(field => [field, fields[field]]),
   )));
-  if (!album || !Object.keys(sheet).length) return false;
+  const rating = typedCueAlbumRating(updates);
+  if (!album || !(Object.keys(sheet).length || rating)) return false;
 
   const referenced = new Set();
   const source = { ...album, tracks: (album.tracks || []).map((track) => {
@@ -56992,6 +57208,10 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   const tagEditMutationClaim = claimTagEditViewMutation(album, Object.keys(albumUpdates), albumUpdates);
   const optimistic = buildOptimisticUpdatedAlbumsFromEdits(source, albumUpdates).map(updated => ({
     ...updated,
+    ...(rating ? {
+      album_rating: Number(rating.album_rating),
+      album_preference: { ...updated.album_preference, rating: Number(rating.album_rating) || null },
+    } : {}),
     tracks: (updated.tracks || []).map((track) => {
       if (!referenced.has(track?.path)) return track;
       const { path: _reference, ...cueTrack } = track;
@@ -57013,6 +57233,12 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   return true;
 }
 
+
+function typedCueAlbumRating(updates) {
+  const typed = Object.values(updates).filter(fields => Object.hasOwn(fields, 'album_rating')).at(-1);
+  return typed ? { album_rating: typed.album_rating } : null;
+}
+
 async function applyCueMetadataDrafts() {
   const tagEditor = state.tagEditor;
   if (!tagEditor) return false;
@@ -57021,13 +57247,18 @@ async function applyCueMetadataDrafts() {
     tagEditor.tracks || [],
     tagEditor.values || {},
   );
-  const corrections = Object.entries(updates).map(([identity, fields]) => {
+  const sheetUpdates = Object.entries(updates)
+    .map(([identity, { album_rating: _rating, ...fields }]) => [identity, fields]);
+  const changed = sheetUpdates.filter(([, fields]) => Object.keys(fields).length);
+
+  const corrections = (changed.length ? changed : sheetUpdates.slice(0, 1)).map(([identity, fields], index) => {
     const track = tagEditor.tracks.find(item => cueEditorTrackIdentity(item) === identity);
     return {
       cue_segment_ref: identity,
       base_revision_sha256: track?.cue_structure?.base_revision_sha256
         || tagEditor.cueBaseRevision,
       fields,
+      ...(index === 0 ? typedCueAlbumRating(updates) : {}),
     };
   });
   if (!corrections.length) return false;
@@ -58054,7 +58285,8 @@ async function confirmManualTagEdit() {
       failedUnfinishedTracks = Array.isArray(data.unfinished_tracks) ? data.unfinished_tracks : [];
 
 
-      if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
+
+      if (['tracks_not_in_library', 'file_replaced'].includes(data.code)) failedRefusalText = String(data.error || '').trim();
       throw new Error(data.error || 'Failed to apply tag edits');
     }
     const updatedAlbums = Array.isArray(data.updated_albums)
@@ -59477,8 +59709,6 @@ function buildAlbumDetailsLocalCoverSourceBadge(slot, context = {}) {
   return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl });
 }
 
-const renderedTrackModalHeaderHtml = new WeakMap();
-
 
 
 function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false } = {}) {
@@ -59632,18 +59862,8 @@ function renderTrackModalRelease(album) {
   const coverSourceBeneathHtml = coverSourceBadgeBeneath
     ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
   if (!coverOnly && els.header) {
-    const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
-
-
-
-
-
-    const rendered = renderedTrackModalHeaderHtml.get(els.header);
-    if (!rendered || rendered.built !== headerHtml || rendered.dom !== els.header.innerHTML) {
-      els.header.innerHTML = headerHtml;
-      renderedTrackModalHeaderHtml.set(els.header, { built: headerHtml, dom: els.header.innerHTML });
-      els = getTrackModalElements();
-    }
+    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing }));
+    els = getTrackModalElements();
   }
   if (!coverOnly && els.folder) {
     els.folder.dataset.album = '';
@@ -61083,6 +61303,7 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
       return Promise.resolve(startStreamingTrack(track, {
       startSeconds: boundedTime,
       autoplay: canResumePlayback,
+      restartReason: 'restored after a page load',
       ...(canResumePlayback ? {
         allowSuspendedAutoplayFallback: true,
         onAutoplayStarted: completeRestoredAutoplay,
@@ -68621,6 +68842,7 @@ async function playTrackFromPayload(track, options = {}) {
     autoplay: shouldAutoplay,
     allowSuspendedAutoplayFallback: options.allowSuspendedAutoplayFallback === true,
     takeover: options.takeover === true,
+    ...(options.restartReason ? { restartReason: options.restartReason } : {}),
   });
   let startedRole;
   let diedWaiting = false;
@@ -68707,6 +68929,7 @@ function resumePlayerPlaybackFromPageCache(playbackSnapshot) {
     autoplay: true,
     ownershipClaimed: true,
     startSeconds: Number(playbackSnapshot?.currentTime) || 0,
+    restartReason: 'page shown again from the browser cache',
   });
 }
 
@@ -68834,7 +69057,9 @@ async function handleStreamingPlaybackEnded(event = {}) {
   if (continues) {
 
 
-    await playTrackFromPayload(getNextQueuedTrack(), { allowSuspendedAutoplayFallback: true });
+    await playTrackFromPayload(getNextQueuedTrack(), {
+      allowSuspendedAutoplayFallback: true, restartReason: 'next song could not continue the last one',
+    });
   }
 }
 
@@ -69274,7 +69499,9 @@ function togglePlayerPlayback(options = {}) {
         const held = getPlayerPlaybackSnapshot();
         if (held.mode !== 'error') return early;
 
-        return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
+        return Boolean(await startStreamingTrack(track, {
+          startSeconds: Number(held.currentTime) || 0, restartReason: 'stream lost while it waited for the server',
+        }));
       }
       if (startsAfresh) {
         if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {

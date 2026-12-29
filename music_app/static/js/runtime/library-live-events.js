@@ -24,9 +24,16 @@ const libraryLiveEvents = {
   pendingRatedAlbumKeys: new Set(),
   // Albums whose cover was saved: with nothing else pending, only these are read again.
   pendingCoverAlbumKeys: new Set(),
+  // How many changes that may concern a cover arrived: a cover run's end compares it with the count before the run.
+  coverChanges: 0,
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
+
+// Null while no stream runs, or its head is unknown to the server: nothing then names a cover run's albums.
+function liveCoverChangesSeen(head) {
+  return libraryLiveEvents.started && readLibraryLiveEventsCursor(head) !== null ? libraryLiveEvents.coverChanges : null;
+}
 
 function readLibraryLiveEventsCursor(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -41,6 +48,7 @@ function noteLibraryLiveChange(message) {
     libraryLiveEvents.cursor = Math.max(libraryLiveEvents.cursor ?? 0, revision);
   }
   if (message?.type === 'resync') {
+    libraryLiveEvents.coverChanges += 1;
     libraryLiveEvents.pendingKinds.add('resync');
     noteLibraryLiveInventoryRevision(Infinity);
   } else {
@@ -48,6 +56,7 @@ function noteLibraryLiveChange(message) {
     const bulk = new Set(Array.isArray(refs.bulk) ? refs.bulk : []);
     for (const kind of Array.isArray(message?.kinds) ? message.kinds : []) {
       libraryLiveEvents.pendingKinds.add(String(kind));
+      if (String(kind) === 'covers') libraryLiveEvents.coverChanges += 1;
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));

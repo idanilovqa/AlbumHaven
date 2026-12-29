@@ -10621,7 +10621,7 @@ require('node:test')('a saved cover read back is on every copy of its album the 
   }
   const saved = { key: 'saved', cover_ref: 'after', cover_revision: 'r2', tracks: [{ path: 'one' }] };
 
-  context.showSavedAlbumCover('saved', saved);
+  context.showSavedAlbumCovers(new Map([['saved', saved], ['not held', { cover_ref: 'x' }]]));
 
   for (const [name, album] of Object.entries(held)) {
     assert.deepEqual({ ...album }, { key: 'saved', name, cover_ref: 'after', cover_revision: 'r2', remote_cover_url: null }, name);
@@ -10630,6 +10630,6 @@ require('node:test')('a saved cover read back is on every copy of its album the 
   assert.deepEqual(drawn, ['after']);
   assert.deepEqual(modal, [held.open]);
 
-  context.showSavedAlbumCover('saved', saved);
+  context.showSavedAlbumCovers(new Map([['saved', saved], ['not held', { cover_ref: 'x' }]]));
   assert.deepEqual([drawn.length, modal.length], [1, 1], 'the same cover again draws nothing');
 });

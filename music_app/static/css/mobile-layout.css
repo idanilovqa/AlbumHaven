@@ -448,7 +448,6 @@
   .cover-lookup-modal.is-mobile-sheet.is-sheet-closing { animation: bottom-sheet-backdrop-exit 260ms ease-in forwards; }
 }
 @media (max-width: 900px) {
-  :is(button, a, [role="button"], .album-track-table__row) { -webkit-tap-highlight-color: transparent; }
   .gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid; place-items: center; box-sizing: border-box; margin-block: 0; padding: 0; line-height: 0; flex-shrink: 0; }
   .gallery-bar .gallery-info-button { width: 40px; height: 40px; }
   .gallery-bar { align-items: flex-start; }
@@ -646,10 +645,12 @@
     grid-column: text; grid-row: 1; min-height: var(--gallery-bar-title-line);
     line-height: var(--gallery-bar-title-line); align-items: center; gap: 4px;
   }
-  /* 40px hit areas are centred on the title line without making it taller. */
+  /* 40px hit areas on the title line without making it taller. Their icons are centred on the title's lowercase
+     letters, which stand 2px below the line's middle: centred on the line, they look higher than the title. */
   [data-gallery-bar-layout="mobile-primary"] > :is(.mobile-bar-action, .page-gallery-bar__back) {
-    grid-row: 1; inline-size: 40px; min-inline-size: 40px;
-    margin-block: calc((var(--gallery-bar-title-line) - 40px) / 2); margin-inline-end: 6px;
+    --gallery-bar-icon-drop: 2px;
+    grid-row: 1; inline-size: 40px; min-inline-size: 40px; margin-inline-end: 6px;
+    margin-block: calc((var(--gallery-bar-title-line) - 40px) / 2 + var(--gallery-bar-icon-drop)) calc((var(--gallery-bar-title-line) - 40px) / 2 - var(--gallery-bar-icon-drop));
   }
   [data-gallery-bar-layout="mobile-primary"] > .mobile-bar-action:not(.page-gallery-bar__back) { grid-column: menu; }
   [data-gallery-bar-layout="mobile-primary"] > .page-gallery-bar__back { grid-column: back; }

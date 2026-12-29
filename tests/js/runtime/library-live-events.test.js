@@ -519,3 +519,19 @@ test('cover saves one after another are read at most once a second, together', (
   assert.deepEqual(calls.coverSaves, [['first'], ['second', 'third']]);
   assert.equal(calls.viewRefreshes, 0);
 });
+
+test('the page counts the changes that may concern a cover, and none while no stream or no server head exists', () => {
+  const { context } = load();
+  assert.equal(context.liveCoverChangesSeen(41), null, 'not started');
+
+  context.startLibraryLiveEvents(41);
+  const [source] = FakeEventSource.instances;
+  assert.equal(context.liveCoverChangesSeen(41), 0);
+  source.emit('change', { kinds: ['ratings'], refs: { album_keys: ['a'] } }, '42');
+  assert.equal(context.liveCoverChangesSeen(42), 0);
+  source.emit('change', { kinds: ['covers'], refs: { cover_album_keys: ['a'] } }, '43');
+  source.emit('change', { kinds: ['covers'], refs: {} }, '44');
+  source.emit('resync', {}, '45');
+  assert.equal(context.liveCoverChangesSeen(45), 3);
+  assert.equal(context.liveCoverChangesSeen(null), null, 'the server has no stream');
+});

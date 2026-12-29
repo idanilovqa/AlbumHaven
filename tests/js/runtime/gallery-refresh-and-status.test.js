@@ -10057,7 +10057,7 @@ test('request capture: an exact search outside the held window reads the window 
 function coverSaveGallery(size, { open = false } = {}) {
   const { context } = createContext();
   const albums = Array.from({ length: size }, (_unused, index) => ({ key: `album-${index}`, album_id: index + 1 }));
-  const calls = { reads: [], viewReloads: 0, shown: [], polls: 0, dropped: [] };
+  const calls = { reads: [], batches: [], viewReloads: 0, shown: [], polls: 0, dropped: [] };
   context.state.view.artist_groups = [{ artist: 'Artist', albums }];
   context.state.utility.loaded = false;
   context.state.ui.pendingInventoryMutationViewRefresh = false;
@@ -10076,7 +10076,12 @@ function coverSaveGallery(size, { open = false } = {}) {
       calls.reads.push([key, options.albumId, options.canonicalRefresh]);
       return { key, cover_ref: 'new', tracks: [{}] };
     },
-    showSavedAlbumCover: (key, album) => calls.shown.push([key, album.cover_ref]),
+    showSavedAlbumCovers: (covers) => calls.shown.push(...[...covers].map(([key, album]) => [key, album.cover_ref])),
+    fetch: async (url) => {
+      calls.batches.push(url);
+      const ids = url.split('?ids=')[1].split(',').map(Number);
+      return { ok: true, json: async () => ({ ok: true, covers: ids.map((id) => ({ album_id: id, cover_ref: `new-${id}` })) }) };
+    },
   });
   const reloads = () => context.state.ui.pendingInventoryMutationViewRefresh === true;
   return { context, calls, reloads };
@@ -10103,9 +10108,8 @@ test('a saved cover of an album the page does not hold reads nothing, and its ke
 });
 
 for (const [name, arrange, keys = ['album-0']] of [
-  ['more albums than the reload would read', () => {}, ['album-0', 'album-1']],
   ['a scan', (context) => { context.state.status = { scan_in_progress: true }; }],
-  ['a cover run', (context) => { context.state.status = { covers_in_progress: true }; }],
+  ['a scan during a cover run', (context) => { context.state.status = { scan_in_progress: true, covers_in_progress: true }; }],
   ['a view still loading', (context) => { context.state.busy = true; }],
   ['a tag edit still saving', (context) => { context.hasPendingTagEditViewMutations = () => true; }],
   ['a custom collection', (context) => { context.state.ui.nonAlbumCollectionName = 'Night'; }],
@@ -10118,6 +10122,236 @@ for (const [name, arrange, keys = ['album-0']] of [
     assert.deepEqual([calls.reads, calls.shown, reloads()], [[], [], true]);
   });
 }
+
+for (const size of [3, 30000]) {
+  test(`covers of several of ${size} albums cost one request, and no view`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(size);
+    await context.refreshAlbumsAfterCoverSave(['album-0', 'elsewhere', 'album-2']);
+    assert.deepEqual(calls.batches, ['/album-covers?ids=1,3']);
+    assert.deepEqual([calls.reads, calls.shown, reloads()], [[], [['album-0', 'new-1'], ['album-2', 'new-3']], false]);
+  });
+}
+
+test('the open album among several changed ones is read with its details, the others in one request', async () => {
+  const { context, calls, reloads } = coverSaveGallery(5, { open: true });
+  await context.refreshAlbumsAfterCoverSave(['album-0', 'album-1', 'album-2']);
+  assert.deepEqual([calls.batches, calls.reads], [['/album-covers?ids=2,3'], [['album-0', 1, true]]]);
+  assert.deepEqual([calls.shown, reloads()], [[['album-1', 'new-2'], ['album-2', 'new-3'], ['album-0', 'new']], false]);
+});
+
+test('one request names a hundred albums; one more loads the whole view', async () => {
+  for (const [changed, requests, whole] of [[100, 1, false], [101, 0, true]]) {
+    const { context, calls, reloads } = coverSaveGallery(200);
+    await context.refreshAlbumsAfterCoverSave(Array.from({ length: changed }, (_unused, index) => `album-${index}`));
+    assert.deepEqual([calls.batches.length, reloads()], [requests, whole], `${changed} changed albums`);
+  }
+});
+
+for (const [name, answer] of [
+  ['fails', { ok: false, json: async () => ({ ok: false }) }],
+  ['is an older server\'s', { ok: false, json: async () => { throw new Error('not JSON'); } }],
+  ['leaves an album out', { ok: true, json: async () => ({ ok: true, covers: [{ album_id: 1, cover_ref: 'new-1' }] }) }],
+]) {
+  test(`several changed covers whose answer ${name} load the whole view and draw nothing`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(3);
+    context.fetch = async () => answer;
+    await context.refreshAlbumsAfterCoverSave(['album-0', 'album-1']);
+    assert.deepEqual([calls.shown, reloads()], [[], true]);
+  });
+}
+
+test('several changed covers of which the page holds one without an id load the whole view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  delete context.state.view.artist_groups[0].albums[1].album_id;
+  await context.refreshAlbumsAfterCoverSave(['album-0', 'album-1']);
+  assert.deepEqual([calls.batches, reloads()], [[], true]);
+});
+
+// Status answers of one page around a cover run; the live stream counts `live.changes`.
+function coverRunPage(size, { liveStream = true } = {}) {
+  const page = coverSaveGallery(size);
+  const { context, calls } = page;
+  const live = { changes: 0 };
+  const answerCovers = context.fetch;
+  context.state.view.selected_artist = 'Artist';
+  context.state.status = {};
+  context.renderLibraryLoader = () => {};
+  Object.assign(context, {
+    liveCoverChangesSeen: () => (liveStream ? live.changes : null),
+    refreshCurrentViewAfterBackgroundCompletion: async () => { calls.viewReloads += 1; return true; },
+  });
+  let revision = 1;
+  async function status(running, { changed = false } = {}) {
+    if (changed) revision += 1;
+    const answer = { covers_in_progress: running, covers_outcome: running ? 'running' : 'completed',
+      covers_change_revision: revision, scan_in_progress: false, relations_in_progress: false, live_events_head: 1 };
+    context.fetch = async (url) => (String(url).startsWith('/album-covers')
+      ? answerCovers(url) : { ok: true, json: async () => answer });
+    await context.pollStatus();
+    await flushMicrotasks();
+  }
+  async function named(keys) {
+    live.changes += 1;
+    await context.refreshAlbumsAfterCoverSave(keys);
+  }
+  return { ...page, status, named };
+}
+
+for (const size of [3, 30000]) {
+  test(`a cover run over ${size} albums reads the changed ones once, at its end, and never the view`, async () => {
+    const { calls, reloads, status, named } = coverRunPage(size);
+    await status(false);
+    await status(true);
+    await named(['album-0']);
+    await named(['album-2', 'elsewhere']);
+    await status(true);
+    assert.deepEqual([calls.batches, calls.shown], [[], []], 'nothing is read while the run is on');
+    await status(false, { changed: true });
+    await status(false);
+    assert.deepEqual(calls.batches, ['/album-covers?ids=1,3']);
+    assert.deepEqual(calls.shown, [['album-0', 'new-1'], ['album-2', 'new-3']]);
+    assert.deepEqual([calls.viewReloads, reloads()], [0, false]);
+  });
+}
+
+// FTC-COVERS-076: a scan's second commit reaches the page after the reload that followed the scan, while its cover
+// search runs. The reload it asks for must not wait for the search's end: until then it refused every named cover.
+test('an inventory change during a cover run is shown at once, and the covers named later cost one request', async () => {
+  const { context, calls, reloads, status, named } = coverRunPage(3);
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+  await status(false);
+  await status(true);
+  context.requestLibraryChangeViewRefresh(6);
+  await status(true);
+  assert.deepEqual([calls.viewReloads, reloads()], [1, false], 'the change waits for the cover run');
+  await named(['album-0']);
+  await named(['album-1']);
+  await status(true);
+  await status(false, { changed: true });
+  await status(false);
+  assert.deepEqual(calls.batches, ['/album-covers?ids=1,2']);
+  assert.deepEqual([calls.reads, calls.viewReloads, reloads()], [[], 1, false]);
+});
+
+// Every other reload of the page after a change goes through this one call, so what it keeps, a reload during a cover
+// run keeps too: the scroll offset ('preserveScroll root window refresh asks the gallery to hold its scroll offset',
+// 'same-query preserve-scroll response retains mounted children for scroll deferral'), an open menu ('fetchAndRender
+// keeps an open gallery options menu through a background reconciliation'), typed text ('renderView preserves the
+// local draft query instead of overwriting it from the committed view') and the open album (asserted here).
+test('a reload during a cover run is the very reload an idle page makes', async () => {
+  const seen = [];
+  for (const running of [false, true]) {
+    const { context, status } = coverRunPage(3);
+    const reload = { options: [], openAlbumReads: 0 };
+    context.refreshCurrentViewAfterBackgroundCompletion = async (options) => { reload.options.push({ ...options }); return true; };
+    context.refreshOpenTrackModalAfterInventoryMutation = async () => { reload.openAlbumReads += 1; return true; };
+    await status(false);
+    await status(running);
+    context.requestLibraryChangeViewRefresh(6);
+    await status(running);
+    seen.push(reload);
+  }
+  assert.deepEqual(seen[0], { options: [{ preserveScroll: true, restartIfSameUrl: true }], openAlbumReads: 1 });
+  assert.deepEqual(seen[1], seen[0]);
+});
+
+// What the page shows or does must not turn the covers a search finds into view loads, one after another.
+for (const [name, during, atEnd, end] of [
+  ['at rest', () => {}, () => {}, { batches: 1, views: 0 }],
+  ['still loading a view', (context) => { context.state.busy = true; }, (context) => { context.state.busy = false; },
+    { batches: 1, views: 0 }],
+  ['saving a tag edit', (context) => { context.hasPendingTagEditViewMutations = () => true; },
+    (context) => { context.hasPendingTagEditViewMutations = () => false; }, { batches: 1, views: 0 }],
+  ['showing a custom collection', (context) => { context.state.ui.nonAlbumCollectionName = 'Night'; }, () => {},
+    { batches: 0, views: 1 }],
+]) {
+  for (const size of [100, 30000]) {
+    test(`100 covers found one by one among ${size} albums on a page ${name}: no view load during the search`, async () => {
+      const { context, calls, status, named } = coverRunPage(size);
+      context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+      await status(false);
+      await status(true);
+      during(context);
+      for (let found = 0; found < 100; found += 1) {
+        await named([`album-${found}`]);
+        await status(true);
+      }
+      assert.deepEqual([calls.batches.length, calls.reads.length, calls.viewReloads], [0, 0, 0], 'during the search');
+      atEnd(context);
+      await status(false, { changed: true });
+      await status(false);
+      await status(false);
+      assert.deepEqual({ batches: calls.batches.length, views: calls.viewReloads }, end);
+      assert.equal(calls.reads.length, 0);
+    });
+  }
+}
+
+test('other changes during a cover run load the view once each, and the covers found meanwhile none', async () => {
+  const { context, calls, status, named } = coverRunPage(30000);
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => true;
+  await status(false);
+  await status(true);
+  for (let found = 0; found < 60; found += 1) {
+    if (found % 20 === 10) context.requestLibraryChangeViewRefresh(found);
+    await named([`album-${found}`]);
+    await status(true);
+  }
+  assert.deepEqual([calls.batches.length, calls.viewReloads], [0, 3]);
+  await status(false, { changed: true });
+  await status(false);
+  assert.deepEqual([calls.batches.length, calls.reads.length, calls.viewReloads], [1, 0, 3]);
+});
+
+test('a cover run that changed only albums this page does not hold reads nothing', async () => {
+  const { calls, reloads, status, named } = coverRunPage(3);
+  await status(true);
+  await named(['elsewhere']);
+  await status(false, { changed: true });
+  await status(false);
+  assert.deepEqual([calls.batches, calls.reads, calls.viewReloads, reloads()], [[], [], 0, false]);
+});
+
+test('a cover run whose change arrives after its end is not answered with the whole view', async () => {
+  const { calls, status, named } = coverRunPage(3);
+  await status(true);
+  await status(false, { changed: true });
+  await named(['album-0', 'album-1']);
+  await status(false);
+  assert.deepEqual([calls.batches, calls.viewReloads], [['/album-covers?ids=1,2'], 0]);
+});
+
+test('a run\'s last album, named while the others are read, is read beside them without the view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(4);
+  const answerCovers = context.fetch;
+  let answer;
+  context.fetch = (url) => new Promise((resolve) => { answer = () => resolve(answerCovers(url)); });
+  const run = context.refreshAlbumsAfterCoverSave(['album-0', 'album-1']);
+  await context.refreshAlbumsAfterCoverSave(['album-3']);
+  answer();
+  await run;
+  assert.deepEqual([calls.shown, reloads()], [[['album-3', 'new'], ['album-0', 'new-1'], ['album-1', 'new-2']], false]);
+});
+
+test('a cover run that changed covers and named none loads the whole view once, one status answer later', async () => {
+  const { calls, status } = coverRunPage(3);
+  await status(false);
+  await status(true);
+  await status(false, { changed: true });
+  assert.equal(calls.viewReloads, 0);
+  await status(false);
+  await status(false);
+  assert.equal(calls.viewReloads, 1);
+});
+
+test('without a live stream a cover run that changed covers loads the whole view at its end', async () => {
+  const { calls, status } = coverRunPage(3, { liveStream: false });
+  await status(false);
+  await status(true);
+  await status(false, { changed: true });
+  await status(false);
+  assert.equal(calls.viewReloads, 1);
+});
 
 for (const [name, answer] of [
   ['fails', async () => { throw new Error('unreachable'); }],

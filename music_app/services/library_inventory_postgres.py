@@ -986,6 +986,7 @@ def _non_album_candidates_sql(
           {albums}.metadata -> 'cover_revision' as album_cover_revision,
           active_track_files.id as track_file_id,
           active_track_files.private_path,
+          {files}.file_volume_id || ':' || {files}.file_object_id as file_number,
           {files}.relative_path,
           {files}.file_size_bytes,
           {files}.modified_at,

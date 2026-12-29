@@ -100,7 +100,6 @@ test('mobile thin seek surface keeps touch dragging under player control', async
   await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/mobile-layout.css') });
   const timeline = page.getByRole('slider', { name: 'Seek' });
   await expect(timeline).toHaveCSS('touch-action', 'none');
-  await expect(timeline).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)');
 });
 
 for (const mode of ['docked', 'floating']) {

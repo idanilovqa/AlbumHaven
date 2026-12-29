@@ -37,7 +37,9 @@ from music_app.services.cover_refresh_planning import build_cover_refresh_jobs
 from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
 from music_app.services.cover_state import drop_in_memory_cover_payloads
 from music_app.services.exception_overrides import load_exception_overrides
-from music_app.services.library_album_index import publish_library_albums
+from music_app.services.library_album_index import (
+    LibraryAlbumIndex, library_album_index, merge_file_cache_entries, publish_library_albums,
+)
 from music_app.services.library_hydration import hydrate_library_state_from_disk
 from music_app.services.library_indexing import ScanCancelled, scan_library_file_cache
 from music_app.services.worker_library import COVERS_RUN_IN_WORKER_KEY
@@ -1461,6 +1463,65 @@ def hydrate_library_state_for_config(
         )
 
 
+# Rounds for the albums that own a repaired cover alone; each takes milliseconds and is lost only to a save in it.
+_REPAIRED_COVER_KEYED_TRIES = 5
+
+
+def _put_repaired_covers_in_place(
+    state: dict[str, object],
+    repaired: Mapping[str, Mapping[str, object]],
+    *,
+    library_state: Mapping[str, object],
+    scan_generation: int,
+) -> None:
+    """Show in `state` the covers a publication committed: only the albums that own one are built again. All of it is
+    prepared before the lock, which requests take; one saved cover grouped the whole library under it, about 20 s at
+    160k files. A manual cover save advances the scan generation under that lock and wins; a tag save in between
+    stays."""
+    from music_app.services.edit_state import index_with_new_entries, rebuild_affected_albums_in_state
+    from music_app.services.library import build_albums_from_file_cache
+
+    def raise_if_superseded():
+        if int(library_state.get("scan_generation") or 0) != scan_generation:
+            raise ScanCancelled()
+
+    separate_release_keys = set(state.get("separate_release_keys") or set())
+    for keyed_tries_left in range(_REPAIRED_COVER_KEYED_TRIES, -1, -1):
+        raise_if_superseded()
+        index = library_album_index(state)  # before the entries: a save between the two replaces the index
+        file_cache = state.get("file_cache") or {}
+        sources = {path: file_cache[path] for path in repaired if path in file_cache}
+        entries = {path: {**entry, **repaired[path]} for path, entry in sources.items()}
+        # The last round groups the whole library, which keeps the saves in between instead of starting again.
+        prepared = index_with_new_entries(
+            index, file_cache, entries, separate_release_keys) if keyed_tries_left else None
+        grouped_from = None
+        if prepared is None:
+            grouped_from = dict(file_cache)
+            prepared = LibraryAlbumIndex(
+                build_albums_from_file_cache({**grouped_from, **entries}, separate_release_keys), pausing=True)
+        with _CACHE_LOCK:
+            raise_if_superseded()
+            live = state.get("file_cache") or {}
+            if grouped_from is None:
+                if library_album_index(state) is not index or any(
+                    live.get(path) is not entry for path, entry in sources.items()
+                ):
+                    continue  # a save came in between: these few albums again
+                changed = set()
+            else:
+                changed = {path for path, entry in live.items() if entry is not grouped_from.get(path)}
+                changed |= grouped_from.keys() - live.keys()
+            if entries:
+                live = merge_file_cache_entries(
+                    state, {path: {**live[path], **repaired[path]} for path in entries if path in live})
+            if prepared is not index:
+                publish_library_albums(state, prepared.albums, index=prepared)
+            if changed:
+                rebuild_affected_albums_in_state(state, grouped_from, live, changed, separate_release_keys)
+            return
+
+
 def refresh_relation_views_for_state(
     library_state: dict[str, object],
     config: dict[str, object],
@@ -1555,12 +1616,10 @@ def refresh_relation_views_for_state(
             )
         )
     publication_generation = int(library_state.get("scan_generation") or 0)
-    repaired_cover_published = False
     # Inside a scan: the roots it walked, so old-root results never look current under newly saved roots.
     pinned_identity = target_state.get("scan_root_identity") if expected_scan_generation is not None else None
 
     def save_relation_snapshot() -> None:
-        nonlocal repaired_cover_published
         if scan_publication is not None:
             library_state[_SCAN_PUBLICATION_KEY] = scan_publication
         try:
@@ -1576,23 +1635,10 @@ def refresh_relation_views_for_state(
                 library_state.pop(_SCAN_PUBLICATION_KEY, None)
         repaired_entries = (committed_relation_state or {}).get("repaired_cover_entries")
         if isinstance(repaired_entries, dict) and repaired_entries:
-            from music_app.services.library import build_albums_from_file_cache
-
-            with _CACHE_LOCK:
-                # A manual Save advances the generation under this same lock.
-                # Its newer selection must survive even after this snapshot committed.
-                if int(library_state.get("scan_generation") or 0) != publication_generation:
-                    raise ScanCancelled()
-                current_entries = dict(target_state.get("file_cache") or {})
-                target_state["file_cache"] = {
-                    path: {**entry, **repaired_entries[path]} if path in repaired_entries else entry
-                    for path, entry in current_entries.items()
-                }
-                publish_library_albums(target_state, build_albums_from_file_cache(
-                    target_state["file_cache"],
-                    set(target_state.get("separate_release_keys") or set()),
-                ))
-                repaired_cover_published = True
+            _put_repaired_covers_in_place(
+                library_state if guarded_live_repair else target_state, repaired_entries,
+                library_state=library_state, scan_generation=publication_generation,
+            )
         if postgres_relation_projection:
             if not isinstance(committed_relation_state, dict) or not isinstance(
                 committed_relation_state.get("relation_views"),
@@ -1616,9 +1662,6 @@ def refresh_relation_views_for_state(
         with _CACHE_LOCK:
             if int(library_state.get("scan_generation") or 0) != expected_scan_generation:
                 raise ScanCancelled()
-            if repaired_cover_published:
-                library_state["file_cache"] = target_state["file_cache"]
-                publish_library_albums(library_state, target_state["albums"])
             for key in (
                 "relation_views",
                 "relations_in_progress",

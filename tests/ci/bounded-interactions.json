@@ -5180,6 +5180,30 @@
       }
     },
     {
+      "id": "js:runtime/gallery-refresh-and-status.js#readAlbumCovers",
+      "action": "Read the covers of the held albums a cover run or several cover saves changed: one request for at most 100 of them, at any gallery size",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#readAlbumCovers:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "affected-set",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/album-covers"
+        ],
+        "forbidden": [
+          "/view-data"
+        ]
+      }
+    },
+    {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation",
       "action": "Refresh the open artist tree after status polls: a moved tree revision reads it once; album-only work moves the inventory revision without reading it; a pending scope waits for its publication; a root tree held a window at a time (0374) re-reads only the window it holds, by rank",
       "entrypoints": [
@@ -12677,6 +12701,38 @@
       ],
       "workClass": "affected-set",
       "proof": "static"
+    },
+    {
+      "id": "py:routes/api_read_asgi_routes.py#album_covers",
+      "action": "Serve GET /album-covers: the covers of at most 100 named albums, in one read by primary key",
+      "entrypoints": [
+        "py:music_app/routes/api_read_asgi_routes.py#album_covers:route:GET /album-covers"
+      ],
+      "owners": [
+        "music_app/routes/api_read_asgi_routes.py",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "selected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "scanned_rows": 30
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
+      "rollback": "Remove the route; a page whose changed covers it cannot read loads its whole view, as before it."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#album_details",
@@ -22051,7 +22107,7 @@
     },
     {
       "id": "py:services/stall_watch.py#StallWatch._run",
-      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms with thread stacks (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
+      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms once it is over, with where each thread was (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
       "entrypoints": [
         "py:music_app/services/stall_watch.py#StallWatch._run:background:thread"
       ],

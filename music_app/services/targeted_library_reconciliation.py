@@ -104,6 +104,7 @@ class TargetedLibraryReconciler:
         publication_guard: object = _DEFAULT_PUBLICATION_GUARD,
         reuse_unchanged_entries: bool = False,
         publish_unchanged: bool = True,
+        publish_only_changes: bool = False,
         interrupted: Callable[[], bool] | None = None,
         require_stable_writes: bool = True,
     ) -> TargetedReconciliationResult:
@@ -113,6 +114,11 @@ class TargetedLibraryReconciler:
         slice 5): when every file's stored size and mtime already match the disk and nothing was deleted or
         moved, nothing is published (health "unchanged"). The app's own saves publish before they release their
         media-write reservation, which this pass waits for, so their watcher events end here.
+
+        ``publish_only_changes=True`` (with ``reuse_unchanged_entries``, without moves; the catch-up of a whole
+        root) hands over only the files whose entry differs from the stored one, its folder's cover included, and the
+        stored files that are gone. The publication reads the other files of their albums itself, as for one watched
+        file. Handing over a whole root rebuilt all of its albums under the inventory lock.
 
         ``require_stable_writes=False`` (a root added in Settings, owner 2026-12-01): no watcher event says
         its files are being written, so the stable-size sampling a watcher event needs is skipped."""
@@ -480,14 +486,30 @@ class TargetedLibraryReconciler:
             )
             from music_app.services.edit_tag_timings import collect_persistence_stages
 
+            changes: dict[str, object] = {
+                "active_file_entries": active_entries,
+                "deleted_paths": tuple(dict.fromkeys(str(path) for path in deleted_paths)),
+                "deleted_subtrees": tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
+            }
+            if publish_only_changes:
+                gone = self._repository.load_subtree_files_to_mark_missing(source_subtrees, set(active_entries))
+                spellings = {path.casefold() for path in active_entries}
+                changes = {
+                    "active_file_entries": {
+                        path: entry for path, entry in active_entries.items() if entry != persisted_entries.get(path)
+                    },
+                    "deleted_paths": tuple(dict.fromkeys((*changes["deleted_paths"], *gone))),
+                    # A file the pass saw under another spelling was renamed; any other that exists now came back.
+                    "still_deleted": lambda path: path.casefold() in spellings or not os.path.lexists(path),
+                }
+            nothing_changed = publish_only_changes and not any(
+                changes[name] for name in ("active_file_entries", "deleted_paths"))
             read_ms = (perf_counter() - pass_started) * 1000
             persist_started = perf_counter()
             with collect_persistence_stages() as persistence_stages:
-              persisted = self._repository.persist_targeted_inventory_mutation(
+              persisted = {} if nothing_changed else self._repository.persist_targeted_inventory_mutation(
                   root_id=root_id,
-                  active_file_entries=active_entries,
-                  deleted_paths=tuple(dict.fromkeys(str(path) for path in deleted_paths)),
-                  deleted_subtrees=tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
+                  **changes,
                   moves=tuple(normalized_moves),
                   caller="reconciliation",
                   **(

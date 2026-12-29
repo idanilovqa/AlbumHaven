@@ -202,6 +202,33 @@ for (const width of [360, 390, 412, 768]) {
   });
 }
 
+test('the menu icon and the arrow stand level with the title on every screen', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, 'index.html');
+  // Library State draws its button without an icon here.
+  const screens = Object.entries(SCREENS).filter(([name, screen]) => !screen.template && screen.lead && name !== 'Library State').map(([name, screen]) => [name, screen.html]);
+  const off = await page.evaluate((list) => {
+    const host = document.getElementById('host');
+    const middles = {};
+    for (const [name, html] of list) {
+      host.innerHTML = html;
+      const title = [...document.querySelectorAll('[data-title]')].find((element) => element.getClientRects().length);
+      const text = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
+      const box = text.parentElement;
+      const mark = document.createElement('span'); mark.style.cssText = 'display:inline-block;width:0;height:1ex';
+      const line = document.createElement('span'); text.before(line); line.append(mark, text);
+      const letters = mark.getBoundingClientRect();
+      const middle = letters.top + letters.height / 2;
+      line.replaceWith(text);
+      const icons = [...box.closest('[data-gallery-bar]').querySelectorAll(':scope > :is(.mobile-bar-action, .page-gallery-bar__back) svg')].filter((icon) => icon.getClientRects().length);
+      const far = icons.map((icon) => icon.getBoundingClientRect()).map((icon) => icon.top + icon.height / 2 - middle).filter((distance) => Math.abs(distance) > 1);
+      if (!icons.length || far.length) middles[name] = far;
+    }
+    return middles;
+  }, screens);
+  expect(off).toEqual({});
+});
+
 test('the text never moves in any frame while the screens change, forth and back', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, 'index.html');

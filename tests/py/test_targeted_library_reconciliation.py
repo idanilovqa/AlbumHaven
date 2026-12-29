@@ -2226,6 +2226,31 @@ def _worker_watch_reconciler(tmp_path, *, stale: str = ""):
     return reconciler, repository, read_paths, album
 
 
+def test_a_catch_up_asks_for_chosen_covers_only_when_it_publishes(tmp_path, monkeypatch):
+    """Its read is the entries' own. The publication looks for the covers of the files it changes; an idle catch-up,
+    which has none, asks nothing."""
+    reconciler, repository, read_paths, album = _worker_watch_reconciler(tmp_path, stale="01.flac")
+    stored_at_first, published, loaded = repository.load_file_entries, {}, []
+    monkeypatch.setattr(repository, "load_file_entries", lambda paths: loaded.append(set(paths)) or {
+        **stored_at_first(paths), **{path: entry for path, entry in published.items() if path in paths}})
+    monkeypatch.setattr(repository, "load_folder_entries", lambda *_args, **_options: pytest.fail("asked for covers"))
+    monkeypatch.setattr(repository, "load_subtree_files_to_mark_missing", lambda *_args: (), raising=False)
+
+    def catch_up():
+        return reconciler.reconcile(_request(paths=(album,), deleted_subtrees=(album,)), reuse_unchanged_entries=True,
+                                    publish_only_changes=True, require_stable_writes=False)
+
+    catch_up()
+    assert read_paths == [album / "01.flac"]
+    [publication] = repository.calls
+    assert publication["touches_user_covers"] is True
+    published.update(publication["active_file_entries"])
+
+    catch_up()
+    assert len(repository.calls) == 1 and read_paths == [album / "01.flac"], "the second catch-up was not idle"
+    assert loaded == [{str(album / "01.flac"), str(album / "02.flac")}] * 2
+
+
 def test_a_watcher_event_for_an_already_published_write_publishes_nothing(tmp_path):
     """Background worker slice 5: the worker's watcher cannot see web's in-process save suppression, so an event
     the app's own save caused finds every file's stored size and mtime already current and publishes nothing."""

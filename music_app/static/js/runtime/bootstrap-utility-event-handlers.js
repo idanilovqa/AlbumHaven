@@ -72,6 +72,11 @@ async function handleUtilityBootstrapClick(event) {
     });
     return;
   }
+  if (event.target.closest('[data-reload-changed-tag-editor-album="1"]')) {
+    event.preventDefault();
+    reloadChangedTagEditorAlbum();
+    return;
+  }
   const restoreCueSource = event.target.closest('[data-restore-cue-source="1"]');
   if (restoreCueSource) {
     event.preventDefault();

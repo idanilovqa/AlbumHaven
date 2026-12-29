@@ -1379,9 +1379,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # The album's own songs numbered again at a release song's place (1, 2 after the last track) follow the last
         # track; only with a certain pairing.
     if quality in ("order_exact", "reordered"):
-        paired_ids = {int(local.get("track_id") or 0) for _disc, _number, local, _remote in pairs} | set(
-            pairing_by_file(album))
-        held = shared & {(disc, number) for disc, number, _local, _remote in pairs}
+        by_file = pairing_by_file(album)
+        paired_ids = {int(local.get("track_id") or 0) for _disc, _number, local, _remote in pairs} | set(by_file)
+        # A release song's place also where only the stored pairing names its files (copies titled apart).
+        held = shared & ({(disc, number) for disc, number, _local, _remote in pairs} | {
+            (int(entry["disc_number"]), int(entry["track_number"])) for entry in by_file.values()})
         for disc, number, proposed, track_id in _shared_renumbers(album, paired_ids, held):
             add("track_number", disc, number, str(number), str(proposed), "disc_track_number", track_id=track_id)
     # A proposal at a place no single tagged track holds (an untagged file's, from its name) names its file.

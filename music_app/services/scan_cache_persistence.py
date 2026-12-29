@@ -1301,7 +1301,7 @@ class PostgresScanCacheAdapter:
         ranges = _folder_ranges(("", folder) for folder in gone_folders)
         with self._connect_to_database() as connection:
             rows = [_row_mapping(row) for row in connection.execute(_load_folder_entries_sql(), {
-                "source": _SOURCE, "paths": sorted(paths), "touched_paths": sorted({*paths, *gone_paths}),
+                "source": _SOURCE, "paths": sorted(paths), "gone_paths": sorted(gone_paths),
                 "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
             }).fetchall()]
         entries = dict(
@@ -10983,7 +10983,7 @@ def _load_file_entry_page_sql() -> str:
 
 def _load_file_entries_sql(
     *, targeted_albums: bool = False, targeted_paths: bool = False, cover_changed_after: bool = False,
-    lost_text_candidates: bool = False,
+    lost_text_candidates: bool = False, with_user_cover_choice: bool = False,
 ) -> str:
     album_filter = (
         "and library.local_albums.album_key = any(%(album_keys)s::text[]) __TARGETED_FILES__"
@@ -11011,6 +11011,8 @@ def _load_file_entries_sql(
         " and library.local_albums.metadata ? 'selected_covers'"
         " then library.local_albums.metadata end as album_metadata,"
     )
+    if with_user_cover_choice:
+        album_metadata_selection += f" ({_keeps_local_user_cover_sql('library.local_albums')}) as keeps_user_cover,"
     sql = """
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -11109,12 +11111,40 @@ def _load_file_entries_sql(
 
 
 def _load_folder_entries_sql() -> str:
-    """The stored entries at %(paths)s, each with ``touches_user_covers``; one row without a path when none is stored."""
+    """The stored entries at %(paths)s, each with ``touches_user_covers``; one row without a path when none is stored.
+    The entries' own rows answer for their albums. Only a file they do not hold is looked up, by key: one at a path
+    or in a folder that is gone, or one marked missing. The difference is asked as one set, which the planner hashes or
+    sorts at any size; ``not in`` or ``not exists`` could read all the entries again for every file."""
     return f"""
         with stored as materialized (
-          {_load_file_entries_sql(targeted_paths=True).rstrip().removesuffix(";")}
+          {_load_file_entries_sql(targeted_paths=True, with_user_cover_choice=True).rstrip().removesuffix(";")}
         ), chosen as materialized (
-          select exists({_load_kept_user_covers_sql(by_files=True)}) as touches_user_covers
+          select exists(select 1 from stored where stored.keeps_user_cover) or exists(
+            select 1
+            from (
+              (
+                select asked.path from unnest(%(paths)s::text[] || %(gone_paths)s::text[]) as asked(path)
+                union all
+                select file.private_path
+                from unnest(%(lower_bounds)s::text[], %(upper_bounds)s::text[]) as subtree(lower_bound, upper_bound)
+                {_FILES_IN_RANGE.format(ranges="subtree")}
+              )
+              except
+              select stored.private_path from stored
+            ) unread(path)
+            cross join lateral (
+              select files.track_id from library.local_track_files files where files.private_path = unread.path offset 0
+            ) file
+            cross join lateral (
+              select tracks.album_id from library.local_tracks tracks where tracks.id = file.track_id offset 0
+            ) track
+            cross join lateral (
+              select albums.library_id, albums.cover_path, albums.metadata
+              from library.local_albums albums where albums.id = track.album_id offset 0
+            ) album
+            where album.library_id = {_BOOTSTRAP_LIBRARY_ID_SQL}
+              and {_keeps_local_user_cover_sql("album")}
+          ) as touches_user_covers
         )
         select chosen.touches_user_covers, stored.* from chosen left join stored on true;
     """
@@ -11333,6 +11363,15 @@ def _followed_cover_metadata_sql(existing_album: str, incoming_cover_path: str, 
 _USER_COVER_BATCH = 100
 
 
+def _keeps_local_user_cover_sql(album: str) -> str:
+    """The album keeps a local user choice (ordered, or a legacy user selection) that names a file, shown or absent."""
+    return f"""nullif({album}.metadata ->> 'remote_cover_url', '') is null
+          and case when {_has_ordered_cover_selection_sql(f"{album}.metadata")}
+            then {album}.metadata -> 'selected_covers' -> 0 ->> 'kind' = 'local'
+            else {album}.metadata ->> 'cover_selection_origin' = 'user'
+              and (nullif({album}.cover_path, '') is not null or {album}.metadata ? 'absent_cover') end"""
+
+
 def _load_kept_user_covers_sql(*, by_files: bool = False, batched: bool = False) -> str:
     """These albums' kept local user choices (ordered, or a legacy user selection) that name a file, shown or absent.
     ``by_files``: of the albums that hold a file at one of these paths or in one of these folders, with the paths of
@@ -11368,11 +11407,7 @@ def _load_kept_user_covers_sql(*, by_files: bool = False, batched: bool = False)
         where owner.owner_key = 'local-bootstrap-owner'
           and lib.name = 'Local Library' and lib.library_kind = 'local'
           and {chosen}
-          and nullif(album.metadata ->> 'remote_cover_url', '') is null
-          and case when {_has_ordered_cover_selection_sql("album.metadata")}
-            then album.metadata -> 'selected_covers' -> 0 ->> 'kind' = 'local'
-            else album.metadata ->> 'cover_selection_origin' = 'user'
-              and (nullif(album.cover_path, '') is not null or album.metadata ? 'absent_cover') end
+          and {_keeps_local_user_cover_sql("album")}
           {batch_filter}
         {next_batch}
     """

@@ -6,6 +6,7 @@ has a second picture beside its songs, so a scan always has another cover to off
 """
 from concurrent.futures import ThreadPoolExecutor
 import errno
+import json
 import os
 import shutil
 import threading
@@ -452,3 +453,66 @@ def test_live_songs_that_arrive_in_an_album_leave_its_chosen_cover(chosen, selec
         assert connection.execute(
             "select count(*) as songs from library.local_tracks where album_id = %s", (before["id"],),
         ).fetchone()["songs"] == 2
+
+
+_ORDERED = {"selected_covers_revision": 1,
+            "selected_covers": [{"selection_id": "a", "kind": "local", "path": "N:/Generated/cover.jpg"}]}
+_REMOTE = {"selection_id": "b", "kind": "remote", "url": "https://example.test/cover.jpg"}
+
+
+@pytest.mark.parametrize(("metadata", "keeps"), [
+    ({}, False),
+    ({"cover_selection_origin": "automatic"}, False),
+    ({"cover_selection_origin": "user"}, True),
+    ({"cover_selection_origin": "user", "absent_cover": {"path": "N:/Generated/cover.jpg"}}, True),
+    ({"cover_selection_origin": "user", "remote_cover_url": "https://example.test/cover.jpg"}, False),
+    (_ORDERED, True),
+    ({**_ORDERED, "selected_covers": []}, False),
+    # Only the main cover counts: a chosen second artbox is not what a pass proves.
+    ({**_ORDERED, "selected_covers": [_REMOTE, *_ORDERED["selected_covers"]]}, False),
+], ids=["no_choice", "automatic", "chosen", "absent", "remote", "ordered", "ordered_none", "second_artbox_only"])
+def test_live_the_read_of_a_passs_entries_finds_the_choices_the_proof_would_ask_for(
+    watcher_repair_inventory, metadata, keeps,  # noqa: F811
+):
+    from music_app.services.scan_cache_persistence import _folder_ranges, _user_cover_batch
+
+    fixture = watcher_repair_inventory
+    album, other, missing = (
+        fixture.entry(f"Owner/{name}/01.flac", album=name)["path"] for name in ("Chosen", "Other", "Missing"))
+    fixture.seed(*(fixture.entry(f"Owner/{name}/01.flac", album=name) for name in ("Chosen", "Other", "Missing")))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(
+            """update library.local_albums set cover_path = %s, metadata = metadata || %s::jsonb
+               where title in ('Chosen', 'Missing')""",
+            (None if "absent_cover" in metadata else "N:/Generated/cover.jpg", json.dumps(metadata)))
+        connection.execute(
+            """update library.local_track_files set scan_cache_stale = true,
+                 metadata = jsonb_set(metadata, '{scan_cache,stale}', 'true') where private_path = %s""", (missing,))
+    unknown, root = str(Path(other).with_name("02.flac")), fixture.roots[0]["path"]
+
+    def folder(path):
+        return str(Path(path).parent)
+
+    for paths, gone_paths, gone_folders, expected in (
+        ((), (), (), False),
+        ((unknown,), (), (), False),
+        ((other,), (), (), False),
+        ((album,), (), (), keeps),
+        ((missing,), (), (), keeps),  # its file is back, its stored row still says missing
+        ((unknown,), (album,), (), keeps),  # moved out of the album
+        ((unknown,), (other,), (), False),
+        ((unknown,), (), (folder(album),), keeps),
+        ((other,), (), (folder(missing),), keeps),
+        ((unknown,), (), (folder(other),), False),
+        ((album, other, missing), (), (root,), keeps),
+        ((other,), (), (root,), keeps),
+    ):
+        entries, found = fixture.adapter.load_folder_entries(
+            set(paths), gone_paths=gone_paths, gone_folders=gone_folders)
+        ranges = _folder_ranges(("", gone) for gone in gone_folders)
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            asked = _user_cover_batch(connection, 0, by_files=True, params={
+                "touched_paths": [*paths, *gone_paths],
+                "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"]})
+        assert (found, bool(asked)) == (expected, expected), (paths, gone_paths, gone_folders)
+        assert entries == fixture.adapter.load_file_entries(set(paths))

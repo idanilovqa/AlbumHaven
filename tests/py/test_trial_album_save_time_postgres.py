@@ -1,7 +1,8 @@
 """Trial only, never merged: what reading each file's own tags before a save costs a save of a whole album.
 
-30 MP3 files of about 6 MB with a 1 MB picture, the app's save route, a real database. The saves alternate between
-the app as it is and the same app without the read, in one process and so on one processor. The rule, written before
+30 MP3 files of about 6 MB, once with a 1 MB picture each and once without, the app's save route, a real database.
+The saves alternate between the app as it is ("with") and as it was before the change ("without": no read before the
+save, and the check after it loads the picture), in one process and so on one processor. The rule, written before
 this run, over 60 pairs after two that do not count, difference = with - without the read:
 slower: at least 40 pairs slower and their median at least +10 ms. No slowdown found: the median within 10 ms and
 fewer than 40 pairs slower. Everything else: not decided.
@@ -23,7 +24,7 @@ pytestmark = pytest.mark.real_media_write_reservations
 FILES, PAIRS = 30, 60
 
 
-@pytest.fixture
+@pytest.fixture(params=[1_000_000, 0], ids=["with pictures", "without pictures"])
 def album(request, monkeypatch):
     write = rows._write_mp3
     monkeypatch.setattr(rows, "TITLES", tuple(f"Song {number:02}" for number in range(1, FILES + 1)))
@@ -36,9 +37,10 @@ def album(request, monkeypatch):
             sound = base_audio.read_bytes()
             longer.write_bytes(sound * (6_000_000 // len(sound)))
         entry = write(longer, path, title=title, number=number)
-        tags = ID3(path)
-        tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="", data=bytes(1_000_000)))
-        tags.save(path)
+        if request.param:
+            tags = ID3(path)
+            tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="", data=bytes(request.param)))
+            tags.save(path)
         stat = Path(path).stat()
         return {**entry, "mtime": stat.st_mtime, "size": stat.st_size}
 
@@ -47,7 +49,7 @@ def album(request, monkeypatch):
 
 
 def test_trial_a_save_of_a_whole_album_with_and_without_the_read(album, monkeypatch):
-    from music_app.services import edit_workflows
+    from music_app.services import edit_workflows, metadata
     from music_app.services.held_tags import HeldTags
     from music_app.services.save_tasks import save_task_result
 
@@ -65,7 +67,11 @@ def test_trial_a_save_of_a_whole_album_with_and_without_the_read(album, monkeypa
     def no_read(jobs, _workers):
         return edit_workflows.HeldTagsByPath({path: HeldTags({}, dict(repairs)) for path, _entry, repairs in jobs})
 
+    read_back = metadata.open_written_tags
+
     def save(number, reading):
+        monkeypatch.setattr(
+            metadata, "open_written_tags", read_back if reading else lambda path: metadata.open_tag_file(path, easy=True))
         monkeypatch.setattr(edit_workflows, "read_held_tags", timed_read if reading else no_read)
         began = time.perf_counter()
         status, payload, _elapsed = _post_edit(album, {path: {"genre": f"Genre {number}"} for path in paths})

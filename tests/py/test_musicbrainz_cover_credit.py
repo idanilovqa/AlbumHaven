@@ -268,16 +268,26 @@ def test_album_details_names_each_covered_tracks_original_band_by_disc_and_track
 
 
 def test_a_band_playing_its_own_song_is_never_shown_as_a_cover_of_itself():
+    from music_app.services.album_details import _attach_album_detail_track_rows
     from music_app.services.library_browse_postgres import _apply_musicbrainz_track_covers
 
-    covers = [{"disc_number": "1", "track_number": str(number), "original_artist": "Ironvale"} for number in (1, 2)]
-    rows = [{"disc_number": 1, "track_number": 1, "artist": "ironvale"}, {"disc_number": 1, "track_number": 2, "artist": "Harrow Lane"}]
+    def bands_shown(album_artist, *track_artists):
+        """The band after each track's title, on the rows Album Details itself makes of the album's tracks."""
+        numbers = range(1, len(track_artists) + 1)
+        album = _attach_album_detail_track_rows({
+            "album_artist": album_artist,
+            "tracks": [{"path": f"{number}.flac", "title": f"Song {number}", "artist": artist, "disc_number": 1,
+                        "track_number": number} for number, artist in zip(numbers, track_artists)],
+            "musicbrainz_release": {"track_covers": [
+                {"disc_number": "1", "track_number": str(number), "original_artist": "Ironvale"} for number in numbers]},
+        })
+        return [row.get("cover_of_artist") for row in _apply_musicbrainz_track_covers(album)["track_rows"]]
 
-    shown = _apply_musicbrainz_track_covers({"musicbrainz_release": {"track_covers": covers}, "track_rows": rows})
-    assert [row.get("cover_of_artist") for row in shown["track_rows"]] == [None, "Ironvale"]
-    own = _apply_musicbrainz_track_covers({"artist": "Ironvale", "musicbrainz_release": {"track_covers": covers},
-                                           "track_rows": [{"disc_number": 1, "track_number": 1}]})
-    assert "cover_of_artist" not in own["track_rows"][0]
+    assert bands_shown("Ironvale", "Ironvale", "Ironvale feat. Harrow Lane", None) == [None, None, None]
+    assert bands_shown("Harrow Lane", "Harrow Lane") == ["Ironvale"]
+    # On a compilation each track's own artist tells.
+    assert bands_shown("Various Artists", "ironvale", "Ironvale feat. Harrow Lane", "Harrow Lane") == [
+        None, None, "Ironvale"]
 
 
 def test_status_reads_the_first_pass_from_this_process_and_opens_no_connection(monkeypatch):

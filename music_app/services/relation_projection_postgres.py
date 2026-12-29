@@ -1868,18 +1868,11 @@ INVENTORY_LOCK_CALLERS = (
 )
 
 
-def inventory_publication_advisory_lock_sql(
-    *, shared: bool = False, caller: str = "unnamed", with_relations: bool = False,
-) -> str:
-    """``with_relations`` then takes the relation projection's lock too, in the same statement."""
+def inventory_publication_advisory_lock_sql(*, shared: bool = False, caller: str = "unnamed") -> str:
     if caller not in INVENTORY_LOCK_CALLERS:
         raise ValueError("Unknown caller of the inventory publication lock.")
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
-    relations = f", {_RELATION_PROJECTION_LOCK}" if with_relations else ""
-    return f"select {lock}(hashtext('album-haven:local-inventory-publication')){relations} /* {caller} */;"
-
-
-_RELATION_PROJECTION_LOCK = "pg_advisory_xact_lock(hashtextextended('album-haven:local-relation-projection', 0))"
+    return f"select {lock}(hashtext('album-haven:local-inventory-publication')) /* {caller} */;"
 
 
 def relation_projection_advisory_lock_sql() -> str:

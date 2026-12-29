@@ -45,7 +45,13 @@ from music_app.services.musicbrainz_cover_credits_postgres import (
     WORK_ORIGINALS_BATCH,
     store_recording_works,
 )
-from music_app.services.musicbrainz_evidence import has_non_latin_letters
+from music_app.services.musicbrainz_evidence import (
+    SPECIAL_PURPOSE_ARTISTS,
+    collaboration_participants,
+    fold,
+    has_non_latin_letters,
+    title_agreement,
+)
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import (
@@ -451,6 +457,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 if album_ids:
                     connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
                         "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
+                    _store_certain_album_artists(connection, album_ids, observed)
                     # An album decided as one file holding its whole release: its file is measured in the
                     # background to find the gaps between its songs (one_file_levels_jobs).
                     from music_app.services.one_file_levels_jobs import queue_one_file_levels
@@ -1835,6 +1842,84 @@ _FILE_SPLIT_ALBUMS_BY_RELEASE = """
     delete from library.local_album_artist_suggestions suggestions using filed
     where suggestions.library_id = filed.library_id and suggestions.album_key = filed.album_key
 """
+
+# The looked-up albums whose release is certain, in exact order and credited to one artist, while their own artist
+# has no MusicBrainz match: that credit is the album's identity, never its artist's (two albums decide an artist).
+_CERTAIN_ALBUM_CREDITS = """
+    select albums.library_id, albums.album_key, albums.title, releases.title as release_title,
+           credited.artist_mbid::text as artist_mbid, remote.canonical_name, decisions.release_mbid::text as release_mbid,
+           releases.artist_credit -> 0 ->> 'name' as credited_name,
+           coalesce(nullif(btrim(albums.metadata ->> 'album_artist'), ''), local_artists.name) as local_name
+    from library.local_albums albums
+    join library.local_album_musicbrainz_releases decisions
+      on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+     and decisions.state = 'release' and decisions.decision_source = 'automatic'
+     and decisions.certainty_tier is null and decisions.match_quality = 'order_exact'
+    join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+    cross join lateral (select (releases.artist_credit -> 0 ->> 'artist_mbid')::uuid as artist_mbid) credited
+    join integration.musicbrainz_artists remote on remote.mbid = credited.artist_mbid
+    left join library.local_artists local_artists
+      on local_artists.library_id = albums.library_id and local_artists.id = albums.artist_id
+    left join library.local_album_artist_identities identities
+      on identities.library_id = albums.library_id and identities.album_key = albums.album_key
+    where albums.id = any(%(album_ids)s::bigint[]) and jsonb_array_length(releases.artist_credit) = 1
+      -- With its identity stored, the album is looked up as that artist's.
+      and case when identities.album_key is null then decisions.artist_mbid is null
+               else identities.decision_source = 'automatic' and identities.evidence ? 'certain_album' end
+"""
+# An album no longer certain, or certain of another artist, loses or changes what its release gave it; an identity
+# chosen by hand or found by the artist's own check is never touched.
+_REPLACE_CERTAIN_ALBUM_ARTISTS = """
+    with wanted as (
+      select * from jsonb_to_recordset(%(rows)s::jsonb)
+        as rows(library_id bigint, album_key text, artist_mbid uuid, release_mbid uuid, tag_differs boolean)
+    ), removed as (
+      delete from library.local_album_artist_identities identities
+      using library.local_albums albums
+      where albums.id = any(%(album_ids)s::bigint[])
+        and identities.library_id = albums.library_id and identities.album_key = albums.album_key
+        and identities.decision_source = 'automatic' and identities.evidence ? 'certain_album'
+        and not exists (select 1 from wanted where wanted.library_id = identities.library_id
+                                               and wanted.album_key = identities.album_key)
+    )
+    insert into library.local_album_artist_identities as identities (
+      library_id, album_key, artist_mbid, decision_source, evidence, tag_differs, matcher_version, created_at, updated_at)
+    select library_id, album_key, artist_mbid, 'automatic',
+           jsonb_build_object('method', 'release', 'release_mbid', release_mbid, 'certain_album', true), tag_differs,
+           %(matcher_version)s, %(observed_at)s, %(observed_at)s
+    from wanted
+    on conflict (library_id, album_key) do update
+    set artist_mbid = excluded.artist_mbid, evidence = excluded.evidence, tag_differs = excluded.tag_differs,
+        matcher_version = excluded.matcher_version, updated_at = excluded.updated_at
+    where identities.decision_source = 'automatic' and identities.evidence ? 'certain_album'
+      and (identities.artist_mbid, identities.evidence, identities.tag_differs)
+          is distinct from (excluded.artist_mbid, excluded.evidence, excluded.tag_differs)
+"""
+
+
+def names_album_artist(row: dict[str, object]) -> bool:
+    """Whether a certain album's one credited artist is the album's own: a real artist, on a release titled as the
+    album is, and not one of several the album's tag joins ("Ada North & Fen Ash" keeps both names)."""
+    if str(row["artist_mbid"]) in SPECIAL_PURPOSE_ARTISTS:
+        return False
+    names = {fold(row.get(key)) for key in ("canonical_name", "credited_name")} - {""}
+    if fold(row.get("local_name")) not in names and names & {
+            fold(part) for part in collaboration_participants(row.get("local_name"))}:
+        return False
+    return title_agreement(row.get("title"), row.get("release_title"), tuple(
+        str(row[key]) for key in ("local_name", "canonical_name") if row.get(key))) is not None
+
+
+def _store_certain_album_artists(connection, album_ids: list[int], observed: datetime) -> None:
+    """The looked-up albums' own artist identities from their certain releases: two keyed statements."""
+    found = [_row_mapping(row) for row in connection.execute(_CERTAIN_ALBUM_CREDITS, {"album_ids": album_ids}).fetchall()]
+    rows = [{**{key: row[key] for key in ("library_id", "album_key", "artist_mbid", "release_mbid")},
+             "tag_differs": fold(row.get("local_name")) != fold(row.get("canonical_name"))}
+            for row in found if names_album_artist(row)]
+    connection.execute(_REPLACE_CERTAIN_ALBUM_ARTISTS, {
+        "rows": json.dumps(rows), "album_ids": album_ids, "observed_at": observed,
+        "matcher_version": RELEASE_MATCHER_VERSION})
+
 
 _LOOKED_UP_ALBUMS = """
     select albums.id, albums.library_id, albums.album_key, unlinks.album_key is not null as unlinked

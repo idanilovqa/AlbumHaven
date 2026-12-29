@@ -163,3 +163,77 @@ def test_a_split_artists_album_whose_files_are_all_gone_is_never_looked_up(monke
 
     assert "Elsewhere" not in seen
     assert _state(setup_url) == (None, None, 2)
+
+
+def _certain(credit, *, name="Other", title="Elsewhere", signals=("durations", "track_count", "track_list"),
+             quality="order_exact", joined=False):
+    """Elsewhere is ``title``, credited to ``credit``, its tracks paired as ``quality``."""
+    def outcome(context):
+        result = _found(credit)(context)
+        for album in result["albums"]:
+            if album["local_title"] == "Elsewhere":
+                album.update(signals=list(signals), edition={
+                    "match_quality": quality, "track_pairing": [], "track_order_differs": quality != "order_exact",
+                    "unpaired_release_positions": [], "track_order_cause": None, "file_runs": [],
+                    "no_matching_edition": False})
+        for release in (result.get("releases") or {}).values():
+            release["title"] = title
+            one = {"name": name, "artist_mbid": credit, "join_phrase": " & " if joined else ""}
+            release["artist_credit"] = [one, {**one, "name": "Fen Ash", "join_phrase": ""}] if joined else [one]
+        return result
+    return outcome
+
+
+def _unmatched(setup_url, ids, name="Other"):
+    """The album's artist has no MusicBrainz match."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_artist_musicbrainz_matches set state = 'per_album', artist_mbid = null"
+                           " where local_artist_id = %s", (ids["other"],))
+        connection.execute("update library.local_artists set name = %s where id = %s", (name, ids["other"]))
+        connection.commit()
+
+
+def test_a_certain_album_of_an_unmatched_artist_is_its_releases_artists_and_follows_that_release(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _unmatched(setup_url, ids)
+
+    _run(monkeypatch, repository, ids, _certain(OTHER))
+    assert _state(setup_url)[1] == (OTHER, "automatic", "release")
+    # Looked up again, now as that artist's album: it stays.
+    _run(monkeypatch, repository, ids, _certain(OTHER), at=NOW + timedelta(days=1))
+    assert _state(setup_url)[1] == (OTHER, "automatic", "release")
+    # No longer certain: the identity it gave ends.
+    _run(monkeypatch, repository, ids, _certain(OTHER, signals=("track_count", "track_list", "closest_edition")),
+         at=NOW + timedelta(days=2))
+    assert _state(setup_url)[1] is None
+    # The artist itself gains no match from one album.
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select artist_mbid from library.local_artist_musicbrainz_matches"
+                                  " where local_artist_id = %s", (ids["other"],)).fetchone()["artist_mbid"] is None
+
+
+def test_an_album_gets_no_identity_from_an_unsure_joined_or_otherwise_titled_release(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _unmatched(setup_url, ids)
+    for day, outcome in enumerate((
+            _certain(OTHER, signals=("track_count", "track_list", "closest_edition")), _certain(OTHER, quality="reordered"),
+            _certain(OTHER, title="Night Ferries"), _certain(OTHER, joined=True))):
+        _run(monkeypatch, repository, ids, outcome, at=NOW + timedelta(days=day))
+        assert _state(setup_url)[1] is None
+    # A tag joining the credited artist with another keeps both names.
+    _unmatched(setup_url, ids, "Other & Fen Ash")
+    _run(monkeypatch, repository, ids, _certain(OTHER), at=NOW + timedelta(days=9))
+    assert _state(setup_url)[1] is None
+
+
+def test_which_credit_names_an_albums_artist():
+    from music_app.services.musicbrainz_release_identity_postgres import names_album_artist
+
+    row = {"artist_mbid": OTHER, "canonical_name": "Ada North", "credited_name": "Ada North", "local_name": "A. North",
+           "title": "Quiet Harbour", "release_title": "Quiet Harbour"}
+    assert names_album_artist(row) and names_album_artist({**row, "local_name": None})
+    assert names_album_artist({**row, "local_name": "North & Vale", "canonical_name": "North & Vale",
+                               "credited_name": "North & Vale"})
+    assert not names_album_artist({**row, "local_name": "Ada North & Fen Ash"})
+    assert not names_album_artist({**row, "release_title": "Night Ferries"})
+    assert not names_album_artist({**row, "artist_mbid": "89ad4ac3-39f7-470e-963a-56509c546377"})

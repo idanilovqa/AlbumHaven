@@ -111,13 +111,14 @@ test(`a gate asks for its checks job and its lanes, at most ${MAX_PARALLEL} at o
   assert.equal(gateJobs(['edit-tags'], lanesOf), 10, 'max-parallel holds a gate at ten slots');
   assert.equal(gateJobs(['problematic-files'], lanesOf), 4);
   assert.equal(gateJobs(['html-reload', 'bounded-interactions', 'focused', 'android-update'], lanesOf), 4);
-  assert.equal(gateJobs(['android-update', 'android-return'], lanesOf), 2);
+  assert.equal(gateJobs(['android-update', 'android-return', 'android-handover'], lanesOf), 3);
   assert.equal(gateJobs(['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions'], lanesOf), 26);
 });
 
 test('a plan job plans the split gates once, after validating the selection, and publishes the plans', () => {
   const plan = job('plan');
-  assert.match(plan, /^ {4}if: \$\{\{ inputs\.gates != '\["android-update"\]' && inputs\.gates != '\["android-return"\]' && inputs\.gates != '\["android-update","android-return"\]' \}\}\n {4}runs-on: ubuntu-latest/m);
+  const windowsGates = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused'];
+  assert.ok(plan.includes(`    if: \${{ ${windowsGates.map((gate) => `contains(inputs.gates, '"${gate}"')`).join(' || ')} }}\n    runs-on: ubuntu-latest\n`));
   assert.ok(plan.includes('    steps:\n      # Every job checks the whole selection'), 'validation is the first step');
   assert.match(plan, /^ {6}- &validate-selection\n {8}name: Validate gate selection/m);
   assert.match(plan, /node scripts\/ci\/heavy-gate-parts\.cjs matrix --gates "\$GATES" --plans "\$RUNNER_TEMP\/gate-plan" --github-output "\$RUNNER_TEMP\/matrix"/);

@@ -297,6 +297,7 @@ test('the workflow validator accepts what the helper dispatches and rejects the 
   assert.equal(validate('["android-update"]', '', '', String(MAX_REPEAT), 'abc'), 0);
   assert.equal(validate('["android-return"]', '', '', String(MAX_REPEAT)), 0);
   assert.equal(validate('["android-update","android-return"]', '', '', '3'), 0);
+  assert.equal(validate('["android-handover"]', '', '', String(MAX_REPEAT)), 0);
   assert.notEqual(validate('["search"]', '', '', '2'), 0, 'only focused and the Android gates repeat');
   assert.notEqual(validate('["android-return"]', '', '', '1', 'abc'), 0, 'installed goes with android-update');
   assert.notEqual(validate('["focused"]', 'FTC-TAGS-015', '', '0'), 0);
@@ -322,7 +323,8 @@ test('the workflow validator accepts what the helper dispatches and rejects the 
 
 test('android-update runs in its own emulator job, validated first, and starts no Windows job alone', () => {
   // Every Windows job needs the plan job, which a run of android-update alone skips, and no matrix holds that gate.
-  assert.match(workflow, /^ {4}if: \$\{\{ inputs\.gates != '\["android-update"\]' && inputs\.gates != '\["android-return"\]' && inputs\.gates != '\["android-update","android-return"\]' \}\}\n {4}runs-on: ubuntu-latest/m);
+  const windowsGates = GATES.filter((gate) => !gate.startsWith('android-')).map((gate) => `contains(inputs.gates, '"${gate}"')`);
+  assert.ok(workflow.includes(`    if: \${{ ${windowsGates.join(' || ')} }}\n    runs-on: ubuntu-latest`), 'the plan job runs for every other gate');
   const windows = workflow.match(/^ {4}needs: .+\n {4}if: .+\n {4}runs-on: windows-2025$/gm);
   assert.equal(workflow.match(/^ {4}runs-on: windows-2025$/gm).length, windows.length);
   for (const head of windows) {
@@ -344,14 +346,14 @@ test('android-return repeats the real-server return leg in its own emulator job,
   const selection = buildSelection({ ref: SHA, gates: ['android-return'], repeat: MAX_REPEAT });
   assert.deepEqual(selection.gates, ['android-return']);
   assert.equal(runName(selection), `Heavy gates ["android-return"] on ${SHA} repeat ${MAX_REPEAT}`);
-  // The plan job's condition compares the gates as the helper sends them: in GATES' order, without spaces.
+  // The helper sends the gates in GATES' order, without spaces.
   assert.equal(workflowInputs(buildSelection({ ref: SHA, gates: ['android-return', 'android-update'] })).gates,
     '["android-update","android-return"]');
   assert.throws(() => buildSelection({ ref: SHA, gates: ['android-return'], installed: SHA }), /--installed goes with android-update/);
   const normalized = workflow.replace(/\r\n/g, '\n');
-  const job = normalized.split('\n  android-return:\n')[1];
+  const job = normalized.split('\n  android-real-server:\n')[1];
   assert.ok(job, 'the workflow has the job');
-  assert.match(job, /^ {4}if: \$\{\{ contains\(fromJSON\(inputs\.gates\), 'android-return'\) \}\}$/m);
+  assert.match(job, /^ {4}if: \$\{\{ contains\(fromJSON\(inputs\.gates\), 'android-return'\) \|\| contains\(fromJSON\(inputs\.gates\), 'android-handover'\) \}\}$/m);
   assert.ok(job.includes('    steps:\n      - *validate-selection\n'), 'the shared validator is its first step');
   // No workflow starts on a push: the gate exists only behind the dispatch helper.
   assert.match(normalized, /^on:\n  workflow_dispatch:\n/m);
@@ -359,12 +361,14 @@ test('android-return repeats the real-server return leg in its own emulator job,
   const prGates = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
   const legs = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../ci/android-connected-jobs.json'), 'utf8')).jobs;
   assert.ok(legs.some((leg) => leg.id === 'api36-real-server-return' && leg.title === 'API 36 real server return'));
-  const repeat = job.split(/\n(?= {6}- )/).find((step) => step.includes('name: Repeat the real-server return cases on an API 36 emulator'));
+  const repeat = job.split(/\n(?= {6}- )/).find((step) => step.includes('name: Repeat the real-server cases on an API 36 emulator'));
   assert.match(repeat, /for i in \$\(seq 1 "\$REPEAT"\); do /);
-  assert.match(repeat, /bash \.\.\/\.\.\/scripts\/ci\/android-real-server-e2e\.sh 18765 "\$RETURN_REPORTS\/\$i" "\$RUNNER_TEMP\/test-server-tls\/ca\.pem" api36-real-server-return \|\| status=\$\?/);
-  assert.match(repeat, /python3 \.\.\/\.\.\/scripts\/ci\/android_connected_job\.py verify --job api36-real-server-return --results "app=\$RETURN_REPORTS\/\$i" \|\| status=1/);
+  assert.match(repeat, /bash \.\.\/\.\.\/scripts\/ci\/android-real-server-e2e\.sh 18765 "\$REPORTS\/\$i" "\$RUNNER_TEMP\/test-server-tls\/ca\.pem" "\$LEG" \|\| status=\$\?/);
+  assert.match(repeat, /python3 \.\.\/\.\.\/scripts\/ci\/android_connected_job\.py verify \$VERIFY --results "app=\$REPORTS\/\$i" \|\| status=1/);
+  assert.ok(repeat.includes("LEG: ${{ matrix.gate == 'android-handover' && 'api36-real-server-handover' || 'api36-real-server-return' }}\n"));
+  assert.ok(repeat.includes("VERIFY: ${{ matrix.gate == 'android-handover' && '--job api36-real-server --class PhoneWebHandoverTest' || '--job api36-real-server-return' }}\n"));
   // A failed repetition names its failed tests in the log; naming them never changes the repetition's result.
-  assert.match(repeat, /else echo "\$i failed" >> "\$RETURN_RESULTS"; node \.\.\/\.\.\/scripts\/ci\/android-failed-tests\.cjs "\$RETURN_REPORTS\/\$i" "repetition \$i of \$REPEAT" \|\| true; fi; done/);
+  assert.match(repeat, /else echo "\$i failed" >> "\$RESULTS"; node \.\.\/\.\.\/scripts\/ci\/android-failed-tests\.cjs "\$REPORTS\/\$i" "repetition \$i of \$REPEAT" \|\| true; fi; done/);
   for (const shared of [
     'nohup python tests/e2e/support/phase7AuthApp.py --port 18765 --smtp-port 18767 --control-port 18768 --android-handover-media --tls-cert "$tls/server.pem" --tls-key "$tls/server.key" > "$RUNNER_TEMP/real-server.log" 2>&1 &',
     'emulator-options: -no-window -gpu guest -no-snapshot -noaudio -no-boot-anim',
@@ -377,26 +381,48 @@ test('android-return repeats the real-server return leg in its own emulator job,
   }
 });
 
-test('the android-return report fails on a failed or missing repetition, and its reports are kept either way', (t) => {
+test("android-handover repeats the phone-and-web pair alone, with PR Gates' web side", () => {
+  const { gateMatrix } = require('../../scripts/ci/heavy-gate-parts.cjs');
+  assert.deepEqual(gateMatrix(['android-handover'], 'plans').whole, []);
+  const read = (file) => fs.readFileSync(path.resolve(__dirname, '../..', file), 'utf8').replace(/\r\n/g, '\n');
+  const job = workflow.replace(/\r\n/g, '\n').split('\n  android-real-server:\n')[1];
+  const prGates = read('.github/workflows/pr-gates.yml');
+  // One matrix job per asked gate, whatever the other one asks.
+  assert.ok(job.includes(`gate: \${{ fromJSON(!contains(fromJSON(inputs.gates), 'android-handover') && '["android-return"]' || !contains(fromJSON(inputs.gates), 'android-return') && '["android-handover"]' || '["android-return","android-handover"]') }}\n`));
+  assert.match(job, /^ {6}fail-fast: false$/m);
+  for (const shared of ['        id: handover_chrome\n        uses: browser-actions/setup-chrome@v2\n        with:\n          chrome-version: "151.0.7922.138"\n',
+    '          PLAYWRIGHT_BROWSER: chrome\n          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}\n']) {
+    assert.ok(prGates.includes(shared), `PR Gates: ${shared}`);
+    assert.ok(job.includes(shared), `android-handover: ${shared}`);
+  }
+  // The script's own leg of that name skips the classes the phone runs alone, and nothing of the pair.
+  const script = read('scripts/ci/android-real-server-e2e.sh');
+  const [, alone] = script.match(/\nif \[ "\$leg" = api36-real-server \]; then\n([\s\S]*?)\nfi\n/);
+  assert.deepEqual([...alone.matchAll(/run_phone (\w+)/g)].map(([, name]) => name), ['PhoneOutageAndFocusTest', 'MediaControlsTest', 'PlayerFollowsPhoneTest']);
+  assert.match(script, /\n {2}api36-real-server \| api36-real-server-handover\) ;;\n/);
+  assert.match(script.slice(script.indexOf(alone)), /\nrun_phone PhoneWebHandoverTest \|\| phone=\$\?\n/);
+});
+
+test('the real-server report fails on a failed or missing repetition, and its reports are kept either way', (t) => {
   const normalized = workflow.replace(/\r\n/g, '\n');
-  const steps = normalized.split('\n  android-return:\n')[1].split(/\n(?= {6}- )/);
-  const upload = steps.find((step) => step.includes("name: Upload the return cases' reports"));
+  const steps = normalized.split('\n  android-real-server:\n')[1].split(/\n(?= {6}- )/);
+  const upload = steps.find((step) => step.includes("name: Upload the real-server cases' reports"));
   assert.ok(upload, 'the job uploads the reports');
-  assert.ok(steps.indexOf(upload) > steps.findIndex((step) => step.includes('name: Report each return repetition')));
+  assert.ok(steps.indexOf(upload) > steps.findIndex((step) => step.includes('name: Report each real-server repetition')));
   assert.match(upload, /\n {8}if: \$\{\{ always\(\) \}\}\n/);
-  assert.match(upload, /\n {12}\$\{\{ runner\.temp \}\}\/return-e2e\/\n {12}\$\{\{ runner\.temp \}\}\/real-server\.log\n/);
+  assert.match(upload, /\n {12}\$\{\{ runner\.temp \}\}\/real-server-e2e\/\n {12}\$\{\{ runner\.temp \}\}\/real-server\.log\n/);
   const bash = spawnSync('bash', ['-c', 'command -v awk']).status === 0 ? 'bash' : null;
   if (!bash) return t.skip('needs bash and awk');
-  const script = stepScript('Report each return repetition');
+  const script = stepScript('Report each real-server repetition');
   const report = (lines) => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'android-return-repeat-'));
     t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-    fs.mkdirSync(path.join(temp, 'return-e2e'));
-    fs.writeFileSync(path.join(temp, 'return-e2e', 'repetitions.txt'), lines.map((line) => `${line}\n`).join(''));
+    fs.mkdirSync(path.join(temp, 'real-server-e2e'));
+    fs.writeFileSync(path.join(temp, 'real-server-e2e', 'repetitions.txt'), lines.map((line) => `${line}\n`).join(''));
     const summary = path.join(temp, 'summary.md');
     const toBash = (file) => file.replace(/\\/g, '/');
     const status = spawnSync(bash, ['-c', script], {
-      env: { ...process.env, REPEAT: '3', RUNNER_TEMP: toBash(temp), GITHUB_STEP_SUMMARY: toBash(summary) }, encoding: 'utf8',
+      env: { ...process.env, GATE: 'android-return', REPEAT: '3', RUNNER_TEMP: toBash(temp), GITHUB_STEP_SUMMARY: toBash(summary) }, encoding: 'utf8',
     }).status;
     return { status, summary: fs.readFileSync(summary, 'utf8') };
   };

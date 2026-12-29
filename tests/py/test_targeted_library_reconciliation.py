@@ -30,6 +30,9 @@ class RecordingRepository:
         self.calls: list[dict[str, object]] = []
         self.cue_calls: list[dict[str, object]] = []
 
+    def load_folder_entries(self, paths, **_gone):
+        return self.load_file_entries(paths), False
+
     def persist_targeted_inventory_mutation(self, **kwargs):
         self.calls.append(kwargs)
         return {

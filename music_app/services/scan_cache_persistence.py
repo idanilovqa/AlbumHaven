@@ -423,6 +423,11 @@ class ScanCacheAdapter(Protocol):
     ) -> dict[str, dict[str, object]]:
         ...
 
+    def load_folder_entries(
+        self, paths: set[str], *, gone_paths: Iterable[str] = (), gone_folders: Iterable[str] = (),
+    ) -> tuple[dict[str, dict[str, object]], bool]:
+        ...
+
     def persist_targeted_inventory_mutation(
         self,
         *,
@@ -438,6 +443,7 @@ class ScanCacheAdapter(Protocol):
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
         still_deleted: Callable[[str], bool] | None = None,
+        touches_user_covers: bool = True,
         caller: str = "unnamed",
     ) -> dict[str, object]:
         ...
@@ -1287,6 +1293,23 @@ class PostgresScanCacheAdapter:
             if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None
         )
 
+    def load_folder_entries(
+        self, paths: set[str], *, gone_paths: Iterable[str] = (), gone_folders: Iterable[str] = (),
+    ) -> tuple[dict[str, dict[str, object]], bool]:
+        """`load_file_entries` of a pass's files and, in the same statement, whether an album that holds a stored file
+        at one of them, at a path that is gone or in a folder that is gone has a cover the user chose."""
+        ranges = _folder_ranges(("", folder) for folder in gone_folders)
+        with self._connect_to_database() as connection:
+            rows = [_row_mapping(row) for row in connection.execute(_load_folder_entries_sql(), {
+                "source": _SOURCE, "paths": sorted(paths), "touched_paths": sorted({*paths, *gone_paths}),
+                "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
+            }).fetchall()]
+        entries = dict(
+            hydrated for row in rows
+            if row["private_path"] is not None and (hydrated := _hydrated_file_entry(row)) is not None
+        )
+        return entries, bool(rows[0]["touches_user_covers"])
+
     def load_targeted_subtree_track_paths(
         self, subtrees_by_root: dict[str, set[str]],
     ) -> tuple[str, ...]:
@@ -1359,7 +1382,7 @@ class PostgresScanCacheAdapter:
             nonlocal arriving
             with self._connect_to_database() as connection:
                 rows = _user_cover_batch(connection, after, by_files=True, params={
-                    "paths": sorted({*file_entries, *stale_paths}),
+                    "touched_paths": sorted({*file_entries, *stale_paths}),
                     "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
                 })
                 separate_release_keys = _load_separate_release_keys(connection) if rows and arriving is None else ()
@@ -1395,6 +1418,7 @@ class PostgresScanCacheAdapter:
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
         still_deleted: Callable[[str], bool] | None = None,
+        touches_user_covers: bool = True,
         caller: str = "unnamed",
     ) -> dict[str, object]:
         """Publish one targeted inventory mutation without rebuilding relations.
@@ -1414,6 +1438,9 @@ class PostgresScanCacheAdapter:
 
         ``still_deleted`` is asked under the lock for each of ``deleted_paths``, which the caller decided before
         it: a file that came back in between stays.
+
+        ``touches_user_covers`` false: the caller's own read (`load_folder_entries`) found no chosen cover in the
+        albums it touches, so there is none to prove. One chosen since then stays until a later pass proves it.
         """
         normalized_root_id = str(root_id or "").strip()
         if not normalized_root_id:
@@ -1460,7 +1487,7 @@ class PostgresScanCacheAdapter:
         lap = persistence_lap()
         cover_proofs: dict[int, CoverProof] | None = None
         if caller == "reconciliation":  # it reports what changed on the disk; the other callers write what they know
-            cover_proofs = self._prove_covers_of_changed_files(file_cache, stale_by_root)
+            cover_proofs = self._prove_covers_of_changed_files(file_cache, stale_by_root) if touches_user_covers else {}
             lap("targeted.user_covers")
         with self._connect_to_database() as connection, ExitStack() as publication_stack:
             lap("targeted.connect")
@@ -11081,6 +11108,18 @@ def _load_file_entries_sql(
         "__TARGETED_FILES__", "and library.local_track_files.id = targeted_files.id", 1)
 
 
+def _load_folder_entries_sql() -> str:
+    """The stored entries at %(paths)s, each with ``touches_user_covers``; one row without a path when none is stored."""
+    return f"""
+        with stored as materialized (
+          {_load_file_entries_sql(targeted_paths=True).rstrip().removesuffix(";")}
+        ), chosen as materialized (
+          select exists({_load_kept_user_covers_sql(by_files=True)}) as touches_user_covers
+        )
+        select chosen.touches_user_covers, stored.* from chosen left join stored on true;
+    """
+
+
 def _load_targeted_album_file_rows(connection, album_keys) -> list[object]:
     """Every retained file row of the named albums, read by key whatever the tables' statistics."""
     return connection.execute(
@@ -11304,7 +11343,7 @@ def _load_kept_user_covers_sql(*, by_files: bool = False, batched: bool = False)
         with touched as materialized (
           select track.album_id
           from library.local_track_files file join library.local_tracks track on track.id = file.track_id
-          where file.private_path = any(%(paths)s::text[])
+          where file.private_path = any(%(touched_paths)s::text[])
           union
           select track.album_id
           from unnest(%(lower_bounds)s::text[], %(upper_bounds)s::text[]) as subtree(lower_bound, upper_bound)

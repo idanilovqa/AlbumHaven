@@ -362,3 +362,93 @@ def test_live_a_file_changed_after_it_was_read_does_not_stay_the_cover(chosen, m
     _publish(fixture, song, publication)
     _assert_shown(fixture, selection, moved, before=before)
     assert "followed_cover" not in _albums(fixture)["Chosen Album"]["metadata"], "the found file is compared for ever"
+
+def _pass_over_a_root(fixture, song, read=None, *, folder=None, gone=True):
+    """A pass that reuses stored entries, over the first root or ``folder``. Returns how often it asked for the
+    chosen covers before its publication's lock."""
+    asked, adapter = [], fixture.adapter
+    folder = folder or Path(fixture.roots[0]["path"])
+    prove = adapter._prove_covers_of_changed_files
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(adapter, "_prove_covers_of_changed_files", lambda *args: asked.append(1) or prove(*args))
+        _reconcile(
+            fixture, SimpleNamespace(root_id="repair-main", paths=(folder,), deleted_paths=(),
+                                     deleted_subtrees=(folder,) if gone else (), moves=()),
+            read or (lambda path: _entry_of(song, path)), reuse_unchanged_entries=True)
+    return len(asked)
+
+
+def _entry_of(song, path):
+    path = Path(path)
+    return {**song, "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size}
+
+
+def test_live_a_pass_over_albums_without_a_chosen_cover_asks_for_none(chosen):
+    fixture, song = chosen
+    assert _pass_over_a_root(fixture, song) == 0
+
+    cover = Path(song["path"]).parent / "chosen.jpg"
+    cover.write_bytes(CHOSEN)
+    _choose(fixture, "older_choice", cover)
+    assert _pass_over_a_root(fixture, song) == 1
+
+
+@selections
+def test_live_a_pass_that_finds_only_the_old_folders_songs_stored_takes_the_cover_along(chosen, selection):
+    """None of the files on the disk is stored yet: the choice is known through the folder that is gone."""
+    fixture, song = chosen
+    folder = Path(song["path"]).parent
+    cover = folder / "chosen.jpg"
+    cover.write_bytes(CHOSEN)
+    before = _choose(fixture, selection, cover)
+
+    renamed = folder.with_name("Renamed")
+    shutil.move(folder, renamed)
+    assert _pass_over_a_root(fixture, song) == 1
+    _assert_shown(fixture, selection, renamed / cover.name, before=before)
+
+
+@selections
+@pytest.mark.parametrize("still_there", [True, False])
+def test_live_a_cover_chosen_after_the_passs_read_stays_and_the_next_pass_proves_it(chosen, selection, still_there):
+    fixture, song = chosen
+    path = Path(song["path"])
+    path.write_bytes(path.read_bytes() + b" changed")
+    cover, chosen_during_the_pass = path.parent / "chosen.jpg", []
+
+    def read(read_path):
+        cover.write_bytes(CHOSEN)
+        chosen_during_the_pass.append(_choose(fixture, selection, cover))
+        if not still_there:
+            cover.unlink()
+        return _entry_of(song, read_path)
+
+    assert _pass_over_a_root(fixture, song, read) == 0
+    [before] = chosen_during_the_pass
+    _assert_shown(fixture, selection, cover, before=before)
+
+    assert _pass_over_a_root(fixture, song) == 1
+    if still_there:
+        _assert_shown(fixture, selection, cover, before=before)
+    else:
+        _assert_absent(fixture)
+
+
+@selections
+def test_live_songs_that_arrive_in_an_album_leave_its_chosen_cover(chosen, selection):
+    """The pass sees only the new folder: no stored file of it names the album, so its choice is not looked at."""
+    fixture, song = chosen
+    cover = Path(song["path"]).parent / "chosen.jpg"
+    cover.write_bytes(CHOSEN)
+    before = _choose(fixture, selection, cover)
+
+    arriving = Path(song["path"]).parent.with_name("Arriving") / "02.flac"
+    arriving.parent.mkdir()
+    arriving.write_bytes(b"media fixture 2")
+    second = {**song, "title": "02", "track_number": 2}
+    assert _pass_over_a_root(fixture, second, folder=arriving.parent, gone=False) == 0
+    _assert_shown(fixture, selection, cover, before=before)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select count(*) as songs from library.local_tracks where album_id = %s", (before["id"],),
+        ).fetchone()["songs"] == 2

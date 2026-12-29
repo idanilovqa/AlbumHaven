@@ -438,9 +438,13 @@ class TargetedLibraryReconciler:
             # A whole-root catch-up re-reads only files whose size, mtime or
             # reader schema changed, exactly as a full scan does; on a slow
             # disk re-reading every tag kept catch-ups running for hours.
-            persisted_entries = (
-                self._repository.load_file_entries(list(active_by_path))
-                if reuse_unchanged_entries else {}
+            persisted_entries, touches_user_covers = (
+                self._repository.load_folder_entries(
+                    set(active_by_path),
+                    gone_paths={*map(str, deleted_paths), *(str(move["source_path"]) for move in normalized_moves)},
+                    gone_folders=set().union(*source_subtrees.values()),
+                )
+                if reuse_unchanged_entries else ({}, True)
             )
             for path, matched_root in sorted(
                 active_by_path.values(),
@@ -511,6 +515,7 @@ class TargetedLibraryReconciler:
                   root_id=root_id,
                   **changes,
                   moves=tuple(normalized_moves),
+                  touches_user_covers=touches_user_covers,
                   caller="reconciliation",
                   **(
                       {"publication_guard": effective_publication_guard}

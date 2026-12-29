@@ -53,19 +53,21 @@ def _identity(path: str) -> tuple[int, int] | None:
         return None
 
 
-def _other_file(path: str, planned: Mapping[str, object]) -> bool:
-    """Whether another file than the ``planned`` one stands at ``path`` now, by its identity; without one to compare
-    (a drive that keeps none), False."""
-    if planned.get("volume_id") is None:
-        return False
-    return _identity(path) not in (None, (int(planned["volume_id"]), int(planned["object_id"])))
-
-
-def _check_planned(moves: Iterable[Mapping[str, object]]) -> None:
-    """Refuse, before any name changes, a file that another one replaced since the step was planned."""
-    for move in moves:
-        if _other_file(str(move["source"]), move):
-            raise FileStepFailed(f"{_name(str(move['source']))} is no longer in its folder.")
+def _check_planned(move: Mapping[str, object]) -> os.stat_result | None:
+    """Refuse, before any name changes, a file that another one replaced since the step was planned, by its identity.
+    The file's ``os.stat`` as checked, for what else is asked of it; None when nothing was checked: the file is gone
+    (the step that needs it says so), or its drive keeps no identity."""
+    source = str(move["source"])
+    if move.get("volume_id") is None:
+        return None
+    try:
+        found = os.stat(source)
+        now = file_identity(source, found)
+    except OSError:
+        return None
+    if now not in (None, (int(move["volume_id"]), int(move["object_id"]))):
+        raise FileStepFailed(f"{_name(source)} is no longer in its folder.")
+    return found
 
 
 def replaced_file(known: Iterable[Mapping[str, object]], paths: Iterable[str]) -> str | None:
@@ -129,7 +131,8 @@ def _make_folders(moves: Iterable[Mapping[str, object]]) -> list[str]:
 def execute_renames(moves: list[Mapping[str, object]]) -> None:
     """Every move's file from its old name through its temporary one to its new one; on any failure every name
     is put back and ``FileStepFailed`` says why."""
-    _check_planned(moves)
+    for move in moves:
+        _check_planned(move)
     sources = {str(move["source"]) for move in moves}
     for move in moves:
         target = str(move["target"])
@@ -173,8 +176,8 @@ def plan_relocation(source: str, target: str) -> dict[str, object]:
             "volume_id": identity[0] if identity else None, "object_id": identity[1] if identity else None}
 
 
-def _same_device(source: str, folder: str) -> bool:
-    return os.stat(source).st_dev == os.stat(folder).st_dev
+def _same_device(found: os.stat_result, folder: str) -> bool:
+    return found.st_dev == os.stat(folder).st_dev
 
 
 def _digest(path: str) -> tuple[int, str]:
@@ -191,7 +194,7 @@ def relocate_file(move: Mapping[str, object], *, same_device=_same_device) -> No
     On any failure the original stays, and the copy and the folders made are removed."""
     source, target, temp = str(move["source"]), str(move["target"]), str(move["temp"])
     name = _name(source)
-    _check_planned([move])
+    found = _check_planned(move)
     if os.path.lexists(target):
         raise FileStepFailed(f"Moving {name} would replace another file.")
     made: list[str] = []
@@ -201,7 +204,7 @@ def relocate_file(move: Mapping[str, object], *, same_device=_same_device) -> No
         except OSError as error:
             raise FileStepFailed(f"A folder for {name} could not be made: {error.strerror or error}.") from error
         try:
-            if same_device(source, _paths(target).dirname(target)):
+            if same_device(found or os.stat(source), _paths(target).dirname(target)):
                 _rename(source, target)
                 return
             shutil.copyfile(source, temp)

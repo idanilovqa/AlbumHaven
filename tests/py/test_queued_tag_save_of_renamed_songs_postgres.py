@@ -135,7 +135,7 @@ def _assert_refused_and_nothing_written(route, first, second, status, payload):
     assert titles == {first: route.entries[second]["title"], second: route.entries[first]["title"]}, (
         f"The save wrote the user's tags into another song: {titles}")
     assert payload.get("ok") is False and status in (409, 500), (status, payload)
-    assert "reopen Edit Tags" in str(payload.get("error")), payload
+    assert "so nothing was saved" in str(payload.get("error")), payload
 
 
 def test_live_an_ordinary_save_from_the_open_page_is_written(songs):

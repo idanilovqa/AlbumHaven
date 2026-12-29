@@ -127150,6 +127150,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/scrollBarHeld.spec.js",
+    "case": "SCROLL-BAR-HELD: lists of rows of several heights keep their length while the bar is held, and the bar is never moved by the page",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-list-keeps-length"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/tagEditorAlbumChanged.spec.js",
     "case": "TAG-EDITOR-CHANGED: an album changed under the open editor is told in its footer with Reload, and Apply stays off until the reload",
     "profile": null,

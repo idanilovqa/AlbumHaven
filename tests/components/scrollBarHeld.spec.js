@@ -38,16 +38,96 @@ test('SCROLL-BAR-HELD: a scroll bar held by the mouse and stopped is still held,
     await page.waitForTimeout(PAUSE_MS);
     steps.push({ step: `stopped at ${share}`, ...await seen() });
   }
+  // As keepPlaceBelow does when something above the screen changes its height.
+  await page.evaluate(() => { document.getElementById('scroller').scrollTop += 1; });
+  await page.waitForTimeout(PAUSE_MS);
+  steps.push({ step: 'scrolled 1 px by a script', ...await seen() });
+  // Let go outside the window, where a hand that pulls fast may end.
+  await page.mouse.move(-40, -40, { steps: 4 });
+  steps.push({ step: 'outside the window', ...await seen() });
   await page.mouse.up();
   await page.waitForTimeout(100);
   steps.push({ step: 'let go', ...await seen() });
-  await page.mouse.move(x - 200, bar.top + 200);
-  await page.waitForTimeout(100);
-  steps.push({ step: 'moved on', ...await seen() });
   console.log(`[held-bar] ${JSON.stringify(steps)}`);
 
   expect(steps[0].held, 'pressed on its bar').toBe(true);
   expect(steps[1].at, 'the bar did scroll the list').toBeGreaterThan(0);
   expect(steps.slice(1, 4).map(({ held }) => held), 'a pause is no release').toEqual([true, true, true]);
-  expect(steps[5].held, 'let go').toBe(false);
+  expect(steps[4].told, 'the scroll by a script has ended').toContain('scrollend');
+  expect(steps[4].held, 'nor is the end of a scroll by a script').toBe(true);
+  expect(steps[5].held, 'the button is still down').toBe(true);
+  expect(steps[6].held, 'let go').toBe(false);
+});
+
+test('SCROLL-BAR-HELD: lists of rows of several heights keep their length while the bar is held, and the bar is never moved by the page', async ({ page }) => {
+  await page.setContent(`<!doctype html><html><body style="margin:0">
+    <div id="scroller" style="width:600px;height:500px;overflow-y:scroll"><div id="first"></div><div id="second"></div></div></body></html>`);
+  await page.addScriptTag({ path: LIST });
+  const bar = await page.evaluate(() => {
+    const scroller = document.getElementById('scroller');
+    // Every fifth row takes two lines, and the first of a list is a pixel lower, as a table's without its line above.
+    const items = (name) => Array.from({ length: 120 }, (_, index) => ({ key: `${name}-${index}`,
+      height: index === 0 ? 36 : index % 5 === 4 ? 58.84375 : 37 }));
+    for (const name of ['first', 'second']) {
+      const list = ProblematicFilesVirtualList.create({ list: document.getElementById(name), rowStride: 37,
+        renderRow: (item) => `<div data-row="${item.key}" style="height:${item.height}px">${item.key}</div>` });
+      list.render(items(name), '');
+    }
+    const { get, set } = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+    window.scripts = [];
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get() { return get.call(this); }, set(value) {
+      const from = get.call(this);
+      set.call(this, value);
+      if (get.call(this) !== from) window.scripts.push([from, get.call(this)]);
+    } });
+    window.lengths = [];
+    const look = () => { window.lengths.push(scroller.scrollHeight); window.looking = requestAnimationFrame(look); };
+    window.look = look;
+    const box = scroller.getBoundingClientRect();
+    return { width: scroller.offsetWidth - scroller.clientWidth, right: box.right, top: box.top, height: box.height };
+  });
+  const x = bar.right - bar.width / 2;
+  await page.mouse.move(x, bar.top + 30);
+  await page.mouse.down();
+  await page.evaluate(() => window.look());
+  const shown = [];
+  for (const share of [0.5, 1, 0.2, 0.75, 0, 1]) {
+    await page.mouse.move(x, bar.top + 30 + share * (bar.height - 40), { steps: 8 });
+    await page.waitForTimeout(150);
+    shown.push(await page.evaluate(() => {
+      const box = document.getElementById('scroller').getBoundingClientRect();
+      return [8, box.height / 2, box.height - 8].filter((at) => !document.elementFromPoint(200, box.top + at)?.closest('[data-row]')).length;
+    }));
+  }
+  const held = await page.evaluate(() => ({ lengths: [...new Set(window.lengths)], scripts: window.scripts,
+    end: Math.round(document.getElementById('scroller').getBoundingClientRect().bottom
+      - document.querySelector('[data-row="second-119"]').getBoundingClientRect().bottom) }));
+  // Let go at the end and, held again, in the middle: what is on screen stays where it is.
+  const first = () => page.evaluate(() => {
+    const { top } = document.getElementById('scroller').getBoundingClientRect();
+    const row = document.elementFromPoint(200, top + 4).closest('[data-row]');
+    return { row: row?.getAttribute('data-row'), top: row && row.getBoundingClientRect().top };
+  });
+  const released = [];
+  const letGo = async () => {
+    const before = await first();
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    released.push([before, await first()]);
+  };
+  await letGo();
+  await page.mouse.move(x, bar.top + bar.height - 14);
+  await page.mouse.down();
+  await page.mouse.move(x, bar.top + bar.height * 0.45, { steps: 8 });
+  await page.waitForTimeout(150);
+  await letGo();
+  console.log(`[held-length] ${JSON.stringify({ ...held, shown, released })}`);
+  expect(shown, 'rows fill the area wherever the bar is pulled').toEqual([0, 0, 0, 0, 0, 0]);
+  expect(Math.max(...held.lengths) - Math.min(...held.lengths), 'the content keeps its length, but for rounding').toBeLessThanOrEqual(1);
+  expect(held.scripts, 'the page scrolls nothing under the hand').toEqual([]);
+  for (const [before, after] of released) {
+    expect(after.row, 'let go, the first row stays the first').toBe(before.row);
+    expect(Math.abs(after.top - before.top), 'and where it was').toBeLessThanOrEqual(1);
+  }
+  expect(Math.abs(held.end), 'at the end the last row ends the area').toBeLessThanOrEqual(1);
 });

@@ -1873,8 +1873,6 @@ test('while the scroll bar is held Flat keeps its length through the rows that a
     window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
     while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
     const box = queueScroller.getBoundingClientRect();
-    // The page is scrolled by script here, which ends at once; a hand that holds the bar ends no scroll.
-    window.addEventListener('scrollend', (event) => event.stopImmediatePropagation(), true);
     queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
   });
   expect(await barHeld()).toBe(true);
@@ -1900,8 +1898,6 @@ test('EQ-READS: a kind whose rows came while the scroll bar was held is listed w
     window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
     while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
     const box = queueScroller.getBoundingClientRect();
-    // The page is scrolled by script here, which ends at once; a hand that holds the bar ends no scroll.
-    window.addEventListener('scrollend', (event) => event.stopImmediatePropagation(), true);
     queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
   });
   const barHeld = () => page.evaluate(() => ProblematicFilesVirtualList.barHeld(editsQueue.drawn.tables));

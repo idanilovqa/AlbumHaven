@@ -479,22 +479,19 @@ def _gallery_songs(fixture, library_id: int, album_key: str) -> set[int]:
             " where library_id = %s and album_key = %s", (library_id, album_key)).fetchall()}
 
 
-def _scan_the_gallery_has_not_taken_in(fixture, title: str) -> None:
-    """A full scan that read another album's file with a new ``title``, published to the relations: the Gallery is
-    behind it."""
-    from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
-
-    entries, _last_scan, _relations, _built_at, error = fixture.adapter.load_snapshot("lossless-formats")
-    assert error is None
-    [other] = [path for path, entry in entries.items() if entry["album"] == "Lantern Ferry"]
-    entries[other] = {**entries[other], "title": title, "mtime": float(entries[other]["mtime"]) + 5}
-    fixture.adapter.save_snapshot(entries, "lossless-formats", 2.0,
-                                  observed_library_root_ids={root["id"] for root in fixture.roots})
-    assert ensure_relation_projection_ready(fixture.config).get("ready")
+def _leave_the_gallery_behind(fixture, library_id: int) -> None:
+    """Every scope of the Gallery stands one publication back, as an interrupted start-up or a restored database leaves
+    it. A full scan leaves none behind: it publishes the Gallery with its relations."""
+    with _connect(fixture) as connection:
+        lowered = connection.execute(
+            "update library.gallery_membership_headers header set source_generation = state.generation - 1"
+            " from library.gallery_projection_state state where header.library_id = %s"
+            " and state.library_id = header.library_id returning header.scope_key", (library_id,)).fetchall()
+    assert lowered, "the Gallery has scopes"
 
 
-def test_live_a_sheet_and_its_undo_reach_a_gallery_that_was_behind_a_scan(split_inventory, monkeypatch):
-    """A step publishes its album in its own transaction, but a Gallery behind the last scan cannot take one album's
+def test_live_a_sheet_and_its_undo_reach_a_gallery_that_was_behind(split_inventory, monkeypatch):
+    """A step publishes its album in its own transaction, but a Gallery behind the journal cannot take one album's
     change. What the step queues after its commit is the only thing that runs here, so only it brings the album there."""
     from music_app.services import gallery_membership_catch_up, gallery_projection_postgres
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
@@ -503,7 +500,6 @@ def test_live_a_sheet_and_its_undo_reach_a_gallery_that_was_behind_a_scan(split_
 
     fixture = split_inventory
     _write_album_file(fixture.folder, ".mp3", "libmp3lame")
-    _write_album_file(fixture.folder.parent / "Lantern Ferry", ".mp3", "libmp3lame", "Lantern Ferry")
     _scan_and_publish(fixture, monkeypatch)
     album = _album(fixture)
     key, library_id = album["album_key"], int(album["library_id"])
@@ -526,13 +522,13 @@ def test_live_a_sheet_and_its_undo_reach_a_gallery_that_was_behind_a_scan(split_
     def undo():
         return OneFileSteps(fixture.config).undo_cue(album_key=key, actor_account_id=None, part=0, file=None)
 
-    for step, title, before, after in ((write, "Rope Walk", 1, len(SONGS)), (undo, "Tin Weather", len(SONGS), 1)):
-        _scan_the_gallery_has_not_taken_in(fixture, title)
+    for step, before, after in ((write, 1, len(SONGS)), (undo, len(SONGS), 1)):
+        _leave_the_gallery_behind(fixture, library_id)
         queued = []
         with monkeypatch.context() as held:
             held.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", queued.append)
             assert step() is None
-        assert _gallery_songs(fixture, library_id, key) == {before}, "the Gallery is behind the scan"
+        assert _gallery_songs(fixture, library_id, key) == {before}, "a Gallery behind takes nothing from the step"
         assert queued == [fixture.config], "queued once"
         gallery_projection_postgres.queue_journaled_relation_drain(queued.pop())
         settle_background_writes()

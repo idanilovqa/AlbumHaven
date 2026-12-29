@@ -6,6 +6,7 @@ decisions are stored as a recorded release lookup would store them.
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 
 import pytest
@@ -106,6 +107,180 @@ def _corrections(monkeypatch, *, harbor_tier="cautious"):
     return setup_url, repository, ids
 
 
+OTHER_ARTIST = "00000000-0000-4000-8000-0000000000a7"
+
+
+def _store_other_artists_release(connection, last_length_ms=200_000):
+    """A release with the songs, lengths and title of the album 'rel-cedar', credited to an artist of another name."""
+    connection.execute(
+        "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+        (GROUP, NOW))
+    songs = connection.execute(
+        "select albums.title as album, tracks.title from library.local_tracks tracks join library.local_albums albums"
+        " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number").fetchall()
+    connection.execute("update library.local_tracks set duration_seconds = 200 where album_id ="
+                       " (select id from library.local_albums where album_key = 'rel-cedar')")
+    credit = [{**part, "artist_mbid": OTHER_ARTIST} for part in _credit("Robin Example")]
+    medium = _medium(1, *((song["title"], "Robin Example") for song in songs))
+    for track in medium["tracks"]:
+        track.update(length=200_000, artist_credit=credit)
+    medium["tracks"][-1]["length"] = last_length_ms
+    _store_release(connection, RELEASE, songs[0]["album"], credit, [medium])
+
+
+def _match_artist(connection, found_by, alias=None):
+    """The album 'rel-cedar' or its artist matched to the artist its release credits, who has one ``alias``."""
+    connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                       " values (%s, 'Robin Example', %s)", (OTHER_ARTIST, NOW))
+    if alias:
+        connection.execute(
+            "insert into integration.musicbrainz_artist_aliases (artist_mbid, alias_name, alias_normalized, provenance,"
+            " observed_at) values (%s, %s, lower(%s), 'fixture', %s)", (OTHER_ARTIST, alias, alias, NOW))
+    connection.execute("delete from library.local_artist_musicbrainz_matches where local_artist_id ="
+                       " (select artist_id from library.local_albums where album_key = 'rel-cedar')")
+    if found_by == "its album":
+        connection.execute(
+            "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, tag_differs,"
+            " matcher_version) select library_id, album_key, %s, true, 1 from library.local_albums"
+            " where album_key = 'rel-cedar'", (OTHER_ARTIST,))
+        return
+    connection.execute(
+        "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
+        " decision_source, evidence_summary, credit_name) select artists.library_id, artists.id, %s, 'matched', %s,"
+        " 'fixture', case when %s then artists.name end from library.local_albums albums"
+        " join library.local_artists artists on artists.id = albums.artist_id where albums.album_key = 'rel-cedar'",
+        (OTHER_ARTIST, "manual" if found_by == "a person" else "automatic", found_by != "its name"))
+
+
+@pytest.mark.parametrize(("found_by", "alias", "mode"), [
+    ("the artist's albums", None, "review"), ("the artist's albums", "Casey Sample", "review"),
+    ("its album", None, "review"),
+    # The tag is "Amberline": an alias of the artist, whatever found it, with or without the tag's accents.
+    ("the artist's albums", "Amberline", "auto"), ("its album", "\u00c4mberl\u012bne", "auto"),
+    ("its name", None, "auto"), ("a person", None, "auto")])
+def test_an_artist_found_by_its_albums_alone_does_not_make_another_name_its_own(monkeypatch, found_by, alias, mode):
+    """The approval rule asks whom the tag names. An artist found because the album is on its release is no answer,
+    unless the tag is one of its names; one found by its name, or chosen by a person, is."""
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_other_artists_release(connection)
+        _match_artist(connection, found_by, alias)
+        _decide(connection, "rel-cedar")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    repository.refresh(observed_at=NOW)
+
+    assert {(row[0], row[2], row[4]) for row in _rows(repository, "rel-cedar") if row[0] in ("album_artist", "artist")} == {
+        ("album_artist", "Robin Example", mode), ("artist", "Robin Example", mode)}
+    library_writes_tags(setup_url, True)
+    written = {row["field"] for row in repository.album_write(album_key="rel-cedar")["rows"]}
+    assert ("album_artist" in written, "artist" in written) == ((mode == "auto"),) * 2
+
+
+@pytest.mark.parametrize("found_by", ["the artist's albums", "its album"])
+def test_an_alias_stored_after_the_comparison_takes_the_change_out_of_the_queue(monkeypatch, found_by):
+    from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_other_artists_release(connection)
+        _match_artist(connection, found_by)
+        if found_by == "its album":  # The artist itself is one of the library's others, which its lookup refreshes.
+            connection.execute(
+                "update library.local_artist_musicbrainz_matches set artist_mbid = %s, state = 'matched'"
+                " where local_artist_id = (select id from library.local_artists where name = 'Other')", (OTHER_ARTIST,))
+        _decide(connection, "rel-cedar")
+        looked_up = connection.execute(
+            "select local_artist_id as id from library.local_artist_musicbrainz_matches where artist_mbid = %s",
+            (OTHER_ARTIST,)).fetchone()["id"]
+    settings = {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}
+    corrections = MusicBrainzCorrectionsPostgresRepository(
+        settings, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    def mode():
+        corrections.refresh(observed_at=NOW)
+        return next(row[4] for row in _rows(corrections, "rel-cedar") if row[0] == "album_artist")
+
+    assert mode() == "review"
+    artist = {"mbid": OTHER_ARTIST, "canonical_name": "Robin Example",
+              "aliases": [{"name": "Amberline", "normalized_name": "amberline"}]}
+    enrichment = MusicBrainzEnrichmentPostgresRepository(
+        settings, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    assert enrichment.refresh_artist_projection(local_artist_id=looked_up, artist=artist, observed_at=NOW)
+    assert mode() == "auto"
+
+
+def _add_albums_of(connection, artist_key, count, *, changed):
+    """``count`` albums of the artist, the first ``changed`` of them with a stored change of album artist."""
+    params = {"artist": artist_key, "count": count, "changed": changed}
+    connection.execute(
+        "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+        " select artists.library_id, artists.id, artists.artist_key || '::' || n, 'album ' || n, '{}'::jsonb"
+        " from library.local_artists artists cross join generate_series(1, %(count)s::int) n"
+        " where artists.artist_key = %(artist)s on conflict do nothing", params)
+    connection.execute(
+        "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+        " track_number, current_value, proposed_value, kind, mode) select albums.library_id, albums.album_key,"
+        " 'album_artist', 0, 0, 'Amberline', 'Robin Example', 'album_artist_renamed', 'review'"
+        " from generate_series(1, %(changed)s::int) n join library.local_albums albums"
+        " on albums.album_key = %(artist)s || '::' || n where not exists (select 1 from"
+        " library.local_album_musicbrainz_correction_rows stored where stored.library_id = albums.library_id"
+        " and stored.album_key = albums.album_key)", params)
+
+
+def test_a_lookup_marks_only_albums_with_a_stored_change_of_album_artist_whatever_the_librarys_size(
+        monkeypatch, record_property):
+    """Each lookup of an artist stores its names, mostly the same ones: it reads its own albums, by key."""
+    from music_app.services import musicbrainz_enrichment_postgres as enrichment_store
+    from tests.py.bounded_interactions import scanned_table_rows
+
+    setup_url, _repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _match_artist(connection, "the artist's albums")
+        _add_albums_of(connection, "rel-amber", 300, changed=3)
+    enrichment = enrichment_store.MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    marks = "library.musicbrainz_correction_refresh_marks"
+    read = []
+    for others in (1_000, 20_000):
+        with isolatedPostgres._connect(setup_url) as connection:
+            _add_albums_of(connection, "rel-unmatched", others, changed=others)
+            connection.execute("analyze")
+        for _lookup in range(2):  # The second stores the names the first did.
+            with isolatedPostgres._connect(setup_url) as connection:
+                connection.execute(f"delete from {marks}")
+            assert enrichment.refresh_artist_projection(
+                local_artist_id=ids["amber"], artist={"mbid": OTHER_ARTIST, "canonical_name": "Robin Example"},
+                observed_at=NOW)
+            with isolatedPostgres._connect(setup_url) as connection:
+                marked = [row["album_key"] for row in connection.execute(
+                    f"select album_key from {marks} mark join library.local_albums album on album.id = mark.album_id"
+                    " order by album_key").fetchall()]
+            assert marked == ["rel-amber::1", "rel-amber::2", "rel-amber::3"]
+        with isolatedPostgres._connect(setup_url) as connection:
+            plan = connection.execute(
+                "explain (analyze, format json) " + enrichment_store._MARK_RENAMED_ALBUMS_SQL,
+                {"local_artist_id": ids["amber"], "artist_mbid": OTHER_ARTIST}).fetchone()["QUERY PLAN"][0]
+        read.append(scanned_table_rows(plan["Plan"]))
+        record_property(f"mark_ms_beside_{others}_albums", plan["Execution Time"])
+        record_property(f"mark_rows_beside_{others}_albums", read[-1])
+    # The artist's 302 albums, its match and its changed albums' rows; the library's other albums are not read.
+    assert max(read) <= 320, read
+
+
+def test_the_artists_names_are_read_by_key(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        album = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+        connection.execute("set enable_seqscan = off")
+        for sql in (corrections_store._SIGNATURES_SQL, corrections_store._COMPARE_SQL):
+            plan = str(connection.execute("explain (format json) " + sql, {"album_ids": [album]}).fetchone())
+            assert "musicbrainz_artist_aliases" in plan
+            for table in ("musicbrainz_artist_aliases", "musicbrainz_artists", "local_artist_musicbrainz_matches",
+                          "local_album_artist_identities"):
+                assert not re.search(r"'Node Type': 'Seq Scan'[^{}]*'Relation Name': '" + table + "'", plan), table
+
+
 @pytest.mark.parametrize("last_length_ms", [200_000, 260_000])  # every length the same, or one differs
 def test_another_artists_release_shows_its_album_artist_and_writes_it_only_once_approved(
         monkeypatch, last_length_ms):
@@ -113,20 +288,7 @@ def test_another_artists_release_shows_its_album_artist_and_writes_it_only_once_
     # needs a data correction and its artist tags show the credited artist at once.
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute(
-            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
-            (GROUP, NOW))
-        titles = [row["title"] for row in connection.execute(
-            "select tracks.title from library.local_tracks tracks join library.local_albums albums"
-            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number")]
-        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
-        connection.execute("update library.local_tracks set duration_seconds = 200 where album_id ="
-                           " (select id from library.local_albums where album_key = 'rel-cedar')")
-        medium = _medium(1, *((title, "Robin Example") for title in titles))
-        for track in medium["tracks"]:
-            track["length"] = 200_000
-        medium["tracks"][-1]["length"] = last_length_ms
-        _store_release(connection, RELEASE, album["title"], _credit("Robin Example"), [medium])
+        _store_other_artists_release(connection, last_length_ms)
         _decide(connection, "rel-cedar", signals=("artist_differs",))
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))

@@ -1,11 +1,14 @@
 """The Edits Queue's Loose Tracks rows: a loose track's certain title correction, listed, decided and written by
 the track, never by an album."""
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 
 import pytest
-from psycopg import Rollback
+from psycopg import OperationalError, Rollback, errors
+from psycopg.errors import PipelineAborted
 
 from music_app.services import musicbrainz_loose_track_edits as edits
+from music_app.services.loose_track_states import write_many
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
 
@@ -243,6 +246,9 @@ class _Tried:
     def transaction(self, **_options):
         return self
 
+    def pipeline(self):
+        return nullcontext()
+
     def cursor(self, **_options):
         return self
 
@@ -256,7 +262,8 @@ class _Tried:
         return self.folder_changes
 
     def fetchone(self):
-        return {"written": 2, "busy": self.busy.pop(0) if self.asked[-1] == "folders and changes" and self.busy else None}
+        # Read once the setting after the statement has been sent too.
+        return {"written": 2, "busy": self.busy.pop(0) if "folders and changes" in self.asked[-2:] and self.busy else None}
 
 
 @pytest.mark.parametrize("decision", ["approved", "undone", "redo"])
@@ -275,6 +282,47 @@ def test_an_artist_is_decided_with_its_folder_in_one_question_and_without_one_no
     assert asked(songs) == (["folders of the picked", *decides], 0)
     assert asked(songs, busy=[3]) == (["folders of the picked", *decides, "wait", *decides], 1), \
         "a busy folder: what was taken is given back, then the wait, then all of it anew"
+
+
+class _Sent:
+    """A connection whose pipeline ends as psycopg's does when part of the answers came first: the statement's own
+    error, and over it that of the rest."""
+
+    def __init__(self, failed, rest):
+        self.failed, self.rest = failed, rest
+
+    @contextmanager
+    def pipeline(self):
+        yield
+        try:
+            raise self.failed
+        finally:
+            raise self.rest
+
+    def cursor(self, **_options):
+        return self
+
+    def execute(self, _sql, _params=None):
+        return self
+
+
+@pytest.mark.parametrize("failed, rest", [
+    (errors.DeadlockDetected("deadlock detected"), PipelineAborted("pipeline aborted")),
+    (errors.AdminShutdown("terminating connection"), OperationalError("the connection is lost"))])
+def test_a_write_of_many_changes_raises_what_failed_not_that_the_rest_was_not_run(failed, rest):
+    with pytest.raises(type(failed)) as raised:
+        write_many(_Sent(failed, rest), "select 1", {})
+    assert raised.value is failed
+
+
+def test_a_write_tried_again_after_an_error_raises_its_own_error_not_the_one_before():
+    failed = errors.LockNotAvailable("lock not available")
+    with pytest.raises(errors.LockNotAvailable) as raised:
+        try:
+            raise errors.DeadlockDetected("deadlock detected")
+        except errors.DeadlockDetected:
+            write_many(_Sent(failed, PipelineAborted("pipeline aborted")), "select 1", {})
+    assert raised.value is failed
 
 
 def test_only_loose_rows_picked_leave_the_album_side_alone():

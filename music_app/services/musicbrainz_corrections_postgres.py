@@ -40,6 +40,7 @@ from music_app.services.musicbrainz_correction_kinds import (
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
     SPLIT_FIELD, SPLIT_KIND, SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
+from music_app.services.musicbrainz_evidence import name_keys
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD, CONVERT_KIND
 from music_app.services.musicbrainz_release_folders import album_folder_name, told_apart, usual_parent
 from music_app.services.musicbrainz_decision_places import change_of, followed, name_songs, wait_after_undo
@@ -519,7 +520,7 @@ _SEVERAL_FILES_INPUT_SQL = f"""(
 # before it (musicbrainz_correction_kinds.album_title_target).
 _RELEASE_GROUP_TITLE_SQL = """(select release_groups.title from integration.musicbrainz_release_groups release_groups
      where release_groups.mbid = releases.release_group_mbid)"""
-# Three comparison inputs, read by key in both the comparison and the signature (0436, 0437 and 0455 mark them).
+# Four comparison inputs, read by key in both the comparison and the signature (0436, 0437 and 0455 mark them).
 # The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match. An identity a
 # certain album took from its release is that release's credit, no word on whom the tag names.
 _ARTIST_MBID_SQL = """coalesce((select identity.artist_mbid from library.local_album_artist_identities identity
@@ -528,6 +529,23 @@ _ARTIST_MBID_SQL = """coalesce((select identity.artist_mbid from library.local_a
     (select matches.artist_mbid from library.local_artist_musicbrainz_matches matches
      where matches.library_id = artists.library_id and matches.local_artist_id = artists.id
        and matches.state = 'matched'))::text"""
+# That artist's names (its own, its sort name and its aliases) where it was found by the albums alone, not by the tag's
+# name (0177's tag_differs, 0174's credit_name) nor by a person; else null. The artist counts as the tag's only if one
+# of them names the tag (_named_artist): the two marks were set when its aliases may not have been stored. A write of
+# those names marks the albums they may change (musicbrainz_enrichment_postgres._MARK_RENAMED_ALBUMS_SQL).
+_ARTIST_NAMES_SQL = f"""(select jsonb_build_array(named.canonical_name, named.sort_name) || coalesce((
+        select jsonb_agg(alias.alias_name order by alias.alias_normalized)
+        from integration.musicbrainz_artist_aliases alias where alias.artist_mbid = named.mbid), '[]'::jsonb)
+     from integration.musicbrainz_artists named
+     where named.mbid = {_ARTIST_MBID_SQL}::uuid
+       and coalesce((select identity.tag_differs and identity.decision_source <> 'manual'
+              from library.local_album_artist_identities identity
+              where identity.library_id = albums.library_id and identity.album_key = albums.album_key
+                and not identity.evidence ? 'certain_album' limit 1),
+             (select matches.credit_name is not null and matches.decision_source <> 'manual'
+              from library.local_artist_musicbrainz_matches matches
+              where matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+                and matches.state = 'matched')))"""
 # Another local album decided as another disc of the same release (a double album split in two), by the
 # decisions' release index.
 _OTHER_DISCS_LOCAL_SQL = """exists (select 1 from library.local_album_musicbrainz_releases sibling
@@ -600,7 +618,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                   then concat_ws(E'\\x1e', 'discogs-titles:' || richer.discogs_release_id, richer.tracks::text,
                                  richer.track_pairing::text) end,
              -- Null when empty, so the signatures stored before them hold.
-             'artist:' || {_ARTIST_MBID_SQL},
+             'artist:' || {_ARTIST_MBID_SQL}, 'artist-names:' || {_ARTIST_NAMES_SQL}::text,
              case when decision.disc_position is not null and {_OTHER_DISCS_LOCAL_SQL} then 'other-discs' end,
              case when discogs.id is not null and {_OTHER_DISCOGS_DISCS_LOCAL_SQL} then 'other-discogs-discs' end,
              case when discogs.id is not null and {_DISCOGS_DISC_SQL} is not null
@@ -715,7 +733,7 @@ _MOVED = tuple((_TAKE_MOVED_SQL.format(table=table, track=track), _PUT_MOVED_SQL
 _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
            albums.metadata ->> 'edition' as edition,
-           {_ARTIST_MBID_SQL} as artist_mbid,
+           {_ARTIST_MBID_SQL} as artist_mbid, {_ARTIST_NAMES_SQL} as artist_names,
            releases.title as release_title, {_RELEASE_GROUP_TITLE_SQL} as release_group_title,
            releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
@@ -2650,6 +2668,13 @@ def discogs_titles(tracks: list[Mapping[str, object]], pairing: list[Mapping[str
             and (title := placed.get((int(entry.get("release_disc") or 1), int(entry["release_position"]))))}
 
 
+def _named_artist(row: Mapping[str, object]) -> object:
+    """The album artist's MusicBrainz artist, if it is the one the tag names: one found by its albums alone
+    (``artist_names``) is only where one of its names is the tag's."""
+    names, tag = _json(row.get("artist_names")), name_keys(row.get("artist_name"))
+    return row.get("artist_mbid") if names is None or any(name_keys(name) & tag for name in names) else None
+
+
 def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, str] | None = None,
                          approved: frozenset[tuple] | set[tuple] = frozenset()) -> dict[str, object]:
     """Compare one album as the compare query returns it, with its Tag exceptions and approved
@@ -2712,7 +2737,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         remote.get("release_title"), remote.get("release_group_title")), title=row.get("title"))
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "edition": row.get("edition"), "artist_name": row.get("artist_name"),
-        "artist_mbid": row.get("artist_mbid"),
+        "artist_mbid": _named_artist(row),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
         "tracks": tracks, "exceptions": exceptions, "approved": approved,
         "artist_rename": rename, "sound_release": sound, "one_file": _json(row.get("one_file")),

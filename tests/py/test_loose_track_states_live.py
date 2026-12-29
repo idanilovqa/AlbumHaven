@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import itertools
 import threading
+import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -175,6 +177,135 @@ def test_live_only_the_statement_that_counts_itself_passes_the_trigger(watcher_r
         connection.close()
     after = _agree(fixture, "the connection's next transaction")
     assert after["state_approved infinity"] == 12 and "state_pending infinity" not in after
+
+
+def _setting(connection):
+    (row,) = connection.execute("select current_setting('album_haven.loose_counts', true) as told").fetchall()
+    return row["told"] or ""
+
+
+@contextmanager
+def _leased_again(url, backend):
+    """The pool's connection of this backend. The pool holds several and takes one back on a thread of its own."""
+    from music_app.services.postgres_connections import leased_connection
+
+    deadline = time.monotonic() + 30
+    while True:
+        with leased_connection(url) as connection:
+            if connection.info.backend_pid == backend:
+                yield connection
+                return
+        assert time.monotonic() < deadline, "the pool never handed it out again"
+        time.sleep(0.02)
+
+
+def test_live_nothing_of_a_write_that_failed_is_left_on_the_pooled_connection(watcher_repair_inventory):
+    """Its error is the statement's own, and the transaction it was tried in goes on: the setting is gone with the
+    savepoint, and the statements prepared for the connection still run, from the first of them to those prepared."""
+    from music_app.services.loose_track_states import with_folders_held, write_many
+    from music_app.services.musicbrainz_loose_track_edits_postgres import _DECIDE_ONE_SQL
+    from music_app.services.postgres_connections import leased_connection
+    from psycopg.errors import DivisionByZero
+
+    fixture = watcher_repair_inventory
+    (track,) = _seeded(fixture, "review")
+    divided = "select 10 / %(by)s::int as written, null::bigint as busy"
+    with leased_connection(fixture.setup_url) as connection:
+        backend = connection.info.backend_pid
+        assert _setting(connection) == "", "the transaction is open"
+        for by in (*[1] * 5, 0, *[1] * 8, 0, 0, 1):
+            if by:
+                assert with_folders_held(connection, divided, {"by": by}, in_transaction=True)["written"] == 10
+            else:
+                with pytest.raises(DivisionByZero):
+                    with_folders_held(connection, divided, {"by": by}, in_transaction=True)
+            assert _setting(connection) == ""
+        # Counted by the trigger: no setting is left that would keep it from it.
+        assert connection.execute(_DECIDE_ONE_SQL, _approval([track])).fetchone()["written"] == 1
+    _agree(fixture, "an ordinary decision after writes that failed")
+
+    with pytest.raises(DivisionByZero):
+        with _leased_again(fixture.setup_url, backend) as connection:
+            write_many(connection, divided, {"by": 0})
+    with _leased_again(fixture.setup_url, backend) as connection:
+        assert _setting(connection) == ""
+        assert write_many(connection, divided, {"by": 1})["written"] == 10
+
+
+@pytest.mark.parametrize("in_transaction", (False, True))
+def test_live_nothing_of_a_try_that_met_a_busy_folder_is_left(watcher_repair_inventory, in_transaction):
+    from music_app.services.loose_track_states import with_folders_held
+
+    # Busy at the first try, whose write is given back with it; a sequence is not, so the second try is told apart.
+    tried = """with written as (insert into pg_temp.notes values (%(note)s) returning 1)
+               select count(*) as written, case when nextval('pg_temp.tries') = 1 then 0 end as busy from written"""
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        connection.execute("create temp sequence tries")
+        connection.execute("create temp table notes (note text)")
+        if not in_transaction:
+            connection.commit()
+        assert with_folders_held(connection, tried, {"note": "kept once"}, in_transaction=in_transaction) == {
+            "written": 1, "busy": None}
+        assert _setting(connection) == ""
+        assert connection.execute("select note from pg_temp.notes").fetchall() == [{"note": "kept once"}]
+        assert connection.execute("select last_value from pg_temp.tries").fetchone()["last_value"] == 2
+
+
+def _waits(fixture, backend):
+    """Once the backend waits for a lock."""
+    deadline = time.monotonic() + 30
+    while not _run(fixture, "select 1 from pg_stat_activity where pid = %s and wait_event_type = 'Lock'", (backend,)):
+        assert time.monotonic() < deadline, "it never waited"
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("ending", ("deadlock", "connection ended", "wait too long"))
+def test_live_a_write_that_fails_while_it_waits_raises_what_its_statement_alone_does(watcher_repair_inventory, ending):
+    from music_app.services.loose_track_states import with_folders_held
+    from psycopg import OperationalError, errors
+
+    fixture = watcher_repair_inventory
+    first, second = _seeded(fixture, "review", "review")
+    held = f"select track_id as written, null::bigint as busy from {_CHANGES} where track_id = %(track)s for update"
+    ways = {"alone": lambda connection: connection.execute(held, {"track": first}),
+            "together": lambda connection: with_folders_held(connection, held, {"track": first}, in_transaction=True)}
+    raised = {}
+    for way, write in ways.items():
+        other, own = (isolatedPostgres._connect(fixture.setup_url) for _ in range(2))
+        try:
+            other.execute(held, {"track": first})
+            own.execute(held, {"track": second})
+            if ending == "wait too long":
+                own.execute("set local lock_timeout = '200ms'")
+            backend = own.info.backend_pid
+
+            def write_and_keep_its_error():
+                try:
+                    write(own)
+                except Exception as error:  # noqa: BLE001 - what it is, is asked below
+                    raised[way] = error
+                finally:
+                    own.close()  # gives up what the deadlock's other side waits for
+
+            thread = threading.Thread(target=write_and_keep_its_error)
+            thread.start()
+            if ending != "wait too long":
+                _waits(fixture, backend)
+            if ending == "deadlock":
+                # Whose check comes first ends: the write's, which waited first.
+                other.execute(held, {"track": second})
+            elif ending == "connection ended":
+                _run(fixture, "select pg_terminate_backend(%s)", (backend,))
+            thread.join(30)
+            assert not thread.is_alive()
+        finally:
+            other.close()
+            own.close()
+    expected = {"deadlock": errors.DeadlockDetected, "connection ended": OperationalError,
+                "wait too long": errors.LockNotAvailable}[ending]
+    assert {way: isinstance(error, expected) for way, error in raised.items()} == {"alone": True, "together": True}, raised
+    # "Pipeline aborted" is an OperationalError too.
+    assert not isinstance(raised["together"], errors.PipelineAborted)
 
 
 def test_live_a_save_and_a_decision_of_many_that_meet_both_end(watcher_repair_inventory):

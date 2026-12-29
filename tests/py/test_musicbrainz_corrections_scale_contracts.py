@@ -12,10 +12,12 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from contextlib import nullcontext
+from unittest import mock
 from urllib.parse import quote
 
 from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
-from music_app.services import edits_queue_flat_order, edits_queue_states, musicbrainz_rules_refresh
+from music_app.services import edits_queue_flat_order, edits_queue_states, loose_track_states, musicbrainz_rules_refresh
 from music_app.services import musicbrainz_corrections_postgres as corrections, musicbrainz_corrections_search as corrections_search
 from music_app.services.edits_queue_flat_pages import EditsQueueFlatPages
 from music_app.services.musicbrainz_correction_decision_runs import RUN_ALBUMS, MusicBrainzCorrectionDecisionRuns
@@ -128,6 +130,13 @@ class _Library:
         if ", queued as (" in sql:
             return self.in_kind  # the queued albums of one section, by the page index
         return self.albums
+
+    def pipeline(self):
+        return nullcontext()
+
+    @property
+    def connection(self):
+        return self
 
     def cursor(self, **_options):
         return self
@@ -327,7 +336,9 @@ def test_edits_queue_decisions_contract_reaches_one_batch_of_albums_at_productio
         library = _Library(album_count, counts)
         library.loose_track_id, library.rests = loose_track_id, rests
         runs = OneBatch({"ALBUM_HAVEN_APP_DATABASE_URL": URL}, connect=library.connect, on_change=lambda _keys: None)
-        asyncio.run(EditsQueueDecisionRunner(runs).decide_open_run())
+        # The savepoint sent with a batch, which psycopg sets on its own connection alone.
+        with mock.patch.object(loose_track_states, "Transaction", lambda connection: connection.transaction()):
+            asyncio.run(EditsQueueDecisionRunner(runs).decide_open_run())
         return counts
 
     contract = _registered("py:routes/musicbrainz_correction_decisions_asgi.py#EditsQueueDecisionRunner._run")

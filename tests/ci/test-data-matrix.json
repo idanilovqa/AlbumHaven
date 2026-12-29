@@ -87847,6 +87847,7 @@
       "mbid-album-info-stored-release",
       "mbid-album-info-suggestions",
       "mbid-album-info-discogs-release",
+      "mbid-album-info-refuses-nonsense-and-keeps-nothing-unsaved",
       "mbid-album-info-paste-and-save"
     ],
     "mutationOwnership": {
@@ -90372,6 +90373,34 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumOtherTitle.functional.spec.js",
+    "case": "FTC-MBID-068 / FTC-MBID-016 an album MusicBrainz has only under another title is found by its songs, and its new title waits for approval, as a completely different album artist does even on a perfect match: Write to files leaves both out of the files until then",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "album-other-title",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:album-other-title"
+    ],
+    "filesystemScenarios": [
+      "media-copy:album-other-title"
+    ],
+    "expectedContracts": [
+      "other-title-release-found-by-songs-named-in-musicbrainz-info",
+      "other-title-waits-in-edits-queue-old-and-new",
+      "other-title-written-only-once-approved",
+      "different-album-artist-waits-on-a-perfect-match-and-is-written-only-once-approved"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:album-other-title",
+      "filesystemCopy": "media/cases/album-other-title"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/editsQueueWriteClearUndo.spec.js",
     "case": "FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file",
     "profile": "functional-core",
@@ -90555,6 +90584,35 @@
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-loose-filter",
       "filesystemCopy": "media/cases/edits-queue-loose-filter"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumCorrected.functional.spec.js",
+    "case": "FTC-MBID-010 a certain match corrects an album's title, artist and year together, and one Undo takes all three back for good; search finds an album by its corrected and by its tag title; a remix shows its own year after the original one, and a re-recording its own alone",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "albums-corrected",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:albums-corrected"
+    ],
+    "filesystemScenarios": [
+      "media-copy:albums-corrected"
+    ],
+    "expectedContracts": [
+      "certain-match-corrects-title-artist-and-year-together",
+      "one-undo-takes-back-every-own-change-of-the-album-and-keeps-them-undone",
+      "search-finds-album-by-corrected-and-by-tag-title",
+      "remix-shows-original-year-then-its-own",
+      "re-recording-keeps-its-own-year"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:albums-corrected",
+      "filesystemCopy": "media/cases/albums-corrected"
     },
     "ownerApproval": "approved"
   },

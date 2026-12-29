@@ -63,8 +63,9 @@ def chosen(watcher_repair_inventory):
     return fixture, song
 
 
-def _publish(fixture, song, publication, *, folder=None):
-    """One publication after a change to the album's song, in ``folder`` when the album's folder was renamed."""
+def _publish(fixture, song, publication, *, folder=None, others=()):
+    """One publication after a change to the album's song, in ``folder`` when the album's folder was renamed.
+    ``others`` are the root's other files, each read with its own tags."""
     old_song = Path(song["path"])
     path = (folder or old_song.parent) / old_song.name
     path.write_bytes(path.read_bytes() + b" changed")
@@ -77,7 +78,7 @@ def _publish(fixture, song, publication, *, folder=None):
     _reconcile(
         fixture,
         SimpleNamespace(root_id="repair-main", paths=(root,), deleted_paths=(), deleted_subtrees=(root,), moves=()),
-        lambda _path: entry,
+        lambda read: next((other for other in others if other["path"] == str(read)), entry),
     )
 
 
@@ -301,7 +302,7 @@ def test_live_a_save_passes_while_the_disk_holds_a_picture(chosen, monkeypatch, 
     monkeypatch.setattr(Path, "open", slow_open)
     with ThreadPoolExecutor(2) as threads:
         try:
-            published = threads.submit(_publish, fixture, song, publication, folder=renamed)
+            published = threads.submit(_publish, fixture, song, publication, folder=renamed, others=[other])
             assert reading.wait(60), "the moved picture was never read"
             saved = threads.submit(
                 persist_cover_selection_for_tracks, {other["path"]}, cover_path=picked,

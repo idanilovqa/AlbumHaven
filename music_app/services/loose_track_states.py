@@ -6,11 +6,14 @@ A key has a letter for each thing the state is read from: (c)ertain or (r)eview;
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import ExitStack
+from functools import partial
 from itertools import product
 from typing import Any
 
-from psycopg import Rollback
+from psycopg import Error, Rollback, Transaction
 from psycopg.rows import dict_row
 
 from music_app.services import edits_queue_states as states
@@ -87,14 +90,27 @@ def many_changes_sql(ctes: str, *, sets: str, source: str, where: str,
 """
 
 
-def write_many(connection: Any, statement: str, params: Mapping[str, object]) -> dict[str, object]:
+def write_many(connection: Any, statement: str, params: Mapping[str, object], *,
+               first: Callable[[], object] | None = None) -> dict[str, object]:
     """The one row of many_changes_sql's ``statement``, whose changes are told to the totals once. The setting ends with
-    the statement; an error ends it with the transaction, which must be open."""
-    with connection.cursor(row_factory=dict_row) as cursor:
-        cursor.execute(f"select set_config('{_COUNTS}', 'statement', true)")
-        row = cursor.execute(statement, params).fetchone()
-        cursor.execute(f"select set_config('{_COUNTS}', '', true)")
-    return row
+    the statement; an error ends it with the transaction, or with the savepoint that ``first`` sets. All are sent
+    together and answered in one trip."""
+    handled = sys.exc_info()[1]
+    try:
+        with connection.pipeline():
+            if first is not None:
+                first()
+            connection.execute(f"select set_config('{_COUNTS}', 'statement', true)")
+            answer = connection.cursor(row_factory=dict_row).execute(statement, params)
+            connection.execute(f"select set_config('{_COUNTS}', '', true)")
+    except Error as raised:
+        # What failed comes first. The end of the pipeline can raise over it that the rest was not run. An error the
+        # caller was handling already stands before both and is not this write's.
+        failed = raised
+        while isinstance(failed.__context__, Error) and failed.__context__ is not handled:
+            failed = failed.__context__
+        raise failed from None
+    return answer.fetchone()
 
 
 def held_folders_sql(decided: str) -> str:
@@ -117,18 +133,25 @@ def held_folders_sql(decided: str) -> str:
 FOLDERS_HELD_SQL = "(select count(*) from busy) = 0"
 
 
-def with_folders_held(connection: Any, attempt: Callable[[], Mapping[str, object]]) -> Mapping[str, object]:
-    """The row of ``attempt``, which takes the folders of a decision (held_folders_sql), all of them or none, before its
-    changes (the change's trigger writes the folder), as the folder's own work and a file's removal take them. A scan
-    marks its folders in the order it writes their files, in one transaction: so where one is taken (the row's ``busy``),
-    those held are given back before the wait for it, and nobody can wait for this decision meanwhile. Then it is tried
-    anew. Each try is a transaction, or a savepoint of the open one."""
+def with_folders_held(connection: Any, statement: str, params: Mapping[str, object], *,
+                      in_transaction: bool = False) -> Mapping[str, object]:
+    """write_many's row of ``statement``, which takes the folders of a decision (held_folders_sql), all of them or none,
+    before its changes (the change's trigger writes the folder), as the folder's own work and a file's removal take them.
+    A scan marks its folders in the order it writes their files, in one transaction: so where one is taken (the row's
+    ``busy``), those held are given back before the wait for it, and nobody can wait for this decision meanwhile. Then
+    it is tried anew. Each try is a transaction, or a savepoint of the one that is open (``in_transaction``)."""
     while True:
-        with connection.transaction() as tried:
-            row = attempt()
+        with ExitStack() as tried:
+            if in_transaction:
+                # In a pipeline connection.transaction() waits for the savepoint; its block itself, entered there, does not.
+                savepoint = partial(tried.enter_context, Transaction(connection.cursor().connection))
+            else:
+                savepoint = None
+                tried.enter_context(connection.transaction())
+            row = write_many(connection, statement, params, first=savepoint)
             if row["busy"] is None:
                 return row
-            raise Rollback(tried)
+            raise Rollback
         with connection.transaction(force_rollback=True):
             connection.execute("select 1 from library.untagged_folder_matches where id = %s for no key update",
                                (row["busy"],))

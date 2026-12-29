@@ -15,11 +15,14 @@ const tag = { tag: '@area:album-details' };
 const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(BAND_COVER_ARTIST)}`;
 const COVER_TEXT = `(${ORIGINAL_BAND} cover)`;
 
-// The run keeps a picture of the row in its page and one of the row alone.
+// The report keeps a picture of the row in its page and one of the row alone, also when the case passes: the files of a
+// passed case are not uploaded, its attachments are.
 async function picture(page, bandCover, testInfo, name) {
   await bandCover.coveredRows.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: testInfo.outputPath(`band-cover-${name}.png`) });
-  await bandCover.coveredRows.screenshot({ path: testInfo.outputPath(`band-cover-${name}-row.png`) });
+  await testInfo.attach(`band-cover-${name}.png`, { body: await page.screenshot(), contentType: 'image/png' });
+  await testInfo.attach(`band-cover-${name}-row.png`, {
+    body: await bandCover.coveredRows.screenshot(), contentType: 'image/png',
+  });
 }
 
 async function expectOneCoveredTrack(bandCover, seeded, { wraps = false } = {}) {

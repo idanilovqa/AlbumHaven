@@ -3749,6 +3749,19 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/albumOtherTitle.functional.spec.js",
+      "case": "FTC-MBID-068 / FTC-MBID-016 an album MusicBrainz has only under another title is found by its songs, and its new title waits for approval, as a completely different album artist does even on a perfect match: Write to files leaves both out of the files until then",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/editsQueueWriteClearUndo.spec.js",
       "case": "FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file",
       "area": "tag-edit",
@@ -3782,6 +3795,14 @@
       "case": "FTC-MBID-072 the Edits Queue filter lists loose tracks' changes by their state in Grouped and Flat; To be written lists exactly the approved ones with the number Write to files shows; a search under a filter lists every change that qualifies, without the notice of a partial list",
       "area": "tag-edit",
       "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumCorrected.functional.spec.js",
+      "case": "FTC-MBID-010 a certain match corrects an album's title, artist and year together, and one Undo takes all three back for good; search finds an album by its corrected and by its tag title; a remix shows its own year after the original one, and a re-recording its own alone",
+      "area": "album-details",
+      "suite": "playback-utilities"
     },
     {
       "config": "playwright.config.js",

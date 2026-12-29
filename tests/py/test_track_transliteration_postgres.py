@@ -346,6 +346,10 @@ def test_a_corrected_artist_shows_the_latin_tag_and_search_finds_the_album_by_bo
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_artists set name = 'Gate Keeper', artist_key = 'gate keeper'"
                            " where id = (select artist_id from library.local_albums where album_key = 'cn-gate')")
+        # Its artist owns the album, as every scan stores it.
+        connection.execute("insert into library.local_album_featured_artists (library_id, album_id, artist_id,"
+                           " featured_kind) select library_id, id, artist_id, 'owner' from library.local_albums"
+                           " where album_key = 'cn-gate'")
         connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, sort_name, refreshed_at)"
                            " values (%s, '門番', 'Gate Keeper', %s)", (mbid, NOW))
     _correct_album(setup_url, artist="門番")

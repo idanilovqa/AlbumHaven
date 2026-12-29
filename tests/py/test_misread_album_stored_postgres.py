@@ -140,7 +140,10 @@ def _shown(route, path, **query):
 def _gallery_names(route, **query):
     payload = _shown(route, "/view-data", surface="albums", **query)
     view = payload.get("initial_view", payload)
-    return [album["name"] for group in view["artist_groups"] for album in group["albums"]]
+    # A search that selects one artist sends its groups by section alone; the page joins them, as here.
+    groups = ([*view["primary_artist_groups"], *view["family_artist_groups"]]
+              if view.get("artist_groups_from_selected_sections") else view["artist_groups"])
+    return [album["name"] for group in groups for album in group["albums"]]
 
 
 @pytest.mark.parametrize("save", ["scan", "one changed file"])
@@ -197,16 +200,16 @@ def test_the_app_shows_the_right_name_alone_with_the_users_choices(edit_route, m
         (after["album_key"], "row artist::the other version")]
 
 
-def _album_table_rows(plan):
-    """Rows the plan's scans of the album table read, one entry per scan."""
-    own = [scanned_table_rows({**plan, "Plans": ()})] if plan.get("Relation Name") == "local_albums" else []
-    return own + [read for child in plan.get("Plans", ()) for read in _album_table_rows(child)]
+def _scans(plan):
+    """Each scan of a table in the plan: the table and the rows that scan read."""
+    own = [(plan["Relation Name"], scanned_table_rows({**plan, "Plans": ()}))] if plan.get("Relation Name") else []
+    return own + [scan for child in plan.get("Plans", ()) for scan in _scans(child)]
 
 
 @pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
 def test_the_rename_reads_no_whole_table_per_album(no_autovacuum, library, analysed):  # noqa: F811
-    """At 6,001 albums, for one renamed album and for 300: a scan may read the album table once, never once for
-    each renamed album. Its plans are printed for the run's log."""
+    """At 6,001 albums, for one renamed album and for 300: a scan may read a table once, never once for each
+    renamed album. Its plans are printed for the run's log."""
     from music_app.services.reread_album_names import _RENAME_SQL
 
     if not analysed:
@@ -232,13 +235,13 @@ def test_the_rename_reads_no_whole_table_per_album(no_autovacuum, library, analy
                 {}).fetchone()["renamed"]
             connection.rollback()
         assert renamed == count, "the plan measured must be of a statement that renames"
-        reads = _album_table_rows(plan)
+        reads = _scans(plan)
         print(f"rename of {count} of 6,001 albums, analysed={analysed}: {scanned_table_rows(plan)} rows read, "
-              f"by scan of the album table {reads}\n{_plan_outline(plan)}")
-        # One album is found by key; for many, one pass over the table may be the cheaper read.
+              f"by scan {reads}\n{_plan_outline(plan)}")
+        # One album is found by key; for many, one pass over a table may be the cheaper read.
         limit = 50 if count == 1 else 6_001 + 10 * count
-        failures += [(count, read, limit) for read in reads if read > limit]
-    assert not failures, f"(renamed albums, rows one scan of the album table read, limit): {failures}"
+        failures += [(count, read, limit) for read in reads if read[1] > limit]
+    assert not failures, f"(renamed albums, the rows one scan read, limit): {failures}"
 
 
 def test_an_album_of_another_name_is_not_renamed(watcher_repair_inventory):

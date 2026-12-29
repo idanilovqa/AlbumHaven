@@ -77,6 +77,9 @@ def rename_reread_albums(
 
 # Left to the save as before: an album whose files are spread over several rows, a row that also holds another album's
 # present file, a separate release, and a right name that another row already has.
+# Every stored row is found by its key: a lookup with "offset 0" runs once for each renamed album or path and cannot
+# be turned into a join. Joined, a library without statistics was read whole through an index that leads with
+# library_id, once for each renamed album.
 _RENAME_SQL = """
     with reread as materialized (
       select * from jsonb_to_recordset(%(reread_albums)s::jsonb) as reread(
@@ -97,40 +100,64 @@ _RENAME_SQL = """
       from reread
       cross join library_row
       cross join lateral jsonb_array_elements_text(reread.paths) as path(value)
-      join library.local_tracks as track on track.library_id = library_row.id and track.track_key = path.value
+      cross join lateral (
+        select keyed.album_id from library.local_tracks as keyed
+        where keyed.library_id = library_row.id and keyed.track_key = path.value offset 0
+      ) as track
       where track.album_id is not null
       group by reread.album_key
       having count(distinct track.album_id) = 1
+    ),
+    renamed as materialized (
+      select album.id, album.title as stored_title, album.artist_id as stored_artist_id,
+             reread.title, artist.id as artist_id
+      from reread
+      join stored on stored.album_key = reread.album_key
+      cross join library_row
+      cross join lateral (
+        select keyed.* from library.local_albums as keyed where keyed.id = stored.album_id offset 0
+      ) as album
+      cross join lateral (
+        select keyed.id from library.local_artists as keyed
+        where keyed.library_id = library_row.id and keyed.artist_key = reread.artist_key offset 0
+      ) as artist
+      where album.library_id = library_row.id
+        and album.semantic_identity_discriminator = ''
+        and (album.title, album.artist_id) is distinct from (reread.title, artist.id)
+        and (lower(btrim(album.title)) = lower(btrim(reread.title))
+             or reread.earlier_titles ? btrim(album.title))
+        and (album.artist_id = artist.id or exists (
+          select 1 from library.local_artists as earlier
+          where earlier.id = album.artist_id and reread.earlier_artists ? btrim(earlier.name) offset 0))
+        and album.release_year is not distinct from reread.release_year
+        and lower(btrim(coalesce(album.metadata ->> 'edition', ''))) = lower(btrim(coalesce(reread.edition, '')))
+        and not exists (
+          select 1 from (
+            select keyed.id, keyed.track_key from library.local_tracks as keyed
+            where keyed.album_id = album.id offset 0
+          ) as other
+          cross join lateral (
+            select 1 from library.local_track_files as keyed
+            where keyed.track_id = other.id and keyed.scan_cache_stale is false offset 0
+          ) as file
+          where not reread.paths ? other.track_key offset 0)
+        and not exists (
+          select 1 from library.local_albums as named
+          where named.library_id = library_row.id and named.album_key = reread.album_key
+            and named.id <> album.id offset 0)
+        -- By its artist, who is of this library: a library_id here would lead back to that index.
+        and not exists (
+          select 1 from library.local_albums as named
+          where named.artist_id = artist.id
+            and lower(btrim(named.title)) = lower(btrim(reread.title))
+            and named.id <> album.id
+            and named.release_year is not distinct from reread.release_year
+            and lower(btrim(coalesce(named.metadata ->> 'edition', ''))) =
+                lower(btrim(coalesce(reread.edition, ''))) offset 0)
     )
     update library.local_albums as album
-    set title = reread.title, artist_id = artist.id
-    from reread
-    join stored on stored.album_key = reread.album_key
-    cross join library_row
-    join library.local_artists as artist
-      on artist.library_id = library_row.id and artist.artist_key = reread.artist_key
-    where album.id = stored.album_id
-      and album.library_id = library_row.id
-      and album.semantic_identity_discriminator = ''
-      and (album.title, album.artist_id) is distinct from (reread.title, artist.id)
-      and (lower(btrim(album.title)) = lower(btrim(reread.title))
-           or reread.earlier_titles ? btrim(album.title))
-      and (album.artist_id = artist.id or exists (
-        select 1 from library.local_artists as earlier
-        where earlier.id = album.artist_id and reread.earlier_artists ? btrim(earlier.name)))
-      and album.release_year is not distinct from reread.release_year
-      and lower(btrim(coalesce(album.metadata ->> 'edition', ''))) = lower(btrim(coalesce(reread.edition, '')))
-      and not exists (
-        select 1 from library.local_tracks as other
-        join library.local_track_files as file on file.track_id = other.id and file.scan_cache_stale is false
-        where other.album_id = album.id and not reread.paths ? other.track_key)
-      and not exists (
-        select 1 from library.local_albums as named
-        where named.library_id = album.library_id and named.id <> album.id
-          and (named.album_key = reread.album_key
-               or named.artist_id = artist.id
-               and lower(btrim(named.title)) = lower(btrim(reread.title))
-               and named.release_year is not distinct from reread.release_year
-               and lower(btrim(coalesce(named.metadata ->> 'edition', ''))) =
-                   lower(btrim(coalesce(reread.edition, '')))));
+    set title = renamed.title, artist_id = renamed.artist_id
+    from renamed
+    where album.id = renamed.id
+      and (album.title, album.artist_id) is not distinct from (renamed.stored_title, renamed.stored_artist_id)
 """

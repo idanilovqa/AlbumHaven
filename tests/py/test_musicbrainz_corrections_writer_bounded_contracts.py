@@ -24,7 +24,7 @@ from tests.py.test_library_route_bounded_contracts import (  # noqa: F401 (libra
     _registered,
     library_app,
 )
-from tests.py.test_musicbrainz_corrections_writer import NOW, SWITCHED_ON, Repository, Steps
+from tests.py.test_musicbrainz_corrections_writer import NOW, SWITCHED_ON, Repository, Steps, Tries
 
 pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
 
@@ -77,6 +77,26 @@ class _NoLooseTracks:
 
     def due(self, **_page):
         return []
+
+
+class _CountedTries(Tries):
+    """The tries of a started write (0972): each call is one statement."""
+
+    def __init__(self, database):
+        super().__init__()
+        self.database = database
+
+    def start(self, **started):
+        self.database.statement(written=1)
+        return super().start(**started)
+
+    def done(self, done):
+        self.database.statement(written=len(done))
+        super().done(done)
+
+    def due(self, **page):
+        self.database.statement()
+        return super().due(**page)
 
 
 class _CountedSteps(Steps):
@@ -146,6 +166,7 @@ def _measure_writer(library_app, tmp_path, monkeypatch, track_count: int, albums
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
     monkeypatch.setattr(writer_module, "_loose_edits", lambda _config: _NoLooseTracks())
     monkeypatch.setattr(writer_module, "_file_steps", lambda _config: _CountedSteps(database))
+    monkeypatch.setattr(writer_module, "_write_tries", lambda _config: _CountedTries(database))
     connect, recorded = _undo_store(database)
     for name in ("record_tag_write", "record_write_rows"):
         real = getattr(writer_module, name)
@@ -214,7 +235,8 @@ def test_musicbrainz_corrections_writer_contract_grows_only_with_the_albums_to_w
     library_app, tmp_path, monkeypatch, albums_to_write,  # noqa: F811
 ):
     counts = _measure_writer(library_app, tmp_path, monkeypatch, 2000, albums_to_write)
-    assert counts.sql_statements == 7 + 16 * albums_to_write
+    # Two of the nine keep what the write started and take off what it wrote, a page of albums at a time (0972).
+    assert counts.sql_statements == 9 + 16 * albums_to_write
     assert counts.membership_rows == 0
 
 
@@ -228,6 +250,7 @@ def _measure_idle_passes(library_app, tmp_path, monkeypatch, track_count: int) -
     steps = _CountedSteps(database)
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
     monkeypatch.setattr(writer_module, "_file_steps", lambda _config: steps)
+    monkeypatch.setattr(writer_module, "_write_tries", lambda _config: _CountedTries(database))
     monkeypatch.setitem(library_app.state.config, "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED", True)
     clock = {"now": NOW}
     writer = writer_module.MusicBrainzCorrectionsWriter(library_app, now=lambda: clock["now"])
@@ -239,6 +262,7 @@ def _measure_idle_passes(library_app, tmp_path, monkeypatch, track_count: int) -
             counts.sql_statements = 0
             await writer.auto_submit_if_due()
             await writer.write_requested()
+            await writer._retry_writes_if_due()
             measured.append(counts.sql_statements)
 
     asyncio.run(passes())
@@ -256,4 +280,5 @@ def test_musicbrainz_corrections_writer_contract_idle_retry_pass_costs_one_state
     assert small == large, "an idle pass grew with the library"
     start, between, retry = small
     assert retry - between == 1, "the retry is one statement"
-    assert (start, between, retry) == (5, 1, 2)
+    # One of each is the read of the failed writes that are due, by their index (0972).
+    assert (start, between, retry) == (6, 2, 3)

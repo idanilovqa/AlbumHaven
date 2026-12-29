@@ -1590,7 +1590,7 @@ _WRITTEN_OVER = """('title', 'artist', 'album', 'album_artist', 'edition', 'year
 # %(picked)s also a CUE sheet row still waiting) with its library and album ids.
 _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
-           listed.current_value, listed.proposed_value, listed.kind, listed.local_track_id,
+           listed.current_value, listed.proposed_value, listed.kind, listed.local_track_id, listed.decided_at,
            {_failure_sql("listed")} is not null as failed,
            target.parent_path as move_parent, target.folder_name as move_folder,
            target.folder_name_custom as move_folder_custom, folder.*,

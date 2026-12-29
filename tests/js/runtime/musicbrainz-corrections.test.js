@@ -3709,6 +3709,17 @@ test('a loose track\'s tag found by sound says so beside its change, one found b
   assert.match(change({}), /→ Harbour Glass$/);
 });
 
+test('a loose track\'s tag that was not written says why beside its change, as a folder that stayed does', () => {
+  const { context } = queueContext({});
+  const row = { id: 'r1', field: 'title', label: 'Title', disc_number: 0, track_number: 0, current_value: 'Harbuor Glass',
+    proposed_value: 'Harbour Glass', kind: 'loose_track', mode: 'review', state: 'approved', source: 'musicbrainz',
+    track_title: 'Harbuor Glass', local_track_id: 7 };
+  const change = (extra) => context.editsQueueTableRow({ ...row, ...extra }).cells.change;
+  const alert = context.window.AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: 'Its file is in use.' });
+  assert.ok(!change({}).includes('edits-queue-change'));
+  assert.ok(change({ reason: 'Its file is in use.' }).includes(alert));
+});
+
 test('a loose track\'s title is listed under Loose Tracks by its track, counted in tracks, with Applied and Undo', async () => {
   const row = { field: 'title', label: 'Title', disc_number: 0, track_number: 0, current_value: 'Harbuor Glass',
     proposed_value: 'Harbour Glass', kind: 'loose_track', mode: 'auto', state: 'applied', source: 'musicbrainz',

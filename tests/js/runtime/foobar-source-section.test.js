@@ -139,6 +139,16 @@ test('a chosen file this computer has is read from its place, without another pr
   assert.deepEqual([...requests[1][2].uploads], []);
 });
 
+test('a sent file is read also when its page is left, and the second database sent before stays', async () => {
+  const { requests, fetch } = server({ '/locate': { ok: true, location: '' } });
+  let open = true;
+  const context = load({ phase: 'preview', can_manage: true, kind: 'folder', database: { name: 'metadb.sqlite', uploaded: true } }, {},
+    { fetch: (url, options) => { if (url.includes('/upload')) open = false; return fetch(url, options); },
+      document: { querySelector: () => (open ? { querySelector: () => null } : null) } });
+  await context.chooseFoobarFiles('statistics', [chosenFile('my stats.xml', 'song data')]);
+  assert.deepEqual([...requests.at(-1)[2].uploads], ['my stats.xml', 'metadb.sqlite', 'customdb_sqlite.db']);
+});
+
 test('a chosen file this computer does not have is sent and then read', async () => {
   const { requests, fetch } = server({ '/locate': { ok: true, location: '' } });
   const context = load({ phase: 'not_chosen', can_manage: true }, {}, { fetch, document: { querySelector: () => ({ querySelector: () => null }) } });

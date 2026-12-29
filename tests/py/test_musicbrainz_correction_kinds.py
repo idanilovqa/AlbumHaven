@@ -2042,6 +2042,19 @@ def test_a_cue_sheets_album_loses_the_edition_from_its_shown_title_only():
     assert shown_only(tracks=tracks, title="Quiet Harbor").get("album") is False, "another correction is still written"
 
 
+def test_an_album_played_through_a_cue_sheet_shows_its_title_spelled_right_and_writes_nothing():
+    # The sheet is not rewritten, yet the app shows the release's spelling, the edition in its own field.
+    album = _album(["Amber", "Cedar"], ["Amber", "Cedar"], pairing=ORDER_EXACT, certain_match=True,
+                   title="Quiet Harbor (Deluxe Edition)", release_title="Quiet Harbour",
+                   release_group_title="Quiet Harbour",
+                   tracks=[{"disc_number": 1, "track_number": number, "title": name, "artist": "Band", "cue": True}
+                           for number, name in enumerate(("Amber", "Cedar"), 1)])
+    rows = {row["field"]: row for row in compare_album(album)["rows"]}
+    assert (rows["album"]["proposed_value"], rows["album"]["mode"]) == ("Quiet Harbour", "auto")
+    assert rows["edition"]["proposed_value"] == "Deluxe Edition"
+    assert rows["album"]["shown_only"] and rows["edition"]["shown_only"]
+
+
 def test_any_source_moves_an_edition_through_the_same_row():
     from music_app.services.musicbrainz_correction_kinds import edition_rows
 

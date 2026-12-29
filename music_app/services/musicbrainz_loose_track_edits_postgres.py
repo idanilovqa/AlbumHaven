@@ -300,7 +300,7 @@ def loose_params(queue_filter: QueueFilter | None, section: str | None = None) -
 def decide_next_tracks(connection: Any, params: Mapping[str, object]) -> dict[str, object]:
     """One page of a decision on everything listed: its ``last_track_id``, how many ``tracks`` and how many changes were
     ``decided``. The transaction must be open."""
-    return with_folders_held(connection, lambda: write_many(connection, _DECIDE_NEXT_TRACKS_SQL, params))
+    return with_folders_held(connection, _DECIDE_NEXT_TRACKS_SQL, params, in_transaction=True)
 
 
 class LooseTrackEdits:
@@ -352,7 +352,7 @@ class LooseTrackEdits:
                                    else (_DECIDE_ONE_SQL, _DECIDE_PICKED_SQL, _DECIDE_FOLDERS_SQL))
         with self._connect(self._database_url) as connection:
             if of_folders:
-                return int(with_folders_held(connection, lambda: write_many(connection, with_folders, params))["written"])
+                return int(with_folders_held(connection, with_folders, params)["written"])
             if len(picked) > 1:
                 return int(write_many(connection, many, params)["written"])
             with connection.cursor(row_factory=dict_row) as cursor:

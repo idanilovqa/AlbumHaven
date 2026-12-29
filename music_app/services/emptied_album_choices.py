@@ -8,6 +8,7 @@ automatic join of parts already uses (album_part_carry_over) are used here too.
   carried by the retirement itself, where the successor has none.)
 * The successor's own choice stays. Kinds an album can hold several of are put together.
 * What hangs on one song goes with that song, wherever it went.
+* A tag exception or an unlink is about a release, and is not carried to an album matched to another one.
 * An approval in the Edits Queue is for one exact change, found by its field, place and both values. It goes along
   as it is, so it holds only while the same change is proposed. An approval of a song's change that does not name
   its song stays behind: at the new album another song may be in that place.
@@ -16,7 +17,8 @@ automatic join of parts already uses (album_part_carry_over) are used here too.
 * A version mark between the album and the one its songs joined has nothing left to say, and is not named.
 
 ``carry_choices`` costs one statement for each kind an emptied album holds and one that finds what is dropped,
-however many albums were emptied. The caller knows which kinds are held from the read it makes anyway.
+however many albums were emptied. The caller asks which kinds are held (``HOLDS_SQL``) only once a move emptied an
+album: the read every move makes stays as short as it was.
 """
 from __future__ import annotations
 
@@ -218,6 +220,12 @@ KINDS = (
             select held.library_id, target.album_key, held.field, held.local_track_id, held.user_value,
                    held.musicbrainz_value, held.release_mbid, held.created_by_account_id, held.created_at, held.origin
             from {_held_rows(_EXCEPTIONS)}
+            -- It was confirmed against a release: on an album matched to another one it says nothing.
+            where not exists (
+              select 1 from {_RELEASES} own where own.library_id = held.library_id and own.album_key = target.album_key
+                and own.release_group_mbid is not null and own.release_group_mbid is distinct from (
+                  select confirmed.release_group_mbid from integration.musicbrainz_releases confirmed
+                  where confirmed.mbid = held.release_mbid))
             order by part.id
             on conflict do nothing""",),
          (("tag exception", _without_alike(
@@ -320,30 +328,30 @@ KINDS = (
             from moved
             on conflict do nothing""",),
          (("ignored problem", f"exists (select 1 from library.ignored_repairs held where {_OWN_PROBLEM})"),)),
-    Kind("holds_cleared_row", f"{_CLEARS} held where {_KEY.format('held')}",
-         (f"""with moved as (
+    Kind("holds_queue_row", f"""(
+           select 1 from {_CLEARS} cleared where {_KEY.format('cleared')}
+           union all
+           select 1 from {_TARGETS} folder where {_KEY.format('folder')}) held where true""",
+         (f"""with cleared as (
               delete from {_CLEARS} held using {_EMPTIED}
-              where held.library_id = part.library_id and held.album_key = part.album_key
-                and joined.base_key is not null
+              where {_PART_KEY} and joined.base_key is not null
               returning held.*, joined.base_key
+            ), left_folders as (
+              delete from {_TARGETS} held using {_EMPTIED}
+              where {_PART_KEY} and exists (select 1 from library.local_tracks song
+                                            where song.id = held.local_track_id and song.album_id is not null)
+            ), folders as (
+              insert into {_TARGETS} {_moved_rows(_TARGETS)}
+              on conflict do nothing
             )
             insert into {_CLEARS} (library_id, album_key, field, disc_number, track_number, current_value,
               proposed_value, cleared_at, cleared_by_account_id)
             select library_id, base_key, field, disc_number, track_number, current_value, proposed_value, cleared_at,
                    cleared_by_account_id
-            from moved
+            from cleared
             on conflict do nothing""",),
-         (("cleared Edits Queue row", f"exists (select 1 from {_CLEARS} held where {_PART_KEY})"),)),
-    Kind("holds_named_folder", f"{_TARGETS} held where {_KEY.format('held')}",
-         (f"""with left_rows as (
-              delete from {_TARGETS} held using {_EMPTIED}
-              where held.library_id = part.library_id and held.album_key = part.album_key
-                and exists (select 1 from library.local_tracks song
-                            where song.id = held.local_track_id and song.album_id is not null)
-            )
-            insert into {_TARGETS} {_moved_rows(_TARGETS)}
-            on conflict do nothing""",),
-         (("folder named for a move", f"exists (select 1 from {_TARGETS} held where {_PART_KEY})"),)),
+         (("cleared Edits Queue row", f"exists (select 1 from {_CLEARS} held where {_PART_KEY})"),
+          ("folder named for a move", f"exists (select 1 from {_TARGETS} held where {_PART_KEY})"))),
     Kind("holds_additional_artwork",
          "library.local_album_additional_artworks held where held.album_id = album.id", (ARTWORK_ON_JOIN_SQL,),
          (("additional artwork", """exists (
@@ -367,7 +375,7 @@ KINDS = (
                   else {_MARK_KEY.format('base')} <> held.release_key end)"""),)),
 )
 
-# For the read that finds the emptied albums (alias `album`): one column for each kind.
+# One column for each kind, for the read of the emptied albums (alias `album`).
 HOLDS_SQL = ", ".join(f"exists (select 1 from {kind.held}) as {kind.holds}" for kind in KINDS)
 
 
@@ -412,7 +420,7 @@ def carry_choices(connection: Any, emptied: Sequence[Mapping[str, object]],
                   successors: Iterable[tuple[int, str]]) -> None:
     """Carry what the emptied albums hold to their successors, and write what is dropped to Log History.
 
-    ``emptied`` are the rows of the read with ``HOLDS_SQL`` and the album's `id`; ``successors`` each emptied
+    ``emptied`` are rows with ``HOLDS_SQL`` and the album's `id`; ``successors`` each emptied
     album's id with the key of the one album its songs went to. An album whose songs went to several, or to none,
     is not in ``successors``: only what hangs on one song goes along then. (Naming each of several there would
     give every one of them a copy.) Runs before the emptied rows are deleted, in the caller's transaction."""
@@ -466,11 +474,12 @@ def _log_dropped(connection: Any, parameters: Mapping[str, object]) -> None:
         append_many(connection, library_id, logged)
 
 
-# The album (alias `album`) has a choice stored under its key alone: a rename in place has something to move.
-HOLDS_KEYED_CHOICE_SQL = "(" + " or ".join(
-    f"exists (select 1 from {kind.held})" for kind in KINDS
-    if kind.holds in {"holds_version_mark", "holds_ignored_problem", "holds_cleared_row", "holds_named_folder",
-                      "holds_separate_release"}) + ")"
+# One row when an album renamed in place left a choice under its old key: what is stored there by the key alone.
+_LEFT_AT_OLD_KEY_SQL = """select 1 from (
+      select library_id, %(left_key)s::text as album_key from library.local_albums
+      where id = %(album_id)s and album_key <> %(left_key)s::text) as album
+    where """ + " or ".join(f"exists (select 1 from {kind.held})" for kind in KINDS if kind.holds in {
+        "holds_version_mark", "holds_ignored_problem", "holds_queue_row", "holds_separate_release"})
 # An album renamed in place keeps its row and what hangs on it; the rows that name it by its key alone follow here.
 # What a row at the new key already says stays.
 _RENAMED_SQL = f"""
@@ -528,10 +537,12 @@ _RENAMED_SQL = f"""
 
 def follow_renamed_album(connection: Any, album_id: int, left_key: str) -> None:
     """The choices stored under an album's old key alone follow the album renamed in place; nothing when its key
-    did not change. One statement, sent only for an album that holds one (HOLDS_KEYED_CHOICE_SQL), and a Log
-    History entry when the new name leaves a separate-release mark behind."""
-    row = connection.execute(_RENAMED_SQL, {
-        "album_id": int(album_id), "emptied_ids": [int(album_id)], "left_key": left_key}).fetchone()
+    did not change. One short read, and one statement for an album that has any, with a Log History entry when
+    the new name leaves a separate-release mark behind."""
+    parameters = {"album_id": int(album_id), "emptied_ids": [int(album_id)], "left_key": left_key}
+    if connection.execute(_LEFT_AT_OLD_KEY_SQL, parameters).fetchone() is None:
+        return
+    row = connection.execute(_RENAMED_SQL, parameters).fetchone()
     if row is not None:
         from music_app.services.log_history_postgres import append_many
 

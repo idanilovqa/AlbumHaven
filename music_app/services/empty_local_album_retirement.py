@@ -143,7 +143,9 @@ _EMPTIED_ALBUMS_SQL = "select " + ", ".join(
     f"exists (select 1 from {table} as state where state.library_id = album.library_id"
     f" and state.album_key = album.album_key) as {holds}"
     for table, holds, *_carried in _CARRIED_TABLES
-) + f", {HOLDS_SQL}, album.id, successor.album_key as successor_key" + _VACATED_ALBUMS_SQL
+) + _VACATED_ALBUMS_SQL
+# Then, only when there is one: which of the other choices each holds.
+_EMPTIED_CHOICES_SQL = f"select album.id, successor.album_key as successor_key, {HOLDS_SQL}" + _VACATED_ALBUMS_SQL
 
 
 # The ratings a retirement drops, as nobody can be asked: those of an album whose tracks went to several albums
@@ -208,7 +210,7 @@ def retire_vacated_local_albums(
     (None when it left the album without a new one). Call inside the
     publication transaction that made those moves.
 
-    One statement when no album was emptied; for an emptied one two, and one more for each kind of state it holds,
+    One statement when no album was emptied; for an emptied one three, and one more for each kind of state it holds,
     with one for its ratings to be logged and one that finds the other choices dropped (carry_choices).
     """
     successors: dict[int, set[int | None]] = {}
@@ -227,14 +229,16 @@ def retire_vacated_local_albums(
     emptied = connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall()
     if not emptied:
         return
-    carry_choices(connection, emptied, [
-        (row["id"], row["successor_key"]) for row in emptied if row.get("successor_key")])
+    choices = connection.execute(_EMPTIED_CHOICES_SQL, parameters).fetchall()
+    carry_choices(connection, choices, [
+        (row["id"], row["successor_key"]) for row in choices if row["successor_key"]])
     if any(row["holds_album_rating"] or row["holds_disc_rating"] for row in emptied):
         _log_dropped_ratings(connection, parameters)
     for table, holds, keys, value, copied in _CARRIED_TABLES:
-        # An artist picked by hand went along with the choices above.
-        if not any(row[holds] and not (holds == "holds_artist_identity" and row.get("holds_manual_artist"))
-                   for row in emptied):
+        held = sum(row[holds] for row in emptied)
+        if holds == "holds_artist_identity":  # one picked by hand went along with the choices above
+            held -= sum(row["holds_manual_artist"] for row in choices)
+        if not held:
             continue
         columns = ", ".join((*keys, value, *copied))
         source_columns = ", ".join(f"state.{column}" for column in (*keys, value, *copied))
@@ -255,10 +259,10 @@ def retire_vacated_local_albums(
             parameters,
         )
     marks = ""
-    if any(row.get("holds_separate_release") for row in emptied):
+    if any(row["holds_separate_release"] for row in choices):
         marks = (f"with vacated as (select album.id, album.library_id, album.album_key {_VACATED_ALBUMS_SQL}),"
                  f" {UNUSED_MARKS_SQL}")
-        parameters["emptied_ids"] = [row["id"] for row in emptied]
+        parameters["emptied_ids"] = [row["id"] for row in choices]
     connection.execute(
         f"""
         {marks}

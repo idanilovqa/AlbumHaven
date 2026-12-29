@@ -152,24 +152,24 @@ _CHOICES = {
 _SEPARATE = """insert into library.separate_releases (library_id, release_key, metadata)
     values (%(library_id)s, %(album_key)s, '{"source": "runtime_rule_state_adapter"}')"""
 # Each kind of the list (emptied_album_choices.KINDS) with its choices above and the name Log History gives it.
-_NAMED = {
-    "holds_manual_artist": (["artist picked by hand", "who picked the artist"], "MusicBrainz artist"),
-    "holds_manual_release": (["release picked by hand"], "MusicBrainz release"),
-    "holds_release_unlink": (["release unlinked"], "MusicBrainz unlink"),
-    "holds_filing": ([], "artist page"),
-    "holds_tag_exception": (["tag exception on the album"], "tag exception"),
-    "holds_correction_decision": (["Edits Queue decision"], "Edits Queue decision"),
-    "holds_contribution_flag": (["MusicBrainz lacks it"], '"missing from MusicBrainz" mark'),
-    "holds_keep_together": (["kept together"], '"keep together" mark'),
-    "holds_version_mark": (["version of another album", "another album is its version", "not a version"],
-                           "version mark"),
-    "holds_ignored_problem": (["ignored problem"], "ignored problem"),
-    "holds_cleared_row": (["Edits Queue row cleared"], "cleared Edits Queue row"),
-    "holds_named_folder": (["folder named for a move"], "folder named for a move"),
-    "holds_additional_artwork": (["additional artwork"], "additional artwork"),
-    "holds_chosen_cover": (["cover from the web", "cover from the folder"], "cover"),
-    "holds_separate_release": ([], "separate release mark"),
-}
+_NAMED = [
+    ("holds_manual_artist", ["artist picked by hand", "who picked the artist"], "MusicBrainz artist"),
+    ("holds_manual_release", ["release picked by hand"], "MusicBrainz release"),
+    ("holds_release_unlink", ["release unlinked"], "MusicBrainz unlink"),
+    ("holds_filing", [], "artist page"),
+    ("holds_tag_exception", ["tag exception on the album"], "tag exception"),
+    ("holds_correction_decision", ["Edits Queue decision"], "Edits Queue decision"),
+    ("holds_contribution_flag", ["MusicBrainz lacks it"], '"missing from MusicBrainz" mark'),
+    ("holds_keep_together", ["kept together"], '"keep together" mark'),
+    ("holds_version_mark", ["version of another album", "another album is its version", "not a version"],
+     "version mark"),
+    ("holds_ignored_problem", ["ignored problem"], "ignored problem"),
+    ("holds_queue_row", ["Edits Queue row cleared"], "cleared Edits Queue row"),
+    ("holds_queue_row", ["folder named for a move"], "folder named for a move"),
+    ("holds_additional_artwork", ["additional artwork"], "additional artwork"),
+    ("holds_chosen_cover", ["cover from the web", "cover from the folder"], "cover"),
+    ("holds_separate_release", [], "separate release mark"),
+]
 # An album holds one front cover, and an unlinked one has no release: two sets hold every kind between them.
 _SECOND_SET = {"release unlinked", "cover from the folder"}
 _NOT_WITH_SECOND_SET = {"release picked by hand", "artist picked by hand", "who picked the artist",
@@ -447,8 +447,9 @@ def _dropped(fixture, title="Quiet Harbour"):
 def test_every_kind_of_the_list_is_tried_here():
     from music_app.services.emptied_album_choices import KINDS
 
-    assert set(_NAMED) == {kind.holds for kind in KINDS}
-    assert {name for _choices, name in _NAMED.values()} <= {label for kind in KINDS for label, _lost_sql in kind.lost}
+    assert {(holds, name) for holds, _choices, name in _NAMED} == {
+        (kind.holds, label) for kind in KINDS for label, _lost_sql in kind.lost} - {
+        ("holds_correction_decision", "approved change")}  # it has a case of its own
 
 
 @sets
@@ -466,7 +467,7 @@ def test_live_what_no_album_gets_is_named_kind_by_kind(watcher_repair_inventory,
     one, other = _album_of(fixture, first["path"]), _album_of(fixture, second["path"])
     lost = set(_lost(fixture, one, kinds)) & set(_lost(fixture, other, kinds))
     said = " ".join(_dropped(fixture)).casefold()
-    wrong = {name: "not named" if gone else "named, but not lost" for choices, name in _NAMED.values()
+    wrong = {name: "not named" if gone else "named, but not lost" for _holds, choices, name in _NAMED
              if choices and (gone := bool(lost & set(choices))) != (name.casefold() in said)}
     assert wrong == {}
     (line,) = _dropped(fixture)
@@ -517,6 +518,31 @@ def test_live_free_artwork_places_are_filled_and_only_what_is_left_over_is_named
     assert held == [(1, "https://covers.example/own.jpg"), (2, "https://covers.example/disc.jpg"),
                     (3, "https://covers.example/back.jpg")]
     assert _dropped(fixture) == ["Additional artwork dropped: the album its files joined has its own."]
+
+
+def test_live_a_tag_exception_is_not_put_on_an_album_of_another_release(watcher_repair_inventory):  # noqa: F811
+    """It was confirmed as a difference from its own release; beside another one it means nothing."""
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
+    fixture.seed(*songs, third)
+    exceptions = ["tag exception on the album", "tag exception on a song"]
+    _store(fixture, _album_of(fixture, songs[0]["path"]), exceptions)
+    successor = _album_of(fixture, third["path"])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)
+            values ('00000000-0000-4000-8000-0000000000b2', 'Lantern Fields', now())""")
+        connection.execute(
+            """insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,
+                 decision_source, matcher_version, observed_at)
+               values (%(library_id)s, %(album_key)s, 'release_group', '00000000-0000-4000-8000-0000000000b2',
+                 'manual', 1, now())""", successor)
+
+    fixture.seed(*_retagged(songs, TITLES["title"]), third)
+
+    assert _album_of(fixture, songs[0]["path"])["album_id"] == successor["album_id"]
+    assert _lost(fixture, successor, exceptions) == exceptions
+    assert _dropped(fixture) == ["Tag exception dropped: the album its files joined has its own."]
 
 
 def test_live_of_two_albums_that_join_one_the_choice_left_over_is_named(watcher_repair_inventory):  # noqa: F811
@@ -704,7 +730,7 @@ def test_live_an_approval_that_does_not_name_its_song_waits_again(watcher_repair
         "Approved change not written: the album's tags changed. It waits for approval again."]
 
 
-def test_live_a_rename_costs_no_more_statements_without_a_choice_and_is_timed(
+def test_live_a_rename_costs_one_read_more_without_a_choice_and_is_timed(
         watcher_repair_inventory, monkeypatch):  # noqa: F811
     """Fifteen albums whose title changes outside the app, with and without a cover and a rating chosen: the
     statements the retirement sends, and its time, as a warning in the run's report."""
@@ -750,4 +776,4 @@ def test_live_a_rename_costs_no_more_statements_without_a_choice_and_is_timed(
             times[chosen].append(sum(spent))
     warnings.warn("retirement of one renamed album, median ms: " + ", ".join(
         f"{chosen} {statistics.median(values):.2f}" for chosen, values in times.items()))
-    assert counts == {"nothing": {2}, "cover and rating": {6}}
+    assert counts == {"nothing": {3}, "cover and rating": {7}}

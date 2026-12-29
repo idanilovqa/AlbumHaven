@@ -749,10 +749,7 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
             remote = by_position.get((first_medium + local_medium(disc, disc_tags), number))
             if remote is not None and pairing is None and not same_track_title(local.get("title"), remote.get("title")):
                 remote = None
-        # A file the stored pairing names is that release song whatever its title (a second copy titled its own way);
-        # between two different titles at one place, the title decides only for a file the pairing does not name.
-        if remote is not None and entry is None and number and len(titles[(disc, number)]) > 1 \
-                and not _one_song(titles[(disc, number)]):
+        if remote is not None and number and len(titles[(disc, number)]) > 1 and not _one_song(titles[(disc, number)]):
             release_song = {title for title in titles[(disc, number)] if same_track_title(title, remote.get("title"))}
             if len(release_song) != 1 or comparable(local.get("title")).casefold() not in release_song:
                 remote = None
@@ -828,17 +825,18 @@ _EXTRA_FITS_SECONDS = 3
 
 
 def _doubtful_extras(album: Mapping[str, object], pairs) -> set[int]:
-    """The album's own songs (files no pair holds) whose new number is never automatic: one as long as a release track
+    """The album's own songs (files neither a pair nor the stored pairing holds) whose new number is never automatic: one as long as a release track
     (it may be that track's file, left unpaired), and one in another folder than every paired file (another release
     filed under the album)."""
     paired = {id(local) for _disc, _number, local, _remote in pairs}
+    named = pairing_by_file(album)
     home = {local.get("folder_key") for _disc, _number, local, _remote in pairs} - {None, ""}
     lengths = [float(track["length"]) / 1000 for medium in album.get("media") or ()
                for track in medium.get("tracks") or () if track.get("length")]
     found = set()
     for local in album.get("tracks") or ():
         seconds = float(local.get("duration_seconds") or 0)
-        if id(local) not in paired and local.get("track_id") and (
+        if id(local) not in paired and local.get("track_id") and int(local["track_id"]) not in named and (
                 seconds and any(abs(seconds - length) <= _EXTRA_FITS_SECONDS for length in lengths)
                 or home and local.get("folder_key") and local["folder_key"] not in home):
             found.add(int(local["track_id"]))
@@ -857,11 +855,15 @@ def _hold_taken_numbers(rows: list[dict[str, object]], album: Mapping[str, objec
     disc_tags = [local.get("disc_number") for local in album.get("tracks") or ()]
     untagged = untagged_disc(disc_tags)
     song = {id(local): id(remote) for _disc, _number, local, remote in pairs}
+    named = {track_id: (entry["release_disc"], entry["release_position"])
+             for track_id, entry in pairing_by_file(album).items()}
     placed = [(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0), local)
               for local in album.get("tracks") or ()]
     moves = {(row["disc_number"], row["track_number"], int(row.get("local_track_id") or 0)): row
              for row in rows if row["field"] in ("track_number", "disc_number")}
-    discs = {key: str(row["proposed_value"]) for key, row in moves.items() if row["field"] == "disc_number"}
+    # Read from the rows, not ``moves``: a file moved to another disc and number has a row for each at one key.
+    discs = {(row["disc_number"], row["track_number"], int(row.get("local_track_id") or 0)): str(row["proposed_value"])
+             for row in rows if row["field"] == "disc_number"}
     for row in rows:
         if row["field"] != "track_number" or row.get("mode") != "auto" or not str(row["proposed_value"]).isdigit():
             continue
@@ -869,11 +871,13 @@ def _hold_taken_numbers(rows: list[dict[str, object]], album: Mapping[str, objec
         disc = discs.get((*place, track_id), discs.get((*place, 0), str(place[0])))
         own = [local for *at, local in placed
                if (int(local.get("track_id") or 0) == track_id if track_id else tuple(at) == place)]
-        songs = {song[id(local)] for local in own if id(local) in song}
+        songs = {song[id(local)] for local in own if id(local) in song} | {
+            named[int(local["track_id"])] for local in own if int(local.get("track_id") or 0) in named}
         if any(str(other_disc) == disc and number == int(row["proposed_value"])
                and not any(local is held for held in own)
                and (other_disc, number, int(local.get("track_id") or 0)) not in moves
                and (other_disc, number, 0) not in moves and song.get(id(local)) not in songs
+               and named.get(int(local.get("track_id") or 0)) not in songs
                for other_disc, number, local in placed):
             row["mode"] = "review"
 

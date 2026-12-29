@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import statistics
 import time
 
 import pytest
@@ -282,6 +283,12 @@ def test_live_a_search_never_waits_for_another_evaluator(library):
         holder.execute("select pg_advisory_unlock(%s, %s::integer)", (search_index._LOCK_NAMESPACE, library_id))
 
 
+def _sort_times(node):
+    """The time by which each sort of a plan had given its last row, in ms: the sort and all below it."""
+    own = [round(node["Actual Total Time"])] if "Sort" in str(node.get("Node Type")) else []
+    return own + [time for child in node.get("Plans") or () for time in _sort_times(child)]
+
+
 def _detail_rows_read(plan):
     return {table: _rows_read(plan, table) for table in ("local_tracks", "local_track_files")}
 
@@ -320,6 +327,7 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
             print(f"\nsearch rows backfill: {albums} albums in {backfill_seconds:.1f} s; {dict(sizes)}")
 
         app_ms = {}
+        executed_statement = {}
 
         def run(query, from_rows):
             executed = []
@@ -344,6 +352,8 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
                 app_ms[(query, from_rows)] = round((time.perf_counter() - started) * 1000)
                 sql, params = executed[-1]
                 plan = connection.execute("explain (analyze, format json) " + sql, params).fetchone()["QUERY PLAN"][0]
+            if from_rows:
+                executed_statement[query] = (sql, params, plan)
             answer = json.dumps([dict(row) for row in rows], sort_keys=True, default=str)
             return answer, len(rows), plan
 
@@ -362,6 +372,88 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
             assert answer == live_answer, f"{query!r}: {matched} rows from the stored rows, {live_matched} live"
             assert read == {"local_tracks": 0, "local_track_files": 0}, (
                 f"{query!r} read tracks or files:\n" + "\n".join(map(str, _nodes(plan)))
+            )
+            if query == "song":
+                every_album = executed_statement[query]
+
+        def median_ms(samples):
+            return round(statistics.median(samples) * 1000, 1)
+
+        # Where the time of a search that matches every album goes, from the stored rows.
+        sql, params, plan = every_album
+        sorts = _sort_times(plan["Plan"])
+        with isolatedPostgres._connect(runtime_url) as connection:
+            started = time.perf_counter()
+            cursor = connection.execute(sql, params)
+            at_client = time.perf_counter()
+            rows = cursor.fetchall()
+            as_rows = time.perf_counter()
+        started_answer = time.perf_counter()
+        payload = repository.build_search_payload(query_params={"q": "song", "surface": "albums"})
+        built = time.perf_counter()
+        body = json.dumps(payload, default=str)
+        written = time.perf_counter()
+        with capsys.disabled():
+            print(
+                f"every-album search, stored rows: server {plan['Execution Time']:.0f} ms under EXPLAIN ANALYZE "
+                f"(sort nodes, each with what is below it: {sorts}); statement until its result is at the client "
+                f"{(at_client - started) * 1000:.0f} ms; making {len(rows)} rows of it {(as_rows - at_client) * 1000:.0f} ms; "
+                f"the whole answer built {(built - started_answer) * 1000:.0f} ms; written as JSON "
+                f"{(written - built) * 1000:.0f} ms, {len(body.encode('utf-8'))} bytes"
+            )
+
+        # A save's part in the database with and without the search mark: one album's tracks renamed in one
+        # transaction, each album once, the two arms taking turns.
+        with isolatedPostgres._connect(setup_url) as owner:
+            chosen = [
+                row["id"] for row in owner.execute(
+                    "select id from library.local_albums order by id limit 60"
+                ).fetchall()
+            ]
+            timings = {True: [], False: []}
+            for position, album_id in enumerate(chosen):
+                with_mark = position % 2 == 0
+                owner.execute(
+                    "alter table library.problematic_index_dirty_albums "
+                    + ("enable" if with_mark else "disable")
+                    + " trigger problematic_index_dirty_albums_search_dirty"
+                )
+                owner.commit()
+                with isolatedPostgres._connect(runtime_url) as connection:
+                    started = time.perf_counter()
+                    changed = connection.execute(
+                        "update library.local_tracks set title = title || ' again' where album_id = %s", (album_id,),
+                    ).rowcount
+                    connection.commit()
+                    timings[with_mark].append(time.perf_counter() - started)
+                assert changed > 0
+            owner.execute(
+                "alter table library.problematic_index_dirty_albums enable trigger problematic_index_dirty_albums_search_dirty"
+            )
+            owner.commit()
+            marks = owner.execute("select count(*) as marks from library.search_index_dirty_albums").fetchone()["marks"]
+            assert marks == len(timings[True]), "the mark is made exactly in the saves that had the trigger"
+            with capsys.disabled():
+                print(
+                    f"one album's tracks renamed, {len(timings[True])} saves each: median {median_ms(timings[True])} ms "
+                    f"with the search mark, {median_ms(timings[False])} ms without; slowest {round(max(timings[True]) * 1000, 1)} "
+                    f"and {round(max(timings[False]) * 1000, 1)} ms"
+                )
+
+            # Catching up: every album marked, as after a scan that touched the whole library.
+            owner.execute("select library.mark_search_album_dirty(library_id, id) from library.local_albums")
+            owner.commit()
+        started = time.monotonic()
+        search_index._maintain(repository)
+        catch_up = time.monotonic() - started
+        with isolatedPostgres._connect(setup_url) as connection:
+            assert connection.execute(
+                "select count(*) as marks from library.search_index_dirty_albums"
+            ).fetchone()["marks"] == 0
+        with capsys.disabled():
+            print(
+                f"catching up {albums} marked albums: {catch_up:.1f} s, so about {catch_up / albums * 15000:.1f} s "
+                f"for 15,000 at the same rate"
             )
     finally:
         isolatedPostgres.reset_application_tables(setup_url)

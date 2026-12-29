@@ -1,52 +1,75 @@
-// How long a page's document waited inside Chrome before its request left for the server, and, when that was
-// long, how much Chrome's processes had computed and moved to and from disk by then. A slow start whose time
-// lies before the server saw anything (the first use of a fresh profile is the known case) then says in the
-// run's own log whether Chrome was computing or waiting.
+// Where a page's document waited before its first byte, when that took long: in Chrome before its network part
+// took the request, there before it connected, while connecting (TCP, and TLS where there is one), before the
+// request was sent, or in the app. With it, how old the browser was and how much Chrome's processes had computed
+// and moved to and from disk by then. The app's own log line of the request, by its time, tells how much of the
+// app's part lay before its handler.
 //
-// Nothing here runs inside a measured time: the wait is read from the timing Chrome already reported for the
-// request, by a listener in the test's own process, and the processes are read once, after the test, and only
-// when a wait was long.
+// Nothing here runs inside a measured time: two listeners in the test's own process note when Chrome said it
+// wants the document and read the timing Chrome reports for it, and the processes are read once, after the test,
+// and only when a wait was long.
 import { execFile } from 'node:child_process';
 
-export const LONG_WAIT_MS = 1000;
+// Ordinary first documents answer within about 140 ms on the hosted runners.
+export const LONG_WAIT_MS = 500;
 const READ_TIMEOUT_MS = 20000;
 
-const whole = (value) => (Number.isFinite(value) && value >= 0 ? Math.round(value) : null);
+const known = (value) => Number.isFinite(value) && value >= 0;
+const between = (from, to) => (known(from) && known(to) ? Math.max(0, Math.round(to - from)) : null);
 
-export function documentWait(request) {
+// Chrome's timing counts from the moment its network part took the request; whatever the browser did before that,
+// such as opening a fresh profile, is only in the time since it said it wants the document (`askedAt`).
+export function documentWait(request, askedAt = NaN) {
   const timing = request.timing();
-  const sent = whole(timing.requestStart);
-  const answered = whole(timing.responseStart);
   let path = '';
   try {
     path = new URL(request.url()).pathname;
   } catch {
     path = '';
   }
+  const secure = known(timing.secureConnectionStart);
+  const beforeNetworkMs = between(askedAt, timing.startTime);
   return {
     path,
-    startedAt: new Date(timing.startTime).toISOString(),
-    beforeSendMs: sent,
-    connectMs: timing.connectStart >= 0 && timing.connectEnd >= 0 ? Math.round(timing.connectEnd - timing.connectStart) : null,
-    answerMs: sent !== null && answered !== null ? answered - sent : null,
+    askedAt: known(askedAt) ? new Date(askedAt).toISOString() : null,
+    sentAt: known(timing.requestStart) ? new Date(timing.startTime + timing.requestStart).toISOString() : null,
+    firstByteMs: known(timing.responseStart) ? (beforeNetworkMs ?? 0) + Math.round(timing.responseStart) : null,
+    parts: {
+      beforeNetworkMs,
+      // No connection of its own: Chrome used one it had.
+      beforeConnectMs: between(0, known(timing.connectStart) ? timing.connectStart : timing.requestStart),
+      tcpMs: between(timing.connectStart, secure ? timing.secureConnectionStart : timing.connectEnd),
+      tlsMs: secure ? between(timing.secureConnectionStart, timing.connectEnd) : null,
+      beforeSendMs: between(timing.connectEnd, timing.requestStart),
+      appMs: between(timing.requestStart, timing.responseStart),
+    },
   };
 }
 
 const seen = [];
 
-// Every document of the page's own frame; the listener costs the page nothing.
+// Every document of the page's own frame; the listeners cost the page nothing.
 export function observeDocumentWaits(page) {
+  const asked = new WeakMap();
+  const ownDocument = (request) => request.isNavigationRequest() && request.frame() === page.mainFrame();
+  const onRequest = (request) => {
+    const now = Date.now();
+    if (ownDocument(request)) asked.set(request, now);
+  };
   const onFinished = (request) => {
-    if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
+    if (!ownDocument(request)) return;
     try {
-      seen.push(documentWait(request));
+      seen.push(documentWait(request, asked.get(request)));
     } catch {
       // A request without a timing has nothing to say.
     }
     if (seen.length > 50) seen.shift();
   };
+  page.on('request', onRequest);
   page.on('requestfinished', onFinished);
-  return () => page.off('requestfinished', onFinished);
+  return () => {
+    page.off('request', onRequest);
+    page.off('requestfinished', onFinished);
+  };
 }
 
 export const takeDocumentWaits = () => seen.splice(0);
@@ -88,7 +111,7 @@ export async function chromeTotals(env = process.env, platform = process.platfor
       (error, stdout) => {
         if (error) return resolve({ read: false, why: `the read failed: ${String(error.code ?? error.name)}` });
         try {
-          resolve({ read: true, kinds: totalsByKind(JSON.parse(stdout || '[]')) });
+          resolve({ read: true, readAt: Date.now(), kinds: totalsByKind(JSON.parse(stdout || '[]')) });
         } catch {
           resolve({ read: false, why: 'the read answered nothing readable' });
         }
@@ -96,9 +119,22 @@ export async function chromeTotals(env = process.env, platform = process.platfor
   });
 }
 
+const PART_NAMES = {
+  beforeNetworkMs: 'in Chrome before its network part took it', beforeConnectMs: 'there before connecting', tcpMs: 'TCP',
+  tlsMs: 'TLS', beforeSendMs: 'connected but not sent', appMs: 'sent, waiting for the app',
+};
+
+// How old the browser was when it wanted the document: a young one was still starting.
+export function browserAgeMs(wait, totals) {
+  const browser = totals.read && totals.kinds.find((kind) => kind.kind === 'browser');
+  return browser && wait.askedAt ? Math.round(browser.aliveMs - (totals.readAt - Date.parse(wait.askedAt))) : null;
+}
+
 export function waitLine(wait, totals) {
-  const head = `[first-document-wait] ${wait.path} waited ${wait.beforeSendMs} ms in Chrome before its request left`
-    + ` (connecting ${wait.connectMs ?? '-'} ms, answer after ${wait.answerMs ?? '-'} ms)`;
+  const age = browserAgeMs(wait, totals);
+  const head = `[first-document-wait] ${wait.path} first byte after ${wait.firstByteMs} ms: `
+    + Object.entries(PART_NAMES).map(([part, name]) => `${name} ${wait.parts[part] ?? '-'}`).join(', ')
+    + `; asked for at ${wait.askedAt ?? '-'}, sent at ${wait.sentAt ?? '-'}; browser ${age === null ? 'of unknown age' : `${age} ms old`}`;
   if (!totals.read) return `${head}; Chrome's processes: ${totals.why}`;
   if (!totals.kinds.length) return `${head}; Chrome's processes had ended`;
   return `${head}; Chrome since each process started: ${totals.kinds.map((kind) => (
@@ -108,7 +144,7 @@ export function waitLine(wait, totals) {
 
 // After a test: nothing for ordinary waits; for a long one, one line in the log and the numbers as a file.
 export async function reportLongDocumentWaits(testInfo, { read = chromeTotals, log = console.log } = {}) {
-  const long = takeDocumentWaits().filter((wait) => wait.beforeSendMs !== null && wait.beforeSendMs >= LONG_WAIT_MS);
+  const long = takeDocumentWaits().filter((wait) => wait.firstByteMs !== null && wait.firstByteMs >= LONG_WAIT_MS);
   if (!long.length) return [];
   const totals = await read();
   for (const wait of long) log(waitLine(wait, totals));

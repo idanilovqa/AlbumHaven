@@ -1136,7 +1136,7 @@ export const test = base.extend({
 
     runtimeLogObserver.stop();
     otherTabs.stop();
-    // A document that waited long in Chrome before its request left says so, passed or failed (firstDocumentGap.js).
+    // A document whose first byte took long says where the time went, passed or failed (firstDocumentGap.js).
     await reportLongDocumentWaits(testInfo);
 
     if (didTestFail(testInfo)) {

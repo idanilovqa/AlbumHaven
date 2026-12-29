@@ -72,8 +72,11 @@ def library(watcher_repair_inventory):
     fixture.repository = browse.PostgresLibraryBrowseRepository({**fixture.config, search_index.ENABLED_KEY: "1"})
     search_index._maintain(fixture.repository)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        state = connection.execute("select status, done_albums from library.search_index_state").fetchone()
-        assert state["status"] == "ready" and state["done_albums"] >= 6, state
+        state = connection.execute(
+            """select status, done_albums, (select count(*) from library.local_albums) as albums
+               from library.search_index_state"""
+        ).fetchone()
+        assert state["status"] == "ready" and state["done_albums"] == state["albums"] >= 5, state
         assert connection.execute("select count(*) as marks from library.search_index_dirty_albums").fetchone()["marks"] == 0
     return fixture
 

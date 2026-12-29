@@ -23,6 +23,7 @@ from contextvars import ContextVar
 from threading import Lock
 from typing import Any
 
+from music_app.services.postgres_connections import tcp_keepalives
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _LOGGER = logging.getLogger(__name__)
@@ -426,10 +427,14 @@ def _backfill(connection: Any, library_id: int, database_url: str) -> None:
 
 
 def _worker_connection(repository: Any) -> Any:
-    """The pass's own connection, opened as the Problematic Files pass opens its own."""
-    from music_app.services import problematic_index
+    """The pass's own connection: it keeps a session lock for a whole pass, which a pool lease must not. Opened
+    here, in this module, so that the lock is provably never taken on a borrowed connection."""
+    import psycopg
+    from psycopg.rows import dict_row
 
-    return problematic_index._worker_connection(repository)
+    return psycopg.connect(
+        repository._database_url, row_factory=dict_row, autocommit=True, **tcp_keepalives(repository._database_url),
+    )
 
 
 def _maintain(repository: Any) -> None:

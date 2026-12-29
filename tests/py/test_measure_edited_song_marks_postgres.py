@@ -78,13 +78,14 @@ def test_measure_what_the_marks_and_the_check_cost(edit_route, monkeypatch, caps
 
 
 
-WAYS = ("numbered", "no-number", "by-its-tags")
+WAYS = ("numbered", "no-number", "no-number-unchecked", "by-its-tags")
 
 
 def test_measure_a_save_that_goes_by_the_files_tags(edit_route, monkeypatch, capsys, tmp_path):  # noqa: F811
     """One song, saved in turn in three states of the library: known by its file number; known by path alone with
-    its real length stored; known by path alone with a wrong length stored, so that the file's own tags decide."""
-    from music_app.services import save_tasks
+    its real length stored, with and without the check before the write; known by path alone with a wrong length
+    stored, so that the file's own tags decide."""
+    from music_app.services import edit_workflows, save_tasks
 
     monkeypatch.setenv("ALBUM_HAVEN_AUTH_HMAC_SECRET", "a made-up key of a test, long enough to sign with")
     route = edit_route
@@ -93,8 +94,11 @@ def test_measure_a_save_that_goes_by_the_files_tags(edit_route, monkeypatch, cap
     _publish(route, *route.entries)
     asked = []
     monkeypatch.setattr(save_tasks, "_media_write_reconcile", asked.append)
+    check = edit_workflows.check_edited_songs
 
     def prepare(way):
+        monkeypatch.setattr(edit_workflows, "check_edited_songs",
+                            (lambda *_args, **_options: ({}, [], [])) if way == "no-number-unchecked" else check)
         _publish(route, first)  # stands for the read of the file: stores its number and its real length
         if way != "numbered":
             _rows(route.setup_url, "update library.local_track_files set file_volume_id = null, "

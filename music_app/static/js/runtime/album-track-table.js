@@ -89,8 +89,11 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-function buildAlbumTrackCreditHtml(credit) {
-  return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
+// `album` follows the credit where the table has no room for its Album column.
+function buildAlbumTrackCreditHtml(credit, album = '') {
+  if (!credit && !album) return '';
+  const rest = album ? `<span class="album-track-table__secondary-album">${credit ? ' • ' : ''}${escapeHtml(album)}</span>` : '';
+  return `<span class="album-track-table__secondary" title="${escapeHtml(credit || album)}"><span>${escapeHtml(credit)}${rest}</span></span>`;
 }
 
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
@@ -138,13 +141,13 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
-  if (secondary) classes.push('album-track-table__row--secondary');
+  if (secondary || (config.songColumns && track.album)) classes.push('album-track-table__row--secondary');
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')
     : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary, config.songColumns ? track.album : '')}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -165,8 +168,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     { content: String(column.cell(track, index) || '') },
   ]));
   const songCells = config.songColumns ? {
-    cover: { content: buildUtilityAlbumArtbox({ cover_ref: track.coverRef }, { label: '' }) },
-    artist: { content: escapeHtml(track.artist || '') },
+    cover: { content: buildUtilityAlbumArtbox({ cover_ref: track.coverRef }, { label: `Cover of ${track.album || track.title || 'this song'}`, interactive: true, loading: 'lazy' }) },
     album: { content: escapeHtml(track.album || '') },
   } : {};
   const preferenceCells = config.preferences ? {
@@ -297,10 +299,10 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
     mobileColumns: config.mobileColumns,
     columnsConfig: [
       { key: 'number', label: '#' },
-      // Songs of many albums (a playlist): each row names its own cover, artist and album.
+      // Songs of many albums (a playlist): each row has its own cover and album; the artist is under the title.
       ...(config.songColumns ? [{ key: 'cover', label: 'Cover', header: 'absent' }] : []),
       { key: 'title', label: 'Track' },
-      ...(config.songColumns ? [{ key: 'artist', label: 'Artist' }, { key: 'album', label: 'Album' }] : []),
+      ...(config.songColumns ? [{ key: 'album', label: 'Album' }] : []),
       ...(config.preferences ? [
         { key: 'rating', label: 'Rating' },
         { key: 'plays', label: 'Plays' },

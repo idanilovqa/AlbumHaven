@@ -46,21 +46,25 @@
   .album-track-table[data-track-preference-columns][data-track-path-column] .album-track-table__disc { --album-track-title-column: minmax(0, 1fr); --album-track-path-column: ; }
   .album-track-table[data-track-preference-columns] [data-cdt-column="path"] { display: none; }
 }
-/* A playlist's songs: cover, artist and album of their own. A narrower table names the artist and album under the
-   title instead. */
-.album-track-table[data-track-song-columns] .album-track-table__disc { --album-track-cover-column: 32px; --album-track-song-columns: minmax(0, .7fr) minmax(0, .8fr); }
-.album-track-table[data-track-song-columns] :is([data-cdt-column="artist"], [data-cdt-column="album"]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.album-track-table[data-track-song-columns] [role="cell"]:is([data-cdt-column="artist"], [data-cdt-column="album"]) { color: var(--appearance-muted, var(--muted)); }
+/* A playlist's songs: a cover that opens full size, and an album of their own. A narrower table names the album
+   after the artist, under the title, instead. */
+.album-track-table[data-track-song-columns] .album-track-table__disc { --album-track-cover-column: 32px; --album-track-song-columns: minmax(0, .8fr); }
+.album-track-table[data-track-song-columns] [data-cdt-column="album"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-track-table[data-track-song-columns] [role="cell"][data-cdt-column="album"] { color: var(--appearance-muted, var(--muted)); }
+.album-track-table__secondary-album { display: var(--album-track-secondary-album, inline); }
+.album-track-table .utility-artbox-trigger { display: block; width: 100%; padding: 0; border: 0; border-radius: inherit; background: none; cursor: pointer; }
+.album-track-table .utility-artbox-trigger:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 @container (min-width: 800px) {
-  .album-track-table[data-track-song-columns] .album-track-table__secondary { display: none; }
+  /* The second line is a container of its own, so its inner part is told by a property. */
+  .album-track-table[data-track-song-columns] .album-track-table__secondary { --album-track-secondary-album: none; }
 }
 @container (max-width: 799px) {
   .album-track-table[data-track-song-columns] .album-track-table__disc { --album-track-song-columns: ; }
-  .album-track-table[data-track-song-columns] :is([data-cdt-column="artist"], [data-cdt-column="album"]) { display: none; }
+  .album-track-table[data-track-song-columns] [data-cdt-column="album"] { display: none; }
 }
 .album-track-table__tools { display: none; justify-content: flex-end; margin-bottom: 4px; }
 @container (max-width: 639px) {
-  .album-track-table[data-track-field="plays"] .album-track-table__disc { --album-track-preference-pair: 52px 30px; }
+  .album-track-table[data-track-field="plays"] .album-track-table__disc { --album-track-preference-pair: 34px 30px; }
   .album-track-table[data-track-field="rating"] .album-track-table__disc { --album-track-preference-pair: 78px 30px; }
   .album-track-table[data-track-field="none"] .album-track-table__disc { --album-track-preference-pair: 30px; }
   .album-track-table:not([data-track-field="rating"]) [data-cdt-column="rating"],
@@ -68,6 +72,7 @@
   .album-track-table__tools { display: flex; }
 }
 @container (max-width: 479px) {
+  .album-track-table[data-track-song-columns] .compact-data-table { --cdt-gap: 8px; }
   .album-track-table[data-track-field="rating"] .album-track-table__disc { --album-track-preference-pair: 40px 30px; }
   .album-track-table__track-rating .stars { display: none; }
   .album-track-table__track-rating .rating-sheet-open { display: block; margin: 0 auto; }

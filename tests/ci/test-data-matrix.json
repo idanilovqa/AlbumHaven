@@ -119668,14 +119668,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/savedLists.spec.js",
-    "case": "the player art returns to the playlist its song was played from, at that song",
+    "case": "a playlist song names its artist under the title and its cover opens full size",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "the-player-art-returns-to-the-playlist-its-song-was-played-from-at-that-song"
+      "a-playlist-song-names-its-artist-under-the-title-and-its-cover-opens-full-size"
     ],
     "ownerApproval": "approved"
   },

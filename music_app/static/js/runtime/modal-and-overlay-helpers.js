@@ -1471,7 +1471,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       duration,
       originalDuration: duration,
       trackNumber: rowIndex,
-      secondaryArtist: [knownArtist, songColumns ? item.album : yearLabel !== 'Unknown' && yearLabel].filter(Boolean).join(' • '),
+      secondaryArtist: [knownArtist, !songColumns && yearLabel !== 'Unknown' && yearLabel].filter(Boolean).join(' • '),
       year: item.year || '',
       trackPreference: noteTrackPreference(trackPath || mediaRef, item, mediaRef),
       trackStats: item.track_stats || (

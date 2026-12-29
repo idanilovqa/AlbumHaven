@@ -1049,20 +1049,15 @@ function resolveAlbumForPlayerTrack(track) {
 // The player's album opens on the first tap: from the albums this page already holds, else from
 // the server by the playing file. A miss says why instead of doing nothing.
 // The player's art and album link return to where the current track lives: its album, or the Loose Tracks it
-// was played from (owner SMALL-18). A song played from a playlist returns to that playlist (owner 2026-12-29).
+// was played from (owner SMALL-18). A playlist's song opens its album too (owner 2026-12-29).
 async function openPlayerTrackAlbum(track, modalOptions = {}) {
-  const collectionName = track?.looseTracksOrigin?.collectionName || '';
-  const playlist = collectionName && playlistPageRef(collectionName);
-  if (playlist) {
-    showPlaylistSong(playlist, track.path);
-    return true;
-  }
   const local = resolveAlbumForPlayerTrack(track);
   if (local) {
     openTrackModal(local, modalOptions);
     return true;
   }
-  if (track?.looseTracksOrigin && typeof openNonAlbumModal === 'function') {
+  const collectionName = track?.looseTracksOrigin?.collectionName || '';
+  if (track?.looseTracksOrigin && !(collectionName && playlistPageRef(collectionName)) && typeof openNonAlbumModal === 'function') {
     if (collectionName) openLooseTracksPage({ collectionName });
     else openNonAlbumModal({ libraryWide: track.looseTracksOrigin.libraryWide === true });
     return true;

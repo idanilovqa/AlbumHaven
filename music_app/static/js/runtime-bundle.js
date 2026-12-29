@@ -5695,7 +5695,7 @@ function buildAlbumArtboxHtml(config = {}) {
 }
 
 function buildUtilityAlbumArtbox(album, {
-  label = 'Album artwork', interactive = false, source = '', deferPreview = false,
+  label = 'Album artwork', interactive = false, source = '', deferPreview = false, loading = interactive ? 'eager' : 'lazy',
 } = {}) {
   const preview = source || buildAlbumDisplayCoverUrl(album);
   const fullSource = buildAlbumLightboxCoverUrl(album) || preview;
@@ -5704,7 +5704,7 @@ function buildUtilityAlbumArtbox(album, {
     : `src="${escapeHtml(preview)}"`;
   const artbox = buildAlbumArtboxHtml({
     state: preview ? 'ready' : 'missing', label,
-    coverHtml: preview ? `<img class="utility-detail-cover-image" ${previewSourceAttributes} alt="${escapeHtml(label)}" loading="${interactive ? 'eager' : 'lazy'}" decoding="async" data-cover-ref="${escapeHtml(album?.cover_ref || '')}" data-remote-cover-url="${escapeHtml(album?.remote_cover_url || album?.remote_cover_thumbnail_url || '')}" onerror="handleUtilityAlbumArtboxError(this)">` : '',
+    coverHtml: preview ? `<img class="utility-detail-cover-image" ${previewSourceAttributes} alt="${escapeHtml(label)}" loading="${loading}" decoding="async" data-cover-ref="${escapeHtml(album?.cover_ref || '')}" data-remote-cover-url="${escapeHtml(album?.remote_cover_url || album?.remote_cover_thumbnail_url || '')}" onerror="handleUtilityAlbumArtboxError(this)">` : '',
   });
   return interactive && preview
     ? `<button type="button" class="utility-artbox-trigger" data-open-lightbox="1" data-cover-src="${escapeHtml(fullSource)}" data-cover-alt="${escapeHtml(label)}" aria-label="${escapeHtml(`Enlarge ${label}`)}">${artbox}</button>`
@@ -19258,16 +19258,6 @@ function openSavedList(mode, ref) {
   void showAlbumTopGallery({ selected_album_top: ref });
 }
 
-// Opens the playlist a song was played from; on that playlist already, brings the song into view.
-function showPlaylistSong(ref, path) {
-  if (openSavedListRef('playlists') !== ref) {
-    openSavedList('playlists', ref);
-    return;
-  }
-  [...getNonAlbumModalElements().table.querySelectorAll('[data-track-row-path]')]
-    .find((row) => row.getAttribute('data-track-row-path') === path)?.scrollIntoView({ block: 'center' });
-}
-
 // The gallery of one Album Top, or All artists once it is gone.
 function showAlbumTopGallery(request, push = true) {
   return fetchAndRender(buildUrl({
@@ -19382,10 +19372,15 @@ async function refreshSavedLists(mode, changed = null) {
   const ref = openSavedListRef(mode);
   const listed = () => savedLists.lists[mode]?.find((item) => item.ref === ref);
   const before = listed()?.changed;
-  const reading = savedLists.lists[mode] || state.ui.libraryNavigationMode === mode ? loadSavedLists(mode, { fresh: true }) : null;
+  const known = savedLists.lists[mode];
+  const reading = known || state.ui.libraryNavigationMode === mode ? loadSavedLists(mode, { fresh: true }) : null;
   if (changed?.has(ref) && before) {
     await reading;
     if (openSavedListRef(mode) !== ref) return;
+    if (savedLists.lists[mode] && !listed()) {
+      savedListRemoved(mode, ref, known);
+      return;
+    }
     if (listed()?.changed === before) {
       showSavedListTitle(mode, listed().title);
       return;
@@ -19402,10 +19397,17 @@ async function refreshSavedLists(mode, changed = null) {
   } else void showAlbumTopGallery({ selected_album_top: ref }, false);
 }
 
-function savedListRemoved(mode, ref) {
+const removedSavedLists = new Set();
+// An open list that was deleted gives way to its neighbour in the side panel, `known`. The deletion itself and
+// the live feed both report it; the first report moves on.
+function savedListRemoved(mode, ref, known = savedLists.lists[mode] || []) {
   savedLists.lists[mode] = savedLists.lists[mode]?.filter((item) => item.ref !== ref);
-  if (openSavedListRef(mode) === ref) {
-    if (mode === 'playlists') closeNonAlbumModal();
+  if (openSavedListRef(mode) === ref && !removedSavedLists.has(ref)) {
+    removedSavedLists.add(ref);
+    const place = known.findIndex((item) => item.ref === ref);
+    const next = known[place + 1] || known[place - 1];
+    if (next) openSavedList(mode, next.ref);
+    else if (mode === 'playlists') closeNonAlbumModal();
     else void showAlbumTopGallery({ all_artists_active: true });
   }
   void setLibraryNavigationMode(mode);
@@ -19413,10 +19415,13 @@ function savedListRemoved(mode, ref) {
 
 // ---- The dialog
 
-// The whole row adds or removes its song or album. Its mark, drawn as an ActionButton: add, added, or remove.
+// A click anywhere on a found row adds its song or album. Only the X beside a row in the list takes it out
+// (owner 2026-12-29).
 function savedListEntryHtml(mode, item, { chosen, selected }) {
-  const [icon, mark] = selected ? ['check', 'Added'] : chosen ? ['close', 'Remove'] : ['add', 'Add'];
-  return window.NavigationTree.renderItem({
+  const mark = !chosen
+    ? `<span class="ui-button ui-button--icon action-button action-button--bare" role="img" aria-label="Add">${ButtonComponent.renderIconSvg('add', { className: 'action-button__icon' })}</span>`
+    : selected ? `<span class="saved-list-entry__added" role="img" aria-label="Added">${ButtonComponent.renderIconSvg('check', { className: 'action-button__icon' })}</span>` : '';
+  const row = window.NavigationTree.renderItem({
     variant: 'wide',
     action: true,
     key: String(item.id),
@@ -19426,9 +19431,12 @@ function savedListEntryHtml(mode, item, { chosen, selected }) {
     subtitle: [item.artist, mode === 'playlists' ? item.album : item.song && `“${item.song}”`].filter(Boolean).join(' · '),
     year: mode === 'playlists' ? '' : String(item.year || ''),
     artworkHtml: buildUtilityAlbumArtbox({ cover_ref: item.cover_ref }, { label: '' }),
-    trailingHtml: `<span class="ui-button ui-button--icon action-button action-button--round" role="img" aria-label="${mark}">${ButtonComponent.renderIconSvg(icon, { className: 'action-button__icon' })}</span>`,
+    trailingHtml: mark,
     attributes: { 'data-saved-list-entry': String(item.id) },
   });
+  const remove = chosen ? ButtonComponent.renderActionButton({ ariaLabel: `Remove ${item.title || ''}`, icon: 'close', presentation: 'bare',
+    attributes: { 'data-saved-list-remove': String(item.id) } }) : '';
+  return `<div class="saved-list-entry${chosen ? ' saved-list-entry--chosen' : ''}">${row}${remove}</div>`;
 }
 
 function savedListCountText(mode, held, chosen) {
@@ -19500,10 +19508,12 @@ function openSavedListDialog(mode, saved = null, entries = []) {
         }, SAVED_LIST_SEARCH_DELAY_MS);
       });
       field('entries').addEventListener('click', (event) => {
+        const key = event.target.closest('[data-saved-list-remove]')?.dataset.savedListRemove;
         const row = event.target.closest('[data-saved-list-entry]');
-        if (!row) return;
-        const { id } = (found || [...chosen.values()]).find((item) => String(item.id) === row.dataset.savedListEntry);
-        if (!chosen.delete(id)) chosen.set(id, found.find((item) => item.id === id));
+        const item = (found || [...chosen.values()]).find((entry) => String(entry.id) === (key || row?.dataset.savedListEntry));
+        if (!item || (!key && chosen.has(item.id))) return;
+        if (key) chosen.delete(item.id);
+        else chosen.set(item.id, item);
         draw();
         field('search').focus();
       });
@@ -19688,7 +19698,7 @@ function playlistImportSummary(item, kind) {
   ].filter(Boolean).join(' · ');
 }
 
-// What will be imported, in the file's order: its songs, or its albums for an Album Top.
+// What a single file will import, in its order (several files show no entries, owner 2026-12-29): its songs, or its albums for an Album Top.
 function playlistImportEntriesHtml({ preview, kind }) {
   const listed = preview.listed?.[kind] || [];
   if (!listed.length) return '';
@@ -19699,7 +19709,7 @@ function playlistImportEntriesHtml({ preview, kind }) {
   return `<summary>${kind === 'album_top' ? 'Albums' : 'Songs'} (${count.toLocaleString('en-US')})</summary><div><ol>${rows}</ol>${rest}</div>`;
 }
 
-function playlistImportRowHtml(entry, index, open) {
+function playlistImportRowHtml(entry, index, withEntries) {
   if (entry.error) return `<li class="saved-list-import"><strong>${escapeHtml(entry.file)}</strong><small role="alert">${escapeHtml(entry.error)}</small></li>`;
   const { preview } = entry;
   const missing = preview.missing_names?.length
@@ -19710,7 +19720,7 @@ function playlistImportRowHtml(entry, index, open) {
   return `<li class="saved-list-import" data-playlist-import="${index}">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
     ${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}
-    ${suggestion}<small data-playlist-import-summary></small><details${open ? ' open' : ''} data-playlist-import-entries></details>${missing}</li>`;
+    ${suggestion}<small data-playlist-import-summary></small>${withEntries ? '<details open data-playlist-import-entries></details>' : ''}${missing}</li>`;
 }
 
 // What the import is doing. The bar shows only for work that says how far it is; without a text nothing shows.
@@ -19751,8 +19761,10 @@ async function openPlaylistImport(files) {
         ButtonComponent.syncTextSwitch(row.querySelector('.ui-text-switch'), entry.kind === 'album_top');
         row.querySelector('[data-playlist-import-summary]').textContent = playlistImportSummary(entry.preview, entry.kind);
         const listed = row.querySelector('[data-playlist-import-entries]');
-        listed.innerHTML = playlistImportEntriesHtml(entry);
-        listed.hidden = !listed.innerHTML;
+        if (listed) {
+          listed.innerHTML = playlistImportEntriesHtml(entry);
+          listed.hidden = !listed.innerHTML;
+        }
       };
       list.addEventListener('click', (event) => {
         const choice = event.target.closest('[data-playlist-import-kind]');
@@ -24763,7 +24775,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       duration,
       originalDuration: duration,
       trackNumber: rowIndex,
-      secondaryArtist: [knownArtist, songColumns ? item.album : yearLabel !== 'Unknown' && yearLabel].filter(Boolean).join(' • '),
+      secondaryArtist: [knownArtist, !songColumns && yearLabel !== 'Unknown' && yearLabel].filter(Boolean).join(' • '),
       year: item.year || '',
       trackPreference: noteTrackPreference(trackPath || mediaRef, item, mediaRef),
       trackStats: item.track_stats || (
@@ -34891,8 +34903,11 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-function buildAlbumTrackCreditHtml(credit) {
-  return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
+// `album` follows the credit where the table has no room for its Album column.
+function buildAlbumTrackCreditHtml(credit, album = '') {
+  if (!credit && !album) return '';
+  const rest = album ? `<span class="album-track-table__secondary-album">${credit ? ' • ' : ''}${escapeHtml(album)}</span>` : '';
+  return `<span class="album-track-table__secondary" title="${escapeHtml(credit || album)}"><span>${escapeHtml(credit)}${rest}</span></span>`;
 }
 
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
@@ -34940,13 +34955,13 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
-  if (secondary) classes.push('album-track-table__row--secondary');
+  if (secondary || (config.songColumns && track.album)) classes.push('album-track-table__row--secondary');
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')
     : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary, config.songColumns ? track.album : '')}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -34967,8 +34982,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     { content: String(column.cell(track, index) || '') },
   ]));
   const songCells = config.songColumns ? {
-    cover: { content: buildUtilityAlbumArtbox({ cover_ref: track.coverRef }, { label: '' }) },
-    artist: { content: escapeHtml(track.artist || '') },
+    cover: { content: buildUtilityAlbumArtbox({ cover_ref: track.coverRef }, { label: `Cover of ${track.album || track.title || 'this song'}`, interactive: true, loading: 'lazy' }) },
     album: { content: escapeHtml(track.album || '') },
   } : {};
   const preferenceCells = config.preferences ? {
@@ -35099,10 +35113,10 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
     mobileColumns: config.mobileColumns,
     columnsConfig: [
       { key: 'number', label: '#' },
-      // Songs of many albums (a playlist): each row names its own cover, artist and album.
+      // Songs of many albums (a playlist): each row has its own cover and album; the artist is under the title.
       ...(config.songColumns ? [{ key: 'cover', label: 'Cover', header: 'absent' }] : []),
       { key: 'title', label: 'Track' },
-      ...(config.songColumns ? [{ key: 'artist', label: 'Artist' }, { key: 'album', label: 'Album' }] : []),
+      ...(config.songColumns ? [{ key: 'album', label: 'Album' }] : []),
       ...(config.preferences ? [
         { key: 'rating', label: 'Rating' },
         { key: 'plays', label: 'Plays' },
@@ -36899,20 +36913,15 @@ function resolveAlbumForPlayerTrack(track) {
 // The player's album opens on the first tap: from the albums this page already holds, else from
 // the server by the playing file. A miss says why instead of doing nothing.
 // The player's art and album link return to where the current track lives: its album, or the Loose Tracks it
-// was played from (owner SMALL-18). A song played from a playlist returns to that playlist (owner 2026-12-29).
+// was played from (owner SMALL-18). A playlist's song opens its album too (owner 2026-12-29).
 async function openPlayerTrackAlbum(track, modalOptions = {}) {
-  const collectionName = track?.looseTracksOrigin?.collectionName || '';
-  const playlist = collectionName && playlistPageRef(collectionName);
-  if (playlist) {
-    showPlaylistSong(playlist, track.path);
-    return true;
-  }
   const local = resolveAlbumForPlayerTrack(track);
   if (local) {
     openTrackModal(local, modalOptions);
     return true;
   }
-  if (track?.looseTracksOrigin && typeof openNonAlbumModal === 'function') {
+  const collectionName = track?.looseTracksOrigin?.collectionName || '';
+  if (track?.looseTracksOrigin && !(collectionName && playlistPageRef(collectionName)) && typeof openNonAlbumModal === 'function') {
     if (collectionName) openLooseTracksPage({ collectionName });
     else openNonAlbumModal({ libraryWide: track.looseTracksOrigin.libraryWide === true });
     return true;

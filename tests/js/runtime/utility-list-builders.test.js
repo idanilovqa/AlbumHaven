@@ -359,22 +359,26 @@ test('the player art of a loose track reopens the Loose Tracks it was played fro
   assert.deepEqual(context.opened, []);
 });
 
-test('the player art returns to the playlist or the collection its song was played from', async () => {
-  const context = loadPlayerAlbumOpener(new Error('no request expected'));
+test('the player art opens the album of a playlist song, and the collection a loose track was played from', async () => {
+  const album = { key: 'strays::album' };
+  const context = loadPlayerAlbumOpener({ status: 200, body: { ok: true, album } });
   const opened = [];
   Object.assign(context, {
     playlistPageRef: name => (name.startsWith('@playlist:') ? name.slice(10) : ''),
-    showPlaylistSong: (ref, path) => opened.push([ref, path]),
     openLooseTracksPage: options => opened.push(options.collectionName),
     openNonAlbumModal: () => opened.push('Loose Tracks'),
   });
   const song = { path: 'C:\\Music\\Strays\\01 Stray.mp3', album: 'Strays' };
+  context.state.player.current = song;
   const press = collectionName => context.openPlayerTrackAlbum({ ...song, looseTracksOrigin: { libraryWide: true, collectionName } });
-  assert.equal(await press('@playlist:p1'), true);
   assert.equal(await press('Tapes'), true);
   assert.equal(await press(''), true);
-  assert.deepEqual(opened, [['p1', song.path], 'Tapes', 'Loose Tracks']);
+  assert.deepEqual(opened, ['Tapes', 'Loose Tracks']);
   assert.deepEqual(context.requests, []);
+  assert.equal(await press('@playlist:p1'), true);
+  assert.deepEqual(opened, ['Tapes', 'Loose Tracks']);
+  assert.equal(context.requests.length, 1);
+  assert.equal(context.opened.length, 1);
 });
 
 test('player queue retains the canonical album ref for a hydrated path-bearing snapshot', () => {

@@ -7,7 +7,8 @@ const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const root = path.resolve(__dirname, '../..');
 const read = file => fs.readFileSync(path.join(root, 'music_app', file), 'utf8');
 const stripJinja = markup => markup.replace(/{%[^]*?%}|{{[^]*?}}/g, '');
-const modals = stripJinja(read('templates/partials/primary-modals.html') + read('templates/partials/app-form-modal.html'));
+const modals = stripJinja(read('templates/partials/primary-modals.html') + read('templates/partials/app-form-modal.html')
+  + read('templates/partials/overlay-shells.html'));
 const searchField = stripJinja(read('templates/partials/search-input.html').match(/{% macro search_input\([^]*?-%}([^]*?){%- endmacro %}/)[1])
   .replace('type="search" name="" id=""', 'type="search" id="saved-list-search"').replaceAll('type=""', 'type="button"');
 const runtimeModules = JSON.parse(read('static/js/component-manifest.json')).bundle.modules.filter(file => !file.endsWith('/bootstrap-init.js'));
@@ -32,7 +33,7 @@ const pageHtml = `<!doctype html><html><body><div id="app-shell">
 // As the server sends them: `song_id` is the library's own, `track_id` its file's reference.
 const fileRef = (number) => `SongFile${String(number).padStart(14, '0')}`;
 const songs = Array.from({ length: 130 }, (_, index) => ({
-  song_id: index + 1, track_id: fileRef(index + 1), path: `song-${index + 1}`, title: `Song ${index + 1}`, artist: 'Orlo', album: 'Static Bloom',
+  song_id: index + 1, track_id: fileRef(index + 1), path: `song-${index + 1}`, title: `Song ${index + 1}`, artist: 'Orlo', album: 'Static Bloom', cover_ref: 'cover-1',
   duration_seconds: 200, exception_type: 'Custom Collection',
 }));
 const albums = ['Dawn', 'Hearth'].map((name, index) => ({
@@ -52,6 +53,7 @@ async function openLibrary(page) {
     const url = new URL(request.url());
     const [, kind, ref, part] = url.pathname.split('/');
     const answer = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.pathname.includes('cover')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>' });
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: pageHtml });
     if (request.method() !== 'GET' && !url.pathname.endsWith('/analyze')) {
       writes.push([request.method(), url.pathname, request.postDataJSON()]);
@@ -147,7 +149,9 @@ test('a playlist opens from the side bar with every song, and Edit renames it an
   await expect(dialog(page).getByLabel('Name')).toBeFocused();
   await page.keyboard.type('s');
   await expect(dialog(page).getByLabel('Name')).toHaveValue('Late nights');
-  await entryRow(page, 'Song 2').click();
+  // A click on a song in the list leaves it there; its X takes it out.
+  await entryRow(page, 'Song 3').click();
+  await dialog(page).getByRole('button', { name: 'Remove Song 2', exact: true }).click();
   await dialog(page).getByRole('button', { name: 'Save' }).click();
   await expect(dialog(page)).toBeHidden();
   expect(writes).toEqual([
@@ -200,7 +204,7 @@ test('an Album Top is made from the library search and opens as a gallery of its
   await expect(dialog(page).getByRole('button', { name: 'Create' })).toBeDisabled();
   await dialog(page).getByLabel('Name').fill('Sunday');
   await dialog(page).locator('input[type="search"]').fill('orch');
-  // The rows of the shared navigation tree: a click anywhere on one adds its album, and another takes it out.
+  // The rows of the shared navigation tree: a click anywhere on one adds its album; only its X takes it out.
   const row = title => entryRow(page, title);
   await expect(row('Harvest')).toContainText('The Long Field · “Orchard Lane”');
   await expect(row('Orchard')).toHaveCSS('cursor', 'pointer');
@@ -213,12 +217,22 @@ test('an Album Top is made from the library search and opens as a gallery of its
   await row('Harvest').click();
   await expect(count).toHaveText('2 albums added');
   await row('Harvest').click();
+  await expect(count).toHaveText('2 albums added');
+  const remove = title => dialog(page).getByRole('button', { name: `Remove ${title}`, exact: true });
+  await remove('Harvest').click();
   await expect(row('Harvest')).not.toHaveClass(/is-selected/);
   // The count leads to what is in the top so far.
   await count.getByRole('button', { name: '1 album added' }).click();
   await expect(dialog(page).locator('input[type="search"]')).toHaveValue('');
   await expect(dialog(page).locator('.utility-list-item-title')).toHaveText(['Orchard']);
-  await expect(row('Orchard')).toHaveAccessibleName(/Orchard.*Remove$/);
+  await row('Orchard').click();
+  await expect(dialog(page).locator('.utility-list-item-title')).toHaveText(['Orchard']);
+  const clear = 'rgba(0, 0, 0, 0)';
+  await page.mouse.move(0, 0);
+  await expect(remove('Orchard')).toHaveCSS('border-color', clear);
+  await expect(remove('Orchard')).not.toHaveCSS('border-radius', '50%');
+  await remove('Orchard').hover();
+  await expect(remove('Orchard')).not.toHaveCSS('border-color', clear);
   await dialog(page).getByRole('button', { name: 'Create' }).click();
   await expect(page.locator('[data-gallery-context-name]')).toHaveText('Sunday');
   await expect(page.locator('[data-gallery-context-summary]')).toHaveText('2 albums');
@@ -237,9 +251,28 @@ test('an Album Top is made from the library search and opens as a gallery of its
   await expect(dialog(page)).toContainText('Delete Sunday?');
   await page.mouse.move(0, 0);
   await expect(dialog(page).getByRole('button', { name: 'Delete' })).toHaveCSS('background-color', red);
+  // The live feed tells of the deletion before the window closes.
+  await page.evaluate(() => {
+    const change = changeSavedList;
+    window.changeSavedList = async (...args) => {
+      const answer = await change(...args);
+      await refreshSavedLists('album-tops', new Set(['made']));
+      return answer;
+    };
+  });
+  const galleries = () => writes.reads.filter(name => name === '/view-data').length;
+  const before = galleries();
   await dialog(page).getByRole('button', { name: 'Delete' }).click();
-  await expect(page.locator('[data-gallery-context-name]')).toHaveText('Gallery');
+  // Its neighbour opens and is the selected one; the deleted top is not read again.
+  await expect(page.locator('[data-gallery-context-name]')).toHaveText('Best of 2024');
+  await expect(tree(page).locator('.is-selected')).toContainText('Best of 2024');
+  await expect(tree(page)).not.toContainText('Sunday');
   expect(writes.at(-1).slice(0, 2)).toEqual(['DELETE', '/album-tops/made']);
+  expect(galleries()).toBe(before + 1);
+  // Without another top the whole gallery shows.
+  writes.lists['album-tops'] = [];
+  await page.evaluate(() => refreshSavedLists('album-tops', new Set(['t1'])));
+  await expect(page.locator('[data-gallery-context-name]')).toHaveText('Gallery');
 });
 
 const playlistFile = name => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from('x') });
@@ -315,18 +348,8 @@ test('playlist files show what was found, take the chosen kind and open once imp
   await expect(suggestion).toBeVisible();
   await choice('Album Top').click();
 
-  // What the file holds: its albums for an Album Top, its songs for a playlist. Several files keep them folded.
-  const listed = rows.nth(0).locator('[data-playlist-import-entries]');
-  await expect(listed.locator('summary')).toHaveText('Albums (31)');
-  await expect(listed.locator('li')).toBeHidden();
-  await listed.locator('summary').click();
-  await expect(listed.locator('li')).toHaveText(['DawnFern · 2018']);
-  await expect(listed).toContainText('and 30 more');
-  await choice('Playlist').click();
-  await expect(listed.locator('summary')).toHaveText('Songs (96)');
-  await expect(listed.locator('li')).toHaveText(['Song 1Fern', 'Song 2']);
-  await expect(listed).toContainText('and 94 more');
-  await choice('Album Top').click();
+  // Several files show no songs or albums of their own.
+  await expect(dialog(page).locator('[data-playlist-import-entries]')).toHaveCount(0);
 
   // Missing songs are counted beside "Not found", which looks clickable.
   const notFound = rows.nth(0).locator('summary').last();
@@ -351,20 +374,17 @@ test('playlist files show what was found, take the chosen kind and open once imp
   await expect(tree(page)).toContainText('road');
 });
 
-test('the player art returns to the playlist its song was played from, at that song', async ({ page }) => {
+test('a playlist song names its artist under the title and its cover opens full size', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openLibrary(page);
-  const press = (collectionName, row) => page.evaluate(async ([name, number]) => openPlayerTrackAlbum({
-    path: [...document.querySelectorAll('#non-album-modal [data-track-row-path]')][number]?.getAttribute('data-track-row-path') || 'gone',
-    looseTracksOrigin: { libraryWide: true, collectionName: name },
-  }), [collectionName, row]);
-  await press('@playlist:p1', 0);
-  await expect(page.locator('#non-album-modal')).toContainText('Late night');
-  await expect(songTitles(page)).toHaveCount(100);
-  const row = page.locator('#non-album-modal [data-track-row-path]').nth(80);
-  await expect(row).not.toBeInViewport();
-  await press('@playlist:p1', 80);
-  await expect(row).toBeInViewport();
+  await page.getByRole('button', { name: 'Playlists', exact: true }).click();
+  await tree(page).getByText('Late night').click();
+  const first = songTitles(page).first();
+  await expect(first.locator('.album-track-table__secondary')).toContainText('Orlo');
+  await expect(first.locator('.album-track-table__secondary-album')).toBeHidden();
+  await expect(first.locator('[data-cdt-column="album"]')).toHaveText('Static Bloom');
+  await first.getByRole('button', { name: 'Enlarge Cover of Static Bloom' }).click();
+  await expect(page.locator('#image-lightbox')).toBeVisible();
 });
 
 test('the notice that settings have not synced can be closed and stays closed until they are saved', async ({ page }) => {
@@ -389,6 +409,12 @@ test('the songs of a single imported file are open at once', async ({ page }) =>
   await page.locator('[data-saved-list-files]').setInputFiles([playlistFile('road.m3u')]);
   await expect(dialog(page).locator('[data-playlist-import-entries] li')).toHaveText(['Song 1Fern', 'Song 2']);
   await expect(dialog(page).locator('[data-playlist-import-entries] li').first()).toBeVisible();
+  const listed = dialog(page).locator('[data-playlist-import-entries]');
+  await expect(listed.locator('summary')).toHaveText('Songs (96)');
+  await expect(listed).toContainText('and 94 more');
+  await dialog(page).getByRole('button', { name: 'Album Top', exact: true }).click();
+  await expect(listed.locator('summary')).toHaveText('Albums (31)');
+  await expect(listed.locator('li')).toHaveText(['DawnFern · 2018']);
 });
 
 const rightClickMenu = page => page.locator('.album-card-context-menu:visible').first();
@@ -402,9 +428,8 @@ test('songs are sent to a playlist from the right-click menu, and the open playl
   await tree(page).getByText('Late night').click();
   await expect(songTitles(page)).toHaveCount(100);
   const first = songTitles(page).first();
-  await expect(first.locator('[data-cdt-column="artist"]')).toHaveText('Orlo');
   await expect(first.locator('[data-cdt-column="album"]')).toHaveText('Static Bloom');
-  await expect(first.locator('.album-track-table__secondary')).toBeHidden();
+  await expect(first.locator('.album-track-table__secondary-album')).toBeHidden();
 
   for (const row of [1, 2, 3]) {
     await songTitles(page).nth(row).locator('.album-track-table__title').click({ modifiers: ['ControlOrMeta'] });
@@ -435,7 +460,7 @@ test('songs are sent to a playlist from the right-click menu, and the open playl
   await songTitles(page).nth(8).locator('.album-track-table__title').click({ button: 'right' });
   await rightClickMenu(page).getByText('Send to Playlist').click();
   await secondLayer(page).getByText('New Playlist…').click();
-  await entryRow(page, 'Song 9').click();
+  await dialog(page).getByRole('button', { name: 'Remove Song 9', exact: true }).click();
   await expect(entryRow(page, 'Song 9')).toHaveCount(0);
   await dialog(page).getByRole('button', { name: 'Cancel' }).click();
   await songTitles(page).nth(8).locator('.album-track-table__title').click({ button: 'right' });
@@ -457,6 +482,15 @@ test('a narrow playlist table names the artist and album under the title', async
   const first = songTitles(page).first();
   await expect(first.locator('.album-track-table__secondary')).toHaveText('Orlo • Static Bloom');
   await expect(first.locator('[data-cdt-column="album"]')).toBeHidden();
+  // On a phone the narrow Plays column leaves the line under the title its room, and still holds a big number.
+  await page.setViewportSize({ width: 430, height: 800 });
+  const plays = first.locator('[data-cdt-column="plays"]');
+  await plays.evaluate((cell) => { cell.innerHTML = '<span class="album-track-table__plays">1,234</span>'; });
+  const fits = (locator) => locator.evaluate((box) => box.scrollWidth <= box.clientWidth);
+  expect(await fits(plays)).toBe(true);
+  const line = first.locator('.album-track-table__secondary');
+  await line.locator(':scope > span').evaluate((text) => { text.textContent = 'Opeth • My Arms, Your Hearse'; });
+  expect(await fits(line)).toBe(true);
 });
 
 test('an album is sent to an Album Top from its card, and the second layer stays on screen', async ({ page }) => {

@@ -5906,7 +5906,8 @@
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:event:touchstart",
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:event:wheel",
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:observer:ResizeObserver",
-        "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:timer:requestAnimationFrame"
+        "js:music_app/static/js/runtime/mobile-navigation.js#initMobileNavigation:timer:requestAnimationFrame",
+        "js:music_app/static/js/runtime/mobile-navigation.js#showPreferenceSyncNotice:event:click"
       ],
       "owners": [
         "music_app/static/js/runtime/mobile-navigation.js"

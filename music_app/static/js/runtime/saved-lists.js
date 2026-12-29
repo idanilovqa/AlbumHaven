@@ -131,16 +131,6 @@ function openSavedList(mode, ref) {
   void showAlbumTopGallery({ selected_album_top: ref });
 }
 
-// Opens the playlist a song was played from; on that playlist already, brings the song into view.
-function showPlaylistSong(ref, path) {
-  if (openSavedListRef('playlists') !== ref) {
-    openSavedList('playlists', ref);
-    return;
-  }
-  [...getNonAlbumModalElements().table.querySelectorAll('[data-track-row-path]')]
-    .find((row) => row.getAttribute('data-track-row-path') === path)?.scrollIntoView({ block: 'center' });
-}
-
 // The gallery of one Album Top, or All artists once it is gone.
 function showAlbumTopGallery(request, push = true) {
   return fetchAndRender(buildUrl({
@@ -255,10 +245,15 @@ async function refreshSavedLists(mode, changed = null) {
   const ref = openSavedListRef(mode);
   const listed = () => savedLists.lists[mode]?.find((item) => item.ref === ref);
   const before = listed()?.changed;
-  const reading = savedLists.lists[mode] || state.ui.libraryNavigationMode === mode ? loadSavedLists(mode, { fresh: true }) : null;
+  const known = savedLists.lists[mode];
+  const reading = known || state.ui.libraryNavigationMode === mode ? loadSavedLists(mode, { fresh: true }) : null;
   if (changed?.has(ref) && before) {
     await reading;
     if (openSavedListRef(mode) !== ref) return;
+    if (savedLists.lists[mode] && !listed()) {
+      savedListRemoved(mode, ref, known);
+      return;
+    }
     if (listed()?.changed === before) {
       showSavedListTitle(mode, listed().title);
       return;
@@ -275,10 +270,17 @@ async function refreshSavedLists(mode, changed = null) {
   } else void showAlbumTopGallery({ selected_album_top: ref }, false);
 }
 
-function savedListRemoved(mode, ref) {
+const removedSavedLists = new Set();
+// An open list that was deleted gives way to its neighbour in the side panel, `known`. The deletion itself and
+// the live feed both report it; the first report moves on.
+function savedListRemoved(mode, ref, known = savedLists.lists[mode] || []) {
   savedLists.lists[mode] = savedLists.lists[mode]?.filter((item) => item.ref !== ref);
-  if (openSavedListRef(mode) === ref) {
-    if (mode === 'playlists') closeNonAlbumModal();
+  if (openSavedListRef(mode) === ref && !removedSavedLists.has(ref)) {
+    removedSavedLists.add(ref);
+    const place = known.findIndex((item) => item.ref === ref);
+    const next = known[place + 1] || known[place - 1];
+    if (next) openSavedList(mode, next.ref);
+    else if (mode === 'playlists') closeNonAlbumModal();
     else void showAlbumTopGallery({ all_artists_active: true });
   }
   void setLibraryNavigationMode(mode);
@@ -286,10 +288,13 @@ function savedListRemoved(mode, ref) {
 
 // ---- The dialog
 
-// The whole row adds or removes its song or album. Its mark, drawn as an ActionButton: add, added, or remove.
+// A click anywhere on a found row adds its song or album. Only the X beside a row in the list takes it out
+// (owner 2026-12-29).
 function savedListEntryHtml(mode, item, { chosen, selected }) {
-  const [icon, mark] = selected ? ['check', 'Added'] : chosen ? ['close', 'Remove'] : ['add', 'Add'];
-  return window.NavigationTree.renderItem({
+  const mark = !chosen
+    ? `<span class="ui-button ui-button--icon action-button action-button--bare" role="img" aria-label="Add">${ButtonComponent.renderIconSvg('add', { className: 'action-button__icon' })}</span>`
+    : selected ? `<span class="saved-list-entry__added" role="img" aria-label="Added">${ButtonComponent.renderIconSvg('check', { className: 'action-button__icon' })}</span>` : '';
+  const row = window.NavigationTree.renderItem({
     variant: 'wide',
     action: true,
     key: String(item.id),
@@ -299,9 +304,12 @@ function savedListEntryHtml(mode, item, { chosen, selected }) {
     subtitle: [item.artist, mode === 'playlists' ? item.album : item.song && `“${item.song}”`].filter(Boolean).join(' · '),
     year: mode === 'playlists' ? '' : String(item.year || ''),
     artworkHtml: buildUtilityAlbumArtbox({ cover_ref: item.cover_ref }, { label: '' }),
-    trailingHtml: `<span class="ui-button ui-button--icon action-button action-button--round" role="img" aria-label="${mark}">${ButtonComponent.renderIconSvg(icon, { className: 'action-button__icon' })}</span>`,
+    trailingHtml: mark,
     attributes: { 'data-saved-list-entry': String(item.id) },
   });
+  const remove = chosen ? ButtonComponent.renderActionButton({ ariaLabel: `Remove ${item.title || ''}`, icon: 'close', presentation: 'bare',
+    attributes: { 'data-saved-list-remove': String(item.id) } }) : '';
+  return `<div class="saved-list-entry${chosen ? ' saved-list-entry--chosen' : ''}">${row}${remove}</div>`;
 }
 
 function savedListCountText(mode, held, chosen) {
@@ -373,10 +381,12 @@ function openSavedListDialog(mode, saved = null, entries = []) {
         }, SAVED_LIST_SEARCH_DELAY_MS);
       });
       field('entries').addEventListener('click', (event) => {
+        const key = event.target.closest('[data-saved-list-remove]')?.dataset.savedListRemove;
         const row = event.target.closest('[data-saved-list-entry]');
-        if (!row) return;
-        const { id } = (found || [...chosen.values()]).find((item) => String(item.id) === row.dataset.savedListEntry);
-        if (!chosen.delete(id)) chosen.set(id, found.find((item) => item.id === id));
+        const item = (found || [...chosen.values()]).find((entry) => String(entry.id) === (key || row?.dataset.savedListEntry));
+        if (!item || (!key && chosen.has(item.id))) return;
+        if (key) chosen.delete(item.id);
+        else chosen.set(item.id, item);
         draw();
         field('search').focus();
       });
@@ -561,7 +571,7 @@ function playlistImportSummary(item, kind) {
   ].filter(Boolean).join(' · ');
 }
 
-// What will be imported, in the file's order: its songs, or its albums for an Album Top.
+// What a single file will import, in its order (several files show no entries, owner 2026-12-29): its songs, or its albums for an Album Top.
 function playlistImportEntriesHtml({ preview, kind }) {
   const listed = preview.listed?.[kind] || [];
   if (!listed.length) return '';
@@ -572,7 +582,7 @@ function playlistImportEntriesHtml({ preview, kind }) {
   return `<summary>${kind === 'album_top' ? 'Albums' : 'Songs'} (${count.toLocaleString('en-US')})</summary><div><ol>${rows}</ol>${rest}</div>`;
 }
 
-function playlistImportRowHtml(entry, index, open) {
+function playlistImportRowHtml(entry, index, withEntries) {
   if (entry.error) return `<li class="saved-list-import"><strong>${escapeHtml(entry.file)}</strong><small role="alert">${escapeHtml(entry.error)}</small></li>`;
   const { preview } = entry;
   const missing = preview.missing_names?.length
@@ -583,7 +593,7 @@ function playlistImportRowHtml(entry, index, open) {
   return `<li class="saved-list-import" data-playlist-import="${index}">
     <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
     ${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}
-    ${suggestion}<small data-playlist-import-summary></small><details${open ? ' open' : ''} data-playlist-import-entries></details>${missing}</li>`;
+    ${suggestion}<small data-playlist-import-summary></small>${withEntries ? '<details open data-playlist-import-entries></details>' : ''}${missing}</li>`;
 }
 
 // What the import is doing. The bar shows only for work that says how far it is; without a text nothing shows.
@@ -624,8 +634,10 @@ async function openPlaylistImport(files) {
         ButtonComponent.syncTextSwitch(row.querySelector('.ui-text-switch'), entry.kind === 'album_top');
         row.querySelector('[data-playlist-import-summary]').textContent = playlistImportSummary(entry.preview, entry.kind);
         const listed = row.querySelector('[data-playlist-import-entries]');
-        listed.innerHTML = playlistImportEntriesHtml(entry);
-        listed.hidden = !listed.innerHTML;
+        if (listed) {
+          listed.innerHTML = playlistImportEntriesHtml(entry);
+          listed.hidden = !listed.innerHTML;
+        }
       };
       list.addEventListener('click', (event) => {
         const choice = event.target.closest('[data-playlist-import-kind]');

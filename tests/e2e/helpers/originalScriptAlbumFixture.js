@@ -42,8 +42,12 @@ export async function removeOriginalScriptAlbumFixture() {
     delete from integration.musicbrainz_artists where mbid = ${mbid('artist')};`);
 }
 
-// The tag artist's first album of numbered tracks on one disc. MusicBrainz knows the artist by the tag too. The changes
-// are approved, so the application's own comparison, at any time, finds and shows the same ones. Returns the tags.
+// Of a matcher newer than any: the running workers look for the titles' readings, never for another release.
+const SEEDED_MATCHER_VERSION = 999;
+
+// The tag artist's first album of numbered tracks on one disc. Its release is a choice by hand, which no worker changes.
+// MusicBrainz knows the artist by the tag too. The changes are approved, so the application's own comparison, at any
+// time, finds and shows the same ones. Returns the tags.
 export async function seedOriginalScriptAlbumFixture() {
   await removeOriginalScriptAlbumFixture();
   const { artist, title, song, tagArtist } = ORIGINAL_SCRIPT;
@@ -86,11 +90,11 @@ export async function seedOriginalScriptAlbumFixture() {
       insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,
         release_mbid, match_quality, decision_source, matcher_version, observed_at)
       select album.library_id, album.album_key, 'release', releases.release_group_mbid, releases.mbid,
-             'order_exact', 'automatic', 2, now()
+             'order_exact', 'manual', ${SEEDED_MATCHER_VERSION}, now()
       from album cross join releases returning album_key
     ), identities as (
       insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, tag_differs, matcher_version)
-      select album.library_id, album.album_key, artists.mbid, true, 1 from album cross join artists returning album_key
+      select album.library_id, album.album_key, artists.mbid, true, ${SEEDED_MATCHER_VERSION} from album cross join artists returning album_key
     ), changes as (
       select 'album_artist' as field, 0 as disc, 0 as track, ${sql(tagArtist)} as tag, ${script(artist)} as shown,
              'album_artist_renamed' as kind

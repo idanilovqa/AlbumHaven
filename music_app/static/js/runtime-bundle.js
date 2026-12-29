@@ -13201,7 +13201,7 @@ function detachAtStreamingPlace(code) {
     publishStreamingDiagnostics();
     return true;
   }
-  const restart = jumpWhileDetached(track, startSeconds);
+  const restart = jumpWhileDetached(track, startSeconds, `connection lost (${code ?? 'no code'})`);
   if (press) void restart.then(press.resolve, press.reject);
   publishStreamingDiagnostics();
   return true;
@@ -13401,7 +13401,7 @@ function seekStreamingAudioHere(detached, startFrame) {
 
 
 
-function jumpWhileDetached(track, startSeconds) {
+function jumpWhileDetached(track, startSeconds, restartReason = 'jump without a connection') {
   const engine = streamingEngineState();
   const detached = engine.detached;
   stopStreamingReconnectTimers(detached);
@@ -13413,7 +13413,7 @@ function jumpWhileDetached(track, startSeconds) {
   engine.headHeldGeneration = retargetWaitingStreamingReopen(startFrame) ? null : engine.generation;
   waitForStreamingTransport();
   refreshPlayerAfterStreamingTransportChange();
-  return startStreamingTrack(track, { startSeconds, autoplay: !detached.paused, keepDetached: true });
+  return startStreamingTrack(track, { startSeconds, autoplay: !detached.paused, keepDetached: true, restartReason });
 }
 
 
@@ -14234,6 +14234,7 @@ function restartStreamingStartAtTrackRate(roleState) {
     return startStreamingTrack(roleState.track, {
       startSeconds,
       autoplay: autoplay && engine.mode !== 'paused',
+      restartReason: 'sample rate guessed wrong',
     });
   }).catch((error) => failStreamingEngine('socket', error, 'rate-mismatch'));
 }
@@ -14249,7 +14250,9 @@ function handleStreamingRateMismatch(roleState, message) {
     engine.roles.continuity = null;
     engine.pendingSeek = null;
     refreshStreamingActiveRoles();
-    startStreamingTrack(roleState.track, { startSeconds: roleState.continuityOptions.startSeconds })
+    startStreamingTrack(roleState.track, {
+      startSeconds: roleState.continuityOptions.startSeconds, restartReason: 'sample rate changed',
+    })
       .then(replacement.resolve, replacement.reject);
     return;
   }
@@ -14849,6 +14852,7 @@ function failStreamingEncodedRole(roleState, reason, failedCodec = null) {
       ? continuityOptions.startSeconds
       : Number(engine.snapshot.currentTime) || 0,
     autoplay: !engine.snapshot.paused,
+    restartReason: `decoder failed (${reason})`,
   });
   void replay.catch((error) => failStreamingEngine('decoder', error, 'decoder-fallback-error'));
 }
@@ -16305,7 +16309,7 @@ function cutOverToAuthorizedStreamingTrack(prepared) {
 
     if (engine.roles.current === prepared) pending.resolve?.(prepared);
 
-    else void startStreamingTrack(prepared.track).then(pending.resolve, pending.reject);
+    else void startStreamingTrack(prepared.track, { restartReason: 'prepared song gone' }).then(pending.resolve, pending.reject);
     return;
   }
   prepared.continuityOptions = { kind: 'seek', startSeconds: 0, endSeconds: 0 };
@@ -16332,6 +16336,28 @@ function startBrowserStreamingTrack(track, options = {}) {
   return start;
 }
 
+const STREAMING_UNNAMED_START = 'not named';
+
+
+
+
+function noteStreamingFreshStart(track, startSeconds, reason) {
+  const engine = streamingEngineState();
+  const current = engine.roles.current;
+  const endsSound = Boolean(current) && engine.snapshot.paused === false;
+  if (reason === STREAMING_UNNAMED_START && !endsSound) return;
+  console.info(`[AlbumHaven][Playback] A song starts afresh: ${JSON.stringify({
+    reason,
+    endsSound,
+    sameSong: current ? current.track?.path === track.path : null,
+    playedToSeconds: Number(engine.snapshot.currentTime) || 0,
+    startSeconds,
+    generation: engine.generation,
+    transport: streamingTransportState(engine),
+    connectionsLost: Number(engine.diagnostics.transportDetaches) || 0,
+  })}`);
+}
+
 async function openBrowserStreamingTrack(track, {
   startSeconds = 0,
   autoplay = true,
@@ -16339,6 +16365,7 @@ async function openBrowserStreamingTrack(track, {
   onAutoplayStarted = null,
   keepTransportRecovery = false,
   keepDetached = false,
+  restartReason = STREAMING_UNNAMED_START,
 } = {}, pending = null) {
   const engine = streamingEngineState();
   settlePendingBufferedSeek('superseded', { retainForAcknowledgement: true });
@@ -16505,6 +16532,7 @@ async function openBrowserStreamingTrack(track, {
   if (heard?.firstFrameNotified && engine.snapshot.paused === false) {
     engine.lastHeard = getSoundingStreamingPlayback();
   }
+  noteStreamingFreshStart(track, startSeconds, restartReason);
   for (const roleState of oldRoles) {
     if (!closeStreamingRoleStream(roleState, 'replacement')) return null;
   }
@@ -16667,7 +16695,7 @@ async function pauseBrowserStreaming() {
     settlePendingStreamingCutover();
     engine.pendingSeek = null;
 
-    return startStreamingTrack(currentTrack, { startSeconds, autoplay: false });
+    return startStreamingTrack(currentTrack, { startSeconds, autoplay: false, restartReason: 'paused during a switch' });
   }
 
   if (engine.outputDrain) {
@@ -20052,7 +20080,7 @@ async function adoptAndroidNativePlayback(persistedState) {
   if (live.state === 'playing') native.ownership = 'owned';
   native.mode = { playing: 'playing', paused: 'paused', loading: 'starting', buffering: 'buffering' }[live.state];
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(live.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(live),
     duration: Number(track.durationSeconds) || Math.max(0, Number(live.durationMs) || 0) / 1000,
     paused: !playing,
     ended: false,
@@ -20324,7 +20352,7 @@ function followAndroidNativeSystemStep(payload) {
   native.streamId += 1;
   native.firstFrameNotified = false;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,
@@ -20344,9 +20372,27 @@ function followAndroidNativeSystemStep(payload) {
 
 
 
+
+
+const ANDROID_NATIVE_POSITION_MAX_WAIT_MS = 10_000;
+
+function androidNativeSecondsNow(payload) {
+  const native = androidNativePlayback;
+  const read = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const readAtMs = Number(payload.positionAtMs) || 0;
+  const waitedMs = Date.now() - readAtMs;
+  if (payload.state !== 'playing' || !readAtMs
+      || waitedMs < 0 || waitedMs > ANDROID_NATIVE_POSITION_MAX_WAIT_MS) return read;
+  const loopEnd = native.loop && read <= native.loop.endSeconds ? native.loop.endSeconds : 0;
+  const end = loopEnd || Math.max(0, Number(payload.durationMs) || 0) / 1000 || Infinity;
+  return Math.max(read, Math.min(end, read + waitedMs / 1000));
+}
+
+
+
 function androidNativeReportedSeconds(payload) {
   const native = androidNativePlayback;
-  const reported = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const reported = androidNativeSecondsNow(payload);
   const hold = native.seekHold;
   if (!hold) return reported;
   if (hold.streamId !== native.streamId || performance.now() > hold.untilMs
@@ -20499,7 +20545,7 @@ function handleAndroidNativeCurrentItem(payload) {
   native.index = payload.currentIndex;
   native.streamId += 1;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,
@@ -21911,7 +21957,9 @@ async function settlePlaybackHandover(takenOver = null) {
   const { starting } = handedOver;
   if (!handedOver.wasPlaying) retryPlaybackRelease();
   else if (starting && typeof playTrackFromPayload === 'function') {
-    await playTrackFromPayload(starting.track, { startSeconds: Number(starting.seconds) || 0 });
+    await playTrackFromPayload(starting.track, {
+      startSeconds: Number(starting.seconds) || 0, restartReason: 'handed over, but still this tab\'s to play',
+    });
   } else if (typeof togglePlayerPlayback === 'function') {
     togglePlayerPlayback({ focusTimelineOnResume: false });
   }
@@ -61096,6 +61144,7 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
       return Promise.resolve(startStreamingTrack(track, {
       startSeconds: boundedTime,
       autoplay: canResumePlayback,
+      restartReason: 'restored after a page load',
       ...(canResumePlayback ? {
         allowSuspendedAutoplayFallback: true,
         onAutoplayStarted: completeRestoredAutoplay,
@@ -68634,6 +68683,7 @@ async function playTrackFromPayload(track, options = {}) {
     autoplay: shouldAutoplay,
     allowSuspendedAutoplayFallback: options.allowSuspendedAutoplayFallback === true,
     takeover: options.takeover === true,
+    ...(options.restartReason ? { restartReason: options.restartReason } : {}),
   });
   let startedRole;
   let diedWaiting = false;
@@ -68720,6 +68770,7 @@ function resumePlayerPlaybackFromPageCache(playbackSnapshot) {
     autoplay: true,
     ownershipClaimed: true,
     startSeconds: Number(playbackSnapshot?.currentTime) || 0,
+    restartReason: 'page shown again from the browser cache',
   });
 }
 
@@ -68847,7 +68898,9 @@ async function handleStreamingPlaybackEnded(event = {}) {
   if (continues) {
 
 
-    await playTrackFromPayload(getNextQueuedTrack(), { allowSuspendedAutoplayFallback: true });
+    await playTrackFromPayload(getNextQueuedTrack(), {
+      allowSuspendedAutoplayFallback: true, restartReason: 'next song could not continue the last one',
+    });
   }
 }
 
@@ -69287,7 +69340,9 @@ function togglePlayerPlayback(options = {}) {
         const held = getPlayerPlaybackSnapshot();
         if (held.mode !== 'error') return early;
 
-        return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
+        return Boolean(await startStreamingTrack(track, {
+          startSeconds: Number(held.currentTime) || 0, restartReason: 'stream lost while it waited for the server',
+        }));
       }
       if (startsAfresh) {
         if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {

@@ -56552,6 +56552,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/tapHighlight.spec.js",
+    "case": "no control of any page flashes the browser's tap colour",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "no control of any page flashes the browser's tap colour"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/bottomSheetSlide.spec.js",
     "case": "mobile bottom sheets slide back down when closed (INT-023)",
     "profile": null,

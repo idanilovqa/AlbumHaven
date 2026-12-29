@@ -329,10 +329,8 @@ function forcedGateFor(channel, { reason, phoneTests, mainStatus, owner, actor, 
   if (!phoneTests) fail('A forced promotion must look for its phone tests');
   const needsPhoneTests = byAutoStable;
   if (phoneTests.missing && needsPhoneTests) {
-    fail('The Android app of this release is not published yet. All six phone tests must first pass on the '
-      + `release's files. Still missing: ${phoneTests.missing}. If a test failed by chance, repeat its job in that run, `
-      + 'then start Android Auto Stable again with the release tag: no new pull request is needed. If the app is at '
-      + 'fault, the fix needs a new pull request.');
+    fail(`Android app not published. Phone tests not passed: ${phoneTests.missing}. Repeat them, then start `
+      + 'Android Auto Stable again. If the app is at fault, fix it in a new pull request.');
   }
   return {
     ciGate: FORCED_CI_GATE,

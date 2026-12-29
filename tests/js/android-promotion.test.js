@@ -339,10 +339,8 @@ test('Android Auto Stable may force a release merged without a passed pipeline, 
   // It never publishes an app whose phone tests nobody saw pass. Its refusal says which test is missing and that a
   // repeat needs no new pull request.
   assert.throws(() => promotion.forcedGateFor('stable', forcedInput({ ...bot, reason, phoneTests: NO_PHONE_TESTS })), {
-    message: 'The Android app of this release is not published yet. All six phone tests must first pass on the '
-      + "release's files. Still missing: Android Instrumentation (API 36 battery) (failed in run 100). If a test failed "
-      + 'by chance, repeat its job in that run, then start Android Auto Stable again with the release tag: no new pull '
-      + 'request is needed. If the app is at fault, the fix needs a new pull request.',
+    message: 'Android app not published. Phone tests not passed: Android Instrumentation (API 36 battery) (failed in run 100). '
+      + 'Repeat them, then start Android Auto Stable again. If the app is at fault, fix it in a new pull request.',
   });
   for (const patch of [
     { ...bot, reason: '#252 admin-merged' },
@@ -615,6 +613,7 @@ test('android-promote is a dispatch-only, per-channel locked workflow with isola
   assert.ok(verify.includes("filter: 'all'"), 'every attempt of the phone jobs');
   assert.match(verify, /\n {16}reason: forceReason,\n {16}phoneTests,\n/);
   assert.ok(verify.includes('if (phoneTests?.missing) {'));
+  assert.ok(verify.includes('`Forced without phone tests: ${phoneTests.missing}`'));
   assert.ok(verify.indexOf('if (phoneTests?.missing) {') < verify.indexOf('addHeading(`Android ${channel} promotion plan`)'));
   assert.ok(verify.indexOf('forcedGateFor') < verify.indexOf('checkStableRelease'), 'a forced promotion still needs its release');
   assert.match(verify, /\.\.\.gate,\n/);

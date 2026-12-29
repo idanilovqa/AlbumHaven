@@ -250,8 +250,9 @@ jobs:
             core.setOutput('flavor', promotion.CHANNELS[channel].flavor);
             core.setOutput('certificate', certificate);
             if (phoneTests?.missing) {
-              core.warning(`Forced without phone tests: ${phoneTests.missing}`);
-              core.summary.addHeading('Forced without phone tests').addRaw(`No PR Gates run proves these phone jobs for ${commit}: ${phoneTests.missing}`, true);
+              const warning = `Forced without phone tests: ${phoneTests.missing}`;
+              core.warning(warning);
+              core.summary.addRaw(warning, true);
             }
             await core.summary.addHeading(`Android ${channel} promotion plan`)
               .addList([

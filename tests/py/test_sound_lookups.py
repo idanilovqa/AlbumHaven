@@ -258,13 +258,13 @@ def test_a_lane_that_looks_nothing_up_still_saves_what_was_approved(tmp_path):
     assert lane.step() == "release_saved"
 
 
-def test_an_ffmpeg_without_fingerprints_is_said_once_without_its_path(monkeypatch, caplog):
+def test_a_computer_without_a_fingerprint_program_is_said_once_without_a_path(monkeypatch, caplog):
     from music_app.services import ffmpeg_runtime, sound_fingerprint
 
     monkeypatch.setattr(ffmpeg_runtime, "resolve_ffmpeg_executable", lambda: "C:/somewhere/ffmpeg.exe")
-    monkeypatch.setattr(sound_fingerprint, "makes_fingerprints", lambda _ffmpeg: False)
+    monkeypatch.setattr(sound_fingerprint, "carried_fpcalc", lambda: None)
     caplog.set_level("INFO")
     worker = build_sound_lookup_worker(config={"ACOUSTID_APP_KEY": "made-up", "ACOUSTID_USER_KEY": "made-up"})
     assert worker._processor._client is None
     assert [record.getMessage() for record in caplog.records] == [
-        "Songs are not looked up by sound: this FFmpeg makes no fingerprints."]
+        "Songs are not looked up by sound: this computer has no FFmpeg, or no fingerprint program is carried for it."]

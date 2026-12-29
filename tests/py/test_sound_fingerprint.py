@@ -1,5 +1,5 @@
-"""The fingerprint of a song: which part of its file is read, what makes it (the carried fpcalc, or an FFmpeg with
-the muxer where none is carried), and what a file without sound ends as. The sounds are made here."""
+"""The fingerprint of a song: which part of its file is read, what makes it (the carried fpcalc), and what a file
+without sound, or a computer without the program, ends as. The sounds are made here."""
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +11,7 @@ import wave
 import pytest
 
 from music_app.services import sound_fingerprint
-from music_app.services.sound_fingerprint import carried_fpcalc, fingerprint, makes_fingerprints
+from music_app.services.sound_fingerprint import carried_fpcalc, fingerprint
 
 RATE = 8000
 # What the carried fpcalc makes of _tune(5): the same text on every computer it runs on.
@@ -35,11 +35,9 @@ def _tune(path, *melodies, seconds=12, rate=RATE):
 
 @pytest.fixture(autouse=True)
 def _asked_anew():
-    for asked in (makes_fingerprints, carried_fpcalc):
-        asked.cache_clear()
+    carried_fpcalc.cache_clear()
     yield
-    for asked in (makes_fingerprints, carried_fpcalc):
-        asked.cache_clear()
+    carried_fpcalc.cache_clear()
 
 
 @pytest.fixture
@@ -48,17 +46,11 @@ def no_fpcalc(monkeypatch):
     monkeypatch.setattr(sound_fingerprint, "_FPCALC_FOR", {})
 
 
-# The carried programs by computer. The app runs fewer of them (sound_fingerprint._FPCALC_FOR) than the tests do: a
-# program is shown here to make the pinned texts on its computer before the app is let to run it there.
-CARRIED_FOR = {("win32", "amd64"): "windows-x86_64/fpcalc.exe", ("linux", "x86_64"): "linux-x86_64/fpcalc"}
-
-
 @pytest.fixture
-def carried(monkeypatch):
+def carried():
     """The carried fpcalc and the app's own FFmpeg, where a program is carried for this computer."""
     import imageio_ffmpeg
 
-    monkeypatch.setattr(sound_fingerprint, "_FPCALC_FOR", CARRIED_FOR)
     fpcalc = carried_fpcalc()
     if not fpcalc:
         pytest.skip("no fpcalc is carried for this computer")
@@ -71,18 +63,16 @@ def _fpcalc_on_the_file(fpcalc, path):
 
 
 @pytest.fixture
-def ran(monkeypatch, no_fpcalc):
-    """FFmpeg faked, on a computer no fpcalc is carried for: what it is asked, and what it answers."""
-    class Ran(list):
-        answer = (0, b"")
+def ran(monkeypatch):
+    """The two programs faked: what FFmpeg is asked."""
+    ran = []
 
-    ran = Ran()
+    def run(decode, _flags, _fpcalc):
+        ran.append(decode[decode.index("ffmpeg"):])
+        return "AQAAAQAAAAA"
 
-    def run(command, **_options):
-        ran.append(command[command.index("ffmpeg"):])
-        return subprocess.CompletedProcess(command, ran.answer[0], ran.answer[1], b"")
-
-    monkeypatch.setattr(sound_fingerprint.subprocess, "run", run)
+    monkeypatch.setattr(sound_fingerprint, "carried_fpcalc", lambda: "fpcalc")
+    monkeypatch.setattr(sound_fingerprint, "_through_fpcalc", run)
     return ran
 
 
@@ -92,7 +82,6 @@ def ran(monkeypatch, no_fpcalc):
     (3600.04, 400, ["-ss", "3600.040000", "-t", "120.000000"]),
 ])
 def test_two_minutes_at_most_are_read_from_the_songs_own_start(tmp_path, ran, start, length, read):
-    ran.answer = (0, b"AQAAAQAAAAA\n")
     assert fingerprint(tmp_path / "Saltwind.flac", ffmpeg_executable="ffmpeg", start_seconds=start,
                        length_seconds=length) == "AQAAAQAAAAA"
     [command] = ran
@@ -104,40 +93,24 @@ def test_a_song_without_a_length_starts_nothing(tmp_path, ran):
     assert ran == []
 
 
-@pytest.mark.parametrize("told, makes", [
-    (b"Muxer chromaprint [Chromaprint]:\n", True), (b"Unknown format 'chromaprint'.\n", False)])
-def test_an_ffmpeg_is_asked_once_whether_it_makes_fingerprints(ran, told, makes):
-    ran.answer = (0, told)
-    assert [makes_fingerprints("ffmpeg"), makes_fingerprints("ffmpeg")] == [makes, makes]
-    assert len(ran) == 1
-
-
-def test_on_an_ffmpeg_without_the_muxer_the_lane_looks_nothing_up_and_a_song_asked_anyway_is_not_read(
+def test_where_no_program_is_carried_the_lane_looks_nothing_up_and_a_song_asked_anyway_is_not_read(
         tmp_path, monkeypatch, caplog, no_fpcalc):
-    """No fake: the FFmpeg the app carries is really asked, as on a computer no fpcalc is carried for.
-    Where a release of it has the muxer, the lane looks up."""
     import imageio_ffmpeg
 
     from music_app.services import ffmpeg_runtime
     from music_app.services.sound_lookups import build_sound_lookup_worker
 
-    carried = imageio_ffmpeg.get_ffmpeg_exe()
-    makes = makes_fingerprints(carried)
-    monkeypatch.setattr(ffmpeg_runtime, "resolve_ffmpeg_executable", lambda: carried)
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    monkeypatch.setattr(ffmpeg_runtime, "resolve_ffmpeg_executable", lambda: ffmpeg)
     caplog.set_level("INFO", logger="music_app.services.sound_lookups")
     worker = build_sound_lookup_worker(config={"ACOUSTID_APP_KEY": "made-up", "ACOUSTID_USER_KEY": "made-up"})
 
-    assert (worker._processor._client is None) == (not makes)
-    said = [record.getMessage() for record in caplog.records]
-    assert said == ([] if makes else ["Songs are not looked up by sound: this FFmpeg makes no fingerprints."])
-    assert carried not in " ".join(said)
-    if makes:
-        assert fingerprint(_tune(tmp_path / "tune.wav", 5), ffmpeg_executable=carried)
-    else:
-        # Asked all the same, it ends as a file without readable sound: no crash, and no path in what it says.
-        with pytest.raises(RuntimeError) as error:
-            fingerprint(_tune(tmp_path / "tune.wav", 5), ffmpeg_executable=carried)
-        assert str(error.value) == sound_fingerprint.NOT_READ
+    assert worker._processor._client is None
+    assert [record.getMessage() for record in caplog.records] == [
+        "Songs are not looked up by sound: this computer has no FFmpeg, or no fingerprint program is carried for it."]
+    with pytest.raises(RuntimeError) as error:
+        fingerprint(_tune(tmp_path / "tune.wav", 5), ffmpeg_executable=ffmpeg)
+    assert str(error.value) == sound_fingerprint.NOT_READ
 
 
 def test_the_carried_programs_are_the_pinned_ones_and_the_notice_names_them():
@@ -146,23 +119,26 @@ def test_the_carried_programs_are_the_pinned_ones_and_the_notice_names_them():
     for name, pinned in sound_fingerprint.FPCALC_SHA256.items():
         assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == pinned
         assert f"`{name}` | `{pinned}`" in notice
-    assert set(sound_fingerprint._FPCALC_FOR.values()) <= set(CARRIED_FOR.values()) == set(sound_fingerprint.FPCALC_SHA256)
+    assert sound_fingerprint._FPCALC_FOR == {
+        ("win32", "amd64"): "windows-x86_64/fpcalc.exe", ("linux", "x86_64"): "linux-x86_64/fpcalc"}
+    assert set(sound_fingerprint._FPCALC_FOR.values()) == set(sound_fingerprint.FPCALC_SHA256)
     assert {file.name for file in folder.iterdir()} == {
         "NOTICE.md", "LICENSE-MIT.txt", "LICENSE-LGPL-2.1.txt", "windows-x86_64", "linux-x86_64"}
 
 
-def test_a_program_that_is_not_the_pinned_one_is_not_run(monkeypatch, ran):
-    monkeypatch.setattr(sound_fingerprint, "_FPCALC_FOR", {key: "linux-x86_64/fpcalc" for key in [
-        (sound_fingerprint.sys.platform, sound_fingerprint.platform.machine().casefold())]})
-    monkeypatch.setitem(sound_fingerprint.FPCALC_SHA256, "linux-x86_64/fpcalc", "0" * 64)
+@pytest.mark.parametrize("wrong", ["another file", "not a program"])
+def test_a_program_that_is_not_the_pinned_one_or_may_not_be_run_is_not_run(monkeypatch, carried, wrong):
+    name = sound_fingerprint._FPCALC_FOR[(sound_fingerprint.sys.platform, sound_fingerprint.platform.machine().casefold())]
+    carried_fpcalc.cache_clear()
+    if wrong == "another file":
+        monkeypatch.setitem(sound_fingerprint.FPCALC_SHA256, name, "0" * 64)
+    else:
+        monkeypatch.setattr(sound_fingerprint.os, "access", lambda _path, _mode: False)
     assert carried_fpcalc() is None
-    ran.answer = (0, b"Unknown format 'chromaprint'.\n")
-    assert makes_fingerprints("ffmpeg") is False
 
 
 def test_the_carried_fpcalc_makes_of_the_piped_sound_what_it_makes_of_the_file(tmp_path, carried):
     fpcalc, ffmpeg = carried
-    assert makes_fingerprints(ffmpeg) is True
     tune = _tune(tmp_path / "tune.wav", 5)
     assert fingerprint(tune, ffmpeg_executable=ffmpeg) == _fpcalc_on_the_file(fpcalc, tune) == TUNE_5
     # A song at 96,000 Hz reaches fpcalc at that rate.

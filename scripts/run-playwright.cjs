@@ -1549,6 +1549,7 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
       // completion (functional-golden-image.py backfills), so a backfill not yet started never reads as done.
       && lastStatus.file_identity_backfill_in_progress !== true
       && (lastStatus.folder_file_counts_backfill === null || lastStatus.folder_file_counts_backfill === undefined)
+      && (lastStatus.search_index_backfill === null || lastStatus.search_index_backfill === undefined)
     );
     consecutiveIdlePolls = idle ? consecutiveIdlePolls + 1 : 0;
     if (consecutiveIdlePolls >= stablePollCount) return;

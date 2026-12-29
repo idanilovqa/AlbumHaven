@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,7 @@ from tests.py.test_musicbrainz_album_info import BAND, GROUP, GUEST, LOCAL, PREV
 from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 from tests.py.test_musicbrainz_problem_lifecycle_postgres import NOW, _seed_present_artist
 
+ELSEWHERE = "88888888-8888-4888-8888-888888888888"
 ARTIST = {"mbid": BAND, "canonical_name": "Harbourline", "artist_type": "Group", "disambiguation": "Swedish trio"}
 
 
@@ -205,12 +207,11 @@ def test_a_repeat_writes_nothing_and_a_stale_revision_is_refused(album):
     assert release["state"] == "release", "nothing written on a stale revision"
 
 
-@pytest.mark.parametrize("taken_back", [
-    "delete from library.local_album_musicbrainz_correction_decisions",
-    "update library.local_album_musicbrainz_correction_decisions set decision = 'undone'"])
-def test_an_approval_taken_back_before_the_save_saves_nothing_and_frees_the_look_up(album, monkeypatch, taken_back):
+@pytest.fixture
+def sound(album, monkeypatch):
+    """The album without a release, and the release group its songs' sound suggests: approved, and saved by the lane."""
     from music_app.services import gallery_projection_postgres
-    from music_app.services.sound_lookups import save_release
+    from music_app.services.sound_lookups import SoundLookupProcessor, save_release
     from music_app.services.sound_lookups_postgres import SoundLookups
 
     monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda _config: None)
@@ -232,32 +233,126 @@ def test_an_approval_taken_back_before_the_save_saves_nothing_and_frees_the_look
     class Answering(Client):
         """MusicBrainz, and what happens in the Edits Queue while it answers."""
         def lookup_release_group(self, mbid, **named):
-            if meanwhile:
-                run(meanwhile)
+            if sound.meanwhile:
+                sound.meanwhile()
             return super().lookup_release_group(mbid, **named)
 
         def lookup_artist(self, _mbid):
             return {"classification": "matched", "artist": ARTIST}
 
-    def save(claimed):
-        return save_release({}, library_id=claimed["library_id"], album_key=claimed["album_key"],
-                            actor_account_id=claimed["decided_by_account_id"], now=NOW,
-                            release_group_mbid=claimed["release_group_mbid"], repository=album["repository"],
+    def save_approved(**named):
+        return save_release({}, **named, repository=album["repository"],
                             client=Answering(groups={GROUP: _group()}, releases={RELEASE: _release()}))
 
+    def save(claimed):
+        return save_approved(library_id=claimed["library_id"], album_key=claimed["album_key"],
+                             actor_account_id=claimed["decided_by_account_id"], now=NOW,
+                             release_group_mbid=claimed["release_group_mbid"])
+
+    def step(at=NOW):
+        """One step of the lane, and the comparison it asks for."""
+        return SoundLookupProcessor(
+            store=store, client=None, ffmpeg_executable=None, asks_discogs=False, save_release=save_approved,
+            compare=lambda: _corrections(album).refresh(observed_at=at), now=lambda: at).process_next(
+                worker_id="sound-test").get("classification")
+
+    def waiting():
+        """The album's release in the Edits Queue, its approval and its look-up, as many as there are of each."""
+        listed = [row for row in _corrections(album).album_rows(album_key="info-album") if row["kind"] == "sound_release"]
+        return (len(listed), *(len(album["rows"](f"select 1 from library.{table} where album_key = 'info-album'")) for table in (
+            "local_album_musicbrainz_correction_decisions", "sound_lookups")))
+
+    run("insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic, matcher_version,"
+        " observed_at) values (%s, 'info-album', 'unresolved', 'no_title_match', 1, %s)", (album["library_id"], NOW))
+    run("insert into library.sound_lookups (library_id, album_key, result, release_group_mbid, due_at)"
+        " values (%s, 'info-album', 'suggested', %s, %s)", (album["library_id"], GROUP, NOW + timedelta(days=30)))
+    sound = SimpleNamespace(run=run, approve=approve, save=save, step=step, waiting=waiting, store=store, meanwhile=None)
+    return sound
+
+
+@pytest.mark.parametrize("taken_back", [
+    "delete from library.local_album_musicbrainz_correction_decisions",
+    "update library.local_album_musicbrainz_correction_decisions set decision = 'undone'"])
+def test_an_approval_taken_back_before_the_save_saves_nothing_and_frees_the_look_up(album, sound, taken_back):
     def releases():
         return album["rows"]("select release_group_mbid::text as mbid from library.local_album_musicbrainz_releases"
                              " where album_key = 'info-album' and decision_source = 'manual'")
 
-    run("insert into library.sound_lookups (library_id, album_key, result, release_group_mbid, due_at)"
-        " values (%s, 'info-album', 'suggested', %s, %s)", (album["library_id"], GROUP, NOW + timedelta(days=30)))
-    claimed, meanwhile = approve(), taken_back
-    assert save(claimed) == "withdrawn" and releases() == []
-    store.hold(claimed, NOW)
+    claimed, sound.meanwhile = sound.approve(), lambda: sound.run(taken_back)
+    assert sound.save(claimed) == "withdrawn" and releases() == []
+    sound.store.hold(claimed, NOW)
     # The look-up is free: approved again, it is taken at once, and saved.
-    claimed, meanwhile = approve(), None
-    assert claimed is not None and save(claimed) == "saved"
+    claimed, sound.meanwhile = sound.approve(), None
+    assert claimed is not None and sound.save(claimed) == "saved"
     assert [row["mbid"] for row in releases()] == [GROUP]
+
+
+@pytest.mark.parametrize("when", ["before the save", "while MusicBrainz answers", "after the album was found open"])
+@pytest.mark.parametrize("group", [ELSEWHERE, GROUP])
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_an_approval_saved_late_never_replaces_a_release_decided_meanwhile(album, sound, monkeypatch, by_hand, group, when):
+    from music_app.services import sound_lookups_postgres
+
+    def stored():
+        return album["rows"]("select state, release_group_mbid::text as mbid, decision_source, updated_at"
+                             " from library.local_album_musicbrainz_releases where album_key = 'info-album'")
+
+    def decide():
+        sound.meanwhile = None
+        verified = _verified(Client(groups={group: _group(group)}, editions={group: []}), group)
+        assert album["save"](verified, at=NOW + timedelta(minutes=1)) == "saved"
+        if not by_hand:  # As the matcher stores a certain match.
+            sound.run("update library.local_album_musicbrainz_releases set decision_source = 'automatic',"
+                      " decided_by_account_id = null, decided_at = null where album_key = 'info-album'")
+        decided.extend(stored())
+
+    def counted():
+        """The sections and states of the Edits Queue that count the album's release found by sound."""
+        return {row["section"] for row in album["rows"](
+            "select section from library.local_album_musicbrainz_correction_groups"
+            " where album_key = 'info-album' and grouping = 'sound_release'")}
+
+    def found_open(connection, approval):
+        state = asked(connection, approval)
+        if not decided:
+            decide()
+        return state
+
+    decided, asked = [], sound_lookups_postgres.approval_state
+    sound.store.hold(sound.approve(), NOW)  # Approved, and the lane is behind.
+    _corrections(album).refresh(observed_at=NOW)
+    assert sound.waiting() == (1, 1, 1) and counted() == {"review", "state_approved_shown"}
+    if when == "before the save":
+        decide()
+    elif when == "while MusicBrainz answers":
+        sound.meanwhile = decide
+    else:
+        monkeypatch.setattr(sound_lookups_postgres, "approval_state", found_open)
+
+    ended = sound.step()
+    if when == "after the album was found open" and not (by_hand and group == GROUP):
+        assert ended == "release_later"  # The save found another revision.
+        ended = sound.step(NOW + timedelta(minutes=6))
+
+    # The same release group is the approval done. Another ends it: nothing of it waits, and nothing is left approved.
+    assert ended == ("release_saved" if group == GROUP else "release_not_open")
+    assert sound.waiting() == (0, int(group == GROUP), 0) and counted() == set()
+    assert album["rows"]("select 1 from ops.log_history_events") == []
+    [release] = stored()
+    assert [release] == decided
+    assert (release["mbid"], release["decision_source"]) == (group, "manual" if by_hand else "automatic")
+
+
+def test_an_approval_waits_while_its_album_is_still_being_compared(album, sound):
+    def compared(diagnostic):
+        sound.run("update library.local_album_musicbrainz_releases set diagnostic = %s where album_key = 'info-album'",
+                  (diagnostic,))
+
+    sound.store.hold(sound.approve(), NOW)
+    compared("budget_exhausted")
+    assert sound.step() == "release_later" and sound.waiting()[1:] == (1, 1)
+    compared("no_title_match")
+    assert sound.step(NOW + timedelta(minutes=6)) == "release_saved"
 
 
 def test_a_different_tracklist_saves_as_a_pairing_nobody_trusts(album):

@@ -82,6 +82,8 @@ class SoundLookupProcessor:
         return _done(self._settle(lookup, found))
 
     def _save_approved(self, lookup: Mapping[str, object]) -> str:
+        # Known limit: until it is saved, the Edits Queue's filter lists it under "Applied", as every approved change that
+        # writes no file (edits_queue_states.CHOICES).
         saved = self._save_release(library_id=lookup["library_id"], album_key=lookup["album_key"],
                                    actor_account_id=lookup["decided_by_account_id"],
                                    release_group_mbid=lookup["release_group_mbid"], now=self._now())
@@ -89,11 +91,13 @@ class SoundLookupProcessor:
             self._store.drop(lookup)  # The album has a release a person chose.
         elif saved == "withdrawn":
             self._store.hold(lookup, self._now())  # Free at once, a suggestion again.
+        elif saved == "not_open":
+            self._store.give_up(lookup)
         elif saved == "refused":
             self._store.finish(lookup, {"result": "not_found"}, due_at=self._now() + ASKED_AGAIN_AFTER, now=self._now())
         else:
             self._store.hold(lookup, self._now() + _SERVICE_RETRY)
-        if saved in ("saved", "refused"):
+        if saved in ("saved", "refused", "not_open"):
             self._compare()
         return f"release_{saved}"
 
@@ -201,15 +205,16 @@ def _identity(song: Mapping[str, object]) -> dict[str, int] | None:
 def save_release(config: Mapping[str, object], *, library_id: int, album_key: str, actor_account_id: int,
                  release_group_mbid: str, now: datetime, client=None, repository=None) -> str:
     """Save the approved release group as MusicBrainz Info does (musicbrainz_album_info_asgi): looked up again, stored as
-    the approver's own choice, no file written. "saved"; "withdrawn" where the approval was taken back meanwhile;
-    "refused" where it can never be; "later" otherwise."""
+    the approver's own choice, no file written. "saved", also where the album has that release group by now; "not_open"
+    where it has another or needs none, which stays; "withdrawn" where the approval was taken back meanwhile; "refused"
+    where it can never be; "later" otherwise."""
     from uuid import uuid4
 
     from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
     from music_app.services.musicbrainz_album_info import verify_reference
     from music_app.services.musicbrainz_album_info_postgres import MusicBrainzAlbumInfoPostgresRepository
     from music_app.services.musicbrainz_client import MusicBrainzClient
-    from music_app.services.sound_lookups_postgres import approval_stands
+    from music_app.services.sound_lookups_postgres import approval_state
 
     client = client or MusicBrainzClient(base_url=str(config.get("MUSICBRAINZ_BASE_URL") or ""),
                                          user_agent=str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven"))
@@ -233,12 +238,20 @@ def save_release(config: Mapping[str, object], *, library_id: int, album_key: st
         if not artist:
             return "later"
     approval = {"library_id": library_id, "album_key": album_key, "release_group_mbid": release_group_mbid}
+    state = "taken_back"
+
+    def still_wanted(connection) -> bool:
+        nonlocal state
+        state = approval_state(connection, approval)
+        return state == "open"
+
     outcome = repository.save(**named, revision=info["revision"], verified=verified, artist=artist, observed_at=now,
-                              request_ref=uuid4().hex,
-                              still_wanted=lambda connection: approval_stands(connection, approval))
+                              request_ref=uuid4().hex, still_wanted=still_wanted)
     if outcome == "saved":
         queue_journaled_relation_drain(config)
-    return {"saved": "saved", "unchanged": "saved", "changed": "later", "withdrawn": "withdrawn"}.get(outcome, "refused")
+    if outcome == "withdrawn":
+        return {"has_it": "saved", "waits": "later", "not_open": "not_open"}.get(state, "withdrawn")
+    return {"saved": "saved", "unchanged": "saved", "changed": "later"}.get(outcome, "refused")
 
 
 def build_sound_lookup_worker(*, config: Mapping[str, object]):

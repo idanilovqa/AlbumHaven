@@ -521,13 +521,15 @@ _RELEASE_GROUP_TITLE_SQL = """(select release_groups.title from integration.musi
      where release_groups.mbid = releases.release_group_mbid)"""
 # Three comparison inputs, read by key in both the comparison and the signature (0436, 0437 and 0455 mark them).
 # The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match. An identity a
-# certain album took from its release is that release's credit, no word on whom the tag names.
+# certain album took from its release is that release's credit, no word on whom the tag names. Neither is one found by
+# the albums alone, under a name MusicBrainz does not list for that artist (0177's tag_differs, 0174's credit_name).
 _ARTIST_MBID_SQL = """coalesce((select identity.artist_mbid from library.local_album_artist_identities identity
      where identity.library_id = albums.library_id and identity.album_key = albums.album_key
-       and not identity.evidence ? 'certain_album' limit 1),
+       and not identity.evidence ? 'certain_album'
+       and (identity.decision_source = 'manual' or not identity.tag_differs) limit 1),
     (select matches.artist_mbid from library.local_artist_musicbrainz_matches matches
      where matches.library_id = artists.library_id and matches.local_artist_id = artists.id
-       and matches.state = 'matched'))::text"""
+       and matches.state = 'matched' and (matches.decision_source = 'manual' or matches.credit_name is null)))::text"""
 # Another local album decided as another disc of the same release (a double album split in two), by the
 # decisions' release index.
 _OTHER_DISCS_LOCAL_SQL = """exists (select 1 from library.local_album_musicbrainz_releases sibling

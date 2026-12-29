@@ -251,9 +251,14 @@ test('a CUE album name edited on one track shows on the card, the tree and Album
 
 function rateCueAlbum({ typed, answer = () => ({ ok: true }) }) {
   const { context } = loadEditor();
-  const album = { name: 'Four Tone', key: 'four tone', album_preference: { rating: 6 }, tracks: [
-    { cue_segment_ref: 'cue:1', title: 'Thin Low Sine' },
-    { cue_segment_ref: 'cue:2', title: 'Warm Harmonic Stack' },
+  vm.runInContext(read('view-value-helpers.js'), context);
+  vm.runInContext(read('utility-list-builders.js'), context);
+  context.state.view = {};
+  // As the album's details name each track: with its album and album artist, and no path.
+  const named = { album: 'Four Tone', album_artist: 'Tone Maker' };
+  const album = { name: 'Four Tone', album_artist: 'Tone Maker', key: 'tone maker::four tone', album_preference: { rating: 6 }, tracks: [
+    { ...named, cue_segment_ref: 'cue:1', title: 'Thin Low Sine' },
+    { ...named, cue_segment_ref: 'cue:2', title: 'Warm Harmonic Stack' },
   ] };
   const editor = context.state.tagEditor;
   editor.album = album;

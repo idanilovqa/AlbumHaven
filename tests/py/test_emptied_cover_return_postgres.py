@@ -4,13 +4,16 @@ Real database, generated images, made-up albums. The emptied state is written as
 path, the user's origin and the bytes' revision kept, no trace of where the file was.
 """
 import json
+import logging
 import os
 from pathlib import Path
 
 import pytest
 
 from music_app.services import emptied_cover_return
-from music_app.services.emptied_cover_return import RETRY_SECONDS, SCAN_WAIT_SECONDS, EmptiedCoverReturn
+from music_app.services.emptied_cover_return import (
+    FIRST_WAIT_SECONDS, PASSES_PER_START, RETRY_SECONDS, SCAN_WAIT_SECONDS, EmptiedCoverReturn,
+)
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 from tests.py.test_shared_folder_cover_choice_postgres import _jpeg, _sha
@@ -45,6 +48,36 @@ def _empty(fixture, title="Emptied Album", *, ordered_at=None):
 
 def _look(fixture, *, scanning=False):
     return EmptiedCoverReturn(fixture.config, scan_running=lambda: scanning).step()
+
+
+class _Waits:
+    """Stands in for the pass's stop event: notes each wait and never sleeps or stops."""
+
+    def __init__(self):
+        self.seconds = []
+
+    def is_set(self):
+        return False
+
+    def wait(self, seconds):
+        self.seconds.append(seconds)
+        assert len(self.seconds) <= PASSES_PER_START + 1, "the look goes on for ever"
+        return False
+
+
+def _whole_start(fixture, monkeypatch, caplog):
+    """Everything one start of the app does: its waits, the looks at an album, and its log lines."""
+    looks, real = [], emptied_cover_return.find_chosen_file
+    with monkeypatch.context() as patch:
+        patch.setattr(emptied_cover_return, "find_chosen_file",
+                      lambda *args, **options: looks.append(args) or real(*args, **options))
+        owner = EmptiedCoverReturn(fixture.config, scan_running=lambda: False, logger=logging.getLogger("emptied-covers"))
+        owner._stop = _Waits()
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="emptied-covers"):
+            owner._run()
+    return owner._stop.seconds, len(looks), [record.getMessage() for record in caplog.records
+                                             if record.name == "emptied-covers"]
 
 
 @pytest.fixture
@@ -239,6 +272,49 @@ def test_live_a_cover_cleared_on_purpose_is_not_brought_back(emptied, cleared):
 
     assert _look(fixture) is None
     assert _album(fixture) == before
+
+
+def test_live_a_folder_that_stays_silent_is_asked_for_a_day_and_at_the_next_start(emptied, monkeypatch, caplog):
+    fixture, folder = emptied
+    chosen = folder / "chosen.jpg"
+    chosen.write_bytes(CHOSEN)
+    away = folder.with_name("Away")
+    folder.rename(away)
+
+    waits, looks, lines = _whole_start(fixture, monkeypatch, caplog)
+    assert waits == [FIRST_WAIT_SECONDS] + [RETRY_SECONDS] * 24
+    assert looks == PASSES_PER_START == 25
+    assert lines == ["The look for emptied covers ended: 0 albums looked at, 0 brought back, 0 left alone, 1 not answering"]
+
+    away.rename(folder)
+    waits, looks, lines = _whole_start(fixture, monkeypatch, caplog)
+    assert (waits, looks) == ([FIRST_WAIT_SECONDS], 1)
+    assert lines == ["The look for emptied covers ended: 1 albums looked at, 1 brought back, 0 left alone, 0 not answering"]
+    assert _album(fixture)["cover_path"] == str(chosen)
+
+    assert _whole_start(fixture, monkeypatch, caplog) == ([FIRST_WAIT_SECONDS], 0, []), "a finished look ran again"
+
+
+def test_live_an_album_without_song_files_keeps_no_pass_going(emptied, monkeypatch, caplog):
+    fixture, folder = emptied
+    chosen = folder / "chosen.jpg"
+    chosen.write_bytes(CHOSEN)
+
+    def song_files_are(stale):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute("update library.local_track_files set scan_cache_stale = %s", (stale,))
+
+    song_files_are(True)
+    before = _album(fixture)
+    waits, looks, lines = _whole_start(fixture, monkeypatch, caplog)
+    assert (waits, looks) == ([FIRST_WAIT_SECONDS], 0)
+    assert lines == ["The look for emptied covers ended: 0 albums looked at, 0 brought back, 0 left alone, 0 not answering"]
+    assert _album(fixture) == before, "an album that could not be looked at was marked"
+
+    song_files_are(False)
+    waits, looks, _lines = _whole_start(fixture, monkeypatch, caplog)
+    assert (waits, looks) == ([FIRST_WAIT_SECONDS], 1)
+    assert _album(fixture)["cover_path"] == str(chosen)
 
 
 def test_live_the_look_waits_while_a_scan_runs(emptied):

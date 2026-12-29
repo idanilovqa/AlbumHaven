@@ -6,7 +6,9 @@ bytes and shows it again. Nothing else counts: no such file leaves the album as 
 
 It runs in the background after start-up, never on a request, and waits while a library scan runs. The disk is
 read with no database connection held. An album is marked as looked at only when each of its folders answered; the
-others are tried again every hour. Once no album is left, the library records that and no later start looks.
+others are tried again every hour for a day, then at the next start. An album without a live song file has no folder
+to look in: it keeps no pass going, and a start after its files came back looks once. When no emptied choice is left
+at all, the library records that and no later start looks.
 A cover chosen or given up in the meantime wins: every write requires the state that was read.
 """
 from __future__ import annotations
@@ -25,6 +27,7 @@ BATCH_SIZE = 100
 FIRST_WAIT_SECONDS = 60.0
 SCAN_WAIT_SECONDS = 30.0
 RETRY_SECONDS = 3600.0
+PASSES_PER_START = 25  # the first one and one an hour for a day
 
 _LIBRARY_SQL = """
     select lib.id, lib.metadata ? 'emptied_covers_looked_for_at' as completed
@@ -57,6 +60,12 @@ _ALBUMS_SQL = f"""
            ) as track_paths
     from library.local_albums album
     where album.library_id = %(library_id)s and album.id > %(after)s and {_EMPTIED}
+      and exists (
+        select 1
+        from library.local_tracks tracks
+        join library.local_track_files files on files.track_id = tracks.id
+        where tracks.album_id = album.id and files.scan_cache_stale is false
+      )
     order by album.id
     limit %(limit)s
 """
@@ -72,7 +81,6 @@ _COMPLETE_SQL = f"""
     set metadata = lib.metadata || jsonb_build_object('emptied_covers_looked_for_at', now())
     where lib.id = %(library_id)s
       and not exists (select 1 from library.local_albums album where album.library_id = lib.id and {_EMPTIED})
-    returning lib.id
 """
 
 
@@ -131,6 +139,7 @@ class EmptiedCoverReturn:
         self._logger = logger or _LOGGER
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._passes = self._brought_back = self._left_alone = 0
 
     def _connection(self):
         from music_app.services.postgres_connections import leased_connection
@@ -138,14 +147,15 @@ class EmptiedCoverReturn:
         return leased_connection(str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""), workload="background")
 
     def step(self) -> float | None:
-        """One pass over the albums still to look at: seconds until the next one, or None once none is left."""
+        """One pass over the albums still to look at: seconds until the next one, or None when this start is done."""
         if self._scan_running():
             return SCAN_WAIT_SECONDS
+        self._passes += 1
         with self._connection() as connection:
             library = connection.execute(_LIBRARY_SQL).fetchone()
         if library is None or library["completed"]:
             return None
-        looked = returned = after = 0
+        silent = after = 0
         while not self._stop.is_set():
             with self._connection() as connection:
                 albums = connection.execute(
@@ -154,20 +164,23 @@ class EmptiedCoverReturn:
             for album in albums:
                 if self._stop.is_set():
                     return None
-                found, answered = self._look(album)
-                returned += found
-                looked += answered
+                shown, answered = self._look(album)
+                self._brought_back += shown
+                self._left_alone += answered and not shown
+                silent += not answered
             if len(albums) < BATCH_SIZE:
                 break
             after = albums[-1]["id"]
         with self._connection() as connection:
-            complete = connection.execute(_COMPLETE_SQL, {"library_id": library["id"]}).fetchone() is not None
+            connection.execute(_COMPLETE_SQL, {"library_id": library["id"]})
             connection.commit()
+        if silent and self._passes < PASSES_PER_START:
+            return RETRY_SECONDS
         self._logger.info(
-            "Covers emptied by an earlier version: %s albums looked at, %s covers shown again%s",
-            looked, returned, " (complete)" if complete else "; folders that did not answer are tried again",
+            "The look for emptied covers ended: %s albums looked at, %s brought back, %s left alone, %s not answering",
+            self._brought_back + self._left_alone, self._brought_back, self._left_alone, silent,
         )
-        return None if complete else RETRY_SECONDS
+        return None
 
     def _look(self, album: Mapping[str, object]) -> tuple[bool, bool]:
         """Whether the album's cover is shown again, and whether its folders answered."""
@@ -212,8 +225,8 @@ class EmptiedCoverReturn:
             try:
                 wait = self.step()
             except Exception:  # noqa: BLE001 - what was done is committed album by album; the rest is tried again
-                self._logger.exception("The look for emptied covers failed; it is tried again.")
-                wait = RETRY_SECONDS
+                self._logger.exception("The look for emptied covers failed; what is left is tried again.")
+                wait = RETRY_SECONDS if self._passes < PASSES_PER_START else None
 
     def start(self) -> None:
         if (

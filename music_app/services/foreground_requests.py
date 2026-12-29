@@ -63,7 +63,7 @@ _yielded = local()
 _holds_a_lock: ContextVar[bool] = ContextVar("album_haven_holds_a_lock", default=False)
 # A request whose response starts later than this after its arrival is logged with the time of each step
 # (FTC-GALLERY-NAV-032: a gallery page waited 3.07 s before its handler ran, and nothing said where).
-SLOW_REQUEST_LOG_SECONDS = 1.0
+SLOW_REQUEST_LOG_SECONDS = 0.1
 # The request's step times (perf_counter), shared with its threadpool work, which inherits the context.
 _request_steps: ContextVar[dict | None] = ContextVar("album_haven_request_steps", default=None)
 # The steps in order; each logged duration runs from the step before that was reached. The two cover steps say

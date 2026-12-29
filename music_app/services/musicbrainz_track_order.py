@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
 
 from music_app.services.musicbrainz_evidence import (
@@ -227,7 +227,7 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     "split" where one file holds several release tracks, else False. ``missing`` lists the
     release tracks no file holds; one a file left at its slot holds unconfirmed names that file
     (``disc_number``, ``track_number``), and ``unconfirmed`` lists such files. ``cause``: why a
-    reordered album differs (``_order_cause``)."""
+    reordered album differs (``_order_cause``), or "titles_on_wrong_files" for one in order (``_titles_crossed``)."""
     remote = _flat_remote(release)
     whole = whole_performance(local_tracks) | whole_performance(remote, *(
         source.get(key) for source in (release, *(release.get("media") or ())) if isinstance(source, dict)
@@ -436,6 +436,9 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
                    if other in at_slot and quality == "order_exact" else {})}
                for other, track in enumerate(remote) if other not in taken]
     cause = _order_cause(local_tracks, remote, pairs) if quality == "reordered" else None
+    if quality == "order_exact" and _titles_crossed(pairs, titled, lambda index, other: _fits(
+            local_tracks[index], remote[other], offset)):
+        cause = "titles_on_wrong_files"
     return {"quality": quality, "aligned": aligned, "unpaired": unpaired, "pairing": pairing, "missing": missing,
             "unconfirmed": sorted(slots) if slots and quality == "order_exact" else [], "cause": cause}
 
@@ -672,6 +675,16 @@ def _crossed_places(local_tracks: list[dict[str, object]], remote: list[dict[str
         return None
     gaps = [_difference(local_tracks[index], remote[index]) for index in apart]
     return (first, second) if all(gap is not None and abs(gap) >= _EXCHANGED_SECONDS for gap in gaps) else None
+
+
+def _titles_crossed(pairs: dict[int, int], titled: dict[int, list[int]], fits: Callable[[int, int], bool]) -> bool:
+    """Whether two or more files of an album in order hold each other's titles: each one's length fits the release
+    track it pairs with and none its title names, and that title is the track another such file pairs with. The
+    lengths say which recording is where; the titles wait for approval."""
+    named = {index: titled[index] for index, other in pairs.items() if titled[index] and other not in titled[index]
+             and fits(index, other) and not any(fits(index, rival) for rival in titled[index])}
+    held = {pairs[index] for index in named}
+    return sum(any(other in held for other in others) for others in named.values()) >= 2
 
 
 def _order_cause(local_tracks: list[dict[str, object]], remote: list[dict[str, object]],

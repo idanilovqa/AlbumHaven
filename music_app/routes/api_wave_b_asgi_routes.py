@@ -694,12 +694,15 @@ async def utilities_foobar_source_choose(request: Request) -> JSONResponse:
     ones the browser sent. Nothing is shown or applied before the preview is accepted."""
     scope = await history_scope_for_request(request)
     payload = await _json_payload(request) or {}
+    uploads = payload.get("uploads") or []
+    if not isinstance(uploads, list):
+        return _json_response(({"ok": False, "error": "Choose the files again."}, 400))
     try:
         await run_in_threadpool(
             foobar_import.choose_source, _app_config(request), scope.account_id, scope.library_id,
             str(payload.get("zone") or ""), database=str(payload.get("database") or ""),
             statistics=str(payload.get("statistics") or ""),
-            uploads=[str(name) for name in payload.get("uploads") or ()][:3])
+            uploads=[str(name) for name in uploads][:3])
     except foobar_import.FoobarSourceError as error:
         return _json_response(({"ok": False, "error": str(error)}, 400))
     return await _foobar_source_response(request, scope)
@@ -710,18 +713,18 @@ async def utilities_foobar_source_locate(request: Request) -> JSONResponse:
     """The path of the file the browser chose, when this server's computer holds the same one."""
     scope = await history_scope_for_request(request)
     payload = await _json_payload(request) or {}
-    samples = payload.get("samples")
-    if not can_browse_server_folders(request) or not isinstance(samples, list):
+    samples, size = payload.get("samples"), payload.get("size")
+    if not can_browse_server_folders(request) or not isinstance(samples, list) or not isinstance(size, int):
         return JSONResponse({"ok": True, "location": ""})
     location = await run_in_threadpool(
         foobar_import.locate_file, _app_config(request), scope.account_id, str(payload.get("name") or ""),
-        int(payload.get("size") or 0), [str(sample) for sample in samples[:3]])
+        size, [str(sample) for sample in samples[:3]])
     return JSONResponse({"ok": True, "location": location})
 
 
 @router.put("/utilities/integrations/foobar/source/upload")
 async def utilities_foobar_source_upload(request: Request, name: str, offset: int) -> JSONResponse:
-    """Takes one part of a file this server's computer does not have. It is kept only until it is read."""
+    """Takes one part of a file this server's computer does not have. It is kept until its import is accepted."""
     scope = await history_scope_for_request(request)
     part = bytearray()
     async for chunk in request.stream():

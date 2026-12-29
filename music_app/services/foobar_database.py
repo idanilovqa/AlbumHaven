@@ -75,8 +75,7 @@ def read_index_file(path: Path, database: Path | None) -> FoobarSource:
             times, unassigned = _times_by_song(connection, {key: _play_times(value) for key, value in entries.items()})
             files = _files_by_key(connection, times)
         return FoobarSource(tuple(FoobarSong(
-            record_id=record_id_of(key), files=files.get(key, ()), play_count=len(own), play_times=own,
-            first_played=min(own), last_played=max(own), lastfm_times=lastfm)
+            record_id=record_id_of(key), files=files.get(key, ()), play_count=len(own), play_times=own, lastfm_times=lastfm)
             for key, (own, lastfm) in times.items()), (), 0, unassigned)
     songs = []
     for key, value in entries.items():

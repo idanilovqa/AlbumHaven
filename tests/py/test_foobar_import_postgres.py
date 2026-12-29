@@ -154,9 +154,9 @@ def test_nothing_is_shown_before_the_preview_is_accepted_and_the_plays_count_aft
 
     status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
     assert (status["phase"], status["imported"]) == ("preview", False)
-    assert {name: status["preview"][name] for name in ("songs", "matched", "plays", "exact_times", "rated",
+    assert {name: status["preview"][name] for name in ("songs", "matched", "rated",
                                                        "only_foobar", "undated", "shared")} == {
-        "songs": 2, "matched": 2, "plays": 4, "exact_times": 3, "rated": 1, "only_foobar": 4, "undated": 1, "shared": 0}
+        "songs": 2, "matched": 2, "rated": 1, "only_foobar": 4, "undated": 1, "shared": 0}
     assert shown(foobar) == {} and preference(foobar, 0)["rating"] is None
 
     accept(foobar)
@@ -330,8 +330,7 @@ def test_a_second_read_stores_only_what_changed(foobar, monkeypatch):
     assert [shown(foobar)[song]["foobar"]["foobar_plays"] for song in (0, 1)] == [1, 2]
     # The numbers on the settings page follow, counted from the changed record alone.
     preview = foobar_import.source_status(foobar.library.config, foobar.library.account_id)["preview"]
-    assert [preview[name] for name in ("songs", "matched", "plays", "exact_times", "foobar_plays", "only_foobar")] == [
-        2, 2, 3, 3, 3, 3]
+    assert [preview[name] for name in ("songs", "matched", "foobar_plays", "only_foobar")] == [2, 2, 3, 3]
 
 
 def test_a_rating_follows_foobar_until_the_account_changes_it_here(foobar):
@@ -685,3 +684,100 @@ def test_an_uploaded_database_is_read_once_and_then_deleted(foobar):
     # The file is gone and the import stays.
     run(foobar)
     assert played(foobar, 0) == 2
+
+
+def test_a_preview_can_be_discarded(foobar):
+    add_song(foobar, 0, 2)
+    choose(foobar)
+    remove(foobar)
+    assert foobar_import.source_status(foobar.library.config, foobar.library.account_id) == {"phase": "not_chosen"}
+
+
+@pytest.mark.parametrize("meanwhile", ["discard", "another file"])
+def test_what_the_account_does_during_a_read_wins_over_that_read(foobar, monkeypatch, meanwhile):
+    add_song(foobar, 0, 2)
+    foobar.profile.main.commit()
+    account = foobar.library.config, foobar.library.account_id
+    export = text_export(foobar, "export.tsv", {"path": foobar.paths[1], "play_count": 5})
+    original = foobar_import.read_foobar_folder
+
+    def read(folder, *how):
+        monkeypatch.setattr(foobar_import, "read_foobar_folder", original)
+        if meanwhile == "discard":
+            foobar_import.remove_source(*account)
+        else:
+            foobar_import.choose_source(*account, foobar.library.library_id, ZONE, statistics=str(export))
+        return original(folder, *how)
+
+    monkeypatch.setattr(foobar_import, "read_foobar_folder", read)
+    choose(foobar)
+    assert foobar.library.queued[-1][1]["delay_seconds"] == 1, "looked at again at once"
+    run(foobar)
+    status = foobar_import.source_status(*account)
+    if meanwhile == "discard":
+        assert status == {"phase": "not_chosen"}
+    else:
+        assert "database" not in status and (status["phase"], status["preview"]["foobar_plays"]) == ("preview", 5)
+
+
+def test_export_rows_of_one_counter_are_one_record_and_another_drive_is_not_counted_again(foobar):
+    add_song(foobar, 0, 11)
+    foobar.profile.main.execute(f"INSERT INTO {STATISTICS} (key, filename) VALUES (1, ?)", (location("Q:\\copy.flac"),))
+    foobar.profile.main.commit()
+    export = text_export(
+        foobar, "export.tsv", {"path": foobar.paths[0], "play_count": 10}, {"path": "Q:\\copy.flac", "play_count": 10},
+        # From before a drive change: the names say which song it is.
+        {"path": "Y:\\old\\arrival.flac", "artist": "Northern Lights", "album": "Dawn", "title": "Arrival", "play_count": 9})
+    choose(foobar, export, database="too")
+    accept(foobar)
+    assert played(foobar, 0) == 11
+
+
+def test_a_damaged_file_added_to_an_import_is_let_go_and_the_import_goes_on(foobar):
+    add_song(foobar, 0, 2)
+    choose(foobar)
+    accept(foobar)
+    damaged = foobar.folder / "export.xml"
+    damaged.write_text("<PlaybackStatistics", encoding="utf-8")
+    choose(foobar, damaged)
+    account = foobar.library.config, foobar.library.account_id
+    status = foobar_import.source_status(*account)
+    assert status["error"] and "statistics" not in status
+    run(foobar)
+    status = foobar_import.source_status(*account)
+    assert (status["phase"], status["error"]) == ("ready", "") and played(foobar, 0) == 2
+
+
+def test_stars_taken_away_in_foobar_go_also_when_an_export_was_read_with_it(foobar):
+    add_song(foobar, 0, 2, rating=191)
+    export = text_export(foobar, "export.tsv", {"path": foobar.paths[0], "play_count": 2})
+    choose(foobar, export, database="too")
+    accept(foobar)
+    assert preference(foobar, 0)["rating"] == 4
+    foobar.profile.main.execute(f"UPDATE {STATISTICS}_data SET value = ? WHERE key = 1", (statistics(2),))
+    save_foobar(foobar)
+    run(foobar)
+    assert rows(foobar, "select rating from integration.foobar_records where account_id = %s") == [{"rating": None}]
+
+
+def test_a_deleted_song_known_by_its_file_and_its_names_is_missing_once(foobar):
+    foobar.profile.add(STATISTICS, 9, statistics(4), location("Q:\\Nobody\\Nowhere\\03 - Gone.flac"))
+    foobar.profile.loves(("x;;Nobody;;Nowhere;;Gone", "PLAY_COUNT_DB", "4"), ("x;;Nobody;;Nowhere;;Lost", "PLAY_COUNT_DB", "1"))
+    choose(foobar)
+    account = foobar.library.config, foobar.library.account_id
+    assert [song["title"] for song in foobar_import.missing_songs(*account)] == ["03 - Gone.flac", "Lost"]
+    preview = foobar_import.source_status(*account)["preview"]
+    assert preview["songs"] - preview["matched"] == 2
+
+
+def test_backward_sync_never_takes_an_exports_record_for_foobars_own(foobar):
+    add_song(foobar, 0, 1)
+    export = text_export(foobar, "export.tsv", {
+        "path": "Y:\\old\\arrival.flac", "artist": "Northern Lights", "album": "Dawn", "title": "Arrival", "play_count": 1})
+    choose(foobar, export, database="too")
+    accept(foobar)
+    enable_write_back(foobar)
+    listen(foobar, 0, datetime.now(timezone.utc))
+    run(foobar)
+    status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
+    assert (status["error"], status["write_back_waiting"]) == ("", 0)

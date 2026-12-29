@@ -7,7 +7,6 @@ import binascii
 import ctypes
 import hashlib
 import os
-import re
 import shutil
 import sqlite3
 import string
@@ -133,7 +132,7 @@ def _samples(path: Path, size: int) -> list[bytes]:
 
 
 def upload_folder(database_url: str, account_id: int) -> Path:
-    """The account's uploaded files until they are read. Instances on one computer have other databases."""
+    """The account's uploaded files until their import is accepted. Instances on one computer have other databases."""
     instance = hashlib.sha256(database_url.encode()).hexdigest()[:16]
     return Path(tempfile.gettempdir()) / "album-haven-foobar" / instance / str(account_id)
 
@@ -145,7 +144,7 @@ def uploaded_file(folder: Path, name: str) -> tuple[str, Path]:
     if name.upper() in INDEX_FILES:
         return STATISTICS, folder / STATISTICS / name.upper()
     suffix = Path(name).suffix.lower()
-    if suffix in EXPORT_KINDS and re.fullmatch(r"\.[a-z]+", suffix):
+    if suffix in EXPORT_KINDS:
         return STATISTICS, folder / STATISTICS / f"statistics{suffix}"
     raise FoobarSourceError("Album Haven cannot read this kind of file. Choose metadb.sqlite, customdb_sqlite.db, "
                             "or a playback statistics file.")

@@ -1,8 +1,9 @@
 """The import and sync of an account's foobar2000 statistics, as a background job.
 
-A run reads the chosen database and statistics file when they changed, takes a song both name as one record,
-stores what changed, matches new records to library songs and decides again, for the songs touched, which plays another source also saw. Nothing read is shown or applied
-before the account accepts the preview. foobar2000's files are only read here; `foobar_write_back` writes."""
+A run reads the chosen database and statistics file when they changed, and keeps a song that both of them name as one
+record. It stores what changed, matches new records to library songs, and decides again, for the songs touched, which
+plays another source also saw. Nothing read is shown or applied before the account accepts the preview. foobar2000's
+files are only read here; `foobar_write_back` writes."""
 from __future__ import annotations
 
 import hashlib
@@ -25,7 +26,7 @@ from music_app.services.foobar_files import (
     locate, save_part, statistics_kind, upload_folder, uploaded_file)
 from music_app.services.foobar_play_times import find_hour_correction
 from music_app.services.foobar_statistics import FoobarBusyError, FoobarFormatError, FoobarSource
-from music_app.services.lastfm_play_matching import Play, PlayMatcher
+from music_app.services.lastfm_play_matching import Play, PlayMatcher, name_key
 from music_app.services.play_reconciliation import OtherPlay, RecordingPlays, reconcile
 
 SYNC_JOB_KIND = "foobar.sync"
@@ -52,6 +53,16 @@ NAMED_KEY = "names:"
 # read last, decides.
 _INPUTS = ((STATISTICS, "statistics_kind", "statistics_location", "statistics_uploaded", "statistics_stamp"),
            (DATABASE, "kind", "location", "uploaded", "source_stamp"))
+# A run's work is for these values of the source's row; the account may change them meanwhile.
+_CHOICE = ("phase", "zone", "read_at", "imported_at", *(name for _role, *names, _stamp in _INPUTS for name in names))
+
+
+class _AddedFileUnreadable(FoobarFormatError):
+    """A file added to an accepted import cannot be read. `role` says which."""
+
+    def __init__(self, role: str, error: Exception) -> None:
+        super().__init__(str(error))
+        self.role = role
 
 
 def choose_source(config: Any, account_id: int, library_id: int, zone: str, *, database: str = "", statistics: str = "",
@@ -74,7 +85,14 @@ def choose_source(config: Any, account_id: int, library_id: int, zone: str, *, d
     for role, kind, location, uploaded, _stamp in _INPUTS:
         path = sent.get(role) or chosen[role]
         if path is not None:
-            fields[kind], place = (database_kind if role == DATABASE else statistics_kind)(path)
+            try:
+                fields[kind], place = (database_kind if role == DATABASE else statistics_kind)(path)
+            except FoobarSourceError:
+                if role in sent:
+                    clear_uploads(folder, role)
+                raise
+            if role not in sent:
+                clear_uploads(folder, role)
             fields[location], fields[uploaded] = str(place), role in sent
     if not fields:
         raise FoobarSourceError("Choose foobar2000's database, a playback statistics file, or both.")
@@ -89,6 +107,8 @@ def choose_source(config: Any, account_id: int, library_id: int, zone: str, *, d
         if source and source["imported_at"]:
             if any(kind in fields and source[kind] for _role, kind, *_ in _INPUTS):
                 # Removing takes back what the import wrote; replacing it here would leave that behind unowned.
+                for role in sent:
+                    clear_uploads(folder, role)
                 raise FoobarSourceError("Remove the current import before choosing another file in its place.")
             store.save_source(connection, account_id, **fields)
         else:
@@ -129,11 +149,13 @@ def change_source(config: Any, account_id: int, **fields: object) -> bool:
 
     with leased_connection(database_url(config), workload=DATABASE_WORKLOAD) as connection:
         source = store.load_source(connection, account_id)
-        if source is None or (source["phase"] == REMOVING and fields.get("phase") != REMOVING) or (
+        if source is None:
+            return False
+        if fields.get("phase") != REMOVING and (source["phase"] == REMOVING or (
                 "imported_at" in fields and (source["read_at"] is None or source["imported_at"] is not None)) or (
                 "sync_enabled" in fields and (source["imported_at"] is None or fields["sync_enabled"] and not _followed(source))) or (
                 fields.get("write_back_enabled") and not (
-                    _writable(source) and fields.get("sync_enabled", source["sync_enabled"]))):
+                    _writable(source) and fields.get("sync_enabled", source["sync_enabled"])))):
             return False
         store.save_source(connection, account_id, **fields)
         connection.commit()
@@ -188,17 +210,32 @@ def run_sync_job(context) -> None:
             connection.rollback()
             missing = isinstance(error, FileNotFoundError)
             removing = source["phase"] == REMOVING
+            dropped: dict[str, object] = {}
             if removing:
                 delay = BUSY_RETRY_SECONDS
-            store.save_source(connection, account_id, phase=REMOVING if removing else "failed", last_error=(
-                SOURCE_MISSING if missing else f"{SOURCE_UNREADABLE} {error}"
-                if isinstance(error, (FoobarFormatError, FoobarSourceError)) else SOURCE_UNREADABLE))
+            elif isinstance(error, _AddedFileUnreadable):
+                # The import goes on without the file that was to be added to it, and another can be chosen.
+                dropped = {name: value for role, kind, location, uploaded, _stamp in _INPUTS if role == error.role
+                           for name, value in ((kind, None), (location, None), (uploaded, False))}
+                delay = SYNC_SECONDS
+            if _is_as_chosen(connection, source):
+                store.save_source(connection, account_id, phase=REMOVING if removing else "failed", last_error=(
+                    SOURCE_MISSING if missing else f"{SOURCE_UNREADABLE} {error}"
+                    if isinstance(error, (FoobarFormatError, FoobarSourceError)) else SOURCE_UNREADABLE), **dropped)
+            else:
+                delay = 1
             connection.commit()
             if not isinstance(error, (FoobarFormatError, FoobarSourceError, OSError)):
                 context.logger.exception("The foobar2000 sync of account %s failed.", account_id)
     if delay is not None:
         enqueue(context.config, SYNC_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id},
                 delay_seconds=delay)
+
+
+def _is_as_chosen(connection: Any, source: dict[str, Any]) -> bool:
+    """Whether the source still is what this run began with; its row is then held until the run's commit."""
+    current = store.load_source(connection, source["account_id"], lock=True)
+    return current is not None and all(current[name] == source[name] for name in _CHOICE)
 
 
 def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
@@ -230,6 +267,9 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     if waits and not first:
         return QUIET_SECONDS
     stamps, love_tracks = {}, []
+    # Saved at the end, so the account's own choice never waits for the run and is never written over by it.
+    changes: dict[str, object] = {}
+    new_file = False
     for role, kind, file, seen, stamp in files:
         content = ""
         if role == STATISTICS:
@@ -239,10 +279,16 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
         if content and content == source[stamp].rpartition("#")[2]:
             continue
         context.show(step=role)
-        read = _read(source, kind, file, lambda done, total: context.show(step=role, processed=done, total=total))
+        try:
+            read = _read(source, kind, file, lambda done, total: context.show(step=role, processed=done, total=total))
+        except FoobarFormatError as error:
+            if imported and not source[stamp]:
+                raise _AddedFileUnreadable(role, error) from error
+            raise
+        new_file = new_file or not source[stamp]
         correction = find_hour_correction(read.songs, ZoneInfo(source["zone"]))
         context.show(step=role, saving=len(read.songs))
-        ids, before = _store_records(connection, source, role, read, correction)
+        ids, before = _store_records(connection, source, role, read, correction, changed_records)
         changed_records += ids
         held_before.update(before)
         if role == DATABASE:
@@ -251,12 +297,12 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
         read_now = True
         context.checkpoint()
     if stamps:
-        # Stored with everything below in one transaction: a run that stops is read again as a whole.
-        store.save_source(connection, account_id, **stamps, **({"read_at": datetime.now(timezone.utc)} if read_now else {}))
+        changes |= stamps
     if read_now:
-        stored_records = changed_records
+        changes["read_at"] = datetime.now(timezone.utc)
+        stored_records = changed_records = list(dict.fromkeys(changed_records))
         context.show(step="matching", total=len(stored_records))
-        _match_records(connection, source, first,
+        _match_records(connection, source, new_file,
                        lambda done, total: context.show(step="matching", processed=done, total=total))
         if first:
             changed_records = None
@@ -268,13 +314,13 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
             counted_at, matched_at = store.lastfm_counted(connection, account_id)
             preview = {**_reconcile(connection, account_id, library_id, None, settle=imported),
                        **store.summary(connection, account_id)}
-            store.save_source(connection, account_id, lastfm_counted_at=counted_at, lastfm_matched_at=matched_at)
+            changes |= {"lastfm_counted_at": counted_at, "lastfm_matched_at": matched_at}
         else:
             preview = _added(source["preview"], _reconcile(
                 connection, account_id, library_id, changed_tracks, settle=imported))
             held = store.summary(connection, account_id, stored_records)
             preview = _added(preview, {name: held[name] - held_before[name] for name in held})
-        store.save_source(connection, account_id, preview=preview)
+        changes["preview"] = preview
         foobar_taste.observe(
             connection, account_id, library_id, None if changed_tracks is None else [*changed_tracks, *love_tracks])
     if imported and source["phase"] != "ready":
@@ -286,9 +332,14 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
         foobar_taste.apply(connection, account_id, library_id)
     phase = "ready" if source["imported_at"] else "preview"
     if source["phase"] != phase or source["last_error"]:
-        store.save_source(connection, account_id, phase=phase, last_error=None)
+        changes |= {"phase": phase, "last_error": None}
+    if changes:
+        if not _is_as_chosen(connection, source):
+            connection.rollback()
+            return 1
+        store.save_source(connection, account_id, **changes)
     connection.commit()
-    if imported and (read_now or source["phase"] != phase) and (source["uploaded"] or source["statistics_uploaded"]):
+    if imported and (source["phase"] != phase or read_now and (source["uploaded"] or source["statistics_uploaded"])):
         clear_uploads(upload_folder(database_url(context.config), account_id))
     if writes_back:
         foobar_write_back.run(context, connection, store.load_source(connection, account_id))
@@ -373,20 +424,22 @@ def _seconds(value: datetime | None) -> int | None:
 
 
 def _store_records(connection: Any, source: dict[str, Any], role: str, read: FoobarSource, correction,
-                   ) -> tuple[list[int], dict[str, int]]:
+                   already_changed: Sequence[int]) -> tuple[list[int], dict[str, int]]:
     """Stores the records that changed since the last read; says their ids and what the preview counted of them
-    before. Nothing is ever removed: an older or smaller export never takes plays away."""
+    before, but for those this run has `already_changed`. Nothing is ever removed: an older or smaller export never takes plays away."""
     account_id = source["account_id"]
     known = store.record_fingerprints(connection, account_id)
     # With two files chosen, a song both name is one record holding what either knows of it.
     held = _HeldRecords(connection, account_id) if source["kind"] == "folder" and source["statistics_kind"] else None
-    records, plays, joined = [], {}, {}
+    records: dict[str, dict[str, Any]] = {}
+    plays: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    joined: dict[int, str] = {}
     for song in read.songs:
         named = not song.record_id and not song.files
         key = f"{NAMED_KEY}{json.dumps(dict(song.tags), sort_keys=True)}" if named else (
             song.record_id or "|".join(f"{file.path}#{file.subsong}" for file in song.files))
         times = sorted(zip(map(_seconds, song.play_times), map(_seconds, correction.corrected(song))))
-        files = sorted([file.path, file.subsong] for file in song.files)
+        files = sorted((file.path, file.subsong) for file in song.files)
         record = {
             "play_count": song.play_count, "first_played": _seconds(song.first_played),
             "last_played": _seconds(song.last_played), "rating": song.rating, "loved": song.loved,
@@ -395,18 +448,33 @@ def _store_records(connection: Any, source: dict[str, Any], role: str, read: Foo
         if held and not named:
             key, record, replaced = held.join(key, record, stored_first=role == STATISTICS)
             joined.update(dict.fromkeys(replaced, key))
-        values = (*(record[name] for name in ("play_count", "first_played", "last_played", "rating", "loved")),
-                  times, record["files"], sorted(record["tags"].items()))
-        fingerprint = hashlib.md5(repr(values).encode()).hexdigest()
-        if not key or known.get(key, (0, ""))[1] == fingerprint and not replaced:
+        if not key:
             continue
-        records.append({"record_key": key, "fingerprint": fingerprint, **record})
-        plays[key] = times
-    before = store.summary(connection, account_id, [
-        *(known[key][0] for key in plays if key in known), *joined])
-    ids = store.save_records(connection, account_id, records)
-    store.save_plays(connection, account_id, [
-        (ids[key], stored, played) for key, times in plays.items() for stored, played in times])
+        if key in records:
+            # foo_customdb counts each of a name's spellings on its own; an export lists one counter once per copy.
+            plays_of_both = record["play_count"] + records[key]["play_count"]
+            record = _one_record([records[key], record])
+            if named:
+                record["play_count"] = plays_of_both
+        records[key] = record
+        plays[key].update(times)
+    replacing = set(joined.values())
+    changed = []
+    for key, record in records.items():
+        values = (*(record[name] for name in ("play_count", "first_played", "last_played", "rating", "loved")),
+                  sorted(plays[key]), record["files"], sorted(record["tags"].items()))
+        fingerprint = hashlib.md5(repr(values).encode()).hexdigest()
+        if known.get(key, (0, ""))[1] != fingerprint or key in replacing:
+            changed.append({"record_key": key, "fingerprint": fingerprint, **record})
+    before = store.summary(connection, account_id, sorted({
+        *(known[record["record_key"]][0] for record in changed if record["record_key"] in known), *joined}
+        - set(already_changed)))
+    ids = store.save_records(connection, account_id, changed)
+    for proven in (True, False):
+        # Without a first or last play nothing shows a time stored an hour early: what is stored of it stays.
+        store.save_plays(connection, account_id, [
+            (ids[key], stored, played) for key in ids for stored, played in plays[key]
+            if proven == bool(records[key]["first_played"] or records[key]["last_played"])], correct=proven)
     store.join_records(connection, account_id, {old: ids[key] for old, key in joined.items()})
     return list(ids.values()), before
 
@@ -435,26 +503,35 @@ class _HeldRecords:
             key = numbered[0]
         same = {record_id: record for record_id, record in same.items()
                 if record["record_key"] == key or not RECORD_ID.fullmatch(record["record_key"])}
-        every = [*same.values(), read] if stored_first else [read, *same.values()]
-        return key, {
-            "play_count": max(record["play_count"] for record in every),
-            "first_played": min((record["first_played"] for record in every if record["first_played"]), default=None),
-            "last_played": max((record["last_played"] for record in every if record["last_played"]), default=None),
-            "rating": next((record["rating"] for record in every if record["rating"] is not None), None),
-            "loved": any(record["loved"] for record in every),
-            "files": sorted({tuple(file) for record in every for file in record["files"]}),
-            "tags": {name: value for record in reversed(every) for name, value in record["tags"].items()},
-        }, [record_id for record_id, record in same.items() if record["record_key"] != key]
+        song = _one_record([*same.values(), read] if stored_first else [read, *same.values()])
+        if not stored_first:
+            # The database is foobar2000 as it is now: stars taken away there are gone.
+            song["rating"] = read["rating"]
+        return key, song, [record_id for record_id, record in same.items() if record["record_key"] != key]
+
+
+def _one_record(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """What several records of one counter say together; the first that knows a rating or a tag decides it."""
+    return {
+        "play_count": max(record["play_count"] for record in records),
+        "first_played": min((record["first_played"] for record in records if record["first_played"]), default=None),
+        "last_played": max((record["last_played"] for record in records if record["last_played"]), default=None),
+        "rating": next((record["rating"] for record in records if record["rating"] is not None), None),
+        "loved": any(record["loved"] for record in records),
+        "files": sorted({tuple(file) for record in records for file in record["files"]}),
+        "tags": {name: value for record in reversed(records) for name, value in record["tags"].items()}}
 
 
 def _counted_once(records: Iterable[dict[str, Any]], echoes: int) -> int:
-    """A recording's plays by its records. foobar2000's statistics and foo_customdb each count the same plays, every
-    play in one record of theirs, and either can lack some: the larger sum is the number. Only the statistics hold
-    the plays Album Haven wrote back (`echoes`)."""
-    counts = {True: 0, False: 0}
+    """A recording's plays by its records. foobar2000's statistics (by number), an export that names files its
+    database spells another way, and foo_customdb (by names) each count the same plays, every play in one record of
+    theirs, and each can lack some: the largest sum is the number. foo_customdb alone lacks the plays Album Haven
+    wrote back (`echoes`)."""
+    counts: Counter[str] = Counter()
     for record in records:
-        counts[record["named"]] += record["play_count"]
-    return max(counts[False], counts[True] + echoes if counts[True] else 0)
+        counts["names" if record["named"] else "numbers" if RECORD_ID.fullmatch(record["record_key"]) else "files"] += (
+            record["play_count"])
+    return max(counts["numbers"], counts["files"], counts["names"] + echoes if counts["names"] else 0)
 
 
 def _path_key(path: str, parts: int = 3) -> str:
@@ -506,6 +583,20 @@ def _match_records(connection: Any, source: dict[str, Any], every_file: bool,
             [match] = matcher.match_plays([Play(
                 0, tags.get("artist") or tags.get("album_artist"), tags["title"], tags.get("album", ""))])
             matches[record["id"]] = (match.song_id, "names" if match.song_id else match.evidence)
+    # A deleted song is known by its file and again by its names: it is missing once.
+    missing = [record for record in records if matches[record["id"]] == (None, "not_in_library")]
+    folders_of: dict[str, set[str]] = defaultdict(set)
+    for record in missing:
+        for path, _subsong in record["files"]:
+            file = PureWindowsPath(path.replace("/", "\\"))
+            words = name_key(file.stem).split()
+            for start in range(len(words)):  # "07 artist title" ends with the title
+                folders_of[" ".join(words[start:])].update(map(name_key, file.parts[-4:-1]))
+    for record in missing:
+        named = [name for name in map(name_key, (record["tags"].get("album"), record["tags"].get("artist"))) if name]
+        if not record["files"] and any(
+                name in folder for folder in folders_of.get(name_key(record["tags"].get("title")), ()) for name in named):
+            matches[record["id"]] = (None, store.MISSING_BY_FILE)
     store.write_record_matches(connection, [(record_id, *match) for record_id, match in matches.items()])
 
 

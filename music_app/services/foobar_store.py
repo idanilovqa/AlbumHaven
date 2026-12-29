@@ -9,12 +9,15 @@ from typing import Any
 
 from music_app.services.foobar_track_numbers import plays_and_taste, track_numbers_sql
 
+# The evidence of a record by names whose song is missing by its file already.
+MISSING_BY_FILE = "missing_by_file"
 _RECORD_COLUMNS = ("record_key", "fingerprint", "play_count", "first_played", "last_played", "rating", "loved")
 
 
-def load_source(connection: Any, account_id: int) -> dict[str, Any] | None:
+def load_source(connection: Any, account_id: int, *, lock: bool = False) -> dict[str, Any] | None:
     return connection.execute(
-        "select * from integration.foobar_sources where account_id = %s", (account_id,)).fetchone()
+        f"select * from integration.foobar_sources where account_id = %s {'for update' if lock else ''}",
+        (account_id,)).fetchone()
 
 
 def replace_source(connection: Any, account_id: int, library_id: int, zone: str, **fields: object) -> None:
@@ -75,8 +78,8 @@ def missing_songs(connection: Any, account_id: int, limit: int) -> list[dict[str
     """The songs with plays or stars that have no library song, the most played first (one account's rows)."""
     return connection.execute(
         """select tags, files, play_count, rating from integration.foobar_records
-           where account_id = %s and track_id is null and evidence is not null
-           order by play_count desc, id limit %s""", (account_id, limit)).fetchall()
+           where account_id = %s and track_id is null and evidence not in ('ambiguous', %s)
+           order by play_count desc, id limit %s""", (account_id, MISSING_BY_FILE, limit)).fetchall()
 
 
 def every_record(connection: Any, account_id: int) -> list[dict[str, Any]]:
@@ -101,16 +104,19 @@ def join_records(connection: Any, account_id: int, joined: Mapping[int, int]) ->
         "delete from integration.foobar_records where account_id = %s and id = any(%s)", (account_id, old))
 
 
-def save_plays(connection: Any, account_id: int, plays: Iterable[tuple[int, int, int]]) -> None:
+def save_plays(connection: Any, account_id: int, plays: Sequence[tuple[int, int, int]], *, correct: bool = True) -> None:
     """Stores exact play times as (record id, stored second, corrected second). A time already stored keeps what
-    was decided about it; only its correction can change."""
-    record_ids, stored, played = zip(*plays) if plays else ((), (), ())
+    was decided about it; only its correction can change, and only with `correct`."""
+    if not plays:
+        return
+    record_ids, stored, played = zip(*plays)
+    held = """do update set played_at = excluded.played_at
+             where integration.foobar_plays.played_at <> excluded.played_at""" if correct else "do nothing"
     connection.execute(
-        """insert into integration.foobar_plays (record_id, stored_at, account_id, played_at)
+        f"""insert into integration.foobar_plays (record_id, stored_at, account_id, played_at)
            select record_id, stored_at, %s, played_at
            from unnest(%s::bigint[], %s::bigint[], %s::bigint[]) as read(record_id, stored_at, played_at)
-           on conflict (record_id, stored_at) do update set played_at = excluded.played_at
-             where integration.foobar_plays.played_at <> excluded.played_at""",
+           on conflict (record_id, stored_at) {held}""",
         (account_id, list(record_ids), list(stored), list(played)))
 
 
@@ -330,21 +336,22 @@ def read_track_numbers(connection: Any, account_id: int, library_id: int, track_
 
 def summary(connection: Any, account_id: int, record_ids: Sequence[int] | None = None) -> dict[str, int]:
     """What the source holds and how it was matched, for the preview: of everything on the first read, of the
-    changed records after that."""
+    changed records after that. A song that could be several of the library's is in the library."""
     only = (account_id,) if record_ids is None else (account_id, list(record_ids))
     records = connection.execute(
-        f"""select count(*) filter (where track_id is null or first_of_song) as songs,
-                   count(*) filter (where track_id is not null and first_of_song) as matched,
-                   coalesce(sum(play_count), 0)::bigint as plays,
+        f"""select count(*) filter (where track_id is null and not missing_by_file or first_of_song) as songs,
+                   count(*) filter (where first_of_song or ambiguous) as matched,
                    count(*) filter (where rating is not null) as rated
-            from (select track_id, play_count, rating, not exists (
+            from (select track_id, rating, track_id is null and evidence is not distinct from 'ambiguous' as ambiguous,
+                         track_id is null and evidence is not distinct from '{MISSING_BY_FILE}' as missing_by_file,
+                         track_id is not null and not exists (
                     select 1 from integration.foobar_records earlier
                     where earlier.track_id = records.track_id and earlier.account_id = records.account_id
                       and earlier.id < records.id) as first_of_song
                   from integration.foobar_records records
                   where account_id = %s {"" if record_ids is None else "and id = any(%s)"}) counted""", only).fetchone()
     plays = connection.execute(
-        f"""select count(*) as exact_times, count(*) filter (where played_at <> stored_at) as corrected
+        f"""select count(*) filter (where played_at <> stored_at) as corrected
             from integration.foobar_plays
             where account_id = %s and not written_back
               {"" if record_ids is None else "and record_id = any(%s)"}""", only).fetchone()

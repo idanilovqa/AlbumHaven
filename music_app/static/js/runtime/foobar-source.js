@@ -187,7 +187,8 @@ async function loadFoobarSource({ action = '', body = {} } = {}) {
   const owner = foobarSourceOwner();
   const section = () => document.querySelector('#utility-modal [data-foobar-source]');
   clearTimeout(owner.timer);
-  if (!section()) return false;
+  // What was asked for is done also when its page is left meanwhile.
+  if (!action && !section()) return false;
   if (action) {
     owner.busy = true;
     owner.error = '';
@@ -258,7 +259,9 @@ async function readFoobarFiles() {
   const files = Object.keys(FOOBAR_FILES).flatMap(role => draft[role]?.files || []);
   // A file read before and not chosen again is read again with the new one.
   const place = role => draft[role]?.location ?? (draft[role] || owner.status.imported ? '' : owner.status[role]?.location || '');
-  const again = Object.keys(FOOBAR_FILES).map(role => (!draft[role] && !owner.status.imported && owner.status[role]?.uploaded ? owner.status[role].name : '')).filter(Boolean);
+  const again = Object.keys(FOOBAR_FILES).filter(role => !draft[role] && !owner.status.imported && owner.status[role]?.uploaded)
+    // The second database may have come with the first.
+    .flatMap(role => (role === 'database' ? ['metadb.sqlite', 'customdb_sqlite.db'] : [owner.status[role].name]));
   const zone = draft.zone ?? owner.status.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   owner.error = '';
   try {

@@ -315,6 +315,16 @@ def test_a_write_of_many_changes_raises_what_failed_not_that_the_rest_was_not_ru
     assert raised.value is failed
 
 
+def test_a_write_tried_again_after_an_error_raises_its_own_error_not_the_one_before():
+    failed = errors.LockNotAvailable("lock not available")
+    with pytest.raises(errors.LockNotAvailable) as raised:
+        try:
+            raise errors.DeadlockDetected("deadlock detected")
+        except errors.DeadlockDetected:
+            write_many(_Sent(failed, PipelineAborted("pipeline aborted")), "select 1", {})
+    assert raised.value is failed
+
+
 def test_only_loose_rows_picked_leave_the_album_side_alone():
     albums, loose = _Albums(), _Loose([_stored(state="pending")])
     loose_row = {"album_key": "loose-track:7", "field": "title", "disc_number": 0, "track_number": 0,

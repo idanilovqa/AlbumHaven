@@ -1,3 +1,5 @@
+import os from 'node:os';
+
 import { expect, test } from '../support/performanceFixtures.js';
 
 import {
@@ -55,6 +57,58 @@ const EXPECTED_NUMERIC_ARTIST_FAMILY = Object.freeze({
   elpGalleryDisplay: 'Emerson, Lake & Palmer',
   powell: 'Emerson, Lake & Powell',
 });
+
+// Measuring only: where the time from the search's submission to its ready gallery goes. The page listens while the
+// span runs (requests, wheel events, long tasks); everything else is read after the span's own time is taken.
+async function armSearchSpan(page) {
+  await page.evaluate(() => {
+    const span = { requests: [], wheels: [], longTasks: [] };
+    window.__searchSpan = span;
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (entry.name.includes('/view-data')) span.requests.push(entry);
+      }
+    }).observe({ type: 'resource' });
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) span.longTasks.push([entry.startTime, entry.duration]);
+    }).observe({ type: 'longtask' });
+    window.addEventListener('wheel', (event) => {
+      span.wheels.push([event.timeStamp, event.deltaY]);
+    }, { capture: true, passive: true });
+  });
+}
+
+async function printSearchSpan(page, { readyMs, submittedAt, album }) {
+  const span = await page.evaluate(({ submittedAt: submitted, album: title }) => {
+    const { requests, wheels, longTasks } = window.__searchSpan;
+    const zero = submitted - performance.timeOrigin;
+    const at = (time) => Math.round((time - zero) * 10) / 10;
+    const gallery = document.querySelector('#albums-scroll');
+    const box = gallery.getBoundingClientRect();
+    const offset = (element) => Math.round((element.getBoundingClientRect().top - box.top + gallery.scrollTop) * 10) / 10;
+    const card = Array.from(gallery.querySelectorAll('.album-card')).find((item) => item.textContent.includes(title));
+    return {
+      requests: requests.filter((entry) => at(entry.startTime) >= -5).map((entry) => ({
+        start: at(entry.startTime), firstByte: at(entry.responseStart), end: at(entry.responseEnd),
+        serverMs: Math.round((entry.responseStart - entry.requestStart) * 10) / 10,
+        wireBytes: entry.transferSize, encodedBytes: entry.encodedBodySize, bytes: entry.decodedBodySize,
+      })),
+      wheelSteps: wheels.filter(([time]) => at(time) >= 0).map(([time, delta]) => [at(time), delta]),
+      longTasks: longTasks.filter(([time]) => at(time) >= 0).map(([time, duration]) => [at(time), Math.round(duration)]),
+      scrollTop: gallery.scrollTop, clientHeight: gallery.clientHeight, scrollHeight: gallery.scrollHeight,
+      targetOffset: card ? offset(card) : null, targetHeight: card ? card.getBoundingClientRect().height : null,
+      columns: virtualGrid.columns, sectionHeaderHeight: virtualGrid.sectionHeaderHeight,
+      sections: virtualGrid.sections.map((section) => ({
+        top: section.top, rowHeights: Array.from(section.blockHeights || []),
+      })),
+    };
+  }, { submittedAt, album });
+  const steps = span.wheelSteps.map(([time], index) => (
+    Math.round(((span.wheelSteps[index + 1]?.[0] ?? readyMs) - time) * 10) / 10));
+  console.log(`[search-span] ${JSON.stringify({
+    processor: os.cpus()[0]?.model, readyMs, stepCount: steps.length, stepMs: steps, ...span,
+  })}`);
+}
 
 test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
 
@@ -328,6 +382,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       expect(powellSummary.albumCount).toBeGreaterThan(0);
     });
 
+    await armSearchSpan(page);
     let searchSubmittedAt = 0;
     const searchAutoSelectionMs = await stepLogger.step('Search for Neal Morse and wait for auto-selection in the filtered tree', async () => {
       await searchToolbarActions.search(SEARCH_QUERY, {
@@ -362,6 +417,9 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       },
     );
 
+    await printSearchSpan(page, {
+      readyMs: searchGalleryReadyMs, submittedAt: searchSubmittedAt, album: RESONANCE_ALBUM,
+    });
     await stepLogger.step('Capture the Neal Morse runtime snapshot after timed search readiness', async () => {
       const runtimeView = await readRuntimeView(page);
       const snapshot = {

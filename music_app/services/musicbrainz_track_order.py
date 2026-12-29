@@ -685,8 +685,8 @@ _MOST_RUNS = 4
 def on_release_discs(local_tracks: list[dict[str, object]], release: dict[str, object]) -> list[dict[str, object]] | None:
     """An album without any disc tag whose numbers start again (1 to 16, then 1 to 8), each file on the release's disc
     that lists it: at its own number, by title and length or by a length within 3 s. None unless every file has one such
-    place, one way alone, on at least two discs, and at least half of each further disc's files have its titles: at
-    most half of a second run is placed by length only."""
+    place, one way alone, on at least two discs, and at least half of each disc's files have its titles: at most half
+    of a disc is placed by length only."""
     media = {int(medium.get("position") or 1): {int(track.get("position") or 0): track for track in medium.get("tracks") or []}
              for medium in release.get("media") or []}
     numbers: dict[int, list[int]] = {}
@@ -718,8 +718,8 @@ def on_release_discs(local_tracks: list[dict[str, object]], release: dict[str, o
             return None
         placed.update(zip(held, ways[0][2]))
     discs = sorted(set(placed.values()))
-    runs = [[index for index, disc in placed.items() if disc == further] for further in discs[1:]]
-    if not runs or any(2 * sum(same_track_title(local_tracks[index].get("title"), media[placed[index]][
+    runs = [[index for index, disc in placed.items() if disc == one] for one in discs]
+    if len(runs) < 2 or any(2 * sum(same_track_title(local_tracks[index].get("title"), media[placed[index]][
             int(local_tracks[index]["track_number"])].get("title")) for index in run) < len(run) for run in runs):
         return None
     return sorted(({**track, "disc_number": placed[index]} for index, track in enumerate(local_tracks)),

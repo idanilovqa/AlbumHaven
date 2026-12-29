@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from music_app.services.musicbrainz_release_identity import _pair_second_run
+from music_app.services.musicbrainz_release_identity import _pair_second_run, certainty_marker
 from music_app.services.musicbrainz_track_order import on_release_discs, pair_tracks
 from music_app.services.tracklist_sections import matchable_tracks, tag_places
 
@@ -48,6 +48,9 @@ def test_a_second_run_of_numbers_is_the_release_s_second_disc(second):
     assert {entry["disc_number"] for entry in result["edition"]["track_pairing"]} == {1}
     assert result["disc_position"] is None and "superset" not in result["signals"]
     assert {"track_list", "track_count"} <= set(result["signals"])
+    # Songs placed by their lengths alone never make a match certain.
+    assert certainty_marker("release", result["signals"]) == (
+        ("cautious", ["lengths_proven"]) if second is HALF_RETITLED else (None, None))
 
 
 @pytest.mark.parametrize("files", [
@@ -56,6 +59,8 @@ def test_a_second_run_of_numbers_is_the_release_s_second_disc(second):
     _files(MAIN, RETITLED),  # disc 2's lengths alone, whole
     _files(MAIN, RETITLED[:3]),  # or a few files of it
     _files(MAIN, BONUS[:3] + RETITLED[3:]),  # more than half by length only
+    _files(MAIN[:7] + [(f"Tune {n}", seconds) for n, (_title, seconds) in enumerate(MAIN[7:], 8)], BONUS),  # disc 1 so
+    _files(MAIN, BONUS[:7] + [("Bonus 8", None)]),  # a file under another title whose length is not known
     _files(MAIN, BONUS, discs=(1, 2)),  # the tags already say
     _files(MAIN + BONUS),  # numbered on: no second run
 ])

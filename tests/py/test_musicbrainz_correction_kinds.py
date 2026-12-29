@@ -1544,6 +1544,21 @@ def test_titles_on_each_others_songs_are_one_waiting_track_order_change(tagged, 
             for row in compare_album(album)["rows"] if row["field"] == "title"] == expected
 
 
+@pytest.mark.parametrize("match", [{"certain_match": True}, {"certain_match": False, "partial_match": "partial"}])
+def test_a_song_placed_by_its_length_alone_waits_for_its_title_also_on_a_certain_match(match):
+    from music_app.services.musicbrainz_correction_kinds import paired_tracks, perfect_match
+
+    album = _perfect(_album(["Copper Bay", "Night Tide", "Low Water", "Last Light", "Bonus 5"],
+                            ["Copper Bay", "Night Tide", "Low Water", "Last Light", "Quiet Harbour"], pairing=ORDER_EXACT,
+                            **match))
+    result = compare_album(album)
+    assert [(row["track_number"], row["proposed_value"], row["kind"], row["mode"]) for row in result["rows"]
+            if row["field"] == "title"] == [(5, "Quiet Harbour", "track_title", "review")]
+    # Shown while it waits: on a certain match every value is, on another its song's length proves it.
+    assert match["certain_match"] or [row["pair_proven"] for row in result["rows"] if row["field"] == "title"] == [True]
+    assert not perfect_match(album, "order_exact", paired_tracks(album)), "its title disagrees: no perfect match"
+
+
 def _with_lengths(lengths, pairing=ORDER_EXACT):
     """Seven release songs held in order, then the album's own extra; each track's length in seconds."""
     songs = [f"Song {index}" for index in range(1, 8)]

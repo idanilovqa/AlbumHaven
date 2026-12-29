@@ -426,20 +426,22 @@ def _pair_second_run(album: dict[str, object], result: dict[str, object], releas
         return
     placed = on_release_discs(tracks, release)
     paired = pair_tracks(placed, release) if placed else None
-    if paired and paired["unconfirmed"]:
-        # A file under another title at its own place: its length has proven it there, so it pairs as that song.
+    by_length = paired["unconfirmed"] if paired else []
+    if by_length:
+        # A file under another title at its own place, by its length: it pairs, so that it is on its disc as the others
+        # are, and the match is less than certain for it ("lengths_proven").
         titles = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track.get("title")
                   for medium in release.get("media") or [] for track in medium.get("tracks") or []}
-        proven = set(paired["unconfirmed"])
         paired = pair_tracks([{**track, "title": titles[(track["disc_number"], int(track["track_number"]))]}
-                              if index in proven else track for index, track in enumerate(placed)], release)
+                              if index in by_length else track for index, track in enumerate(placed)], release)
     if not paired or paired["quality"] != "order_exact" or paired["unpaired"] or paired["unconfirmed"]:
         return
     result["edition"] = _edition_fields(paired, placed, release)
     result["disc_position"] = None
     whole = len(tracks) == sum(len(medium.get("tracks") or []) for medium in release.get("media") or [])
     result["signals"] = sorted(set(result.get("signals") or ()) - _ONE_DISC_SIGNALS | {"track_list"}
-                               | ({"track_count"} if whole else {"incomplete"}))
+                               | ({"track_count"} if whole else {"incomplete"})
+                               | ({"lengths_proven"} if by_length else set()))
     for entry in paired["pairing"] + paired["missing"]:
         if "disc_number" in entry:
             entry["disc_number"] = 1

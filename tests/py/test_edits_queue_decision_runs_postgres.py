@@ -73,7 +73,7 @@ _DECIDED_FROM = {"approve": ("pending",), "unapprove": ("approved",), "undo": ("
 
 def _with_some_decided(monkeypatch, action):
     """The queue with a part of its changes approved and, where automatic ones are undone too, a part of those undone."""
-    _url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review", "applied"])
+    setup_url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review", "applied"])
     runs.fail(observed_at=NOW)
     listed = service.edits_queue_sections()["sections"]
     of = lambda section: [(album["album_key"], row) for page in listed[section]["pages"].values() for album in page["albums"]
@@ -82,7 +82,7 @@ def _with_some_decided(monkeypatch, action):
     if action == "undo":
         assert _decide_by_hand(service, "undo", "applied", *next(
             entry for entry in of("applied") if entry[1]["state"] == "applied"))
-    return service, runs
+    return setup_url, service, runs
 
 
 def _decide_by_hand(service, action, section, album_key, row):
@@ -93,10 +93,17 @@ def _decide_by_hand(service, action, section, album_key, row):
 @pytest.mark.parametrize("action,sections", [
     ("approve", ["review"]), ("unapprove", ["review"]), ("undo", ["review", "applied"])])
 def test_a_run_counts_and_passes_only_the_changes_it_decides(monkeypatch, action, sections):
-    service, runs = _with_some_decided(monkeypatch, action)
+    setup_url, service, runs = _with_some_decided(monkeypatch, action)
     before = _states(service)
     to_decide = {key for key, state in before.items() if state in _DECIDED_FROM[action]}
     assert to_decide and set(before) - to_decide, "some are decided already"
+    assert runs.states_ready()[0], "the run counts by the states"
+    with isolatedPostgres._connect(setup_url) as connection:
+        # An album's written change is not undone here: seven of them are in no run's total.
+        connection.execute("insert into library.musicbrainz_correction_state_counts"
+                           " (library_id, section, grouping, leaves_at, album_count, row_count)"
+                           " select library_id, 'state_written', 'case', 'infinity', 7, 7"
+                           " from library.local_albums where album_key = 'rel-cedar'")
 
     assert runs.start(action=action, sections=sections, actor_account_id=None,
                       observed_at=NOW)["total_changes"] == len(to_decide)
@@ -222,6 +229,35 @@ def _unread_rest(service):
     return {"section": "review", "kind": kind, "after": (albums[0]["sort_title"], albums[0]["album_key"]),
             "before": sum(row["state"] in ("pending", "approved") for row in albums[0]["rows"]),
             "changes": sum(len(album["rows"]) for album in albums[1:])}, albums[1:], queue["seen"]
+
+
+def test_a_selections_rest_is_counted_whole_after_the_page_decided_a_part_of_the_read_rows(monkeypatch):
+    setup_url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
+    runs.fail(observed_at=NOW)
+    _with_albums_alike(setup_url, service)
+    queue = service.edits_queue_sections()
+    kind, albums = max(((kind, page["albums"]) for kind, page in queue["sections"]["review"]["pages"].items()),
+                       key=lambda entry: len(entry[1]))
+    # Two albums were read. The first is selected and approved by name, the second is not, the unread ones are.
+    picked, kept, unread = albums[0], albums[1], albums[2:]
+    assert unread and {row["state"] for album in albums for row in album["rows"]} == {"pending"}
+    for row in picked["rows"]:
+        assert _decide_by_hand(service, "approve", "review", picked["album_key"], row)
+    waiting = sum(len(album["rows"]) for album in unread)
+
+    started = service.start_decision_run(action="approve", section=None, actor_account_id=None, seen=queue["seen"], rests=[
+        {"section": "review", "kind": kind, "after": (kept["sort_title"], kept["album_key"]),
+         "before": len(kept["rows"]), "changes": waiting}])
+    more, done = True, 0
+    while more:
+        more, decided, _undone_by = runs.decide_next(observed_at=NOW)
+        done += decided
+
+    assert started["total"] == done == waiting, "the ones approved by name take nothing from the rest's total"
+    assert runs.latest()["checked_changes"] == waiting
+    now = {(album["album_key"], row["state"]) for album in service.edits_queue_sections()["sections"]["review"]["pages"][
+        kind]["albums"] for row in album["rows"]}
+    assert now == {(kept["album_key"], "pending"), *((album["album_key"], "approved") for album in (picked, *unread))}
 
 
 def test_a_change_that_came_after_the_page_was_read_is_not_decided_with_the_selection(monkeypatch):

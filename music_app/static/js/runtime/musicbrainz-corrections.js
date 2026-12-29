@@ -863,11 +863,16 @@ let editsQueueRowStride = 0;
 // The room a kind's first rows will take, from its counts: "Loading…" holds it, so the queue is as long before the
 // rows arrive as after, and its scroll bar stays where it is. Zero while no row was measured yet.
 function editsQueueKindRoom(group) {
-  const albums = Number(group?.albums) || 0;
-  const rows = Number(group?.rows) || 0;
-  if (!editsQueueRowStride || !albums || !rows) return 0;
-  const read = Math.min(albums, EDITS_QUEUE_PAGE_SIZE * Math.max(1, group.sections?.length || 1));
-  return Math.round(read * (rows / albums) * editsQueueRowStride);
+  if (!editsQueueRowStride || !group) return 0;
+  const read = (group.sections || []).reduce((sum, section) => {
+    const held = (editsQueue.sections[section] || []).find(({ kind }) => kind === group.kind);
+    const [albums, rows] = [Number(held?.albums) || 0, Number(held?.rows) || 0];
+    if (!albums || !rows) return sum;
+    // A page ends with the album that brings it to EDITS_QUEUE_PAGE_ROWS changes, or after EDITS_QUEUE_PAGE_SIZE albums.
+    const each = rows / albums;
+    return sum + Math.min(albums, EDITS_QUEUE_PAGE_SIZE, Math.ceil(EDITS_QUEUE_PAGE_ROWS / each)) * each;
+  }, 0);
+  return Math.round(read * editsQueueRowStride);
 }
 
 // Once the first row is measured: the kinds still waiting for their rows take their room. Under a held scroll bar
@@ -1579,7 +1584,7 @@ function selectEditsQueueArrivedRows(section, kind, arrived) {
 }
 
 // A page arrived: only its kind's rows change (in the flat view, the one list and its count).
-function renderEditsQueueKind(kind, { ahead = false } = {}) {
+function renderEditsQueueKind(kind, { ahead = false, reached = false } = {}) {
   if (state.utility.activeTab !== 'edits-queue') return;
   const detail = getUtilityModalElements().detail;
   const key = editsQueue.view === 'flat' ? 'flat' : kind;
@@ -1607,7 +1612,7 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
   }
   // While the scroll bar is held, a kind's first rows outside the screen would only move it: they are listed after,
   // or as soon as the held bar brings the kind onto the screen.
-  if (api.barHeld?.(slot) && !editsQueueKindInView(kind)) {
+  if (api.barHeld?.(slot) && !reached && !editsQueueKindInView(kind)) {
     listEditsQueueKindOnceReached(kind, slot, api);
     return;
   }
@@ -1617,8 +1622,9 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
   // A kind opened, then scrolled past before its first page arrived.
   api.keepPlaceBelow(slot.closest('[data-edits-queue-kind-group]'), () => {
     slot.outerHTML = buildEditsQueueKindTableHtml(group);
-    mountEditsQueueList(kind);
+    // Before its rows are measured: a queue too short for a moment would be scrolled back by the browser.
     if (room) keepEditsQueueKindRoom(kind, room, api);
+    mountEditsQueueList(kind);
   }, { visibleTop: editsQueueVisibleTop() });
   moveEditsQueueLists(editsQueue.lists.get(kind));
   editsQueue.selection?.refreshRows();
@@ -1655,12 +1661,12 @@ function listEditsQueueKindOnceReached(kind, slot, api) {
     if (!waiting) return;
     editsQueueKindsWaiting.delete(kind);
     waiting.disconnect?.();
-    renderEditsQueueKind(kind);
+    renderEditsQueueKind(kind, { reached: true });
   };
-  // Below the pinned controls, as editsQueueKindInView counts the screen.
+  // Told once per crossing, and a fast pull may have left the kind again by then: it is listed all the same.
   const reached = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
-    if (entries.some((entry) => entry.isIntersecting) && editsQueueKindInView(kind)) list();
-  }, { rootMargin: `-${Math.max(0, Math.round(editsQueueVisibleTop()))}px 0px 0px 0px` }) : {};
+    if (entries.some((entry) => entry.isIntersecting)) list();
+  }) : {};
   editsQueueKindsWaiting.set(kind, reached);
   reached.observe?.(slot);
   api.afterBarReleased(list);
@@ -2234,6 +2240,8 @@ async function dismissMusicBrainzMatcherNotice() {
 }
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
+// Where the server ends a page (EDITS_QUEUE_PAGE_ROWS in musicbrainz_corrections.py).
+const EDITS_QUEUE_PAGE_ROWS = 50;
 
 // `asked`: by the user, so read first. No other read asks again for a page that failed: that waits for Try again.
 function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahead = false, asked = Boolean(through) } = {}) {

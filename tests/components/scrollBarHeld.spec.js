@@ -92,7 +92,8 @@ test('SCROLL-BAR-HELD: lists of rows of several heights keep their length while 
   await page.evaluate(() => window.look());
   const shown = [];
   for (const share of [0.5, 1, 0.2, 0.75, 0, 1]) {
-    await page.mouse.move(x, bar.top + 30 + share * (bar.height - 40), { steps: 8 });
+    // To the end: past the bar's own, so nothing is left to scroll.
+    await page.mouse.move(x, share === 1 ? bar.top + bar.height + 10 : bar.top + 30 + share * (bar.height - 40), { steps: 8 });
     await page.waitForTimeout(150);
     shown.push(await page.evaluate(() => {
       const box = document.getElementById('scroller').getBoundingClientRect();
@@ -130,4 +131,41 @@ test('SCROLL-BAR-HELD: lists of rows of several heights keep their length while 
     expect(Math.abs(after.top - before.top), 'and where it was').toBeLessThanOrEqual(1);
   }
   expect(Math.abs(held.end), 'at the end the last row ends the area').toBeLessThanOrEqual(1);
+});
+
+test('SCROLL-BAR-HELD: rows that came above the screen while the bar was held are listed at its release, and the rows on screen stay', async ({ page }) => {
+  await page.setContent(`<!doctype html><html><body style="margin:0">
+    <div id="list" style="width:600px;height:500px;overflow-y:scroll"></div></body></html>`);
+  await page.addScriptTag({ path: LIST });
+  const bar = await page.evaluate(() => {
+    const node = document.getElementById('list');
+    window.items = Array.from({ length: 200 }, (_, index) => ({ key: `row-${index}` }));
+    window.list = ProblematicFilesVirtualList.create({ list: node,
+      renderRow: (item) => `<div data-row="${item.key}" style="height:68px">${item.key}</div>` });
+    window.list.render(window.items, '', { ahead: true, pushes: false });
+    const box = node.getBoundingClientRect();
+    return { width: node.offsetWidth - node.clientWidth, right: box.right, top: box.top, height: box.height };
+  });
+  const seen = () => page.evaluate(() => {
+    const row = document.elementFromPoint(200, 40).closest('[data-row]');
+    return { row: row?.getAttribute('data-row'), top: row && Math.round(row.getBoundingClientRect().top),
+      length: document.getElementById('list').scrollHeight };
+  });
+  const x = bar.right - bar.width / 2;
+  await page.mouse.move(x, bar.top + 30);
+  await page.mouse.down();
+  await page.mouse.move(x, bar.top + bar.height / 2, { steps: 8 });
+  await page.waitForTimeout(150);
+  const held = await seen();
+  expect(Number(held.row?.slice(4)), 'pulled into the list').toBeGreaterThan(20);
+  await page.evaluate(() => {
+    const came = Array.from({ length: 7 }, (_, index) => ({ key: `new-${index}` }));
+    window.list.render([...came, ...window.items], '', { ahead: true, pushes: false });
+  });
+  await page.waitForTimeout(150);
+  expect(await seen(), 'held, nothing moves').toEqual(held);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  expect(await seen(), 'let go, the seven rows are listed above and the same row stands where it stood')
+    .toEqual({ ...held, length: held.length + 7 * 68 });
 });

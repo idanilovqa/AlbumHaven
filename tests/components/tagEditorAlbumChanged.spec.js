@@ -90,7 +90,8 @@ test('TAG-EDITOR-CHANGED: an album changed under the open editor is told in its 
 
   await reload.click();
   await expect(rows(page)).toHaveCount(3);
-  await expect(rows(page)).toContainText(['Tidewater', 'Salt Lamp', 'Harbour Bell']);
+  await expect(rows(page)).toContainText(['Lantern Quay.mp3::1', 'Lantern Quay.mp3::2', 'Lantern Quay.mp3::3']);
+  await expect(page.getByLabel('Track Name', { exact: true }), 'the first of them is open').toHaveValue('Tidewater');
   await expect(alert(page)).toHaveCount(0);
   await expect(apply(page), 'nothing is edited yet').toBeDisabled();
   await page.getByLabel('Track Name', { exact: true }).fill('Tidewater (live)');

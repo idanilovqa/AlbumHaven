@@ -1130,13 +1130,18 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
-  // Write to files at the left edge, the Auto submit switch at the right, on one line below the top pair.
+  // Write to files at the left edge with its filter beside it, the Auto submit switch at the right, on one line below the
+  // top pair.
+  const written = await box(detail.locator('[data-edits-queue-to-be-written]'));
   const [controls, write, auto, top, view] = await Promise.all([detail.locator('.edits-queue-controls'),
     detail.getByRole('button', { name: /^Write to files/ }), detail.locator('#edits-queue-auto-submit'),
     detail.getByRole('button', { name: 'Approve all' }), detail.locator('.edits-queue-controls .ui-text-switch')].map(box));
   const search = await box(detail.getByRole('searchbox', { name: 'Search changes' }));
   expect(Math.abs(write.left - controls.left), 'Write to files flush left').toBeLessThanOrEqual(1);
   expect(Math.abs(controls.right - auto.right), 'Auto submit flush right').toBeLessThanOrEqual(1);
+  expect(written.left - write.right, 'what it would write, right beside it').toBeGreaterThanOrEqual(0);
+  expect(written.left - write.right, 'what it would write, right beside it').toBeLessThanOrEqual(24);
+  expect(Math.abs((written.top + written.bottom) / 2 - (write.top + write.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(Math.abs((write.top + write.bottom) / 2 - (auto.top + auto.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(write.top).toBeGreaterThanOrEqual(top.bottom);
   // No dead space above the controls: no margin over the queue on a phone, and the first line (the search box with the
@@ -1621,19 +1626,22 @@ test('a Shift-click across kinds selects the unread changes between its rows, co
 // their one kind, which holds every third. Album 10 comes again with the second page, renamed.
 // Every kind open in both sections, on a server that answers slowly: `refuse` says how often the reads of a section's
 // kind get a 503 first. `window.reads` counts what is on its way; the messages shown are in `window.toasts`.
-async function mountSlowQueue(page, viewport, { refuse = {}, closed = [] } = {}) {
+// `long` names a kind of 2,000 applied albums with six changes each, of which a page brings nine.
+async function mountSlowQueue(page, viewport, { refuse = {}, closed = [], long = '' } = {}) {
   await mount(page, viewport);
-  await page.evaluate(async ({ phone, refused, collapsed }) => {
+  await page.evaluate(async ({ phone, refused, collapsed, longKind }) => {
     if (!phone) {
       document.querySelector('.utility-modal-dialog').style.height = '800px';
       document.querySelector('.utility-modal-body').style.height = '100%';
     }
     const kinds = Object.keys(MUSICBRAINZ_CORRECTION_KINDS).filter((kind) => kind !== 'loose_track').slice(0, 16);
-    const albums = (kind, section) => Array.from({ length: 3 }, (_, index) => ({ album_key: `${section} ${kind} ${index}`,
-      album_title: `${section} ${kind} ${index}`, artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1,
-        track_title: `song ${index}`, current_value: `song ${index}`, proposed_value: `Song ${index}`, kind,
-        state: section === 'review' ? 'pending' : 'applied' }] }));
-    const listed = kinds.map((kind) => ({ kind, albums: 3, rows: 3 }));
+    const isLong = (kind, section) => kind === longKind && section === 'applied';
+    const albums = (kind, section) => Array.from({ length: isLong(kind, section) ? 9 : 3 }, (_, index) => ({ album_key: `${section} ${kind} ${index}`,
+      album_title: `${section} ${kind} ${index}`, artist_name: 'Glass Orchard',
+      rows: Array.from({ length: isLong(kind, section) ? 6 : 1 }, (__, track) => ({ field: 'title', disc_number: 1, track_number: track + 1,
+        track_title: `song ${index} ${track}`, current_value: `song ${index} ${track}`, proposed_value: `Song ${index} ${track}`, kind,
+        state: section === 'review' ? 'pending' : 'applied' })) }));
+    const listed = (section) => kinds.map((kind) => ({ kind, ...(isLong(kind, section) ? { albums: 2000, rows: 12000 } : { albums: 3, rows: 3 }) }));
     window.toasts = [];
     window.showToast = (message) => window.toasts.push(message);
     window.reads = { flying: 0, most: 0, asked: [], refused: { ...refused } };
@@ -1651,13 +1659,13 @@ async function mountSlowQueue(page, viewport, { refuse = {}, closed = [] } = {})
         window.reads.refused[name] -= 1;
         return { ok: false, status: 503, json: async () => ({ detail: 'MusicBrainz corrections are unavailable.' }) };
       }
-      const body = kind ? { albums: albums(kind, section), next_after: null } : { write_count: 0, settings: {},
-        sections: { review: { kinds: listed, pages: {} }, applied: { kinds: listed, pages: {} } } };
+      const body = kind ? { albums: albums(kind, section), next_after: isLong(kind, section) ? '["x","y"]' : null } : { write_count: 0, settings: {},
+        sections: { review: { kinds: listed('review'), pages: {} }, applied: { kinds: listed('applied'), pages: {} } } };
       return { ok: true, status: 200, json: async () => body };
     };
     Object.assign(editsQueue, { selected: new Set(), collapsed: new Set(collapsed) });
     await loadUtilityEditsQueue(true);
-  }, { phone: Boolean(viewport.phone), refused: refuse, collapsed: closed });
+  }, { phone: Boolean(viewport.phone), refused: refuse, collapsed: closed, longKind: long });
 }
 const queueReads = (page) => page.evaluate(() => window.reads);
 const kindGroup = (page, kind) => page.locator(`[data-edits-queue-kind-group="${kind}"]`);
@@ -1932,6 +1940,38 @@ test('EQ-READS: a kind whose rows came while the scroll bar was held is listed w
   expect(await page.evaluate((kind) => document.querySelector(`[data-edits-queue-kind-body="${kind}"]`).style.height, last)).toBe('');
 });
 
+test('EQ-READS: a long kind keeps the room of the page the server brings, so the held bar pulled anywhere over it shows rows', async ({ page }) => {
+  // Its first page is nine albums of 2,000, as the server ends a page at about 50 changes.
+  const kind = 'album_title';
+  await mountSlowQueue(page, { width: 1440, height: 900 }, { long: kind });
+  await page.evaluate(() => {
+    window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+    const box = queueScroller.getBoundingClientRect();
+    queueScroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: box.right, clientY: box.top + 20 }));
+  });
+  expect(await page.evaluate((name) => editsQueueKindPages(editsQueueGroup(name)).length, kind), 'held before it is read').toBe(0);
+  await expect(kindGroup(page, kind).locator('[data-edits-queue-kind-loading]')).toHaveAttribute('style', /min-height/);
+  await expect.poll(() => page.evaluate((name) => editsQueueKindPages(editsQueueGroup(name)).length, kind), { timeout: 15_000 }).toBe(2);
+  const length = () => page.evaluate(() => queueScroller.scrollHeight);
+  const before = await length();
+  const shown = [];
+  for (const share of [0.2, 0.5, 0.8, 1, 0.5]) {
+    shown.push(await page.evaluate(async ({ name, at }) => {
+      const body = () => document.querySelector(`[data-edits-queue-kind-body="${name}"]`).getBoundingClientRect();
+      const middle = () => (editsQueueVisibleTop() + queueScroller.getBoundingClientRect().bottom) / 2;
+      // The place of the kind at this share of its height comes to the middle of the area, its ends a row's height inside.
+      const place = () => body().top + Math.min(Math.max(at * body().height, 90), body().height - 90);
+      queueScroller.scrollTop += place() - middle();
+      for (let frame = 0; frame < 4; frame += 1) await new Promise(requestAnimationFrame);
+      return Boolean(document.elementFromPoint(body().left + body().width / 2, place())?.closest('[data-edits-queue-row]'));
+    }, { name: kind, at: share }));
+  }
+  expect(shown, 'a row wherever the kind is looked at').toEqual([true, true, true, true, true]);
+  expect(await page.evaluate(() => ProblematicFilesVirtualList.barHeld(editsQueue.drawn.tables)), 'still held').toBe(true);
+  expect(Math.abs(await length() - before), 'the queue keeps its length under the held bar').toBeLessThanOrEqual(1);
+});
+
 test('Flat changes over to its stored order with the next read, and the first row on screen stays where it is', async ({ page }) => {
   await mount(page, { width: 1440, height: 900 });
   await mountFlatQueue(page, { ready: false });
@@ -2121,7 +2161,7 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
     expect(selected, `${name} selected`).toBe(primary);
   }
   // Auto submit bulks: its switch sits right after its text, and the pair sits at the right of the controls,
-  // just before Write to files.
+  // just before Write to files, which its filter button follows as the controls' last part.
   const auto = await page.evaluate(() => {
     const button = document.getElementById('edits-queue-auto-submit');
     const text = button.querySelector('span:not([class])').getBoundingClientRect();
@@ -2130,9 +2170,10 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
     const controls = document.querySelector('.edits-queue-controls').getBoundingClientRect();
     const write = [...document.querySelectorAll('.edits-queue-controls button')]
       .find((node) => /^Write to files/.test(node.textContent.trim())).getBoundingClientRect();
+    const written = document.querySelector('.edits-queue-controls [data-edits-queue-to-be-written]').getBoundingClientRect();
     const top = document.querySelector('[data-edits-queue-top]').getBoundingClientRect();
     return { gap: track.left - text.right, slack: box.width - (track.right - text.left), sameLine: Math.abs((text.top + text.bottom) - (track.top + track.bottom)) / 2,
-      toWrite: write.left - box.right, writeEnd: controls.right - write.right, afterTop: box.left - top.right };
+      toWrite: write.left - box.right, toWritten: written.left - write.right, writeEnd: controls.right - written.right, afterTop: box.left - top.right };
   });
   expect(auto.gap, 'the switch follows its text closely').toBeGreaterThanOrEqual(4);
   expect(auto.gap, 'the switch follows its text closely').toBeLessThanOrEqual(12);
@@ -2140,7 +2181,9 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
   expect(auto.sameLine, 'text and switch share a line').toBeLessThanOrEqual(2);
   expect(auto.toWrite, 'the pair sits just before Write to files').toBeGreaterThanOrEqual(0);
   expect(auto.toWrite, 'the pair sits just before Write to files').toBeLessThanOrEqual(24);
-  expect(Math.abs(auto.writeEnd), 'Write to files ends the controls on the right').toBeLessThanOrEqual(1);
+  expect(auto.toWritten, 'what it would write, right beside it').toBeGreaterThanOrEqual(0);
+  expect(auto.toWritten, 'what it would write, right beside it').toBeLessThanOrEqual(24);
+  expect(Math.abs(auto.writeEnd), 'the two end the controls on the right').toBeLessThanOrEqual(1);
   expect(auto.afterTop, 'the selection actions stay on the left').toBeGreaterThan(20);
   await page.evaluate(() => {
     const host = document.createElement('div');

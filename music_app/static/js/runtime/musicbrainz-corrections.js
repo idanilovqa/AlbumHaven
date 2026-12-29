@@ -2078,6 +2078,11 @@ function getMusicBrainzWriteRuns() {
   return editsQueueWrite.run ? [editsQueueWrite.run] : [];
 }
 
+// A run that left an album, or broke off before its last one (broke_off).
+function musicBrainzWriteRunIsPartial(run) {
+  return Boolean(run.failed || run.broke_off);
+}
+
 function setEditsQueueWriteRun(run) {
   if (run?.running) scheduleEditsQueueWritePoll();
   if (JSON.stringify(run || null) === JSON.stringify(editsQueueWrite.run)) return;
@@ -2085,8 +2090,10 @@ function setEditsQueueWriteRun(run) {
   editsQueueWrite.run = run || null;
   if (wasRunning && editsQueueWrite.run && !editsQueueWrite.run.running) {
     const { written, rows, failed } = editsQueueWrite.run;
-    showToast(failed ? `Wrote ${written} of ${rows} changes to files. ${failed} album${failed === 1 ? '' : 's'} could not be written.`
-      : `Wrote ${written} change${written === 1 ? '' : 's'} to files.`, failed ? 'warning' : 'success', 4000);
+    const partly = musicBrainzWriteRunIsPartial(editsQueueWrite.run);
+    const left = failed ? ` ${failed} album${failed === 1 ? '' : 's'} could not be written.` : '';
+    showToast(partly ? `Wrote ${written} of ${rows} changes to files.${left}`
+      : `Wrote ${written} change${written === 1 ? '' : 's'} to files.`, partly ? 'warning' : 'success', 4000);
     if (state.utility.activeTab === 'edits-queue') void loadUtilityEditsQueue(true);
   }
   if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
@@ -2184,7 +2191,8 @@ async function startEditsQueueWrite() {
 // The run's notification card: the shared card, dismissed once the run ends.
 function buildMusicBrainzWriteCardHtml(run) {
   const running = run.running === true;
-  const stateClass = running ? 'is-running' : run.failed ? 'is-failed' : 'is-completed';
+  const partly = musicBrainzWriteRunIsPartial(run);
+  const stateClass = running ? 'is-running' : partly ? 'is-failed' : 'is-completed';
   // A failure leads, so a narrow drawer that cuts the line still shows it.
   const byline = running ? `${run.written} of ${run.rows} changes`
     : run.failed ? `${run.failed} album${run.failed === 1 ? '' : 's'} not written, ${run.written} of ${run.rows} changes written`
@@ -2196,7 +2204,7 @@ function buildMusicBrainzWriteCardHtml(run) {
     kind: 'musicbrainz_write', stateClass,
     openAttributes: 'data-open-musicbrainz-write-run="1"', openLabel: `Open the Edits Queue: ${byline}`,
     coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
-    byline, statusLabel: running ? 'Writing' : run.failed ? 'Partly written' : 'Written',
+    byline, statusLabel: running ? 'Writing' : partly ? 'Partly written' : 'Written',
     elapsedHtml: elapsed ? `<span class="cover-lookup-task-elapsed ${running ? 'is-active' : stateClass}">${escapeHtml(elapsed)}</span>` : '',
     actionsHtml: running ? '' : ButtonComponent.renderActionButton({
       icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',

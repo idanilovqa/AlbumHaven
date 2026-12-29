@@ -1581,6 +1581,54 @@ def test_an_album_whose_tag_was_changed_elsewhere_says_so_and_its_file_is_read_a
     assert [(event, entry["reason"]) for event, _album, entry in logged] == [("musicbrainz_write_failed", reason)]
 
 
+def _failing_saves(monkeypatch, *failing):
+    """Saves of which those numbered ``failing`` (from 1) meet an error; the payloads of all."""
+    from music_app.routes import api_wave_a_asgi_routes
+
+    asked = []
+
+    async def save(request, payload, *, history_scope, **_options):
+        asked.append(payload)
+        if len(asked) in failing:
+            raise ConnectionError("the database is away")
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    return asked
+
+
+FOUR_ALBUMS = {key: ALBUM for key in ("harbor", "lumor", "nadir", "tide")}
+
+
+def test_an_album_that_meets_an_error_counts_as_not_written_and_the_run_goes_on(monkeypatch, loose_edits, loose_history):
+    asked = _failing_saves(monkeypatch, 2, 5)
+    loose_edits.owed += [_loose_due(7), _loose_due(8)]
+    writer = _writer(monkeypatch, Repository(FOUR_ALBUMS))
+    _run(writer, actor_account_id=7, total_rows=14)
+
+    assert len(asked) == 6 and loose_edits.marked == [(8, False)]
+    assert {key: writer.progress()[key] for key in ("written", "failed", "broke_off", "running")} == {
+        "written": 10, "failed": 2, "broke_off": False, "running": False}
+
+
+def test_a_run_that_breaks_off_says_so(monkeypatch):
+    """Three errors in a row: the database is away, and the albums left are not each tried in vain."""
+    asked = _failing_saves(monkeypatch, 2, 3, 4)
+    writer = _writer(monkeypatch, Repository({**FOUR_ALBUMS, "umber": ALBUM}))
+    _run(writer, actor_account_id=7, total_rows=15)
+
+    assert len(asked) == 4
+    assert (writer.progress()["written"], writer.progress()["broke_off"], writer.progress()["running"]) == (3, True, False)
+
+
+def test_a_run_whose_list_cannot_be_read_says_that_it_broke_off(monkeypatch, saves):
+    repository = Repository()
+    repository.write_albums = lambda **_page: (_ for _ in ()).throw(ConnectionError("the database is away"))
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert (writer.progress()["written"], writer.progress()["failed"], writer.progress()["broke_off"]) == (0, 0, True)
+
+
 def _saved_in_part(monkeypatch, *names, moved=()):
     """Every save leaves the files ``names`` as they were, as Edit Tags answers it, and skips the ``moved`` ones."""
     from music_app.routes import api_wave_a_asgi_routes

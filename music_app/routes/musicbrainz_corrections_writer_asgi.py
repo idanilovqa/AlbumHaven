@@ -44,6 +44,7 @@ from music_app.services.musicbrainz_history_undo import (
 
 _LOGGER = logging.getLogger(__name__)
 _POLL_SECONDS = 60.0
+_ERRORS_IN_A_ROW = 3
 _SCAN_WAIT_SECONDS = 5.0
 _SAVE_POLL_SECONDS = 0.25
 _SAVE_TIMEOUT_SECONDS = 600.0
@@ -168,8 +169,8 @@ class MusicBrainzCorrectionsWriter:
         run = self._run
         if run is None or run.get("dismissed"):
             return None
-        return {key: run[key] for key in ("id", "rows", "written", "albums", "failed", "running", "started_at",
-                                          "finished_at", "origin")}
+        return {key: run[key] for key in ("id", "rows", "written", "albums", "failed", "broke_off", "running",
+                                          "started_at", "finished_at", "origin")}
 
     def dismiss(self, run_id: str) -> bool:
         run = self._run
@@ -187,7 +188,7 @@ class MusicBrainzCorrectionsWriter:
             return None
         started = self._now()
         self._run = {"id": started.strftime("%Y%m%dT%H%M%S%f"), "rows": int(total_rows), "written": 0, "albums": 0,
-                     "failed": 0, "running": True, "started_at": started.isoformat(), "finished_at": None,
+                     "failed": 0, "broke_off": False, "running": True, "started_at": started.isoformat(), "finished_at": None,
                      "origin": origin, "dismissed": False}
         self._requested = (self._run, actor_account_id, rows)
         self._wake.set()
@@ -397,13 +398,22 @@ class MusicBrainzCorrectionsWriter:
             loose = None
             if picked is not None:
                 picked, loose = part_picked(picked)
+            errors = 0
             async for album_key, album_picked in self._albums(picked):
                 while self._scan_in_progress():
                     await asyncio.sleep(_SCAN_WAIT_SECONDS)  # Resume after the scan publishes.
                 if not file_writes_enabled(self._config):
                     _LOGGER.warning("MusicBrainz corrections stopped writing: %s", WRITES_OFF)
+                    run["broke_off"] = True
                     break
-                written = await self._write_album(album_key, album_picked, actor_account_id)
+                try:
+                    written = await self._write_album(album_key, album_picked, actor_account_id)
+                    errors = 0
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    written, errors = None, errors + 1
+                    await self._not_written(errors, error)
                 if written is None:
                     run["failed"] += 1
                 else:
@@ -415,10 +425,19 @@ class MusicBrainzCorrectionsWriter:
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            run["broke_off"] = True
             await log_caught_off_event_loop(_LOGGER.exception, "MusicBrainz corrections could not be written.", error=error)
         finally:
             run["running"] = False
             run["finished_at"] = self._now().isoformat()
+
+    async def _not_written(self, errors: int, error: Exception) -> None:
+        """One album or song met an error: the run goes on with the next one, unless it is the ``errors``-th in a row
+        (the database is away)."""
+        if errors >= _ERRORS_IN_A_ROW:
+            raise error
+        await log_caught_off_event_loop(
+            _LOGGER.exception, "MusicBrainz corrections of one album or song could not be written.", error=error)
 
     async def _write_loose_tracks(self, run, actor_account_id: int, picked: list[Mapping[str, object]] | None, *,
                                   put_backs_only: bool = False) -> None:
@@ -426,9 +445,7 @@ class MusicBrainzCorrectionsWriter:
         when given, else every due track's, a page at a time by track. One Edit Tags save a file, as its own
         album of one; its Log History entries follow, then the stored rows say they are written. A file that cannot
         be saved stays owed, for the next run."""
-        from music_app.services.log_history import append_log_history
-
-        edits, after = _loose_edits(self._config), 0
+        edits, after, errors = _loose_edits(self._config), 0, 0
         while True:
             page = await run_in_threadpool(edits.due, after=after, limit=_PAGE, picked=picked,
                                            put_backs_only=put_backs_only)
@@ -437,22 +454,37 @@ class MusicBrainzCorrectionsWriter:
                 while self._scan_in_progress():
                     await asyncio.sleep(_SCAN_WAIT_SECONDS)
                 if not file_writes_enabled(self._config):
+                    if run is not None:
+                        run["broke_off"] = True
                     return
-                if due["path"]:
-                    await run_in_threadpool(edits.keep_loose, due)
-                saved = bool(due["path"]) and await self._write_tags(
-                    due, "", tag_updates(due), [], actor_account_id, approved_over={due["path"]: held_tags(due)})
-                if saved:
-                    for entry in history_entries(due):
-                        await run_in_threadpool(append_log_history, self._config, entry, scope=scope(
-                            library_id=int(due["library_id"]), account_id=actor_account_id))
-                    await run_in_threadpool(edits.written, due, now=self._now())
-                else:
-                    await run_in_threadpool(edits.failed, due, now=self._now())
+                try:
+                    saved = await self._write_loose_track(edits, due, actor_account_id)
+                    errors = 0
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    saved, errors = False, errors + 1
+                    await self._not_written(errors, error)
                 if run is not None:
                     run["written" if saved else "failed"] += len(due["changes"]) if saved else 1
             if len(page) < _PAGE:
                 return
+
+    async def _write_loose_track(self, edits, due, actor_account_id: int) -> bool:
+        from music_app.services.log_history import append_log_history
+
+        if due["path"]:
+            await run_in_threadpool(edits.keep_loose, due)
+        saved = bool(due["path"]) and await self._write_tags(
+            due, "", tag_updates(due), [], actor_account_id, approved_over={due["path"]: held_tags(due)})
+        if saved:
+            for entry in history_entries(due):
+                await run_in_threadpool(append_log_history, self._config, entry, scope=scope(
+                    library_id=int(due["library_id"]), account_id=actor_account_id))
+            await run_in_threadpool(edits.written, due, now=self._now())
+        else:
+            await run_in_threadpool(edits.failed, due, now=self._now())
+        return saved
 
     async def _recover_file_steps(self, **options) -> int:
         """A crash may have left an album's renames half done: its tag save's outcome finishes or cancels them. A

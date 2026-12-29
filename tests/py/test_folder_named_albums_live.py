@@ -178,18 +178,27 @@ def test_live_albums_of_placeholder_tags_are_regrouped_once(library, monkeypatch
                     "artists": ["Artista desconocido"],
                     "album": "Álbum desconocido (12/03/2009 10:15:22)"}
     library.add("New/Amberline - Harbour", HARBOUR, **placeholders)
+    library.add("Odds", ["Paper Coat", "Late Mill"], artist="Amberline", album_artist="Amberline", album="Album inconnu")
     with monkeypatch.context() as earlier:
-        earlier.setattr(album_local_membership, "_names_nothing", lambda _field, _value: False)
+        _only_english_placeholders(earlier)
         library.scan()
-    assert {artist for _album, artist in library.grouped().values()} == {"Artista desconocido"}
+    assert {artist for _album, artist in library.grouped().values()} == {"Artista desconocido", "Amberline"}
     library.run("insert into library.placeholder_album_passes (library_id) select id from library.libraries"
                 " on conflict (library_id) do update set after_album_id = 0, finished_at = null")
 
     library.match()
 
-    assert set(library.grouped().values()) == {NAMED} and _artists(library) == {"Amberline"}
+    assert library.albums_of("Amberline - Harbour") == {NAMED} and _artists(library) == {"Amberline"}
+    assert library.albums_of("Odds") == {None}, "songs of an unnamed album are loose tracks"
     assert library.run("select finished_at is not null as done from library.placeholder_album_passes")[0]["done"]
     assert not library.jobs().regroup_placeholder_albums(), "once"
+
+
+def _only_english_placeholders(earlier):
+    """The rule before a ripping program's placeholder of another language counted beside a tag that names something."""
+    earlier.setattr(album_local_membership, "artist_tag_missing", lambda artist: artist in (None, "", "Unknown Artist"))
+    earlier.setattr(album_local_membership, "_album_tag_missing",
+                    lambda album, _artist_missing: album in (None, "", "Unknown Album"))
 
 
 def _again(library):
@@ -204,10 +213,11 @@ def test_live_songs_stored_without_an_artist_take_the_one_beside_them_once(libra
     folder, tags = "OST/Amberline/2004 - Harbour", {"album": "Harbour", "year": 2004}
     library.add(folder, HARBOUR, **AMBERLINE, year=2004)
     for entry in library.entries[1:3]:
-        entry.update(artist="Unknown Artist", album_artist="Unknown Artist", artists=["Unknown Artist"])
+        entry.update(artist="Artista desconocido", album_artist="Artista desconocido", artists=["Artista desconocido"])
     library.entries[-1].update(artist="harbour", album_artist="harbour", artists=["harbour"])
     library.add("Mixed/Harbour", HARBOUR[:2], artist="Unknown Artist", album_artist="Unknown Artist", **tags)
     with monkeypatch.context() as earlier:
+        _only_english_placeholders(earlier)
         earlier.setattr(album_local_membership, "_album_artist_beside", lambda *_album: (None, []))
         library.scan()
     before = _tracks(library)
@@ -222,7 +232,7 @@ def test_live_songs_stored_without_an_artist_take_the_one_beside_them_once(libra
         name: track[0] for name, track in before.items()}, "the same songs"
     stored = library.run("select metadata #>> '{scan_cache,file_entry,artist}' as artist from library.local_track_files"
                          " where metadata #> '{scan_cache,file_entry,album_from_names}' is not null")
-    assert [row["artist"] for row in stored] == ["Unknown Artist"] * 2, "no tag is changed"
+    assert [row["artist"] for row in stored] == ["Artista desconocido"] * 2, "no tag is changed"
     assert not library.jobs().regroup_songs_without_artist(), "once"
     library.scan()
     assert list(library.grouped().values()).count(NAMED) == len(HARBOUR) - 1, "a scan keeps it"

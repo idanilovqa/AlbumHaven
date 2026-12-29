@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from music_app.services.album_local_membership import physical_album_folder_sql, untagged
-from music_app.services.filename_evidence import UNKNOWN_ARTISTS, is_placeholder
+from music_app.services.filename_evidence import UNKNOWN_ARTISTS, is_placeholder, names_no_album
 from music_app.services.loose_track_states import CHANGES
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
@@ -401,7 +401,7 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
         return True
 
     def regroup_placeholder_albums(self) -> bool:
-        """One step of the one-time pass: the next albums by id, the songs of those named by placeholders alone
+        """One step of the one-time pass: the next albums by id, the songs of those named by placeholders
         published again. False with nothing left to do, or while a scan runs."""
         with self._connect(self._database_url) as connection:
             rows = [dict(row) for row in connection.execute(
@@ -410,7 +410,8 @@ class UntaggedFolderJobs(EnrichmentJobQueue):
                 return False
             albums = [row for row in rows if row["id"] is not None]
             unnamed = [row["id"] for row in albums
-                       if is_placeholder("album", row["title"]) and is_placeholder("artist", row["artist"])]
+                       if names_no_album(row["title"])
+                       or is_placeholder("album", row["title"]) and is_placeholder("artist", row["artist"])]
             paths = {row["private_path"] for row in connection.execute(
                 _ALBUM_PATHS_SQL, {"album_ids": unnamed}).fetchall()} if unnamed else set()
         if paths:

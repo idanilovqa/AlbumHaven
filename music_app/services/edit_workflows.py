@@ -13,6 +13,7 @@ from time import perf_counter, sleep
 import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
+from music_app.services.edit_state import entry_with_repairs
 from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_persistence_stages, persistence_stage
 from music_app.services.edited_songs import check_edited_songs, file_number
 from music_app.services.file_write_access import HELD_BY_ANOTHER_PROGRAM, windows_open_error
@@ -786,8 +787,10 @@ def handle_repair_album_request(
             continue
         repair_jobs.append((raw_path, entry, repairs))
 
-    # The repairs were worked out from these entries just now, not on the page.
-    entries_to_write = {path: entry for path, entry, _repairs in repair_jobs}
+    # The repairs were worked out from these entries just now, not on the page. A repair keeps no record that names
+    # its files, so a reservation without stored numbers has nothing to look at them for.
+    knows_numbers = getattr(structural_tag_edit_reservation, "stored_identity", None) is not None
+    entries_to_write = {path: entry for path, entry, _repairs in repair_jobs} if knows_numbers else {}
     stamps: dict[str, list[float]] = {}
     _checked, refusal = _refuse_replaced_songs(
         structural_tag_edit_reservation, entries_to_write, album=album, tracks={}, workers=edit_write_workers,
@@ -1044,10 +1047,11 @@ def _handle_edit_tags_request_after_reservation(
     shown_tracks = {
         str(track.get("path") or ""): track for track in album.get("tracks") or [] if isinstance(track, dict)
     }
+    stamps: dict[str, list[float]] = {}
     checked_songs, refusal = _refuse_replaced_songs(
         structural_tag_edit_reservation,
         {path: entry for path, entry, _values in (*repair_jobs, *exception_updates)},
-        album=album, tracks=shown_tracks, workers=edit_write_workers,
+        album=album, tracks=shown_tracks, workers=edit_write_workers, stamps=stamps,
         config=config, logger=logger, append_log_history=append_log_history, log_app_event=log_app_event,
     )
     if refusal is not None:
@@ -1058,11 +1062,9 @@ def _handle_edit_tags_request_after_reservation(
         prospective_changed_paths: set[str] = set()
         prospective_changed_fields: set[str] = set()
         for raw_path, entry, repairs in repair_jobs:
-            prospective_entries[raw_path] = update_cache_entry_after_repairs(
-                Path(raw_path),
-                entry,
-                repairs,
-            )
+            prospective_entries[raw_path] = entry_with_repairs(entry, repairs)
+            if raw_path in stamps:  # the song check's look at the file; none is spent on a file not yet written
+                prospective_entries[raw_path].update(zip(("size", "mtime"), stamps[raw_path]))
             prospective_changed_paths.add(raw_path)
             prospective_changed_fields.update(repairs)
         for raw_path, entry, overrides in exception_updates:

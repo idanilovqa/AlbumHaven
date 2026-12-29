@@ -209,8 +209,8 @@ body {
 .login-alternative svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .login-alternative:disabled, .login-other button:disabled { opacity: 0.55; cursor: default; }
 :is(.login-alternative, .login-other a, .login-other button):focus-visible { outline: 3px solid rgba(108, 174, 255, 0.55); outline-offset: 3px; }
-/* The set-up dialogs of the "Add a second step" page. */
-.confirm-modal {
+/* The set-up dialogs of the "Add a second step" page take their colours from here. */
+.login-dialogs {
   --panel: #132033; --surface-2: #13263a; --line: var(--login-line); --ink: var(--login-ink); --muted: var(--login-muted);
   --appearance-primary-button: var(--login-green); --appearance-primary-button-ink: #06150e;
   color: var(--ink); font-size: 14px;

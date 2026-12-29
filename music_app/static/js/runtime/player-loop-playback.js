@@ -1234,7 +1234,9 @@ function togglePlayerPlayback(options = {}) {
         const held = getPlayerPlaybackSnapshot();
         if (held.mode !== 'error') return early;
         // The stream died while it waited for the server: answered, it starts by itself at its place.
-        return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
+        return Boolean(await startStreamingTrack(track, {
+          startSeconds: Number(held.currentTime) || 0, restartReason: 'stream lost while it waited for the server',
+        }));
       }
       if (startsAfresh) {
         if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {

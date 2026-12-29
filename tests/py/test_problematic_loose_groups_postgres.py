@@ -794,7 +794,8 @@ def test_live_a_broken_file_is_a_duplicate_while_one_good_copy_lies_beside_it(lo
 
 def test_live_a_broken_file_of_an_album_is_looked_at_again_when_another_album_s_file_arrives(loose_library):
     fixture = loose_library
-    broken = {**fixture.entry("Owner/Shared/02 - Harbor.flac", album="Broken Album"),
+    # No length, as every file without sound: only such a song's stored entry is opened for a read problem.
+    broken = {**fixture.entry("Owner/Shared/02 - Harbor.flac", album="Broken Album"), "duration_seconds": None,
               "audio_read_problem": {"cause": "HeaderNotFoundError", "tags_read": True}}
     good = fixture.entry("Owner/Shared/02 Harbor.flac", album="Good Album")
     _watcher_pass(fixture, active=[broken])
@@ -818,8 +819,10 @@ def test_live_folders_without_a_broken_file_cost_the_broken_file_trigger_no_file
     """Its lookup reads the index of the broken files, never the files of the changed folders."""
     fixture = loose_library
     _watcher_pass(fixture, active=[{**fixture.stray("Strays D", title="01 - Harbor"), "size": 0}])
-    _seed_loose_files(fixture, "Many", 400)
     _assert_read_is_a_full_rebuild(fixture)
+    _seed_loose_files(fixture, "Many", 400)
+    marked = _marked_groups(fixture)  # the new folders, waiting for the background
+    assert "strays d" not in marked
     read = {}
     for named in ("Many%", "Strays D"):
         with isolatedPostgres._connect(fixture.setup_url) as connection:
@@ -833,7 +836,7 @@ def test_live_folders_without_a_broken_file_cost_the_broken_file_trigger_no_file
             connection.execute("select library.mark_broken_files_of_folders(%s, %s)", (folders["roots"], folders["names"]))
             read[len(folders["names"])] = connection.execute(rows).fetchone()["n"] - before
     assert read == {400: 0, 1: 1}
-    assert _marked_groups(fixture) == _named("Strays D")
+    assert _marked_groups(fixture) - marked == _named("Strays D")
 
 
 _COMPANION_TRIGGERS = tuple(f"local_track_files_broken_companion_{event}" for event in ("added", "removed", "changed"))

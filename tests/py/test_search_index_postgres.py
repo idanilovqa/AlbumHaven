@@ -412,7 +412,7 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
         app_ms = {}
         executed_statement = {}
 
-        def run(query, from_rows):
+        def run(query, from_rows, *, keyed_joins_only=False):
             executed = []
 
             class Recording:
@@ -427,6 +427,11 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
                     return getattr(self._connection, name)
 
             with isolatedPostgres._connect(runtime_url) as connection, search_index.answering(from_rows):
+                if keyed_joins_only:
+                    # The planner may then only go through one side row by row: every join that has no key to look
+                    # the other side up by compares pairs, whatever the statistics say.
+                    connection.execute("set enable_hashjoin = off")
+                    connection.execute("set enable_mergejoin = off")
                 # As the app runs it: the statement and the fetch of its rows, with no EXPLAIN around it.
                 started = time.perf_counter()
                 rows = repository._load_search_rows(
@@ -460,6 +465,9 @@ def test_live_a_search_from_the_stored_rows_reads_no_track_and_no_file_at_librar
             for table in _INDEX_TABLE_COLUMNS:
                 connection.execute(f"analyze library.{table}")
         for query in queries:
+            keyed_answer, _, keyed_plan = run(query, True, keyed_joins_only=True)
+            check_steps(query, keyed_plan, "analysed, joins by key only")
+            assert keyed_answer == never_analysed[query], f"{query!r}: another plan, another answer"
             answer, matched, plan = run(query, True)
             check_steps(query, plan, "analysed")
             assert answer == never_analysed[query], f"{query!r}: another plan, another answer"

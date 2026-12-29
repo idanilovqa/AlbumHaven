@@ -74,6 +74,7 @@ from music_app.services.album_separation_postgres import (
     record_edit_tags_keep_together,
 )
 from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
+from music_app.services.emptied_album_choices import follow_renamed_album
 from music_app.services.library import (
     _is_various_artist,
     _album_bucket_metadata,
@@ -3585,6 +3586,9 @@ class PostgresScanCacheAdapter:
                     vacated_album_moves.append((source_album_id, destination_album_id))
                 elif source_album_key in retired_album_keys:
                     retire_vacated_local_albums(connection, [(source_album_id, destination_album_id)])
+            elif source_album_id and source_album_key != destination_album_key:
+                with persistence_stage("renamed_album_choices"):
+                    follow_renamed_album(connection, source_album_id, source_album_key)
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:

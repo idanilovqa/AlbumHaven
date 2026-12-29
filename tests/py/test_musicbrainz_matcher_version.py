@@ -24,7 +24,9 @@ PINNED_VERSION = 19
 # A group's original release (group_original, 0957) is stored for the series lists and decides nothing.
 # 19: orders kept whole, fewer certain short albums, restarted numbers, groups of the album's year, names of untagged
 # files and folders; 0967 queues the albums these can change, so its scope is "named".
-PINNED_FINGERPRINT = "cdb26b48c4f1f4936133e5baca1ed97b3d6bc1e190a885a973b406e2c2371293"
+# Also 19: a joined bonus album's songs in a second edition's folder are a set of their own (0971); no release decision
+# reads the sets.
+PINNED_FINGERPRINT = "47a09226eca064bb63cb7b03aa7871ddefa194f83671d8ce6b94fa977f1c2fb5"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

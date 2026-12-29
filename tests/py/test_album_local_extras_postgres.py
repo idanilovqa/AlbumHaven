@@ -102,6 +102,30 @@ def test_leftover_sets_are_stored_per_album_and_a_repeat_or_an_empty_list_behave
         assert amber["album_key"] in album_leftovers(connection, library_id, [amber["album_key"]])
 
 
+def test_one_folder_keeps_every_set_it_holds_and_only_the_one_that_ends_goes(library):
+    setup_url, library_id, albums = library
+    harbour = albums["Harbour Lights"]
+    key, songs = harbour["album_key"], harbour["tracks"]
+    other = {**_none(harbour, 1, 2), "outcome": "other_edition", "release_mbid": RELEASE, "diagnostic": None,
+             "edition_tracks": [{"track_id": songs[n], "release_disc": 1, "release_position": n + 1,
+                                 "title": f"Song {n + 1}"} for n in (1, 2)]}
+
+    def stored(connection):
+        return [(row["folder"], row["outcome"], row["track_ids"]) for row in album_leftovers(
+            connection, library_id, [key]).get(key, [])]
+
+    extras = ("Harbour Lights/Live", "none", songs[3:5])
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert write_album_leftovers(connection, library_id, {key: [_none(harbour, 3, 4)]}) == (key,)
+        assert write_album_leftovers(connection, library_id, {key: [_none(harbour, 3, 4), other]}) == (key,)
+        assert stored(connection) == [extras, ("Harbour Lights/Live", "other_edition", songs[1:3])]
+        counting = CountingConnection(connection)
+        assert write_album_leftovers(counting, library_id, {key: [_none(harbour, 3, 4), other]}) == ()
+        assert counting.statements <= 2
+        assert write_album_leftovers(connection, library_id, {key: [_none(harbour, 3, 4)]}) == (key,)
+        assert stored(connection) == [extras]
+
+
 def test_the_write_costs_the_same_for_one_album_and_for_many(library):
     setup_url, library_id, albums = library
     others = [albums[f"Other {index:03d}"] for index in range(OTHER_ALBUMS)]

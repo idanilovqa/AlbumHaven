@@ -14,6 +14,7 @@ A cover chosen or given up in the meantime wins: every write requires the state 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+import json
 import logging
 import os
 from pathlib import Path
@@ -73,7 +74,8 @@ _ALBUMS_SQL = f"""
 _LOOKED_SQL = f"""
     update library.local_albums album
     set metadata = album.metadata || jsonb_build_object('emptied_cover_looked_for_at', now())
-    where album.id = %(album_id)s and album.metadata ->> 'cover_revision' = %(cover_revision)s and {_EMPTIED}
+    from jsonb_to_recordset(%(albums)s::jsonb) as looked(album_id bigint, cover_revision text)
+    where album.id = looked.album_id and album.metadata ->> 'cover_revision' = looked.cover_revision and {_EMPTIED}
 """
 
 _COMPLETE_SQL = f"""
@@ -156,18 +158,25 @@ class EmptiedCoverReturn:
         if library is None or library["completed"]:
             return None
         silent = after = 0
-        while not self._stop.is_set():
+        while True:
             with self._connection() as connection:
                 albums = connection.execute(
                     _ALBUMS_SQL, {"library_id": library["id"], "after": after, "limit": BATCH_SIZE},
                 ).fetchall()
+            found, missing = [], []
             for album in albums:
                 if self._stop.is_set():
-                    return None
-                shown, answered = self._look(album)
-                self._brought_back += shown
-                self._left_alone += answered and not shown
-                silent += not answered
+                    break
+                settled, answered = self._look(album)
+                if settled is not None:
+                    found.append((album, settled))
+                elif answered:
+                    missing.append({"album_id": album["id"], "cover_revision": album["cover_revision"]})
+                else:
+                    silent += 1
+            self._record(found, missing)
+            if self._stop.is_set():
+                return None
             if len(albums) < BATCH_SIZE:
                 break
             after = albums[-1]["id"]
@@ -182,42 +191,54 @@ class EmptiedCoverReturn:
         )
         return None
 
-    def _look(self, album: Mapping[str, object]) -> tuple[bool, bool]:
-        """Whether the album's cover is shown again, and whether its folders answered."""
+    def _look(self, album: Mapping[str, object]) -> tuple[dict[str, object] | None, bool]:
+        """What shows the album's cover again, or None, and whether its folders answered. Reads only the disk."""
+        from music_app.services.covers import image_dimensions
+
         ordered = album["selected_covers"] if isinstance(album["selected_covers"], list) else []
-        found, answered = find_chosen_file(
+        cover, answered = find_chosen_file(
             album["track_paths"], str(album["cover_revision"]), self._config.get("IMAGE_EXTENSIONS") or (),
             not_these=[str(cover.get("path") or "") for cover in ordered[1:]],
         )
-        if found is not None:
-            recorded = str(ordered[0].get("path") or "") if ordered else str(album["source_path"] or "")
-            return self._show(album, found, recorded), True
-        if answered:
-            with self._connection() as connection:
-                connection.execute(_LOOKED_SQL, {"album_id": album["id"], "cover_revision": album["cover_revision"]})
-                connection.commit()
-        return False, answered
+        if cover is None:
+            return None, answered
+        width, height = image_dimensions(cover) or (None, None)
+        return {
+            "album_id": album["id"], "shown_path": album["cover_path"],
+            "recorded_path": str(ordered[0].get("path") or "") if ordered else str(album["source_path"] or ""),
+            "cover_path": str(cover), "cover_revision": album["cover_revision"],
+            "local_cover_width": width or None, "local_cover_height": height or None,
+        }, True
 
-    def _show(self, album: Mapping[str, object], cover: Path, recorded: str) -> bool:
-        from music_app.services.covers import image_dimensions
+    def _record(self, found: list[tuple[Mapping[str, object], dict[str, object]]], missing: list[dict[str, object]]) -> None:
+        """Writes one batch's answers on one connection. Each cover shown again commits by itself, so a save of the
+        user's waits for one album at most."""
         from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
         from music_app.services.library_browse_postgres import record_cover_change_in_utility_projections
         from music_app.services.scan_cache_persistence import return_user_cover
 
-        width, height = image_dimensions(cover) or (None, None)
-        with self._connection() as connection:
-            shown = return_user_cover(connection, {
-                "album_id": album["id"], "shown_path": album["cover_path"], "recorded_path": recorded,
-                "cover_path": str(cover), "cover_revision": album["cover_revision"],
-                "local_cover_width": width or None, "local_cover_height": height or None,
-            })
-            connection.commit()
-        if shown:
-            record_cover_change_in_utility_projections(
-                database_url=self._config.get("ALBUM_HAVEN_APP_DATABASE_URL"), track_paths=set(album["track_paths"]),
-            )
-            queue_journaled_relation_drain(self._config)
-        return shown
+        if not found and not missing:
+            return
+        shown_paths: set[str] = set()
+        try:
+            with self._connection() as connection:
+                if missing:
+                    connection.execute(_LOOKED_SQL, {"albums": json.dumps(missing)})
+                    connection.commit()
+                    self._left_alone += len(missing)
+                for album, settled in found:
+                    shown = return_user_cover(connection, settled)
+                    connection.commit()
+                    self._brought_back += shown
+                    self._left_alone += not shown
+                    if shown:
+                        shown_paths.update(album["track_paths"])
+        finally:  # a later album's failure does not hide those already shown again
+            if shown_paths:
+                record_cover_change_in_utility_projections(
+                    database_url=self._config.get("ALBUM_HAVEN_APP_DATABASE_URL"), track_paths=shown_paths,
+                )
+                queue_journaled_relation_drain(self._config)
 
     def _run(self) -> None:
         wait: float | None = FIRST_WAIT_SECONDS

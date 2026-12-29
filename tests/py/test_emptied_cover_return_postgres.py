@@ -405,14 +405,15 @@ def test_live_the_look_costs_what_its_emptied_albums_cost_at_any_library_size(wa
         small=20,
         large=1_000,
         run=run,
-        # Four albums, two brought back: a listing and a picture read each, and the size of the two shown.
-        budgets={"filesystem_enumerations": 4, "open_calls": 6, "stat_calls": 2, "pool_leases": 7,
-                 "leases_held_across_io": 0, "sql_statements": 15, "worker_wakes": 2, "scanned_rows": 500},
+        # Four albums in one batch, two brought back: a listing and a picture read each, and the size of the two
+        # shown. A connection for the library, the batch's read, its writes and the completion, one at a time.
+        budgets={"filesystem_enumerations": 4, "open_calls": 6, "stat_calls": 2, "pool_leases": 4,
+                 "leases_held_across_io": 0, "sql_statements": 14, "worker_wakes": 1, "scanned_rows": 500},
         growth=("sql_statements", 0),
     )
 
 
-def test_live_each_emptied_album_adds_the_same_work_and_no_connection_waits_for_the_disk(
+def test_live_each_batch_takes_two_connections_and_none_waits_for_the_disk(
     watcher_repair_inventory, monkeypatch,
 ):
     fixture = watcher_repair_inventory
@@ -421,9 +422,9 @@ def test_live_each_emptied_album_adds_the_same_work_and_no_connection_waits_for_
         _emptied_library(fixture, emptied, emptied)
         counts = measured[emptied] = _counted_start(fixture, monkeypatch)
         batches = emptied // BATCH_SIZE + 1
-        assert counts.pool_leases == 2 + batches + emptied
+        assert counts.pool_leases == 2 + 2 * batches
         assert counts.filesystem_enumerations == emptied
         assert counts.open_calls == emptied + emptied // 2
         assert counts.leases_held_across_io == 0
     few, many = measured.values()
-    assert many.sql_statements - few.sql_statements == BATCH_SIZE // 2 * (5 + 1) + 1
+    assert many.sql_statements - few.sql_statements == BATCH_SIZE // 2 * 5 + 2

@@ -1146,7 +1146,6 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
         )
         if result['first_gallery_generation'] is None:
             raise RuntimeError('Affected library changes have no gallery publication journal.')
-        note_changed_albums(connection, library_id, result['processed_relation_album_ids'])
         target_generation = None
         if context.get('gallery_generation') is not None:
             start = int(context['gallery_generation'])
@@ -1167,6 +1166,8 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
         change_log = None if target_generation is None else change_log_params(
             library_id, target_generation,
             result['affected_relation_album_ids'], result['affected_relation_album_keys'])
+        if change_log is None:
+            note_changed_albums(connection, library_id, result['affected_relation_album_ids'])
         if baseline_ready:
             with persistence_stage('relation_publication.gallery_membership'):
                 patch_gallery_membership_in_transaction(

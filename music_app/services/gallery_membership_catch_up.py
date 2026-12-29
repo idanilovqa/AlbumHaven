@@ -23,6 +23,8 @@ from threading import Lock
 import time
 from typing import Any
 
+from music_app.services.album_top_updates import NOTE_CHANGED_ALBUMS_CTE
+
 _LOGGER = logging.getLogger(__name__)
 
 CATCH_UP_BATCH_ALBUMS = 250
@@ -91,8 +93,9 @@ def close_coverage_for_an_unlogged_publication(connection: Any) -> None:
 # contract's 125 statements). One row per album id, and the keys that have none (a removed album's) under album
 # id 0; nothing at or below the oldest header, which is never replayed; the log pruned to the oldest header; a
 # library first seen here starts its coverage at the publication's generation, which then follows the oldest
-# header up. The headers are read as the statement starts, before its own patch moves them.
-CHANGE_LOG_CTES = """
+# header up. The headers are read as the statement starts, before its own patch moves them. The Album Tops that
+# follow the library are told of the same albums.
+CHANGE_LOG_CTES = NOTE_CHANGED_ALBUMS_CTE + """,
     change_log_oldest as (
       select min(source_generation) as generation
       from library.gallery_membership_headers

@@ -19,28 +19,34 @@ _ALBUMS_PER_JOB = 500
 _VARIOUS = ("va", "v.a.", "various artists", "various artist", "various")
 
 
+# Queues the changed albums (null: any may have changed) with those already waiting, only when a top could need them.
+# A publication carries this in the statement that writes its change log, whose parameters it shares.
+NOTE_CHANGED_ALBUMS_CTE = f"""
+    album_tops_noted as (
+      insert into ops.background_jobs (kind, dedupe_key, payload, max_attempts)
+      select '{FOLLOW_JOB_KIND}', (%(change_log_library_id)s::bigint)::text,
+             jsonb_build_object('library_id', %(change_log_library_id)s::bigint, 'album_ids',
+               case when cardinality(%(change_log_ids)s::bigint[]) <= {_ALBUMS_PER_JOB}
+                 then to_jsonb(%(change_log_ids)s::bigint[]) end), 5
+      where (%(change_log_ids)s::bigint[] is null or cardinality(%(change_log_ids)s::bigint[]) > 0)
+        and exists (select 1 from app.saved_lists where library_id = %(change_log_library_id)s
+                    and (load_new_albums or album_order in ('year', 'artist')))
+      on conflict (kind, dedupe_key) where state in ('queued', 'retry_wait') and dedupe_key is not null
+      do update set updated_at = now(), payload = jsonb_set(excluded.payload, '{{album_ids}}', case
+        when jsonb_typeof(ops.background_jobs.payload -> 'album_ids') = 'array'
+          and jsonb_typeof(excluded.payload -> 'album_ids') = 'array'
+          and jsonb_array_length(ops.background_jobs.payload -> 'album_ids')
+            + jsonb_array_length(excluded.payload -> 'album_ids') <= {_ALBUMS_PER_JOB}
+        then (ops.background_jobs.payload -> 'album_ids') || (excluded.payload -> 'album_ids')
+        else 'null'::jsonb end)
+      returning 1)"""
+
+
 def note_changed_albums(connection: Any, library_id: int, album_ids: Iterable[int] | None) -> None:
-    """Queues the changed albums (None: any may have changed) with those already waiting. One statement."""
-    changed = None if album_ids is None else sorted({int(value) for value in album_ids} - {0})
-    if changed == []:
-        return
-    if changed is not None and len(changed) > _ALBUMS_PER_JOB:
-        changed = None
-    connection.execute(
-        """insert into ops.background_jobs (kind, dedupe_key, payload, max_attempts)
-           select %(kind)s, %(library)s::text,
-                  jsonb_build_object('library_id', %(library)s::bigint, 'album_ids', to_jsonb(%(albums)s::bigint[])), 5
-           where exists (select 1 from app.saved_lists where library_id = %(library)s
-                         and (load_new_albums or album_order in ('year', 'artist')))
-           on conflict (kind, dedupe_key) where state in ('queued', 'retry_wait') and dedupe_key is not null
-           do update set updated_at = now(), payload = jsonb_set(excluded.payload, '{album_ids}', case
-             when jsonb_typeof(ops.background_jobs.payload -> 'album_ids') = 'array'
-               and jsonb_typeof(excluded.payload -> 'album_ids') = 'array'
-               and jsonb_array_length(ops.background_jobs.payload -> 'album_ids')
-                 + jsonb_array_length(excluded.payload -> 'album_ids') <= %(most)s
-             then (ops.background_jobs.payload -> 'album_ids') || (excluded.payload -> 'album_ids')
-             else 'null'::jsonb end)""",
-        {"kind": FOLLOW_JOB_KIND, "library": library_id, "albums": changed, "most": _ALBUMS_PER_JOB})
+    """The same in a statement of its own, for a change that writes no change log."""
+    connection.execute(f"with {NOTE_CHANGED_ALBUMS_CTE} select 1", {
+        "change_log_library_id": library_id,
+        "change_log_ids": None if album_ids is None else sorted({int(value) for value in album_ids} - {0})})
 
 
 def run_follow_job(context) -> None:

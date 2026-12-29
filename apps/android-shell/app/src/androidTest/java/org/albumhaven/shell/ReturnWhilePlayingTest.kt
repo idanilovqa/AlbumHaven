@@ -106,7 +106,8 @@ class ReturnWhilePlayingTest {
         phone.device.pressBack()
         waitUntil("the app back", 10_000) { app.state == Lifecycle.State.RESUMED }
 
-        // The current song at the phone's own time, at once.
+        // The current song at the phone's own time, at once, and drawn: the page's script can answer before
+        // the page draws its first frame, and a tap then would end the frames checked below without one.
         var now: Shown? = null
         var heard = 0L
         var heardWall = 0L
@@ -117,10 +118,12 @@ class ReturnWhilePlayingTest {
             now = shown(screen)
             val current = playback.state == NativePlaybackState.PLAYING && playback.currentTitle == LONG_TRACK &&
                 now!!.plays(LONG_TRACK) && now!!.within(heard / 1000.0, before = CURRENT_SECONDS, after = CURRENT_SECONDS)
-            if (current) break
+            val drawn = framesSince(screen, returnedWall)
+            if (current && drawn.any { (_, frame) -> frame.plays(LONG_TRACK) }) break
             assertTrue(
                 "${SystemClock.elapsedRealtime() - returned} ms after the return the page shows $now while the phone plays " +
-                    "${playback.currentTitle} at ${playback.positionMs} ms (${playback.state}); limit $CURRENT_WITHIN_MS ms",
+                    "${playback.currentTitle} at ${playback.positionMs} ms (${playback.state}); limit $CURRENT_WITHIN_MS ms; " +
+                    "drawn since the return, by ms after it: $drawn",
                 SystemClock.elapsedRealtime() - returned < CURRENT_WITHIN_MS,
             )
             SystemClock.sleep(50)
@@ -179,7 +182,11 @@ class ReturnWhilePlayingTest {
                 )
             }
         }
-        assertTrue("the page drew $LONG_TRACK after the return: $frames", current > 0)
+        assertTrue(
+            "the page drew $LONG_TRACK between the return and the tap ${tappedWall - returnedWall} ms after it: $frames; " +
+                "drawn since the return, by ms after it: ${framesSince(screen, returnedWall)}",
+            current > 0,
+        )
     }
 
     /**
@@ -319,6 +326,13 @@ class ReturnWhilePlayingTest {
         val shown = phone.js(screen, "window.__ahReturn.shown()") as JSONObject
         return Shown(shown.strings("titles"), shown.getString("time"), shown.strings("rows"), shown.getString("rowTime"))
     }
+
+    /** What each frame drawn from [fromWall] on showed, whenever that changed, by milliseconds after it. */
+    private fun framesSince(screen: Screen, fromWall: Long): List<Pair<Long, Shown>> =
+        (phone.js(screen, "window.__ahReturn.frames.filter((frame) => frame.at >= $fromWall)") as JSONArray).objects().map { frame ->
+            frame.getLong("at") - fromWall to
+                Shown(frame.strings("titles"), frame.getString("time"), frame.strings("rows"), frame.getString("rowTime"))
+        }
 
     private fun JSONObject.strings(name: String) = getJSONArray(name).let { array -> List(array.length()) { array.getString(it) } }
 

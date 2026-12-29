@@ -1,4 +1,4 @@
--- depends on: 0792_album_top_playing_time.sql
+-- depends on: 0754_album_top_playing_time.sql
 -- An Album Top's own order, its position numbers, and loading new albums of its artists. Existing tops keep the
 -- order they have ('original'); no entry is added, removed or moved.
 -- Rollback: drop table if exists app.saved_list_left_out; drop index if exists app.saved_list_items_place_idx;

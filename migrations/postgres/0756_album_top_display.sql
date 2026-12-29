@@ -1,4 +1,4 @@
--- depends on: 0793_album_top_order.sql
+-- depends on: 0755_album_top_order.sql
 -- How an Album Top is shown: its position numbers on the covers, the dark shade behind numbers on covers, and its
 -- albums under their artists when it is sorted by artist. Existing tops look as they did.
 -- `own_place` keeps an entry's place in the order its owner last arranged by hand, so that order can be taken again

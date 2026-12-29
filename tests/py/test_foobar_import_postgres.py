@@ -881,3 +881,29 @@ def test_backward_sync_switched_off_during_a_run_writes_nothing(foobar, monkeypa
     monkeypatch.setattr(foobar_import, "read_foobar_folder", read)
     run(foobar)
     assert not (foobar.folder / foobar_write_back.BACKUP_FOLDER).exists()
+
+
+@pytest.mark.parametrize("becomes", ["gone", "damaged"])
+def test_an_export_that_was_read_never_stops_the_databases_sync(foobar, becomes):
+    add_song(foobar, 0, 2)
+    export = text_export(foobar, "export.tsv", {"path": foobar.paths[1], "play_count": 5})
+    choose(foobar, export, database="too")
+    accept(foobar)
+    if becomes == "gone":
+        export.unlink()
+    else:
+        export.write_text("not an export", encoding="utf-8")
+    foobar.profile.main.execute(f"UPDATE {STATISTICS}_data SET value = ? WHERE key = 1", (statistics(3),))
+    save_foobar(foobar)
+    run(foobar)
+    status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
+    assert (status["error"], played(foobar, 0), played(foobar, 1)) == ("", 3, 5)
+
+
+@pytest.mark.parametrize(("numbers", "files", "names", "echoes", "plays"), [
+    (17, 20, 0, 5, 25), (17, 0, 10, 5, 17), (17, 0, 14, 5, 19), (17, 0, 0, 5, 17), (0, 0, 0, 5, 0)])
+def test_only_foobars_own_record_holds_the_plays_written_back(numbers, files, names, echoes, plays):
+    records = [{"named": False, "record_key": "0" * 16, "play_count": numbers},
+               {"named": False, "record_key": "Q:/old.flac#0", "play_count": files},
+               {"named": True, "record_key": "names:{}", "play_count": names}]
+    assert foobar_import._counted_once(records, echoes) == plays

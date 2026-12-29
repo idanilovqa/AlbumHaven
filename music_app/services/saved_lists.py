@@ -1,9 +1,9 @@
-"""An account's playlists and Album Tops, in Postgres (migration 0790).
+"""An account's playlists and Album Tops, in Postgres (migration 0752).
 
 A playlist's entry is a song; an Album Top's entry is one song of an album, and the album is the one that song is on
 now. Every write notes itself on the live change feed in the same transaction. The caller commits.
 
-An Album Top also has an order (migration 0793). `position` is the order albums were added in; `place` is where an
+An Album Top also has an order (migration 0755). `position` is the order albums were added in; `place` is where an
 entry stands in the order shown, stored so that opening a top reads one page by key and sorts nothing.
 """
 from __future__ import annotations
@@ -111,8 +111,11 @@ def _choose_covers(connection: Any, list_id: int) -> None:
     """Takes the four albums of a top its owner has played most, as its songs' rows count plays, then the first ones
     in its order; those without a cover come last. Only albums that are new or were played since are counted, so an
     album whose songs were split or merged keeps its number until then."""
-    # Whoever changes a top locks it before its entries.
-    connection.execute("select 1 from app.saved_lists where id = %s for update", (list_id,))
+    # Whoever changes a top locks it before its entries. One that is being changed is left for the next listing: a
+    # read never waits for an import.
+    if connection.execute(
+            "select 1 from app.saved_lists where id = %s for update skip locked", (list_id,)).fetchone() is None:
+        return
     connection.execute(
         """update app.saved_list_items items set plays = coalesce(counted.plays, 0)
            from (

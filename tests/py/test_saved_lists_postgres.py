@@ -1,4 +1,4 @@
-"""Playlists and Album Tops against real Postgres (migrations 0790 to 0793 and 0796): a playlist file's songs are found wherever the
+"""Playlists and Album Tops against real Postgres (migrations 0752 to 0756): a playlist file's songs are found wherever the
 library keeps them, each is saved once in the file's order, and an account sees only its own lists. Each test owns
 its account and library. All songs are made up."""
 from __future__ import annotations
@@ -294,7 +294,7 @@ def test_an_album_top_plays_as_long_as_its_albums(db, music):
     assert stored(db, music, top) == (2, whole)
     # A list made before the length counted whole albums.
     db.execute("update app.saved_lists set playing_seconds = 1 where id = %s", (top["id"],))
-    db.execute((Path(__file__).parents[2] / "migrations/postgres/0792_album_top_playing_time.sql").read_text("utf-8"))
+    db.execute((Path(__file__).parents[2] / "migrations/postgres/0754_album_top_playing_time.sql").read_text("utf-8"))
     assert stored(db, music, top) == (2, whole)
     saved_lists.remove_songs(db, top, [dawn[1]])
     assert stored(db, music, top) == (1, 10 * len(letters))

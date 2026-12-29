@@ -1,4 +1,4 @@
--- depends on: 0791_speed_up_playlists_and_album_tops.sql
+-- depends on: 0753_speed_up_playlists_and_album_tops.sql
 -- An Album Top plays as long as its albums do. Lists made before this kept the length of one song per album.
 -- No list or entry changes; the length is only shown.
 -- Rollback: none needed.

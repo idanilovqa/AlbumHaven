@@ -97,7 +97,7 @@ def register(registry: Registry) -> None:
     registry.add_kind(JobKind(FOOBAR_SYNC_JOB_KIND, "integrations", run_foobar_sync_job))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.
     registry.add_kind(JobKind(CATCH_UP_JOB_KIND, "projections", run_catch_up_job))
-    # Album Tops after changed albums (0793): sorted ones are sorted again, those that load new albums take them.
+    # Album Tops after changed albums (0755): sorted ones are sorted again, those that load new albums take them.
     registry.add_kind(JobKind(ALBUM_TOPS_JOB_KIND, "projections", run_album_tops_job))
     # The Problematic Files pass: the backfill when no ready index exists, then every marked album.
     registry.add_kind(JobKind(MAINTENANCE_JOB_KIND, "projections", run_maintenance_job))

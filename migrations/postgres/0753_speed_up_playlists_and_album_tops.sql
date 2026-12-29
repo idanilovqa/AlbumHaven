@@ -1,7 +1,7 @@
--- depends on: 0790_playlists_and_album_tops.sql
+-- depends on: 0752_playlists_and_album_tops.sql
 -- Whole-library playlists open and import fast. No song, file or saved list is lost; a previewed file nobody
 -- answered yet has to be chosen again.
--- Rollback: recreate app.playlist_import_items and local_track_files_basename_idx as 0790 has them, drop index if
+-- Rollback: recreate app.playlist_import_items and local_track_files_basename_idx as 0752 has them, drop index if
 --   exists library.local_track_files_playlist_idx and app.saved_list_items_lost_idx, and drop the two columns added here.
 
 -- How long a playlist plays, kept as songs are added and removed: opening it never adds up its songs.

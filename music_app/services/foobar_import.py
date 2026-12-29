@@ -289,6 +289,8 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
                 continue
             read = _read(source, kind, file, lambda done, total: context.show(step=role, processed=done, total=total))
         except (FoobarFormatError, OSError) as error:
+            if _reads_on_without(source, role, stamp):
+                continue
             if imported and not source[stamp]:
                 raise _AddedFileUnreadable(role, error) from error
             raise
@@ -394,6 +396,8 @@ def _changed_files(source: dict[str, Any]) -> tuple[list[tuple[str, str, Path, s
             file, files = _files_of(source, kind, Path(source[location]), watched=bool(source[stamp]))
             stats = [item.stat() for item in files]
         except OSError as error:
+            if _reads_on_without(source, role, stamp):
+                continue
             if source["imported_at"] and not source[stamp]:
                 raise _AddedFileUnreadable(role, error) from error
             raise
@@ -402,6 +406,11 @@ def _changed_files(source: dict[str, Any]) -> tuple[list[tuple[str, str, Path, s
             found.append((role, source[kind], file, seen, stamp))
             waits |= datetime.now().timestamp() - max(stat.st_mtime for stat in stats) < QUIET_SECONDS
     return found, waits
+
+
+def _reads_on_without(source: dict[str, Any], role: str, stamp: str) -> bool:
+    """Whether a file that cannot be read now is left as it was read before: a statistics file, beside a database."""
+    return role == STATISTICS and bool(source["kind"] and source[stamp])
 
 
 def _files_of(source: dict[str, Any], kind: str, file: Path, *, watched: bool) -> tuple[Path, list[Path]]:

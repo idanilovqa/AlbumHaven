@@ -1,5 +1,5 @@
 """Album Tops follow the library: a top sorted by year or artist is sorted again when its albums' tags change, and a
-top set to load new albums takes those of its artists and their extended families (migration 0793).
+top set to load new albums takes those of its artists and their extended families (migration 0755).
 
 A publication of changed albums queues them in its own transaction, only when a top could need them; the worker then
 reads by key those albums and the tops they concern.

@@ -114,6 +114,10 @@ export class UtilityEditsQueueTab extends BasePage {
     return this.summaryOf(this.kindGroup(kind));
   }
 
+  kindTitle(kind) {
+    return this.kindSummary(kind).locator('.album-track-table__disc-title');
+  }
+
   summaryOf(section) {
     return section.locator(':scope > summary');
   }

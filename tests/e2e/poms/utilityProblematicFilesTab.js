@@ -215,16 +215,6 @@ export class UtilityProblematicFilesTab extends BasePage {
     };
   }
 
-  // A section of the detail that opens and closes ("Move Album"): its header, the parts of it, and what it holds.
-  detailSection(name) {
-    const section = this.mainBody.detail.locator('.utility-detail-section').filter({
-      has: this.page.getByRole('button', { name, exact: true }),
-    });
-    const header = section.getByRole('button', { name, exact: true });
-    return { header, chevron: header.locator('.utility-section-chevron'), title: header.locator('.utility-detail-section-title'),
-      content: section.locator('.utility-section-content') };
-  }
-
   // Tags shown converted or as stored, for an album with encoding repairs.
   get tagDisplayToggle() { return this.page.locator('#utility-problematic-detail [data-toggle-problematic-display-repair]'); }
 

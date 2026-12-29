@@ -390,8 +390,8 @@ const FUNCTIONAL_CASE_COUNT = 504;
 const FUNCTIONAL_SUITES = Object.freeze({
   'gallery-search-visual': { cases: 174, maximumWave: 4 },
   'cover-providers': { cases: 76, maximumWave: 4 },
-  'metadata-mutations': { cases: 114, maximumWave: 3 },
-  'playback-utilities': { cases: 140, maximumWave: 6 },
+  'metadata-mutations': { cases: 115, maximumWave: 3 },
+  'playback-utilities': { cases: 139, maximumWave: 6 },
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every
 // other case, because cases with different environments never share an invocation.

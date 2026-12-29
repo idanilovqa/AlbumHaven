@@ -245,7 +245,7 @@ test('stable requires and records its complete pipeline; sandbox records none', 
 const TREE = 'd'.repeat(40);
 const HEAD = 'e'.repeat(40);
 const PHONE_TESTS = { runId: 100, commit: COMMIT, url: 'https://example.test/run/100' };
-const NO_PHONE_TESTS = { missing: 'Android Instrumentation (API 36 battery) (failure in run 100)' };
+const NO_PHONE_TESTS = { missing: 'Android Instrumentation (API 36 battery) (failed in run 100)' };
 
 // The release commit with a base parent of another tree and the merged head, which holds the same tree unless told otherwise.
 async function findPhoneTests({ runs = {}, jobs = () => pipelineJobs(), headTree = TREE }) {
@@ -277,8 +277,8 @@ test('a forced promotion names every phone job without a success, the sixth incl
   assert.equal(LEGS.length, 6);
   const runs = { [COMMIT]: [pipelineRun({ event: 'push' })] };
   for (const name of LEGS) {
-    for (const conclusion of ['failure', 'skipped', 'cancelled']) {
-      assert.deepEqual(await findPhoneTests({ runs, jobs: () => pipelineJobs({ [name]: conclusion }) }), { missing: `${name} (${conclusion} in run 100)` });
+    for (const [conclusion, said] of [['failure', 'failed'], ['skipped', 'skipped'], ['cancelled', 'cancelled']]) {
+      assert.deepEqual(await findPhoneTests({ runs, jobs: () => pipelineJobs({ [name]: conclusion }) }), { missing: `${name} (${said} in run 100)` });
     }
     assert.deepEqual(await findPhoneTests({ runs, jobs: () => pipelineJobs({ [name]: null }) }), { missing: `${name} (not finished in run 100)` });
     assert.deepEqual(await findPhoneTests({ runs, jobs: () => pipelineJobs().filter((job) => job.name !== name) }), { missing: `${name} (not in run 100)` });
@@ -294,7 +294,7 @@ test('a forced promotion names every phone job without a success, the sixth incl
   const again = (first, second) => pipelineJobs().filter((job) => job.name !== LEGS[5])
     .concat({ name: LEGS[5], conclusion: second, run_attempt: 2 }, { name: LEGS[5], conclusion: first, run_attempt: 1 });
   assert.equal((await findPhoneTests({ runs, jobs: () => again('failure', 'success') })).runId, 100);
-  assert.match((await findPhoneTests({ runs, jobs: () => again('success', 'failure') })).missing, /real server return\) \(failure in run 100\)/);
+  assert.match((await findPhoneTests({ runs, jobs: () => again('success', 'failure') })).missing, /real server return\) \(failed in run 100\)/);
 });
 
 function forcedInput(overrides = {}) {
@@ -336,9 +336,14 @@ test('Android Auto Stable may force a release merged without a passed pipeline, 
   const reason = `${promotion.AUTO_STABLE_FORCE_PREFIX}v0.12.3: #252 merged without a passed PR Gates pipeline`;
   assert.deepEqual(promotion.forcedGateFor('stable', forcedInput({ ...bot, reason })),
     { ciGate: 'forced-main-release', forceReason: reason, smokeRunId: 11, phoneTests: { runId: 100, commit: COMMIT } });
-  // It never publishes an app whose phone tests nobody saw pass, and its refusal names the missing job.
-  assert.throws(() => promotion.forcedGateFor('stable', forcedInput({ ...bot, reason, phoneTests: NO_PHONE_TESTS })),
-    /no PR Gates run proves these phone jobs for the release commit: Android Instrumentation \(API 36 battery\) \(failure in run 100\)/);
+  // It never publishes an app whose phone tests nobody saw pass. Its refusal says which test is missing and that a
+  // repeat needs no new pull request.
+  assert.throws(() => promotion.forcedGateFor('stable', forcedInput({ ...bot, reason, phoneTests: NO_PHONE_TESTS })), {
+    message: 'The Android app of this release is not published yet. All six phone tests must first pass on the '
+      + "release's files. Still missing: Android Instrumentation (API 36 battery) (failed in run 100). If a test failed "
+      + 'by chance, repeat its job in that run, then start Android Auto Stable again with the release tag: no new pull '
+      + 'request is needed. If the app is at fault, the fix needs a new pull request.',
+  });
   for (const patch of [
     { ...bot, reason: '#252 admin-merged' },
     { actor: 'github-actions[bot]', triggeringActor: 'collaborator', reason },

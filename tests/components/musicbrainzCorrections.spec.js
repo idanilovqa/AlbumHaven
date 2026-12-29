@@ -1380,9 +1380,9 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
     await expect(saving).toHaveAttribute('aria-busy', 'true');
     expect(await saving.evaluate((row) => {
       const over = getComputedStyle(row, '::after');
-      const box = row.getBoundingClientRect();
-      return [over.content, over.position, Math.round(parseFloat(over.width) - box.width), Math.round(parseFloat(over.height) - box.height)];
-    }), 'the word covers its row exactly').toEqual(['"Saving"', 'absolute', 0, 0]);
+      // Inside the row's own border: its dividing line to the next row stays in sight.
+      return [over.content, over.position, Math.round(parseFloat(over.width) - row.clientWidth), Math.round(parseFloat(over.height) - row.clientHeight)];
+    }), 'the word covers its row up to the dividing line').toEqual(['"Saving"', 'absolute', 0, 0]);
     expect(await boxes()).toEqual(plain);
     // A click on it neither decides nor selects it, and the wheel over it still scrolls the queue.
     const box = await saving.boundingBox();

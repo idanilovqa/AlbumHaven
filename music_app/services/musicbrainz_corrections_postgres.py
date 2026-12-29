@@ -52,7 +52,6 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 )
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
-from music_app.services.musicbrainz_tag_edit_choice import apply_song_answers, waiting_song_answers
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
 from music_app.services.postgres_connections import pooled_connection
@@ -3024,6 +3023,9 @@ class MusicBrainzCorrectionsPostgresRepository:
     def _apply_song_answers(connection: Any, now: datetime) -> None:
         """What finished saves said of their songs' artists, before the albums are compared. One that fails waits for
         the next refresh and holds back no other."""
+        # Here: an unlink reaches the look up queue, which reads this module.
+        from music_app.services.musicbrainz_tag_edit_choice import apply_song_answers, waiting_song_answers
+
         with _transaction(connection):
             waiting = waiting_song_answers(connection, REFRESH_BATCH_MARKS)
         for intent_id in waiting:

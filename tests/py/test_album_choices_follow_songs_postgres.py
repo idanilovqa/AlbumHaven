@@ -437,7 +437,7 @@ def test_every_kind_of_the_list_is_tried_here():
 
 # What a new album does not get when the songs went to several: each is matched again by itself, and the tags took the
 # album apart.
-_ENDS_WITH_A_SPLIT = {"release picked by hand", "release unlinked", "MusicBrainz lacks it", "kept together"}
+_ENDS_WITH_A_SPLIT = {"release picked by hand", "MusicBrainz lacks it", "kept together"}
 # One of the new albums gets it: the one with the song, with the disc, or with the most songs.
 _OF_ONE_ALBUM = {"tag exception on a song", "folder named for a move", "disc rating", "another album is its version"}
 
@@ -459,9 +459,8 @@ def test_live_each_of_two_albums_gets_the_choices_about_the_whole_album(watcher_
     assert set(_lost(fixture, one, kinds)) == ended | ({"another album is its version"} & set(kinds)), (
         "both hold one song, so the other album is a version of the first by name")
     assert set(_lost(fixture, other, kinds)) == ended | (_OF_ONE_ALBUM - {"another album is its version"}) & set(kinds)
-    unlink = "MusicBrainz unlink, " if held == "unlinked" else ""
     assert sorted(_dropped(fixture)) == sorted([
-        f'{unlink}"missing from MusicBrainz" mark, "keep together" mark dropped: no single album took its files.',
+        '"missing from MusicBrainz" mark, "keep together" mark dropped: no single album took its files.',
         "Separate release mark dropped: the album's name changed."])
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         jobs = connection.execute("""select state from ops.metadata_enrichment_jobs

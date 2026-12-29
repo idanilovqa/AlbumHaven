@@ -1,0 +1,104 @@
+"""The stored state of a loose track's change (0961): its short key, the states' names for it, and the writes of many
+changes that tell the states' totals once for the whole statement.
+
+A key has a letter for each thing the state is read from: (c)ertain or (r)eview; the decision, (a)pproved or (u)ndone;
+(w)ritten; (f)ailed, its last write; (l)eft the queue, as the refresh marks it. A dash stands for none.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from itertools import product
+from typing import Any
+
+from psycopg.rows import dict_row
+
+from music_app.services import edits_queue_states as states
+
+CHANGES = "library.local_track_musicbrainz_corrections"
+
+
+def _state_of(key: str) -> str | None:
+    """The section the states' totals count the key under, as library.loose_track_state tells it; None: nowhere."""
+    certain, decision, written, failed, left = key[0] == "c", key[1], key[2] == "w", key[3] == "f", key[4] == "l"
+    if decision == "u" or written:
+        return None if left else states.UNDONE if decision == "u" else states.WRITTEN
+    if decision == "a":
+        state = ((states.FAILED_CHOSEN if failed else states.CHOSEN) if certain
+                 else states.FAILED_APPROVED if failed else states.APPROVED)
+    elif certain:
+        state = states.FAILED_APPLIED if failed else states.APPLIED
+    else:
+        return None if left else states.PENDING
+    return states.left_section(state) if left else state
+
+
+STATE_OF_KEY = {key: _state_of(key) for key in map("".join, product("cr", "-au", "-w", "-f", "-l"))}
+
+
+def keys_of(stored: Iterable[str]) -> list[str]:
+    """The keys of the ``stored`` states."""
+    wanted = set(stored)
+    return [key for key, state in STATE_OF_KEY.items() if state in wanted]
+
+
+def listed_keys(section: str | None = None) -> list[str]:
+    """The keys of the changes a queue without a filter lists, of its ``section`` or of both."""
+    return keys_of(state for state, of in states.SECTION_OF.items() if section in (None, of))
+
+
+# While a transaction's setting says "statement", the statement counts its changes itself and the table's trigger lets
+# them pass. Both ask the same setting, so each change is counted once, whoever sets it or forgets to.
+_COUNTS = "album_haven.loose_counts"
+_COUNTED = f"""counted as (
+      insert into library.musicbrainz_correction_state_counts
+        (library_id, section, grouping, leaves_at, album_count, row_count)
+      select library_id, section, 'loose_track', leaves_at, sum(moved), sum(moved)
+      from (select library_id, library.loose_track_state(state_key) as section, leaves_at, moved
+            from (select library_id, key_before as state_key, leaves_before as leaves_at, -count(*) as moved
+                  from written group by 1, 2, 3
+                  union all
+                  select library_id, state_key, leaves_at, count(*) from written group by 1, 2, 3) keys) changed
+      where section <> 'state_gone' and current_setting('{_COUNTS}', true) = 'statement'
+      group by library_id, section, leaves_at having sum(moved) <> 0
+    )"""
+
+
+def many_changes_sql(ctes: str, *, sets: str, source: str, where: str,
+                     result: str = "select count(*) as written from written") -> str:
+    """The update, for write_many, that ``sets`` the ``changes`` which meet ``where`` with ``source`` (names of ``ctes``,
+    a WITH list). Its one row: ``result``, of the changes ``written``.
+
+    The rows are locked first, by track and field: the order in which every writer of several changes takes them. So no
+    two wait for each other, and the key a change leaves is the one it has when it is written."""
+    return f"""{ctes}, held as materialized (
+      select changes.library_id, changes.track_id, changes.field, changes.state_key, changes.leaves_at
+      from {source}, {CHANGES} changes where {where}
+      order by changes.track_id, changes.field
+      for no key update of changes
+    ), written as (
+      update {CHANGES} changes set {sets}
+      from held
+      where changes.library_id = held.library_id and changes.track_id = held.track_id and changes.field = held.field
+      returning changes.library_id, changes.track_id, changes.state_key, changes.leaves_at,
+                held.state_key as key_before, held.leaves_at as leaves_before
+    ), {_COUNTED}
+    {result}
+"""
+
+
+def write_many(connection: Any, statement: str, params: Mapping[str, object]) -> dict[str, object]:
+    """The one row of many_changes_sql's ``statement``, whose changes are told to the totals once. The setting ends with
+    the statement; an error ends it with the transaction, which must be open."""
+    with connection.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(f"select set_config('{_COUNTS}', 'statement', true)")
+        row = cursor.execute(statement, params).fetchone()
+        cursor.execute(f"select set_config('{_COUNTS}', '', true)")
+    return row
+
+
+# Before a statement that writes several changes of one track: they are locked in the same order. The condition is read
+# before any row, so the locks are taken even where that statement finds nothing to write.
+HOLD_TRACK_SQL = f"""with held as materialized (
+      select 1 from {CHANGES} where library_id = %(library_id)s and track_id = %(track_id)s order by field for update
+    )"""
+HELD_SQL = "(select count(*) from held) >= 0"

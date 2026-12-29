@@ -16,7 +16,7 @@ from music_app.services.musicbrainz_corrections_postgres import (
     _row_mapping)
 from music_app.services.musicbrainz_loose_track_edits import KEY_PREFIX, KIND, queue_item
 from music_app.services.musicbrainz_loose_track_edits_postgres import (
-    _CHANGES, _LISTED_NOW, _NO_FILTER, _STATE_SQL, filtered_page_sql, loose_filter)
+    _CHANGES, _LISTED_NOW, _STATE_SQL, loose_params, next_tracks_sql)
 
 SECTIONS = ("review", "applied")
 # A place: the stored artist, title and key. The start of the list stands before every one of them.
@@ -84,19 +84,8 @@ _FILTERED_ALBUMS_SQL = _albums_sql(f"""
 _LOOSE_KEY = f"""('{KEY_PREFIX}' || changes.track_id::text) collate "C\""""
 _LOOSE_ORDER = ("changes.flat_artist", "changes.flat_title", _LOOSE_KEY)
 _LOOSE_AFTER = f"({', '.join(_LOOSE_ORDER)}) > (%(after_artist)s, %(after_title)s, %(after_key)s)"
-_LOOSE_TRACKS = f"""
-      select changes.library_id, changes.flat_artist, changes.flat_title, {_LOOSE_KEY}, changes.track_id
-      from active_library
-      join {_CHANGES} changes on changes.library_id = active_library.library_id
-      where changes.leaves_at > %(now)s and {_LOOSE_AFTER}
-      group by changes.library_id, {', '.join(_LOOSE_ORDER)}, changes.track_id
-      order by {', '.join(_LOOSE_ORDER)}
-      limit %(limit)s"""
-
-
-def _loose_sql(tracks: str) -> str:
-    return _active_library_cte() + f"""
-    , page as materialized ({tracks}
+_LOOSE_SQL = _active_library_cte() + f"""
+    , page as materialized ({next_tracks_sql(_LOOSE_ORDER, _LOOSE_AFTER, section=False)}
     )
     select page.track_id, page.flat_artist, page.flat_title, listed.queue_section as section, matches.compared_title,
            matches.compared_artist, matches.compared_album, matches.observed_at as asked_at, listed.changes
@@ -113,10 +102,6 @@ def _loose_sql(tracks: str) -> str:
       group by changes.queue_section
     ) listed;
 """
-
-
-_LOOSE_SQL = _loose_sql(_LOOSE_TRACKS)
-_FILTERED_LOOSE_SQL = _loose_sql(filtered_page_sql(_LOOSE_ORDER, _LOOSE_AFTER, section=False))
 _THROUGH_SQL = _active_library_cte() + f"""
     select 1 from library.local_album_musicbrainz_correction_groups groups
     where {_LISTED} and groups.album_key = %(through)s and ({_PLACE}) > (%(artist)s, %(title)s, %(key)s) limit 1;
@@ -135,14 +120,14 @@ class EditsQueueFlatPages(MusicBrainzCorrectionsPostgresRepository):
         place: Place = tuple(after["place"]) if after else _START
         params = {"after_artist": place[0], "after_title": place[1], "after_key": place[2], "now": now,
                   "moved_at": after["moved_at"] if after else None, "moved_key": after["moved_key"] if after else "",
-                  "limit": int(limit) + 1, **(_NO_FILTER if queue_filter is None else loose_filter(queue_filter))}
+                  "limit": int(limit) + 1, **(queue_filter.params if queue_filter else {}), **loose_params(queue_filter)}
         kinds = None if queue_filter is None else queue_filter.kinds
         statement, wanted = _page_statement(queue_filter)
         with self._connect_for_page(self._database_url) as connection:
             read = [_row_mapping(row) for row in connection.execute(
                 _ALBUMS_SQL if queue_filter is None else _FILTERED_ALBUMS_SQL, params).fetchall()]
             loose = [_row_mapping(row) for row in connection.execute(
-                _LOOSE_SQL if queue_filter is None else _FILTERED_LOOSE_SQL, params).fetchall()] \
+                _LOOSE_SQL, params).fetchall()] \
                 if kinds is None or KIND in kinds else []
             following = {_place(row, row["album_key"]): row["row_count"] for row in read if row["origin"] == "next"}
             tracks: dict[Place, list[Mapping[str, object]]] = {}

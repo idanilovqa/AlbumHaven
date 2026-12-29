@@ -1,7 +1,7 @@
 """The stored side of the Edits Queue's Loose Tracks rows (0939): counts, pages, decisions and the writer's list.
 
 Every read is keyed by the active library and reads one of the table's two indexes: the queue's
-(library, section, artist and title, track) or the writer's (library, track). Nothing reads the library's tracks.
+(library, section, state, artist and title, track) or the writer's (library, track). Nothing reads the library's tracks.
 """
 from __future__ import annotations
 
@@ -11,44 +11,40 @@ from typing import Any
 
 from psycopg.rows import dict_row
 
-from music_app.services import edits_queue_states as states
 from music_app.services.edits_queue_states import QueueFilter
+from music_app.services.loose_track_states import (
+    CHANGES as _CHANGES, HELD_SQL, HOLD_TRACK_SQL, keys_of, listed_keys, many_changes_sql, write_many)
 from music_app.services.musicbrainz_corrections_postgres import _WRITES_AUTOMATIC_SQL, leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_track_edits import KIND, album_written
 from music_app.services.postgres_connections import leased_connection
 
-_CHANGES = "library.local_track_musicbrainz_corrections"
 # A row's state as the queue shows it. A written change reads "applied" like one shown only: its Undo is the same
 # button, and the writer puts the old value back.
 _STATE_SQL = """case when changes.decision = 'undone' then 'undone'
                      when changes.written_at is not null or changes.state = 'certain' then 'applied'
                      when changes.decision = 'approved' then 'approved'
                      else 'pending' end"""
-# A change's stored state (0961) is its row's own column, kept by the database: the state as the albums' changes store
-# theirs, or, once the refresh has marked the row as having left the queue (leaves_at '-infinity'), its state's section
-# for those still to be written. So a filtered read takes its rows by index, and never meets the ones that left.
-_IN_QUEUE = f"""(changes.leaves_at > %(now)s or left(changes.stored_state, {len(states.LEFT_PREFIX)}) = '{states.LEFT_PREFIX}'
-         or changes.stored_state = any(%(states_left)s::text[]))"""
-# Whether the queue lists a change: of a filter's states (``loose_states``: QueueFilter.stored), in the queue or left it
-# and still to be written; without a filter, every state's in the queue.
-_LISTED_NOW = f"""(case when %(loose_states)s::text[] is null then changes.leaves_at > %(now)s
-              else changes.stored_state = any(%(loose_states)s::text[]) and {_IN_QUEUE} end)"""
-_NO_FILTER = {"loose_states": None, "states_left": []}
+# A change's stored state (0961) is its row's own key, kept by the database. Once the refresh has marked the row as
+# having left the queue, the key says so: a read takes its rows by index, and never meets the ones that left.
+_IN_QUEUE = """(changes.leaves_at > %(now)s or right(changes.state_key, 1) = 'l'
+         or changes.state_key = any(%(loose_left)s::text[]))"""
+# Whether the queue lists a change: one of ``loose_keys``, in the queue or left it and still to be written.
+_LISTED_NOW = f"(changes.state_key = any(%(loose_keys)s::text[]) and {_IN_QUEUE})"
 
 
-def filtered_page_sql(order: tuple[str, ...], after: str, *, section: bool) -> str:
-    """A filtered page's tracks: the next ones of each wanted state by that state's own index, then the first of them
+def next_tracks_sql(order: tuple[str, ...], after: str, *, section: bool) -> str:
+    """A page's tracks: the next ones of each wanted key by the index that begins with it, then the first of them
     all. ``order``: the page's order before the track, columns of ``changes``; ``after``: its place condition."""
     columns = ("changes.library_id", *order, "changes.track_id")
     places = [str(place) for place in range(1, len(columns) + 1)]
     return f"""
       select found.* from active_library
-      cross join unnest(%(loose_states)s::text[]) as wanted(state)
+      cross join unnest(%(loose_keys)s::text[]) as wanted(key)
       cross join lateral (
         select {", ".join(columns)}
         from {_CHANGES} changes
-        where changes.library_id = active_library.library_id and changes.stored_state = wanted.state
+        where changes.library_id = active_library.library_id and changes.state_key = wanted.key
           {"and changes.queue_section = %(section)s" if section else ""} and {_IN_QUEUE} and {after}
         group by {", ".join(columns)}
         order by {", ".join(columns[1:])}
@@ -75,20 +71,10 @@ _COUNTS_SQL = _active_library_cte() + f"""
 # The page's tracks first, in the order of the queue's index; then each one's changes of the section by its key.
 _PAGE_AFTER = """(%(after_title)s::text is null
                or (changes.sort_title, changes.track_id) > (%(after_title)s, %(after_track)s))"""
-_PAGE_TRACKS = f"""
-      select changes.library_id, changes.sort_title, changes.track_id
-      from active_library
-      join {_CHANGES} changes on changes.library_id = active_library.library_id
-      where changes.queue_section = %(section)s and changes.leaves_at > %(now)s and {_PAGE_AFTER}
-      group by changes.library_id, changes.sort_title, changes.track_id
-      order by changes.sort_title, changes.track_id
-      limit %(limit)s"""
 
 
-def _page_sql(tracks: str) -> str:
-    return _active_library_cte() + f"""
-    , page as materialized (
-{tracks}
+_PAGE_SQL = _active_library_cte() + f"""
+    , page as materialized ({next_tracks_sql(("changes.sort_title",), _PAGE_AFTER, section=True)}
     )
     select page.library_id, page.track_id, page.sort_title, matches.compared_title, matches.compared_artist,
            matches.compared_album, matches.observed_at as asked_at, listed.changes
@@ -106,52 +92,51 @@ def _page_sql(tracks: str) -> str:
     ) listed
     order by page.sort_title, page.track_id
 """
-
-
-_PAGE_SQL = _page_sql(_PAGE_TRACKS)
-_FILTERED_PAGE_SQL = _page_sql(filtered_page_sql(("changes.sort_title",), _PAGE_AFTER, section=True))
 _LEAVES = leaving_hour_sql("%(now)s::timestamptz")
 # The decision's effect on a row in one of the states it may decide: an approval or its withdrawal leaves the row
 # where it is; an Undo ends it (it leaves with the applied rows) and, of a written change, owes the file its old value.
-_DECIDE = f"""update {_CHANGES} changes
-    set decision = %(decision)s, decided_at = %(now)s, decided_by_account_id = %(account_id)s,
+_DECIDE = f"""
+        decision = %(decision)s, decided_at = %(now)s, decided_by_account_id = %(account_id)s,
         leaves_at = case when %(decision)s = 'undone' then {_LEAVES} else changes.leaves_at end
 """
-# The picked rows are a page at most, computed once and each joined by the table's key.
-_DECIDE_PICKED_SQL = _active_library_cte() + f""",
+# The picked rows are a page at most, computed once and each joined by the table's key; a single one is named itself.
+_PICKED_SQL = _active_library_cte() + """,
     picked as materialized (
       select * from unnest(%(track_ids)s::bigint[], %(fields)s::text[], %(current_values)s::text[],
                            %(proposed_values)s::text[])
         as named(track_id, field, current_value, proposed_value)
+    )"""
+_IS_CHANGE_SQL = f"""changes.library_id = active_library.library_id and changes.track_id = {{track_id}}
+      and changes.field = {{field}}
+      and changes.current_value = {{current_value}} and changes.proposed_value = {{proposed_value}}
+      and {_STATE_SQL} = any(%(from_states)s::text[])"""
+_IS_PICKED_SQL = _IS_CHANGE_SQL.format(**{name: f"picked.{name}" for name in ("track_id", "field", "current_value",
+                                                                             "proposed_value")})
+_IS_THE_ONE_SQL = _IS_CHANGE_SQL.format(track_id="(%(track_ids)s::bigint[])[1]", **{
+    name: f"(%({name}s)s::text[])[1]" for name in ("field", "current_value", "proposed_value")})
+
+
+def _picked_writes(sets: str, *, only: str = "true") -> tuple[str, str]:
+    """The update that ``sets`` the picked changes which meet ``only``: of one, and of many for write_many. Each tells
+    how many were ``written``."""
+    return (f"""{_active_library_cte()}, written as (
+      update {_CHANGES} changes set {sets}
+      from active_library where {_IS_THE_ONE_SQL} and {only}
+      returning 1
     )
-    {_DECIDE}
-    from active_library, picked
-    where changes.library_id = active_library.library_id and changes.track_id = picked.track_id
-      and changes.field = picked.field
-      and changes.current_value = picked.current_value and changes.proposed_value = picked.proposed_value
-      and changes.leaves_at > %(now)s and {_STATE_SQL} = any(%(from_states)s::text[])
-    returning changes.track_id
-"""
+    select count(*) as written from written
+""", many_changes_sql(_PICKED_SQL, sets=sets, source="active_library, picked", where=f"{_IS_PICKED_SQL} and {only}"))
+
+
+_DECIDE_ONE_SQL, _DECIDE_PICKED_SQL = _picked_writes(_DECIDE, only="changes.leaves_at > %(now)s")
 # Redo of the picked ones: a certain change is applied again and one that waited is approved, whenever it had left the
 # queue. Where the old value is already back in the file, the write starts anew; where it is still owed, it no longer is.
-_REDO_PICKED_SQL = _active_library_cte() + f""",
-    picked as materialized (
-      select * from unnest(%(track_ids)s::bigint[], %(fields)s::text[], %(current_values)s::text[],
-                           %(proposed_values)s::text[])
-        as named(track_id, field, current_value, proposed_value)
-    )
-    update {_CHANGES} changes
-    set decision = case when changes.state = 'review' then 'approved' end, decided_at = %(now)s,
+_REDO_ONE_SQL, _REDO_PICKED_SQL = _picked_writes(f"""
+        decision = case when changes.state = 'review' then 'approved' end, decided_at = %(now)s,
         decided_by_account_id = %(account_id)s,
         written_at = case when changes.put_back_at is null then changes.written_at end, put_back_at = null,
         leaves_at = case when changes.state = 'certain' or (changes.written_at is not null and changes.put_back_at is null)
-                         then {_LEAVES} else 'infinity' end
-    from active_library, picked
-    where changes.library_id = active_library.library_id and changes.track_id = picked.track_id
-      and changes.field = picked.field and changes.current_value = picked.current_value
-      and changes.proposed_value = picked.proposed_value and {_STATE_SQL} = any(%(from_states)s::text[])
-    returning changes.track_id
-"""
+                         then {_LEAVES} else 'infinity' end""")
 # Whether a selection's run (rests) decides a change: with rests, one that follows the loose tracks' place.
 _IN_RESTS_SQL = f"""(%(rests)s::jsonb is null or exists (
           select 1 from jsonb_to_recordset(%(rests)s::jsonb)
@@ -160,7 +145,7 @@ _IN_RESTS_SQL = f"""(%(rests)s::jsonb is null or exists (
             and (changes.sort_title, changes.track_id) > (rest.after_title, rest.after_track)))"""
 # Their next tracks after ``after``, by the table's key: what they list is decided where its state allows
 # and the track was not asked again after ``started_at``, nor, of a selection's rest, decided after it.
-DECIDE_NEXT_TRACKS_SQL = f"""
+DECIDE_NEXT_TRACKS_SQL = many_changes_sql(f"""
     with page as materialized (
       select changes.track_id from {_CHANGES} changes
       where changes.library_id = %(library_id)s and changes.track_id > %(after)s
@@ -184,23 +169,14 @@ DECIDE_NEXT_TRACKS_SQL = f"""
           and changes.queue_section = any(%(sections)s::text[]) and {_LISTED_NOW}
           and {_IN_RESTS_SQL} offset 0
       ) own
-    ), decided as (
-      {_DECIDE}
-      from listed
-      where listed.decidable and changes.library_id = %(library_id)s and changes.track_id = listed.track_id
-        and changes.field = listed.field
-      returning changes.track_id
-    )
-    select (select max(track_id) from page) as last_track_id, (select count(*) from page) as tracks,
-           (select count(*) from decided) as decided
-"""
-_CLEAR_SQL = _active_library_cte() + f"""
-    update {_CHANGES} changes set leaves_at = %(now)s
-    from active_library
-    where changes.library_id = active_library.library_id and changes.queue_section = 'applied'
-      and changes.leaves_at > %(now)s
-    returning changes.track_id
-"""
+    )""", sets=_DECIDE, source="listed",
+    where=f"""listed.decidable and changes.library_id = %(library_id)s and changes.track_id = listed.track_id
+        and changes.field = listed.field and {_STATE_SQL} = any(%(from_states)s::text[])""",
+    result="""select (select max(track_id) from page) as last_track_id, (select count(*) from page) as tracks,
+           (select count(*) from written) as decided""")
+_CLEAR_SQL = many_changes_sql(_active_library_cte(), sets="leaves_at = %(now)s", source="active_library",
+                              where="""changes.library_id = active_library.library_id and changes.queue_section = 'applied'
+      and changes.leaves_at > %(now)s""")
 # The tracks the writer owes a tag, each with all it is owed and its live file, by track; a page at a time.
 _DUE_SQL = _active_library_cte() + f"""
     , owed as materialized (
@@ -233,7 +209,7 @@ _DUE_SQL = _active_library_cte() + f"""
 """
 # An old value put back while its change was redone: the file no longer has the new one, so its write is owed again.
 _REDONE_MEANWHILE = "(done.put_back and changes.decision is distinct from 'undone' and changes.written_at is not null)"
-_WRITTEN_SQL = f"""
+_WRITTEN_SQL = f"""{HOLD_TRACK_SQL}
     update {_CHANGES} changes
     set written_at = case when {_REDONE_MEANWHILE} then null when done.put_back then changes.written_at else %(now)s end,
         write_failed_at = null,
@@ -244,13 +220,13 @@ _WRITTEN_SQL = f"""
     where changes.library_id = %(library_id)s and changes.track_id = %(track_id)s and changes.field = done.field
       and (changes.pending_write is not null and (changes.pending_write = 'put_back') = done.put_back
            or {_REDONE_MEANWHILE})
-      and changes.proposed_value = done.proposed_value
+      and changes.proposed_value = done.proposed_value and {HELD_SQL}
 """
 # A file that could not be saved: the changes it is still owed.
-_FAILED_SQL = f"""
+_FAILED_SQL = f"""{HOLD_TRACK_SQL}
     update {_CHANGES} changes set write_failed_at = %(now)s
     where changes.library_id = %(library_id)s and changes.track_id = %(track_id)s and changes.pending_write is not null
-      and changes.field = any(%(fields)s::text[])
+      and changes.field = any(%(fields)s::text[]) and {HELD_SQL}
 """
 # With the file's stored scan entry, which every scan and save reads: while its album tag equals it, the file stays loose.
 _KEPT_LOOSE = "'{scan_cache,file_entry,kept_loose_album}'"
@@ -264,9 +240,11 @@ _KEEP_LOOSE_NO_MORE_SQL = f"""
 """
 
 
-def loose_filter(queue_filter: QueueFilter) -> dict[str, object]:
-    """The filter's parameters with the loose changes' own (``loose_states``)."""
-    return {**queue_filter.params, "loose_states": queue_filter.stored()}
+def loose_params(queue_filter: QueueFilter | None, section: str | None = None) -> dict[str, object]:
+    """The keys of the loose changes the queue lists, of its ``section`` or of both: every one, or a filter's."""
+    if queue_filter is None:
+        return {"loose_keys": listed_keys(section), "loose_left": []}
+    return {"loose_keys": keys_of(queue_filter.stored(section)), "loose_left": keys_of(queue_filter.left)}
 
 
 class LooseTrackEdits:
@@ -280,6 +258,10 @@ class LooseTrackEdits:
             with connection.cursor(row_factory=dict_row) as cursor:
                 return [dict(row) for row in cursor.execute(sql, params).fetchall()]
 
+    def _write_many(self, statement: str, params: Mapping[str, object]) -> int:
+        with self._connect(self._database_url) as connection:
+            return int(write_many(connection, statement, params)["written"])
+
     def counts(self, *, now: datetime) -> tuple[dict[str, tuple[int, int]], int]:
         """How many loose tracks and changes each section lists, and how many changes Write to files writes now."""
         counted = self._rows(_COUNTS_SQL, {"now": now, "may_write": self._may_write})
@@ -290,10 +272,10 @@ class LooseTrackEdits:
              queue_filter: QueueFilter | None = None) -> tuple[list[dict[str, object]], bool]:
         """The section's next tracks in artist and title order after ``after`` (sort title, track), at most
         ``limit``, each with its ``changes`` of the section, and whether more follow; of ``queue_filter`` alone."""
-        rows = self._rows(_PAGE_SQL if queue_filter is None else _FILTERED_PAGE_SQL, {
+        rows = self._rows(_PAGE_SQL, {
                                       "section": section, "now": now, "limit": int(limit) + 1,
                                       "after_title": after[0] if after else None,
-                                      **(_NO_FILTER if queue_filter is None else loose_filter(queue_filter)),
+                                      **loose_params(queue_filter, section),
                                       "after_track": int(after[1]) if after else 0})
         return rows[:int(limit)], len(rows) > int(limit)
 
@@ -301,16 +283,19 @@ class LooseTrackEdits:
                actor_account_id: int | None, now: datetime) -> int:
         """Record ``decision`` ("approved", "undone", "redo" to take an undone one back, or None to withdraw an
         approval) for the picked changes in one of ``from_states``; how many were decided."""
-        return len(self._rows(_REDO_PICKED_SQL if decision == "redo" else _DECIDE_PICKED_SQL, {
+        params = {
             "decision": decision, "from_states": list(from_states), "account_id": actor_account_id, "now": now,
             "track_ids": [int(row["track_id"]) for row in picked],
             "fields": [str(row["field"]) for row in picked],
             "current_values": [str(row["current_value"]) for row in picked],
-            "proposed_values": [str(row["proposed_value"]) for row in picked]}))
+            "proposed_values": [str(row["proposed_value"]) for row in picked]}
+        if len(picked) > 1:
+            return self._write_many(_REDO_PICKED_SQL if decision == "redo" else _DECIDE_PICKED_SQL, params)
+        return int(self._rows(_REDO_ONE_SQL if decision == "redo" else _DECIDE_ONE_SQL, params)[0]["written"])
 
     def clear_applied(self, *, now: datetime) -> int:
         """Clear applied: every applied, written or undone change leaves the queue. A put-back still owed is made."""
-        return len(self._rows(_CLEAR_SQL, {"now": now}))
+        return self._write_many(_CLEAR_SQL, {"now": now})
 
     def due(self, *, after: int = 0, limit: int, picked: list[Mapping[str, object]] | None = None,
             put_backs_only: bool = False) -> list[dict[str, object]]:

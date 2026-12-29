@@ -27,7 +27,8 @@
 --
 -- What this migration does change, in its one transaction and so with the app stopped:
 --   * it reads the stored groups once, to check their sections (below);
---   * it rewrites the loose tracks' table of changes once, to add their stored state, under an exclusive lock that
+--   * it rewrites the loose tracks' table of changes once, to add their stored state, and takes two new indexes for
+--     the two that ordered its pages, under an exclusive lock that
 --     holds back every read and write of that table until the migration ends;
 --   * it fills the loose changes' totals once, from that table.
 
@@ -158,88 +159,94 @@ comment on table library.local_album_musicbrainz_correction_failures is
 -- The same of a loose track's change.
 alter table library.local_track_musicbrainz_corrections add column if not exists write_failed_at timestamptz;
 
--- A loose track's change keeps its stored state in a column of its own, so a filtered page takes its rows by index:
--- the same states as an album's changes, read from the row's own columns. Once the background refresh has marked a row
--- as having left the queue (leaves_at '-infinity'), it is the state's section for those still to be written, or
--- 'state_gone' for one that nothing lists any more.
+-- A loose track's change keeps its stored state in a column of its own, so a page takes its rows by index. It is a short
+-- key, a letter for each thing the state is read from: (c)ertain or (r)eview; the decision, (a)pproved or (u)ndone;
+-- (w)ritten; (f)ailed, its last write; (l)eft the queue, once the background refresh has marked the row (leaves_at
+-- '-infinity'). A dash stands for none.
+-- Two indexes begin with the key and take the place of the two that ordered the queue (0939) and Flat (0950), which are
+-- dropped first: a page reads the next tracks of each key it lists.
 -- Adding a stored generated column rewrites this one table once, under an exclusive lock that holds back its reads
 -- and writes until this migration ends: one row for each proposed change of a loose track (a track has at most four),
 -- and its indexes are built again.
+drop index if exists library.local_track_musicbrainz_corrections_queue_idx;
+drop index if exists library.local_track_musicbrainz_corrections_flat_idx;
 alter table library.local_track_musicbrainz_corrections
-  add column if not exists stored_state text generated always as (
-    case when leaves_at = '-infinity' then
-           case when decision = 'undone' or written_at is not null then 'state_gone'
-                when decision = 'approved' then
-                  case when state = 'certain' then
-                         case when write_failed_at is null then 'state_left_chosen' else 'state_left_failed_chosen' end
-                       when write_failed_at is null then 'state_left_approved' else 'state_left_failed_approved' end
-                when state = 'certain' then
-                  case when write_failed_at is null then 'state_left_applied' else 'state_left_failed_applied' end
-                else 'state_gone' end
-         when decision = 'undone' then 'state_undone'
-         when written_at is not null then 'state_written'
-         when decision = 'approved' then
-           case when state = 'certain' then
-                  case when write_failed_at is null then 'state_chosen' else 'state_failed_chosen' end
-                when write_failed_at is null then 'state_approved' else 'state_failed_approved' end
-         when state = 'certain' then
-           case when write_failed_at is null then 'state_applied' else 'state_failed_applied' end
-         else 'state_pending' end) stored;
-
--- A filtered page of the loose tracks, in the kinds' order and in Flat's: the next tracks of one state.
+  add column if not exists state_key text collate "C" generated always as (
+    left(state, 1) || coalesce(left(decision, 1), '-')
+      || case when written_at is null then '-' else 'w' end
+      || case when write_failed_at is null then '-' else 'f' end
+      || case when leaves_at = '-infinity' then 'l' else '-' end) stored;
 create index if not exists local_track_musicbrainz_corrections_state_idx
-  on library.local_track_musicbrainz_corrections (library_id, queue_section, stored_state, sort_title, track_id);
+  on library.local_track_musicbrainz_corrections (library_id, queue_section, state_key, sort_title, track_id, field);
 create index if not exists local_track_musicbrainz_corrections_flat_state_idx
   on library.local_track_musicbrainz_corrections
-  (library_id, stored_state, flat_artist, flat_title, (('loose-track:' || track_id::text) collate "C"), track_id);
+  (library_id, state_key, flat_artist, flat_title, (('loose-track:' || track_id::text) collate "C"), track_id, leaves_at);
 -- The changes whose hour to leave the queue has come and that the refresh has still to mark: empty between refreshes.
 create index if not exists local_track_musicbrainz_corrections_leaving_idx
   on library.local_track_musicbrainz_corrections (leaves_at)
   where leaves_at > '-infinity' and leaves_at < 'infinity';
+
+-- The section the states' totals count a key under: the same states as an album's changes; for one that left the queue
+-- its state's section of those still to be written, or 'state_gone' where nothing lists it any more. It takes no
+-- settings of its own, so that a statement takes it in instead of calling it for each row.
+create or replace function library.loose_track_state(state_key text)
+returns text language sql immutable parallel safe as $$
+  select case
+    when substr(state_key, 5, 1) = 'l' then
+      case when substr(state_key, 2, 1) = 'u' or substr(state_key, 3, 1) = 'w' or left(state_key, 2) = 'r-' then 'state_gone'
+           else 'state_left_' || case when substr(state_key, 4, 1) = 'f' then 'failed_' else '' end
+             || case when substr(state_key, 2, 1) = '-' then 'applied' when left(state_key, 1) = 'c' then 'chosen'
+                     else 'approved' end end
+    when substr(state_key, 2, 1) = 'u' then 'state_undone'
+    when substr(state_key, 3, 1) = 'w' then 'state_written'
+    when left(state_key, 2) = 'r-' then 'state_pending'
+    else 'state_' || case when substr(state_key, 4, 1) = 'f' then 'failed_' else '' end
+      || case when substr(state_key, 2, 1) = '-' then 'applied' when left(state_key, 1) = 'c' then 'chosen'
+              else 'approved' end end
+$$;
 
 -- Their totals stand in the states' totals, as the kind 'loose_track'. Each change that comes, goes or moves to another
 -- state or leaving hour adds its rows there, whatever statement did it (a cascade from its track or its match too), and
 -- two writers of one change can never leave a total wrong: each row tells of itself. The triggers' WHEN is the whole
 -- gate: a row that keeps its state and its hour (a save that finds the same match, a change of its sort names) calls
 -- no function.
+-- A statement that decides many changes counts them itself, once, and says so in its transaction's setting: only then
+-- do its updates pass this trigger. One that forgets the setting is counted here, a row at a time.
 create or replace function library.count_loose_track_correction_states()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
-  if TG_OP <> 'INSERT' and old.stored_state <> 'state_gone' then
-    insert into library.musicbrainz_correction_state_counts
-      (library_id, section, grouping, leaves_at, album_count, row_count)
-    values (old.library_id, old.stored_state, 'loose_track', old.leaves_at, -1, -1);
-  end if;
-  if TG_OP <> 'DELETE' and new.stored_state <> 'state_gone' then
-    insert into library.musicbrainz_correction_state_counts
-      (library_id, section, grouping, leaves_at, album_count, row_count)
-    values (new.library_id, new.stored_state, 'loose_track', new.leaves_at, 1, 1);
-  end if;
+  insert into library.musicbrainz_correction_state_counts
+    (library_id, section, grouping, leaves_at, album_count, row_count)
+  select changed.library_id, library.loose_track_state(changed.state_key), 'loose_track', changed.leaves_at,
+         changed.moved, changed.moved
+  from (values (old.library_id, old.state_key, old.leaves_at, -1), (new.library_id, new.state_key, new.leaves_at, 1))
+    as changed(library_id, state_key, leaves_at, moved)
+  -- An inserted row has no old one, a deleted one no new one.
+  where changed.library_id is not null and library.loose_track_state(changed.state_key) <> 'state_gone';
   return null;
 end;
 $$;
 revoke all on function library.count_loose_track_correction_states() from public;
 drop trigger if exists loose_track_correction_states_insert on library.local_track_musicbrainz_corrections;
 create trigger loose_track_correction_states_insert after insert on library.local_track_musicbrainz_corrections
-  for each row when (new.stored_state <> 'state_gone')
-  execute function library.count_loose_track_correction_states();
+  for each row execute function library.count_loose_track_correction_states();
 drop trigger if exists loose_track_correction_states_delete on library.local_track_musicbrainz_corrections;
 create trigger loose_track_correction_states_delete after delete on library.local_track_musicbrainz_corrections
-  for each row when (old.stored_state <> 'state_gone')
-  execute function library.count_loose_track_correction_states();
+  for each row execute function library.count_loose_track_correction_states();
 drop trigger if exists loose_track_correction_states_update on library.local_track_musicbrainz_corrections;
 create trigger loose_track_correction_states_update after update on library.local_track_musicbrainz_corrections
-  for each row when (old.stored_state is distinct from new.stored_state or old.leaves_at is distinct from new.leaves_at)
+  for each row when ((old.state_key is distinct from new.state_key or old.leaves_at is distinct from new.leaves_at)
+                     and current_setting('album_haven.loose_counts', true) is distinct from 'statement')
   execute function library.count_loose_track_correction_states();
 
 -- The totals of the changes stored before, from the table this migration has just rewritten and in its transaction, so
 -- that no change is counted twice or missed: one pass over that table, never repeated.
 insert into library.musicbrainz_correction_state_counts (library_id, section, grouping, leaves_at, album_count, row_count)
-select library_id, stored_state, 'loose_track', leaves_at, count(*), count(*)
+select library_id, library.loose_track_state(state_key), 'loose_track', leaves_at, count(*), count(*)
 from library.local_track_musicbrainz_corrections
-where stored_state <> 'state_gone'
+where library.loose_track_state(state_key) <> 'state_gone'
   and not exists (select 1 from library.musicbrainz_correction_state_counts where grouping = 'loose_track')
-group by library_id, stored_state, leaves_at;
+group by library_id, library.loose_track_state(state_key), leaves_at;
 
 -- An Approve all or Undo all of a filtered queue: the stored states and the kinds it covers, null for all of them, and
 -- the states whose changes it covers also after they left the queue.

@@ -17,6 +17,7 @@ from datetime import datetime
 from music_app.services.edits_queue_states import (
     DECIDED_FROM, LEFT_SECTION_SQL, READY_SQL, SECTION_OF, STORED_STATES, UNDONE_WAITED, WRITTEN, QueueFilter,
     in_queue_sql, left_section)
+from music_app.services.loose_track_states import keys_of, listed_keys, write_many
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
@@ -257,13 +258,14 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
 
     def _decide_loose_tracks(self, connection, run: Mapping[str, object], now: datetime, *, decision: str | None,
                              states: Mapping[str, tuple[str, ...]]) -> tuple[bool, int, int | None]:
-        batch = _row_mapping(connection.execute(DECIDE_NEXT_TRACKS_SQL, {
+        batch = write_many(connection, DECIDE_NEXT_TRACKS_SQL, {
             "library_id": run["library_id"], "after": run["loose_track_id"], "limit": RUN_LOOSE_TRACKS,
-            "sections": run["sections"], "states": run["states"], "states_left": run["states_left"],
-            "loose_states": _loose_states(run["sections"], run["states"], run["states_left"]),
+            "sections": run["sections"], "loose_left": keys_of(run["states_left"]),
+            "loose_keys": listed_keys() if run["states"] is None else keys_of(
+                _stored(run["sections"], run["states"], run["states_left"])),
             "kinds": run["kinds"], "from_states": [state for section in run["sections"] for state in states[section]],
             "rests": _rests_json(run["rests"]), "decision": decision, "account_id": run["account_id"],
-            "started_at": _seen_at(run), "now": now}).fetchone())
+            "started_at": _seen_at(run), "now": now})
         done, decided = int(batch["tracks"]) < RUN_LOOSE_TRACKS, int(batch["decided"])
         connection.execute(_KEEP_PLACE_SQL, {
             "id": run["id"], "cursor": run["cursor_album_key"], "changes": decided,
@@ -323,11 +325,6 @@ def _to_decide(action: str, sections: Iterable[str], states: Iterable[str] | Non
             for stored in (*DECIDED_FROM[state], *((WRITTEN,) if loose and state == "applied" else ()))}
     able &= set(STORED_STATES if states is None else states)
     return _stored(sections, [state for state in STORED_STATES if state in able], left)
-
-
-def _loose_states(sections: Iterable[str], states: Iterable[str] | None, left: Iterable[str]) -> list[str] | None:
-    """The same for the loose tracks' changes, whose rows hold their stored state: None for a queue with no filter."""
-    return None if states is None else _stored(sections, states, left)
 
 
 def _seen_at(run: Mapping[str, object]) -> object:

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Album details: the buttons at the top stay in place while the window refreshes after a save, so a click on Close no longer misses.
+
 ## 0.12.236 - 2026-12-29
 
 - Edit Tags: when files were renamed or replaced after the editor was opened, a save no longer writes into another song. The app says that nothing was saved and reads the files again.

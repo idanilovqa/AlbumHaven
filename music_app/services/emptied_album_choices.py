@@ -132,9 +132,20 @@ def _without_alike(table: str, *columns: str, held: str = "true", by_song: bool 
 _MARK_KEY = "split_part(split_part({0}.album_key, '::part::', 1), '::year::', 1)"
 EDIT_SPLIT_SOURCE = "runtime_scan_cache"  # as scan_cache_persistence writes it
 # Only a mark a person made: a year edit that splits an album writes its own with the edit's source, or none.
-_MARKED = f"""library.separate_releases held
-        where held.library_id = {{0}}.library_id and held.release_key = {_MARK_KEY}
+_NAMES = f"""held.library_id = {{0}}.library_id and held.release_key = {_MARK_KEY}
           and coalesce(held.metadata ->> 'source', '') not in ('', '{EDIT_SPLIT_SOURCE}')"""
+_MARKED = f"library.separate_releases held where {_NAMES}"
+
+# No album but the emptied ones is under the mark `held`.
+_UNUSED_MARK = """not exists (
+                    select 1 from library.local_albums other where other.library_id = held.library_id
+                      and other.id <> all(%(emptied_ids)s::bigint[]) and (other.album_key = held.release_key
+                        or starts_with(other.album_key, held.release_key || '::')))"""
+
+# An ignored problem of the emptied album itself, not of a part of it.
+_OWN_PROBLEM = """held.library_id = part.library_id and held.metadata ->> 'album_key' = part.album_key
+              and starts_with(held.repair_key, part.album_key || '::')
+              and not starts_with(held.repair_key, part.album_key || '::part::')"""
 
 KINDS = (
     Kind("holds_manual_artist",
@@ -308,10 +319,7 @@ KINDS = (
                    jsonb_set(metadata, '{{album_key}}', to_jsonb(base_key))
             from moved
             on conflict do nothing""",),
-         (("ignored problem", """exists (
-            select 1 from library.ignored_repairs held where held.library_id = part.library_id
-              and held.metadata ->> 'album_key' = part.album_key and starts_with(held.repair_key, part.album_key || '::')
-              and not starts_with(held.repair_key, part.album_key || '::part::'))"""),)),
+         (("ignored problem", f"exists (select 1 from library.ignored_repairs held where {_OWN_PROBLEM})"),)),
     Kind("holds_cleared_row", f"{_CLEARS} held where {_KEY.format('held')}",
          (f"""with moved as (
               delete from {_CLEARS} held using {_EMPTIED}
@@ -355,10 +363,7 @@ KINDS = (
     Kind("holds_separate_release", _MARKED.format("album"), (),
          ((_SEPARATE_LABEL, f"""exists (
             select 1 from {_MARKED.format('part')}
-              and case when base.id is null then not exists (
-                    select 1 from library.local_albums other where other.library_id = part.library_id
-                      and other.id <> all(%(album_ids)s::bigint[])
-                      and (other.album_key = held.release_key or starts_with(other.album_key, held.release_key || '::')))
+              and case when base.id is null then {_UNUSED_MARK}
                   else {_MARK_KEY.format('base')} <> held.release_key end)"""),)),
 )
 
@@ -368,11 +373,26 @@ HOLDS_SQL = ", ".join(f"exists (select 1 from {kind.held}) as {kind.holds}" for 
 
 # What does not go along: each choice of an emptied album that no single album took, or that the album its songs
 # joined has its own of (Kind.lost). One row for each, named as Log History names it. Read after the carry and
-# before the emptied rows go, so it sees what each album ended up with.
+# before the emptied rows go, so it sees what each album ended up with. What names the album by its key alone and
+# nothing took goes in the same statement, which still reads it: left there, it would be back with the next album
+# of that name.
 _LOST_SQL = "\n      union all\n      ".join(
     f"select {place} as place, '{label}' as label where {lost}"
     for place, (label, lost) in enumerate(lost for kind in KINDS for lost in kind.lost))
+_LEFT_BEHIND_SQL = ", ".join(
+    f"""{name} as (
+      delete from {table} held using {_EMPTIED}
+      where {rows})"""
+    for name, table, rows in (
+        ("problems", "library.ignored_repairs", _OWN_PROBLEM), ("cleared", _CLEARS, _PART_KEY),
+        ("folders", _TARGETS, _PART_KEY)))
+# The same for a separate-release mark, once per retirement that has one: it goes in the statement that deletes the
+# emptied rows (alias `vacated`), as deleting a mark puts together the rows still under it.
+UNUSED_MARKS_SQL = f"""marks as (
+      delete from library.separate_releases held using vacated
+      where {_NAMES.format('vacated')} and {_UNUSED_MARK})"""
 _DROPPED_SQL = f"""
+    with {_LEFT_BEHIND_SQL}
     select part.library_id, part.id as album_id, part.title, artists.name as artist, lost.label,
            base.id is null as several
     from {_EMPTIED}
@@ -403,7 +423,8 @@ def carry_choices(connection: Any, emptied: Sequence[Mapping[str, object]],
     named = {album_id for album_id, _key in pairs}
     rows: list[tuple[int, str | None]] = [*pairs, *(
         (album_id, None) for album_id in sorted({int(row["id"]) for row in emptied} - named))]
-    parameters = {"album_ids": [album_id for album_id, _key in rows], "base_keys": [key for _id, key in rows]}
+    album_ids = [album_id for album_id, _key in rows]
+    parameters = {"album_ids": album_ids, "base_keys": [key for _id, key in rows], "emptied_ids": album_ids}
     for kind in held:
         for statement in kind.carry:
             connection.execute(statement, parameters)
@@ -426,13 +447,17 @@ def _log_dropped(connection: Any, parameters: Mapping[str, object]) -> None:
     for (library_id, _album_id), rows in albums.items():
         entry = _entry(rows[0])
         lost = [str(row["label"]) for row in rows]
-        labels = ", ".join(label for label in lost if label not in (_APPROVAL_LABEL, _SEPARATE_LABEL))
+        several = bool(rows[0]["several"])
+        # With one album to go to, the mark was not kept out by another choice but by the name.
+        renamed = _SEPARATE_LABEL in lost and not several
+        labels = ", ".join(label for label in lost
+                           if label != _APPROVAL_LABEL and not (renamed and label == _SEPARATE_LABEL))
         logged = entries.setdefault(library_id, [])
         if labels:
-            stayed = ("no single album took its files" if rows[0]["several"]
+            stayed = ("no single album took its files" if several
                       else "the album its files joined has its own")
             logged.append({**entry, "message": f"{labels[0].upper()}{labels[1:]} dropped: {stayed}."})
-        if _SEPARATE_LABEL in lost:
+        if renamed:
             logged.append({**entry, "message": SEPARATE_RELEASE_DROPPED})
         if _APPROVAL_LABEL in lost:
             logged.append({**entry, "message": "Approved change not written: the album's tags changed."
@@ -487,8 +512,13 @@ _RENAMED_SQL = f"""
       from renamed where targets.library_id = renamed.library_id and targets.album_key = renamed.left_key
         and not exists (select 1 from {_TARGETS} own where own.library_id = renamed.library_id
                           and own.album_key = renamed.album_key and own.local_track_id = targets.local_track_id)
+    ), marks as (
+      -- A separate-release mark stays with the name the album had, and goes when no album has that name.
+      delete from library.separate_releases held using renamed
+      cross join lateral (select renamed.library_id, renamed.left_key as album_key) as former
+      where {_NAMES.format('former')} and held.release_key <> {_MARK_KEY.format('renamed')}
+        and {_UNUSED_MARK}
     )
-    -- A separate-release mark stays with the name the album had.
     select renamed.library_id, renamed.title, artists.name as artist from renamed
     left join library.local_artists artists on artists.id = renamed.artist_id
     cross join lateral (select renamed.library_id, renamed.left_key as album_key) as former
@@ -500,7 +530,8 @@ def follow_renamed_album(connection: Any, album_id: int, left_key: str) -> None:
     """The choices stored under an album's old key alone follow the album renamed in place; nothing when its key
     did not change. One statement, sent only for an album that holds one (HOLDS_KEYED_CHOICE_SQL), and a Log
     History entry when the new name leaves a separate-release mark behind."""
-    row = connection.execute(_RENAMED_SQL, {"album_id": int(album_id), "left_key": left_key}).fetchone()
+    row = connection.execute(_RENAMED_SQL, {
+        "album_id": int(album_id), "emptied_ids": [int(album_id)], "left_key": left_key}).fetchone()
     if row is not None:
         from music_app.services.log_history_postgres import append_many
 

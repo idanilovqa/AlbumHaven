@@ -469,7 +469,16 @@ def test_live_what_no_album_gets_is_named_kind_by_kind(watcher_repair_inventory,
     wrong = {name: "not named" if gone else "named, but not lost" for choices, name in _NAMED.values()
              if choices and (gone := bool(lost & set(choices))) != (name.casefold() in said)}
     assert wrong == {}
-    assert "separate release mark" in said
+    (line,) = _dropped(fixture)
+    assert "separate release mark" in line and line.endswith(" dropped: no single album took its files.")
+
+    # An album of the old name appears again: what was dropped is not back.
+    fixture.seed(*_retagged(songs, {}))
+    back = _album_of(fixture, songs[0]["path"])
+    assert back["album_key"] == album["album_key"]
+    assert set(_lost(fixture, back, sorted(lost))) == lost
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select release_key from library.separate_releases").fetchall() == []
 
 
 def test_live_free_artwork_places_are_filled_and_only_what_is_left_over_is_named(
@@ -557,6 +566,27 @@ def test_live_a_separate_release_mark_left_with_the_old_name_is_named(watcher_re
 
     said = _dropped(fixture) + _dropped(fixture, "Lantern Fields")
     assert said == ["Separate release mark dropped: the album's name changed."]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select release_key from library.separate_releases").fetchall() == []
+
+
+def test_live_a_separate_release_mark_stays_for_the_other_album_under_it(watcher_repair_inventory):  # noqa: F811
+    fixture = watcher_repair_inventory
+    first, second = _songs(fixture)
+    second = {**second, "year": 1999}
+    fixture.seed(first, second)
+    marked = _album_of(fixture, first["path"])["album_key"].split("::year::")[0]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_SEPARATE, {**_album_of(fixture, first["path"]), "album_key": marked})
+    fixture.seed(first, second)
+    assert _album_of(fixture, first["path"])["album_id"] != _album_of(fixture, second["path"])["album_id"]
+
+    fixture.seed(*_retagged([first], TITLES["title"]), second)
+
+    assert _dropped(fixture) == ["Separate release mark dropped: the album's name changed."]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert [row["release_key"] for row in connection.execute(
+            "select release_key from library.separate_releases").fetchall()] == [marked]
 
 
 @sets

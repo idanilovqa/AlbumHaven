@@ -64,16 +64,16 @@ test('FTC-MBID-010 a certain match corrects an album\'s title, artist and year t
     await utilityEditsQueueActions.expectLoaded();
     await utilityEditsQueueActions.search(artist.released);
   };
-  // A fresh page, searched for ``query``.
-  const search = async (query) => {
+  // A fresh page, searched for ``query``: one artist is left, headed by the name its album shows, not by its tag.
+  const search = async (query, name) => {
     await galleryActions.goto('/?surface=albums');
     await galleryActions.waitForGalleryReady();
     await searchToolbarActions.search(query, { submitWithEnter: true });
-    await searchToolbarActions.waitForQuery(query);
+    await galleryActions.waitForOnlyArtistHeadings([name]);
   };
   // The one card a search for ``query`` finds the album by, and its Album Details.
   const expectShown = async (query, { songs }, { name, title, year }) => {
-    await search(query);
+    await search(query, name);
     await galleryActions.waitForAlbumVisible(title);
     expect(await galleryActions.readAlbumYearByName(title)).toBe(year);
     await galleryActions.clickAlbumDetailsByAlbumName(title);

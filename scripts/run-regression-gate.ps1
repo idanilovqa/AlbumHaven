@@ -330,6 +330,19 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
             SourceMaxEdge = 960
         }
     }
+    # Trial only: the repetitions of one job take the app's changed files from two versions in turn, so both are
+    # measured on the same machine: before, after, after, before, and so on.
+    $counterPath = Join-Path $env:RUNNER_TEMP 'trial-version-count.txt'
+    $count = if (Test-Path -LiteralPath $counterPath) { [int](Get-Content -Raw -LiteralPath $counterPath) } else { 0 }
+    Set-Content -LiteralPath $counterPath -Value ($count + 1)
+    $version = @('before', 'after', 'after', 'before')[$count % 4]
+    $versionRoot = Join-Path $repositoryRoot "trial-versions\$version"
+    foreach ($file in Get-ChildItem -LiteralPath $versionRoot -Recurse -File) {
+        $target = Join-Path $repositoryRoot $file.FullName.Substring($versionRoot.Length + 1)
+        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+        (Get-Item -LiteralPath $target).LastWriteTime = Get-Date  # so that Python compiles it again
+    }
+    Write-Host "[trial-version] repetition=$($count + 1) version=$version"
     Invoke-Checked {
         & (Join-Path $PSScriptRoot 'ci\run-performance-shard.ps1') `
             -Targets $TargetList `

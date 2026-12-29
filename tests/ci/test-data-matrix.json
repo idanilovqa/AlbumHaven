@@ -127085,7 +127085,7 @@
     "appProcessOrder": "after-shared",
     "setupGroup": "corrected-original-script-latin-forms",
     "databaseScenarios": [
-      "album-details:owned-release-artist-and-corrections-in-original-script-one-album"
+      "musicbrainz:owned-release-artist-and-corrections-in-original-script-one-album"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
@@ -127115,6 +127115,7 @@
         ],
         "providers": [],
         "background": [
+          "the MusicBrainz workers run: they ask the stand-in provider about the library's artists and store its answers",
           "the application's own steps store the album's comparison and the Latin form of its shown title (library.local_album_latin_titles), and may note the release's Latin track list request (integration.musicbrainz_release_transliterations)"
         ]
       },
@@ -127128,7 +127129,7 @@
         "evidence": "tests/e2e/helpers/originalScriptAlbumFixture.js removeOriginalScriptAlbumFixture"
       },
       "integrity": "the album's card and Album Details show the seeded names and titles with their Latin forms; nothing else is written (spec)",
-      "processGroup": "compatible-shared-app",
+      "processGroup": "own-app: needs MUSICBRAINZ_ENRICHMENT_ENABLED/WORKER_ENABLED at process start",
       "boundary": {
         "kind": "owned-harness-restore",
         "reason": "seeds a MusicBrainz artist, a release decision and approved corrections of one album, which the gallery, Album Details and the search read"

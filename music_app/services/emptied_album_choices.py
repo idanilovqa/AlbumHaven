@@ -9,9 +9,9 @@ automatic join of parts already uses (album_part_carry_over) are used here too.
 * The successor's own choice stays. Kinds an album can hold several of are put together.
 * When the songs went to several albums, each of them gets the choices about the whole album. Not those about its
   release: a release picked by hand fits no part of the album for certain, so each new album is matched again by the
-  usual rules, queued here. "Missing from MusicBrainz" ends too, as that match decides it, and "keep together", as
-  the tags took the album apart. Another album that is a version of it stays one of a single new album: the one with
-  the most songs.
+  usual rules, queued here, and an unlink says no to that one release alone on each of them. "Missing from
+  MusicBrainz" ends too, as that match decides it, and "keep together", as the tags took the album apart. Another
+  album that is a version of it stays one of a single new album: the one with the most songs.
 * What hangs on one song goes with that song, wherever it went.
 * A tag exception or an unlink is about a release, and is not carried to an album matched to another one.
 * An approval in the Edits Queue is for one exact change, found by its field, place and both values. It goes along
@@ -34,6 +34,7 @@ from typing import Any, NamedTuple
 from music_app.services.album_part_carry_over import (
     ARTWORK_ON_JOIN_SQL, COVER_ON_JOIN_SQL, joined_parts_sql)
 from music_app.services.musicbrainz_album_filing import FILED
+from music_app.services.musicbrainz_unlink_rules import refused_sql
 
 
 class Kind(NamedTuple):
@@ -131,6 +132,25 @@ def _take_place(table: str, chosen: str, unless: str) -> tuple[str, str]:
         on conflict do nothing""")
 
 
+# On each of several albums, and from then on, an unlink is about its one release (0973): what else the album is
+# matched to stays.
+_ONE_RELEASE = "(" + _SPLIT + " or chosen.only_this_release)"
+_UNLINK_PICKED = f"""(select distinct on (base.id) base.library_id, base.album_key, to_jsonb(chosen) as chosen,
+             chosen.unlinked_release_mbid, chosen.unlinked_release_group_mbid, {_ONE_RELEASE} as one_release
+          from {_UNLINKED} and not ({_OWN_RELEASE})
+            and case when {_ONE_RELEASE} then true else not {_OTHER_RELEASE} end
+          order by base.id, part.id) as picked"""
+_UNLINK_CARRY = f"""with automatic as (
+        delete from {_RELEASES} as automatic using {_UNLINK_PICKED}
+        where automatic.library_id = picked.library_id and automatic.album_key = picked.album_key
+          and case when picked.one_release then {refused_sql("picked", "automatic")} else true end)
+      insert into {_UNLINKS}
+      select (jsonb_populate_record(null::{_UNLINKS}, picked.chosen || jsonb_build_object(
+                'album_key', picked.album_key, 'only_this_release', picked.one_release))).*
+      from {_UNLINK_PICKED}
+      on conflict do nothing"""
+
+
 _PART_KEY = "held.library_id = part.library_id and held.album_key = part.album_key"
 _APPROVAL_LABEL = "approved change"
 _SEPARATE_LABEL = "separate release mark"
@@ -194,10 +214,7 @@ KINDS = (
              _RELEASES, "decision_source", "state", "release_group_mbid", "release_mbid",
              held="held.decision_source = 'manual'")),), each=False),
     Kind("holds_release_unlink", f"{_UNLINKS} held where {_KEY.format('held')}",
-         ("with automatic as ({}) {}".format(
-             *_take_place(_UNLINKS, _UNLINKED, f"{_OWN_RELEASE} or {_OTHER_RELEASE}")),),
-         (("MusicBrainz unlink", _ends(f"{_UNLINKS} held where {_PART_KEY}", _without_alike(_UNLINKS))),),
-         each=False),
+         (_UNLINK_CARRY,), (("MusicBrainz unlink", _without_alike(_UNLINKS)),)),
     # The artist whose page lists the album, from the release a person saved: it goes with that release alone.
     Kind("holds_filing", f"{_CREDITS} held where held.album_id = album.id and held.metadata ? '{FILED}'",
          (f"""with filed as (
@@ -470,10 +487,10 @@ def _pairs(rows: Sequence[tuple[int, object]]) -> dict[str, object]:
 
 
 def _match_again(connection: Any, split: Iterable[Mapping[str, object]]) -> None:
-    """Queue the albums that took the songs of an album whose release was picked by hand, or marked missing from
-    MusicBrainz, for matching: one job for each of their artists, as the matcher compares an artist's albums."""
+    """Queue the albums that took the songs of an album whose release was picked by hand, unlinked, or marked missing
+    from MusicBrainz, for matching: one job for each of their artists, as the matcher compares an artist's albums."""
     artists = sorted({int(row["successor_artist_id"]) for row in split if row.get("successor_artist_id")
-                      and (row["holds_manual_release"] or row["holds_contribution_flag"])})
+                      and (row["holds_manual_release"] or row["holds_release_unlink"] or row["holds_contribution_flag"])})
     if not artists:
         return
     from music_app.services.musicbrainz_release_identity_postgres import enqueue_artists

@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
+require('./tests/e2e/helpers/browserProfileFolder.cjs').installBrowserProfileFolder();
 const {
   assertProductionSearchBenchmarkInvocation,
   PRODUCTION_SEARCH_BENCHMARK_URL,

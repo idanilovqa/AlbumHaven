@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { defineConfig, devices } = require('@playwright/test');
+require('./tests/e2e/helpers/browserProfileFolder.cjs').installBrowserProfileFolder();
 const { resolvePlaywrightPython } = require('./scripts/playwright-python.cjs');
 const { resolveBrowserProjectUse } = require('./scripts/playwright-runtime-flags.cjs');
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');

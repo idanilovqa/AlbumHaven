@@ -5,6 +5,7 @@ The library's entry is no copy of the file: a title can come from the file's nam
 Real files and the real reader and writer: a stand-in that keeps one text per field cannot show the difference."""
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from mutagen.easyid3 import EasyID3
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3
 from mutagen.mp4 import MP4, MP4Cover
+from PIL import Image
 
 from music_app.routes import api_wave_a_asgi_routes
 from music_app.services import (
@@ -292,7 +294,13 @@ def test_a_save_opens_each_file_no_more_often_than_before(monkeypatch, tmp_path)
     assert all(_held(Path(song)) == {**_FULL, "title": ["New"], "genre": ["Jazz"]} for song in songs)
 
 
-_PICTURE = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 40
+def _png():
+    picture = BytesIO()
+    Image.frombytes("RGB", (64, 64), bytes(range(256)) * 48).save(picture, "PNG", compress_level=0)
+    return picture.getvalue()
+
+
+_PICTURE = _png()  # a real one: FFmpeg looks at it when it opens the song
 
 
 def _add_picture(path):

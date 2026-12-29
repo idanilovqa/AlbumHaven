@@ -1108,87 +1108,6 @@ test('FTC-MBID-060 the open search suggestions stay at the search box while the 
   });
 });
 
-test('FTC-MBID-074 the gallery stands at the same album after the window has been as narrow as a phone and is wide again', { tag: '@area:gallery-search' }, async ({
-  galleryActions,
-  page,
-  stepLogger,
-}) => {
-  const { phoneHome } = galleryActions.galleryPage;
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  let before = null;
-
-  await stepLogger.step('Scroll the library\'s gallery down on a wide window and note the album at its top', async () => {
-    await page.setViewportSize({ width: 1400, height: 760 });
-    await galleryActions.goto('/?surface=albums');
-    await galleryActions.waitForGalleryReady();
-    await galleryActions.scrollGalleryBy(1500);
-    await expect.poll(async () => (await galleryActions.readSettledGalleryTopAlbum()).scrollTop).toBeGreaterThan(700);
-    before = await galleryActions.readSettledGalleryTopAlbum();
-    expect(before.key, 'an album is at the top').not.toBe('');
-  });
-
-  await stepLogger.step('As narrow as a phone, the library\'s start is the phone\'s home page', async () => {
-    await page.setViewportSize({ width: 800, height: 760 });
-    await expect(phoneHome).toBeVisible();
-  });
-
-  await stepLogger.step('Wide again: the same album is at the gallery\'s top, where it was', async () => {
-    await page.setViewportSize({ width: 1400, height: 760 });
-    await expect(phoneHome).toBeHidden();
-    const after = await galleryActions.readSettledGalleryTopAlbum();
-    expect({ shown: after.shown, key: after.key }, 'the album at the top').toEqual({ shown: true, key: before.key });
-    expect(Math.abs(after.offset - before.offset), `its top, ${after.offset} px from the gallery's against ${before.offset} px before`).toBeLessThanOrEqual(2);
-  });
-
-  expect(errors).toEqual([]);
-});
-
-// Album cards only. A track's right-click menu opens inside the album window or the loose-songs window; while one of
-// those is open the side bar neither hides its view buttons nor can be folded, so the page does not move under such a
-// menu. That is read from the code and has no case of its own.
-test('FTC-MBID-073 an album\'s right-click menu stays where it is while its album is still under it after the side bar moves the page, and closes when it is not', { tag: '@area:gallery-search' }, async ({
-  galleryActions,
-  navigationPanelActions,
-  page,
-  stepLogger,
-}) => {
-  const { navigationPanel: sideBar } = navigationPanelActions;
-  const { contextMenu } = galleryActions.galleryPage.albumCard;
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-
-  await stepLogger.step('The side bar narrows under a menu opened near its album\'s left edge: the album is still under it, the menu has not moved', async () => {
-    await page.setViewportSize({ width: 1400, height: 760 });
-    await galleryActions.goto('/?surface=albums');
-    await galleryActions.waitForGalleryReady();
-    await navigationPanelActions.setArtistTreeFolded(false);
-    // The pointer in the side bar starts its 30 s again.
-    await sideBar.sidebarList.hover();
-    const { point, key, menu } = await galleryActions.openFirstAlbumContextMenuAt(16);
-    const items = await contextMenu.getByRole('button').allTextContents();
-    expect(items.length).toBeGreaterThan(0);
-    // The wait is real, as in FTC-MBID-069.
-    await expect(sideBar.libraryViewsBar).toBeHidden({ timeout: 45_000 });
-    expect(await galleryActions.albumIsUnderPoint(key, point), 'the album moved left and is still under the point').toBe(true);
-    await expect(contextMenu).toBeVisible();
-    expect(await contextMenu.boundingBox(), 'the menu is exactly where it opened').toEqual(menu);
-    expect(await contextMenu.getByRole('button').allTextContents()).toEqual(items);
-    await page.keyboard.press('Escape');
-    await expect(contextMenu).toBeHidden();
-  });
-
-  await stepLogger.step('The side bar widens under a menu opened near its album\'s left edge: the album has left the point, the menu closes', async () => {
-    const { point, key } = await galleryActions.openFirstAlbumContextMenuAt(16);
-    await page.mouse.move(1, 300);
-    await expect(sideBar.libraryViewsBar).toBeVisible();
-    expect(await galleryActions.albumIsUnderPoint(key, point), 'the album moved right, away from the point').toBe(false);
-    await expect(contextMenu).toBeHidden();
-  });
-
-  expect(errors).toEqual([]);
-});
-
 test('FTC-MBID-069 the open artist panel stays open at its "i", unscrolled and uncovered, while the side bar folds, the window shrinks and the layout becomes the phone layout and back', { tag: '@area:gallery-search' }, async ({
   galleryActions,
   navigationPanelActions,
@@ -1296,6 +1215,87 @@ test('FTC-MBID-069 the open artist panel stays open at its "i", unscrolled and u
     await galleryActions.closeArtistInfoPanel();
     expect(errors).toEqual([]);
   });
+});
+
+// Album cards only. A track's right-click menu opens inside the album window or the loose-songs window; while one of
+// those is open the side bar neither hides its view buttons nor can be folded, so the page does not move under such a
+// menu. That is read from the code and has no case of its own.
+test('FTC-MBID-073 an album\'s right-click menu stays where it is while its album is still under it after the side bar moves the page, and closes when it is not', { tag: '@area:gallery-search' }, async ({
+  galleryActions,
+  navigationPanelActions,
+  page,
+  stepLogger,
+}) => {
+  const { navigationPanel: sideBar } = navigationPanelActions;
+  const { contextMenu } = galleryActions.galleryPage.albumCard;
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+
+  await stepLogger.step('The side bar narrows under a menu opened near its album\'s left edge: the album is still under it, the menu has not moved', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await navigationPanelActions.setArtistTreeFolded(false);
+    // The pointer in the side bar starts its 30 s again.
+    await sideBar.sidebarList.hover();
+    const { point, key, menu } = await galleryActions.openFirstAlbumContextMenuAt(16);
+    const items = await contextMenu.getByRole('button').allTextContents();
+    expect(items.length).toBeGreaterThan(0);
+    // The wait is real, as in FTC-MBID-069.
+    await expect(sideBar.libraryViewsBar).toBeHidden({ timeout: 45_000 });
+    expect(await galleryActions.albumIsUnderPoint(key, point), 'the album moved left and is still under the point').toBe(true);
+    await expect(contextMenu).toBeVisible();
+    expect(await contextMenu.boundingBox(), 'the menu is exactly where it opened').toEqual(menu);
+    expect(await contextMenu.getByRole('button').allTextContents()).toEqual(items);
+    await page.keyboard.press('Escape');
+    await expect(contextMenu).toBeHidden();
+  });
+
+  await stepLogger.step('The side bar widens under a menu opened near its album\'s left edge: the album has left the point, the menu closes', async () => {
+    const { point, key } = await galleryActions.openFirstAlbumContextMenuAt(16);
+    await page.mouse.move(1, 300);
+    await expect(sideBar.libraryViewsBar).toBeVisible();
+    expect(await galleryActions.albumIsUnderPoint(key, point), 'the album moved right, away from the point').toBe(false);
+    await expect(contextMenu).toBeHidden();
+  });
+
+  expect(errors).toEqual([]);
+});
+
+test('FTC-MBID-074 the gallery stands at the same album after the window has been as narrow as a phone and is wide again', { tag: '@area:gallery-search' }, async ({
+  galleryActions,
+  page,
+  stepLogger,
+}) => {
+  const { phoneHome } = galleryActions.galleryPage;
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  let before = null;
+
+  await stepLogger.step('Scroll the library\'s gallery down on a wide window and note the album at its top', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.scrollGalleryBy(1500);
+    await expect.poll(async () => (await galleryActions.readSettledGalleryTopAlbum()).scrollTop).toBeGreaterThan(700);
+    before = await galleryActions.readSettledGalleryTopAlbum();
+    expect(before.key, 'an album is at the top').not.toBe('');
+  });
+
+  await stepLogger.step('As narrow as a phone, the library\'s start is the phone\'s home page', async () => {
+    await page.setViewportSize({ width: 800, height: 760 });
+    await expect(phoneHome).toBeVisible();
+  });
+
+  await stepLogger.step('Wide again: the same album is at the gallery\'s top, where it was', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    await expect(phoneHome).toBeHidden();
+    const after = await galleryActions.readSettledGalleryTopAlbum();
+    expect({ shown: after.shown, key: after.key }, 'the album at the top').toEqual({ shown: true, key: before.key });
+    expect(Math.abs(after.offset - before.offset), `its top, ${after.offset} px from the gallery's against ${before.offset} px before`).toBeLessThanOrEqual(2);
+  });
+
+  expect(errors).toEqual([]);
 });
 
 test('FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover', { tag: '@area:gallery-search' }, async ({

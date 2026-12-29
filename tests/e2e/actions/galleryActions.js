@@ -441,20 +441,23 @@ export class GalleryActions {
     await this.galleryPage.albumCard.detailsButtonAt(index).click();
   }
 
-  // Opens the details of the first album whose details button is wholly inside the gallery's
-  // visible area; returns that album card's index among the rendered cards.
-  async clickFirstAlbumDetailsInView() {
+  // The first album details button wholly inside the gallery's visible area: its index among the rendered cards' and its box.
+  async firstAlbumDetailsInView() {
     const view = await this.galleryPage.galleryScroll.boundingBox();
     const buttons = this.galleryPage.albumDetailsButtons;
     const count = await buttons.count();
     for (let index = 0; index < count; index += 1) {
       const box = await buttons.nth(index).boundingBox();
-      if (box && box.y >= view.y && box.y + box.height <= view.y + view.height) {
-        await buttons.nth(index).click();
-        return index;
-      }
+      if (box && box.y >= view.y && box.y + box.height <= view.y + view.height) return { index, box };
     }
     throw new Error('no album details button is wholly in view');
+  }
+
+  // Opens that album's details; returns its card's index among the rendered cards.
+  async clickFirstAlbumDetailsInView() {
+    const { index } = await this.firstAlbumDetailsInView();
+    await this.galleryPage.albumDetailsButtons.nth(index).click();
+    return index;
   }
 
   async clickAlbumDetailsByAlbumName(albumName) {

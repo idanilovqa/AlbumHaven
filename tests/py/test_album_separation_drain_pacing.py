@@ -37,15 +37,17 @@ def test_the_pass_rests_as_long_as_each_batch_worked_and_one_second_at_most(monk
 
 
 @pytest.mark.parametrize("changed", [0, 2])
-def test_parts_that_took_over_a_release_are_compared_once_at_the_end(monkeypatch, changed):
-    from music_app.services import musicbrainz_corrections_postgres
+def test_changed_albums_are_compared_and_their_relations_drained_once_at_the_end(monkeypatch, changed):
+    from music_app.services import gallery_projection_postgres, musicbrainz_corrections_postgres
 
     batches = iter([{"albums": 3, "changed": changed, "waiting": 0, "remaining": 3},
                     {"albums": 3, "changed": 0, "waiting": 0, "remaining": 0}, None])
-    started = []
+    started, drained = [], []
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain",
+                        lambda config, **_options: drained.append(config["ALBUM_HAVEN_APP_DATABASE_URL"]))
     monkeypatch.setattr(separation, "wake_for_switched_off_sources", lambda *_arguments: None)
     monkeypatch.setattr(separation, "drain_batch", lambda *_arguments, **_options: next(batches))
     monkeypatch.setattr(musicbrainz_corrections_postgres, "request_correction_refresh",
                         lambda config: started.append(config["ALBUM_HAVEN_APP_DATABASE_URL"]))
     separation.drain({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://library"}, connect=lambda _url: nullcontext(object()))
-    assert started == (["postgresql://library"] if changed else [])
+    assert started == drained == (["postgresql://library"] if changed else [])

@@ -45,6 +45,7 @@ from music_app.services.musicbrainz_cover_credits_postgres import (
     WORK_ORIGINALS_BATCH,
     store_recording_works,
 )
+from music_app.services.musicbrainz_unlink_rules import refused_sql, refuses, suggestions_only_sql
 from music_app.services.musicbrainz_evidence import (
     SPECIAL_PURPOSE_ARTISTS,
     collaboration_participants,
@@ -1666,6 +1667,8 @@ def _never_asked_sql(asked: str) -> str:
                    select 1 from library.local_album_release_unlinks unlinks
                    join ops.metadata_enrichment_jobs jobs on jobs.library_id = unlinks.library_id
                    where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
+                     -- Only one release refused: due as any other album, until a look-up found just that one.
+                     and {suggestions_only_sql("unlinks")}
                      and {asked} and jobs.job_kind = %(job_kind)s and jobs.state = 'succeeded'
                      and jobs.updated_at >= greatest(unlinks.unlinked_at,
                                                      %(observed_at)s - interval '{_STALE_AFTER}')))"""
@@ -1918,20 +1921,25 @@ def _store_suggestions(connection, albums: list[dict[str, object]], observed: da
     """Each looked-up album's suggestion (0427, read by MusicBrainz Info) is replaced: the release group found
     for an album the user unlinked (0271's unlinks), which is never decided, or the group an outcome only
     suggests (part of an edition in another order); none for any other. An album not asked yet keeps its
-    suggestion. Returns the outcomes to store, without the unlinked albums'."""
+    suggestion. An album that refuses one release only (0973) is decided as any other, but never to that one.
+    Returns the outcomes to store, without those of albums that take none."""
     album_ids = sorted({int(album["local_album_id"]) for album in albums
                         if album.get("local_album_id") and album.get("diagnostic") != "budget_exhausted"})
     if not album_ids:
         return albums
     rows = {int(row["id"]): row for row in map(_row_mapping, connection.execute(
         _LOOKED_UP_ALBUMS, {"album_ids": album_ids}).fetchall())}
-    unlinked = {album_id for album_id, row in rows.items() if row["unlinked"]}
+    refusing = {int(album["local_album_id"]) for album in albums
+                if (row := rows.get(int(album.get("local_album_id") or 0))) and row["only_this_release"]
+                and album.get("state") in {"release", "release_group"} and refuses(row, album)}
+    unlinked = refusing | {album_id for album_id, row in rows.items()
+                           if row["unlinked"] and not row["only_this_release"]}
     suggested = []
     for album in albums:
         row = rows.get(int(album.get("local_album_id") or 0))
         if row is None:
             continue
-        if row["unlinked"] and album.get("state") in {"release", "release_group"}:
+        if int(row["id"]) in unlinked and album.get("state") in {"release", "release_group"}:
             group, agreement = album.get("release_group_mbid"), album.get("title_agreement")
         else:
             group, agreement = (album.get("suggestion") or {}).get("release_group_mbid"), \
@@ -1943,6 +1951,9 @@ def _store_suggestions(connection, albums: list[dict[str, object]], observed: da
                           "title_agrees": agreement in {"exact", "fuzzy"}, "tracks_agree": tracks_agree,
                           "track_count": max(int(album.get("local_track_count") or 0), tracks_agree)})
     connection.execute(_CLEAR_SUGGESTIONS, {"album_ids": album_ids})
+    if refusing:
+        # What an earlier look-up found for these songs no longer stands.
+        connection.execute(_CLEAR_REFUSING_DECISIONS, {"album_ids": sorted(refusing)})
     if suggested:
         connection.execute(_INSERT_SUGGESTIONS, {"rows": json.dumps(suggested), "observed_at": observed,
                                                  "matcher_version": RELEASE_MATCHER_VERSION})
@@ -2080,7 +2091,9 @@ def _store_certain_album_artists(connection, album_ids: list[int], observed: dat
 
 
 _LOOKED_UP_ALBUMS = """
-    select albums.id, albums.library_id, albums.album_key, unlinks.album_key is not null as unlinked
+    select albums.id, albums.library_id, albums.album_key, unlinks.album_key is not null as unlinked,
+           coalesce(unlinks.only_this_release, false) as only_this_release, unlinks.unlinked_release_group_mbid,
+           unlinks.unlinked_release_mbid
     from library.local_albums albums
     left join library.local_album_release_unlinks unlinks
       on unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
@@ -2091,6 +2104,13 @@ _CLEAR_SUGGESTIONS = """
     using library.local_albums albums
     where albums.id = any(%(album_ids)s::bigint[])
       and suggestions.library_id = albums.library_id and suggestions.album_key = albums.album_key
+"""
+_CLEAR_REFUSING_DECISIONS = """
+    delete from library.local_album_musicbrainz_releases decided
+    using library.local_albums albums
+    where albums.id = any(%(album_ids)s::bigint[])
+      and decided.library_id = albums.library_id and decided.album_key = albums.album_key
+      and decided.decision_source = 'automatic'
 """
 _INSERT_SUGGESTIONS = """
     insert into library.local_album_musicbrainz_release_suggestions (
@@ -2475,7 +2495,9 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         on albums.library_id = job.library_id and """ + _job_albums_sql("job") + """
        and albums.id = rows.local_album_id
       where not exists (select 1 from library.local_album_release_unlinks unlinks
-                        where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key)
+                        where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
+                          and case when unlinks.only_this_release then """ + refused_sql("unlinks", "rows") + """
+                              else true end)
     ), stored as (
       insert into library.local_album_musicbrainz_releases (
         library_id, album_key, state, artist_mbid, release_group_mbid, release_mbid, original_release_mbid,

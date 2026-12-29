@@ -109,7 +109,10 @@ def read_lists(connection: Any, account_id: int, library_id: int, kind: str) -> 
 
 def _choose_covers(connection: Any, list_id: int) -> None:
     """Takes the four albums of a top its owner has played most, as its songs' rows count plays, then the first ones
-    in its order; those without a cover come last. Only albums that are new or were played since are counted."""
+    in its order; those without a cover come last. Only albums that are new or were played since are counted, so an
+    album whose songs were split or merged keeps its number until then."""
+    # Whoever changes a top locks it before its entries.
+    connection.execute("select 1 from app.saved_lists where id = %s for update", (list_id,))
     connection.execute(
         """update app.saved_list_items items set plays = coalesce(counted.plays, 0)
            from (
@@ -146,15 +149,19 @@ def _choose_covers(connection: Any, list_id: int) -> None:
 
 
 # Follows a `with ... played as (...)` that names songs (track_id, account_id): the tops holding their albums count
-# those albums' plays anew, and choose their covers again.
-FORGET_COVERS_OF_PLAYED = """, forgotten as (
-    update app.saved_list_items items set plays = null
+# those albums' plays anew, and choose their covers again. The tops are locked first and in order, as everywhere.
+FORGET_COVERS_OF_PLAYED = """, holding as materialized (
+    select items.id, items.list_id
     from played join library.local_tracks songs on songs.id = played.track_id
     join library.local_tracks entries on entries.album_id = songs.album_id
-    join app.saved_lists holding on holding.account_id = played.account_id and holding.kind = 'album_top'
-    where items.track_id = entries.id and items.list_id = holding.id
-    returning items.list_id)
-  update app.saved_lists lists set cover_track_ids = null where id in (select list_id from forgotten)"""
+    join app.saved_lists lists on lists.account_id = played.account_id and lists.kind = 'album_top'
+    join app.saved_list_items items on items.list_id = lists.id and items.track_id = entries.id
+  ), held as materialized (
+    select id from app.saved_lists where id in (select list_id from holding) order by id for update
+  ), forgotten as (
+    update app.saved_lists set cover_track_ids = null where id in (select id from held) returning id)
+  update app.saved_list_items items set plays = null
+  from holding join forgotten on forgotten.id = holding.list_id where items.id = holding.id"""
 
 
 def forget_covers(connection: Any, account_id: int, track_ids: Sequence[int] | None) -> None:
@@ -162,8 +169,10 @@ def forget_covers(connection: Any, account_id: int, track_ids: Sequence[int] | N
     when they are next listed."""
     if track_ids is None:
         connection.execute(
-            """with tops as (update app.saved_lists set cover_track_ids = null
-                             where account_id = %s and kind = 'album_top' returning id)
+            """with held as materialized (select id from app.saved_lists where account_id = %s and kind = 'album_top'
+                                          order by id for update),
+                    tops as (update app.saved_lists set cover_track_ids = null
+                             where id in (select id from held) returning id)
                update app.saved_list_items set plays = null where list_id in (select id from tops)""", (account_id,))
     else:
         connection.execute(

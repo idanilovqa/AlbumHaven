@@ -1041,10 +1041,11 @@ async function openPlaylistImport(files) {
         const { find } = SAVED_LIST_KINDS[playlistImportMode(entry)];
         Object.assign(row.querySelector('input[type="search"]'), { placeholder: find, ariaLabel: find });
         listed.innerHTML = playlistImportEntriesHtml(entry);
-        const { others } = entry.lists[entry.kind];
+        const { others, dropped } = entry.lists[entry.kind];
+        const left = others.filter(id => !dropped.has(id)).length;
         const more = row.querySelector('[data-playlist-import-more]');
-        more.hidden = !others.length || Boolean(entry.found);
-        more.textContent = `and ${others.length.toLocaleString('en-US')} more`;
+        more.hidden = !left || Boolean(entry.found);
+        more.textContent = `and ${left.toLocaleString('en-US')} more`;
       };
       // The entries come as a request of their own, once for each kind that is looked at.
       const readEntries = async (index) => {

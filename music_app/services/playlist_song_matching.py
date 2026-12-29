@@ -264,10 +264,12 @@ def _titled_alike(entry: PlaylistEntry, songs: Sequence[LocalSong]) -> int | Non
                 and (rank == 4 or _fits(entry, song))):
             alike[rank].append(song)
     best = alike[max(alike)] if alike else []
-    if len({title_key(song.title) for song in best}) > 1:
-        best = [song for song in best if song.number == entry.number]
-    # Copies of the album hold the same song: the first of them stands for it.
-    return best[0].id if len({title_key(song.title) for song in best}) == 1 else None
+    # An album can have two songs of one title.
+    best = [song for song in best if entry.number and song.number == entry.number] or best
+    # Copies of the album hold the same song: the first of them, or the nearest in length, stands for it.
+    if len({title_key(song.title) for song in best}) != 1:
+        return None
+    return min(best, key=lambda song: _apart(entry, song)).id
 
 
 def _in_its_place(entry: PlaylistEntry, songs: Sequence[LocalSong]) -> int | None:

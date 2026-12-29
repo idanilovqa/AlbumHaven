@@ -9531,9 +9531,8 @@
     },
     {
       "id": "js:runtime/track-modal-lightbox-helpers.js#closeImageLightbox",
-      "action": "blur/error/load listeners installed by closeImageLightbox",
+      "action": "error/load listeners installed by closeImageLightbox",
       "entrypoints": [
-        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#closeImageLightbox:event:blur",
         "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#closeImageLightbox:event:error",
         "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#closeImageLightbox:event:load"
       ],

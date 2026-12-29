@@ -150,9 +150,9 @@ def test_a_folder_in_the_files_place_is_left_to_its_write(disk, tmp_path):
         {}, [], [])
 
 
-def test_without_a_reservation_only_marked_songs_are_checked(disk):
+def test_without_a_reservation_only_marked_songs_are_compared_and_every_number_is_noted(disk):
     disk.update(identity=(7, 200), tags=OTHER)
-    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: SONG}, None, workers=4) == ({}, [], [])
+    assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: SONG}, None, workers=4) == ({PATH: (7, 200)}, [], [])
     assert edited_songs.check_edited_songs({PATH: SONG}, {PATH: _shown("7:100")}, None, workers=4) == ({}, [PATH], [])
 
 

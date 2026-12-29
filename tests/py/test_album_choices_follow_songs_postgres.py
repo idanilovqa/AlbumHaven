@@ -11,6 +11,9 @@ test names those left out.
 from __future__ import annotations
 
 import shutil
+import statistics
+import time
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +28,7 @@ from tests.py.test_missing_album_auto_removal_postgres import (  # noqa: F401 (f
 from tests.py.test_missing_album_reachability_postgres import _files, _scan
 from tests.py.test_moved_album_cover_path_postgres import _reconcile
 
+DECISIONS = "library.local_album_musicbrainz_correction_decisions"
 ARTIST_MBID = "00000000-0000-4000-8000-0000000000a1"
 GROUP_MBID = "00000000-0000-4000-8000-0000000000b1"
 RELEASE_MBID = "00000000-0000-4000-8000-0000000000c1"
@@ -276,6 +280,8 @@ def test_live_every_choice_goes_along_when_the_tags_change_outside_the_app(
         _watch(fixture, retagged)
 
     _assert_all_followed(fixture, songs, album, kinds)
+    fixture.seed(*retagged)
+    assert _lost(fixture, _album_of(fixture, songs[0]["path"]), kinds) == [], "the next scan took choices away"
 
 
 @sets
@@ -301,7 +307,8 @@ def test_live_every_choice_goes_along_when_edit_tags_renames_the_album(
 @sets
 def test_live_every_choice_goes_along_when_the_album_becomes_a_separate_release(
         watcher_repair_inventory, held):  # noqa: F811
-    """The mark names the album without its year, and the next scan puts the year in the album's key."""
+    """The mark names the album without its year, and the next scan puts the year in the album's key. The mark
+    stays, and so does the album: two more scans change nothing."""
     fixture = watcher_repair_inventory
     songs, album, kinds = _with_choices(fixture, held)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
@@ -311,6 +318,14 @@ def test_live_every_choice_goes_along_when_the_album_becomes_a_separate_release(
     fixture.seed(*songs)
 
     _assert_all_followed(fixture, songs, album, kinds)
+    separate = _album_of(fixture, songs[0]["path"])
+    for _ in range(2):
+        fixture.seed(*songs)
+        assert _album_of(fixture, songs[0]["path"])["album_key"] == separate["album_key"], "not separate any more"
+        assert _lost(fixture, separate, kinds) == []
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            assert [row["release_key"] for row in connection.execute(
+                "select release_key from library.separate_releases").fetchall()] == [album["album_key"]]
 
 
 def _own(fixture, held):
@@ -482,3 +497,82 @@ def test_live_a_new_arrivals_album_with_a_choice_stays_when_its_files_are_delete
     with isolatedPostgres._connect(inventory.setup_url) as connection:
         assert connection.execute("select 1 from library.local_albums where id = %s",
                                   (album["album_id"],)).fetchone(), "the album was removed by itself"
+
+
+def test_live_an_approval_that_does_not_name_its_song_waits_again(watcher_repair_inventory):  # noqa: F811
+    """An approval is for one exact change. One of the album, or one that names its song, goes along; one that
+    only names a place on a disc does not: another song may be in that place on the album joined."""
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    fixture.seed(*songs)
+    album = _album_of(fixture, songs[0]["path"])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        song = connection.execute("select min(id) as id from library.local_tracks where album_id = %s",
+                                  (album["album_id"],)).fetchone()["id"]
+        for field, disc, track, track_id in (("year", 0, 0, None), ("title", 1, 1, song), ("title", 1, 2, None)):
+            connection.execute(
+                f"""insert into {DECISIONS} (library_id, album_key, field, disc_number, track_number, current_value,
+                      proposed_value, decision, decided_at, local_track_id)
+                    values (%s, %s, %s, %s, %s, 'old', 'new', 'approved', now(), %s)""",
+                (album["library_id"], album["album_key"], field, disc, track, track_id))
+
+    fixture.seed(*_retagged(songs, TITLES["title"]))
+
+    successor = _album_of(fixture, songs[0]["path"])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        kept = connection.execute(f"select field, track_number from {DECISIONS} where album_key = %s order by field",
+                                  (successor["album_key"],)).fetchall()
+        logged = connection.execute("""select payload ->> 'message' as message from ops.log_history_events
+                                       where payload ->> 'event_type' = 'album_choice_dropped'""").fetchall()
+    assert [(row["field"], row["track_number"]) for row in kept] == [("title", 1), ("year", 0)]
+    assert [row["message"] for row in logged] == [
+        "Approved change not written: the album's tags changed. It waits for approval again."]
+
+
+def test_live_a_rename_costs_no_more_statements_without_a_choice_and_is_timed(
+        watcher_repair_inventory, monkeypatch):  # noqa: F811
+    """Fifteen albums whose title changes outside the app, with and without a cover and a rating chosen: the
+    statements the retirement sends, and its time, as a warning in the run's report."""
+    from music_app.services import scan_cache_persistence as persistence
+
+    fixture = watcher_repair_inventory
+    spent, sent, real = [], [], persistence.retire_vacated_local_albums
+
+    class Counting:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, *args, **kwargs):
+            sent.append(args[0])
+            return self.connection.execute(*args, **kwargs)
+
+    def timed(connection, moves):
+        started = time.perf_counter()
+        real(Counting(connection), list(moves))
+        spent.append((time.perf_counter() - started) * 1000)
+
+    monkeypatch.setattr(persistence, "retire_vacated_local_albums", timed)
+    counts, times = {}, {}
+    for chosen in ("nothing", "cover and rating"):
+        counts[chosen], times[chosen] = set(), []
+        for number in range(15):
+            name = f"{chosen} {number}"
+            song = fixture.entry(f"Owner/{name}/01.flac", album=name)
+            fixture.seed(song)
+            album = _album_of(fixture, song["path"])
+            if chosen != "nothing":
+                with isolatedPostgres._connect(fixture.setup_url) as connection:
+                    for kind in ("album rating", "cover from the web"):
+                        connection.execute(_CHOICES[kind][0], album)
+            fixture.seed(song)
+            spent.clear(), sent.clear()
+            unmoved = _retagged([song], {})
+            fixture.seed(*unmoved)
+            assert len(sent) <= 1, "songs that stay cost one read at most"
+            spent.clear(), sent.clear()
+            fixture.seed(*_retagged([song], {"album": f"{name} again"}))
+            counts[chosen].add(len(sent))
+            times[chosen].append(sum(spent))
+    warnings.warn("retirement of one renamed album, median ms: " + ", ".join(
+        f"{chosen} {statistics.median(values):.2f}" for chosen, values in times.items()))
+    assert counts == {"nothing": {2}, "cover and rating": {6}}

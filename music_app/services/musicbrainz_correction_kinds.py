@@ -111,10 +111,10 @@ _LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
 _YEAR = re.compile(r"^\d{4}$")
 # MusicBrainz's special purpose values ("[untitled]", "[silence]", "[unknown]", "[data track]"): no real value.
 _SPECIAL_PURPOSE = re.compile(r"^\[[^\[\]]+\]$")
-# What a release calls a spoken bit between its songs. A song titled with its own number alone ("[03]", "03") shows
-# SPOKEN_TITLE there; its file keeps the number.
+# What a release calls a spoken bit between its songs. A song titled with nothing but its number there ("[03]", "03"),
+# its own or its rank among the spoken bits, shows SPOKEN_TITLE; its file keeps the number.
 _SPOKEN_BIT = re.compile(r"^\[(?:dialog(?:ue)?|диалог|конферанс)\]$", re.IGNORECASE)
-_OWN_NUMBER = re.compile(r"^(?:\[0*(\d{1,3})\]|0*(\d{1,3}))$")
+_NUMBER_ALONE = re.compile(r"^(?:\[0*(\d{1,3})\]|0*(\d{1,3}))$")
 SPOKEN_TITLE = "[dialogue]"
 
 
@@ -124,10 +124,21 @@ def is_year_change(current: object, proposed: object) -> bool:
     return bool(_YEAR.match(proposed)) and (current == "" or bool(_YEAR.match(current))) and current != proposed
 
 
-def _shows_spoken_title(number: int, current: object, proposed: object) -> bool:
-    """Whether a song titled with nothing but its number is a spoken bit on the release."""
-    own = _OWN_NUMBER.match(str(current or "").strip())
-    return bool(own and int(own[1] or own[2]) == number and _SPOKEN_BIT.match(str(proposed or "").strip()))
+def _spoken_bits(media) -> dict[int, set[int]]:
+    """Each spoken bit of a release, by its track's id(): its rank among them on its disc and over the release."""
+    ranks: dict[int, set[int]] = {}
+    for medium in media or ():
+        before = len(ranks)
+        for track in medium.get("tracks") or ():
+            if _SPOKEN_BIT.match(str(track.get("title") or "").strip()):
+                over = len(ranks) + 1
+                ranks[id(track)] = {over - before, over}
+    return ranks
+
+
+def _titled_by_number(title: object, numbers: set[int]) -> bool:
+    alone = _NUMBER_ALONE.match(str(title or "").strip())
+    return bool(alone) and int(alone[1] or alone[2]) in numbers
 
 
 def _latin_only(text: str) -> bool:
@@ -1416,6 +1427,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # song (G10).
     heads = dict(zip(map(id, local_tracks), suite_heads(track.get("title") for track in local_tracks)))
     merged = merged_suites(album)
+    spoken_bits = _spoken_bits(album.get("media"))
     # The places of tracks another artist recorded (``_track_credit`` took the recording's credit): an artist rename
     # never renames them.
     recorded_elsewhere: set[tuple[int, int]] = set()
@@ -1428,7 +1440,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 add("title", disc, number, local.get("title"), f"{suite} {roman_numeral(part)}: {local.get('title')}",
                     "suite_part", track_id=own(local))
             continue
-        spoken = _shows_spoken_title(number, local.get("title"), remote.get("title"))
+        spoken = id(remote) in spoken_bits and _titled_by_number(local.get("title"), {number, *spoken_bits[id(remote)]})
         # Whichever side names a suite keeps its name and index, in the one form for the index.
         local_part, remote_part = suite_parts.get(id(local)), suite_parts.get(id(remote))
         headed = headed_suite_title(heads.get(id(local)), local.get("title"), remote.get("title"))
@@ -1436,8 +1448,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             local.get("title"), local_part, remote.get("title"), remote_part,
             separator=separators.get(suite_key(local_part)[0], " - ") if local_part else " - ")
         if spoken:
-            # Counted for the guard as any other title the tags do not have.
-            rewritten.add((disc, number, str(local.get("title") or "")))
+            # No title of the album's, so the guard weighs its songs without it.
+            compared_titles -= 1
             add("title", disc, number, local.get("title"), SPOKEN_TITLE, "placeholder", track_id=own(local), shown_only=True)
         elif headed is None and _index_form_only(local_part, proposed):
             add("title", disc, number, local.get("title"), proposed, "part_number", track_id=own(local))

@@ -13,8 +13,7 @@ test('FTC-MBID-017 a name and titles corrected to their original script keep the
     const { artist, song, songLatin, tagArtist, title, titleLatin } = ORIGINAL_SCRIPT;
     const latin = new LatinForms(page);
     const tracks = new CorrectedTrackValues(page);
-    // The card's title holds its Latin form too, once the application has stored it.
-    const card = () => galleryActions.galleryPage.albumCard.cards.filter({ hasText: title });
+    const card = () => latin.cardShowing(title);
     try {
       const { tagSong, tagTitle } = await seedOriginalScriptAlbumFixture();
       await stepLogger.step('The card shows the artist with the tag\'s name in parentheses, and the title\'s reading', async () => {
@@ -30,7 +29,7 @@ test('FTC-MBID-017 a name and titles corrected to their original script keep the
         await expect(latin.cardArtist(card())).toBeVisible();
       });
       await stepLogger.step('Album Details keeps the artist\'s Latin name and the song\'s reading', async () => {
-        await card().locator('.album-title-button').click();
+        await latin.openDetailsOf(card());
         await trackModalActions.waitForLoadedSummary();
         await expect(latin.detailsArtistName(artist)).toBeVisible();
         await expect(latin.detailsArtistName(artist)).toHaveAttribute('title', tagArtist);

@@ -23985,6 +23985,7 @@
       "id": "js:runtime/saved-lists.js#requestSavedLists",
       "action": "Read one playlist's songs through the shared request",
       "entrypoints": [
+        "js:music_app/static/js/runtime/saved-lists.js#readProgressAnswer:event:abort",
         "js:music_app/static/js/runtime/saved-lists.js#requestSavedLists:request:fetchGivingUpWhenUnreachable"
       ],
       "owners": [

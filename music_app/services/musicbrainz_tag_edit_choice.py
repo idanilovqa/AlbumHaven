@@ -125,11 +125,13 @@ _WAITING_SQL = """
     limit %(limit)s
 """
 
+# An answer whose files a move is renaming right now is left to the next comparison, which reads their new paths.
 _ANSWERED_SQL = """
     update library.tag_edit_intents
     set changes = (select jsonb_agg(change - 'song_artist_answer' order by position)
                    from jsonb_array_elements(changes) with ordinality as kept(change, position))
-    where id = %(intent_id)s::uuid and changes @> '[{"song_artist_answer": "waiting"}]'
+    where id = (select id from library.tag_edit_intents where id = %(intent_id)s::uuid for update skip locked)
+      and changes @> '[{"song_artist_answer": "waiting"}]'
     returning id
 """
 

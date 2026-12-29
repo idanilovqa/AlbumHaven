@@ -3871,15 +3871,16 @@ function startBrowserStreamingTrack(track, options = {}) {
   return start;
 }
 
-const STREAMING_PRESSED_START = 'pressed';
+const STREAMING_UNNAMED_START = 'not named';
 
-// Why a song starts afresh, for the console: every start the player makes by itself, and a press that ends
-// the playing audio. A switch that keeps the song sounding never comes here. Names no song.
+// Why a song starts afresh, for the console: every start the player makes by itself names its reason. A start
+// that names none, such as a press, is told only when it ends the playing audio. A switch that keeps the song
+// sounding never comes here. Names no song.
 function noteStreamingFreshStart(track, startSeconds, reason) {
   const engine = streamingEngineState();
   const current = engine.roles.current;
   const endsSound = Boolean(current) && engine.snapshot.paused === false;
-  if (reason === STREAMING_PRESSED_START && !endsSound) return;
+  if (reason === STREAMING_UNNAMED_START && !endsSound) return;
   console.info(`[AlbumHaven][Playback] A song starts afresh: ${JSON.stringify({
     reason,
     endsSound,
@@ -3899,7 +3900,7 @@ async function openBrowserStreamingTrack(track, {
   onAutoplayStarted = null,
   keepTransportRecovery = false,
   keepDetached = false,
-  restartReason = STREAMING_PRESSED_START,
+  restartReason = STREAMING_UNNAMED_START,
 } = {}, pending = null) {
   const engine = streamingEngineState();
   settlePendingBufferedSeek('superseded', { retainForAcknowledgement: true });

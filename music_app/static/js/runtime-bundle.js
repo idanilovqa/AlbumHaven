@@ -16336,7 +16336,8 @@ function startBrowserStreamingTrack(track, options = {}) {
   return start;
 }
 
-const STREAMING_PRESSED_START = 'pressed';
+const STREAMING_UNNAMED_START = 'not named';
+
 
 
 
@@ -16344,7 +16345,7 @@ function noteStreamingFreshStart(track, startSeconds, reason) {
   const engine = streamingEngineState();
   const current = engine.roles.current;
   const endsSound = Boolean(current) && engine.snapshot.paused === false;
-  if (reason === STREAMING_PRESSED_START && !endsSound) return;
+  if (reason === STREAMING_UNNAMED_START && !endsSound) return;
   console.info(`[AlbumHaven][Playback] A song starts afresh: ${JSON.stringify({
     reason,
     endsSound,
@@ -16364,7 +16365,7 @@ async function openBrowserStreamingTrack(track, {
   onAutoplayStarted = null,
   keepTransportRecovery = false,
   keepDetached = false,
-  restartReason = STREAMING_PRESSED_START,
+  restartReason = STREAMING_UNNAMED_START,
 } = {}, pending = null) {
   const engine = streamingEngineState();
   settlePendingBufferedSeek('superseded', { retainForAcknowledgement: true });
@@ -21938,7 +21939,9 @@ async function settlePlaybackHandover(takenOver = null) {
   const { starting } = handedOver;
   if (!handedOver.wasPlaying) retryPlaybackRelease();
   else if (starting && typeof playTrackFromPayload === 'function') {
-    await playTrackFromPayload(starting.track, { startSeconds: Number(starting.seconds) || 0 });
+    await playTrackFromPayload(starting.track, {
+      startSeconds: Number(starting.seconds) || 0, restartReason: 'handed over, but still this tab\'s to play',
+    });
   } else if (typeof togglePlayerPlayback === 'function') {
     togglePlayerPlayback({ focusTimelineOnResume: false });
   }
@@ -61119,6 +61122,7 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
       return Promise.resolve(startStreamingTrack(track, {
       startSeconds: boundedTime,
       autoplay: canResumePlayback,
+      restartReason: 'restored after a page load',
       ...(canResumePlayback ? {
         allowSuspendedAutoplayFallback: true,
         onAutoplayStarted: completeRestoredAutoplay,
@@ -68657,6 +68661,7 @@ async function playTrackFromPayload(track, options = {}) {
     autoplay: shouldAutoplay,
     allowSuspendedAutoplayFallback: options.allowSuspendedAutoplayFallback === true,
     takeover: options.takeover === true,
+    ...(options.restartReason ? { restartReason: options.restartReason } : {}),
   });
   let startedRole;
   let diedWaiting = false;
@@ -68743,6 +68748,7 @@ function resumePlayerPlaybackFromPageCache(playbackSnapshot) {
     autoplay: true,
     ownershipClaimed: true,
     startSeconds: Number(playbackSnapshot?.currentTime) || 0,
+    restartReason: 'page shown again from the browser cache',
   });
 }
 
@@ -68870,7 +68876,9 @@ async function handleStreamingPlaybackEnded(event = {}) {
   if (continues) {
 
 
-    await playTrackFromPayload(getNextQueuedTrack(), { allowSuspendedAutoplayFallback: true });
+    await playTrackFromPayload(getNextQueuedTrack(), {
+      allowSuspendedAutoplayFallback: true, restartReason: 'next song could not continue the last one',
+    });
   }
 }
 

@@ -581,6 +581,7 @@ async function playTrackFromPayload(track, options = {}) {
     autoplay: shouldAutoplay,
     allowSuspendedAutoplayFallback: options.allowSuspendedAutoplayFallback === true,
     takeover: options.takeover === true,
+    ...(options.restartReason ? { restartReason: options.restartReason } : {}),
   });
   let startedRole;
   let diedWaiting = false;
@@ -667,6 +668,7 @@ function resumePlayerPlaybackFromPageCache(playbackSnapshot) {
     autoplay: true,
     ownershipClaimed: true,
     startSeconds: Number(playbackSnapshot?.currentTime) || 0,
+    restartReason: 'page shown again from the browser cache',
   });
 }
 
@@ -794,7 +796,9 @@ async function handleStreamingPlaybackEnded(event = {}) {
   if (continues) {
     // A locked phone may refuse the new context; stay paused so a tap can resume it. A successor that
     // does not start leaves the claim to the heartbeat, which gives a silent tab's back.
-    await playTrackFromPayload(getNextQueuedTrack(), { allowSuspendedAutoplayFallback: true });
+    await playTrackFromPayload(getNextQueuedTrack(), {
+      allowSuspendedAutoplayFallback: true, restartReason: 'next song could not continue the last one',
+    });
   }
 }
 

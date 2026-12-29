@@ -331,18 +331,30 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
         }
     }
     # Trial only: the repetitions of one job take the app's changed files from two versions in turn, so both are
-    # measured on the same machine: before, after, after, before, and so on.
+    # measured on the same machine. The first repetition is a warm-up and does not count; the others are four pairs
+    # of neighbours. Each repetition is its own process, starts its own app and builds its own database.
     $counterPath = Join-Path $env:RUNNER_TEMP 'trial-version-count.txt'
     $count = if (Test-Path -LiteralPath $counterPath) { [int](Get-Content -Raw -LiteralPath $counterPath) } else { 0 }
     Set-Content -LiteralPath $counterPath -Value ($count + 1)
-    $version = @('before', 'after', 'after', 'before')[$count % 4]
+    $version = @('before', 'before', 'after', 'after', 'before', 'after', 'before', 'before', 'after')[$count]
     $versionRoot = Join-Path $repositoryRoot "trial-versions\$version"
-    foreach ($file in Get-ChildItem -LiteralPath $versionRoot -Recurse -File) {
-        $target = Join-Path $repositoryRoot $file.FullName.Substring($versionRoot.Length + 1)
-        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
-        (Get-Item -LiteralPath $target).LastWriteTime = Get-Date  # so that Python compiles it again
+    $afterRoot = Join-Path $repositoryRoot 'trial-versions\after'
+    $hashes = foreach ($file in Get-ChildItem -LiteralPath $afterRoot -Recurse -File | Sort-Object FullName) {
+        $relative = $file.FullName.Substring($afterRoot.Length + 1)
+        $source = Join-Path $versionRoot $relative
+        $target = Join-Path $repositoryRoot $relative
+        Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $source) {
+            Copy-Item -LiteralPath $source -Destination $target
+            "$relative $((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash)"
+        } else { "$relative absent" }
     }
-    Write-Host "[trial-version] repetition=$($count + 1) version=$version"
+    $compiled = @(Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'music_app') -Recurse -Directory -Filter '__pycache__')
+    $compiled | Remove-Item -Recurse -Force
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($hashes -join "`n"))
+    $digest = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').Substring(0, 16)
+    $kind = if ($count -eq 0) { 'warm-up' } else { "pair-$([math]::Ceiling($count / 2))" }
+    Write-Host "[trial-version] repetition=$($count + 1) $kind version=$version files=$($hashes.Count) hash=$digest compiled-folders-removed=$($compiled.Count)"
     Invoke-Checked {
         & (Join-Path $PSScriptRoot 'ci\run-performance-shard.ps1') `
             -Targets $TargetList `

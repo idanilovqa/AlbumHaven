@@ -117,7 +117,9 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # 21: a small fix (SMALL_FIX_KINDS) applies on every match, and a mark of another script that only looks like the tag's
 # is no change; a match that is not certain shows its waiting values too, but for a name of something else and a moved
 # song (musicbrainz_waiting_values); musicbrainz_rules_refresh marks the albums with a waiting name, once per library.
-COMPARE_RULES_VERSION = 21
+# 22: an album artist another artist's name replaces waits for approval, and its songs' same change with it (0967 marks
+# the albums where such a change applied by itself).
+COMPARE_RULES_VERSION = 22
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a

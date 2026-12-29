@@ -184,14 +184,20 @@ from music_app.services.tracklist_sections import (
 # release at their own places are those songs, though a length fits another better.
 # Also 18: another credit is settled once per decision (``_settle_credits``): a connected artist's is no doubt, an
 # unconnected one's needs the whole track list. Only a decision with another credit can change by it.
+# 19: songs whose titles name each other's songs at places their lengths fit are an order change, kept whole; under five
+# songs, another title with an unsettled credit is no certain match; an album whose numbers start again pairs each file
+# with the disc that lists it; a group first released in the album's own year is compared with its siblings; and a song
+# without tags is read by its file's and folder's names. 0967 queues exactly the albums these can change.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a certain release whose tracks pair in the release's order, "parts" those without a
 # release of albums whose title or edition names a number (``PART_IN_TITLE``), and the releases of a group with one
 # whose title or note says "instrumental", "discs" the releases of albums
-# of several discs. A decision of a version before the last "all" one is always re-checked.
+# of several discs, "named" none by itself: the version's migration names and queues its albums.
+# A decision of a version before the last "all" one is always re-checked.
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
-                          13: "all", 14: "uncertain", 15: "parts", 16: "uncertain", 17: "discs", 18: "uncertain"}
+                          13: "all", 14: "uncertain", 15: "parts", 16: "uncertain", 17: "discs", 18: "uncertain",
+                          19: "named"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # The reason of a job that asks MusicBrainz nothing: the releases stored for its albums say whose they are (0967).
 CERTAIN_ALBUM_ARTIST = "certain_album_artist"

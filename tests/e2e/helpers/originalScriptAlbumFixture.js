@@ -9,9 +9,11 @@ export const ORIGINAL_SCRIPT = {
   artist: '門番の灯',
   // Kana titles, spelled as the installed romaji library reads them; its word division is its own.
   title: 'よあけのうた',
-  titleLatin: /^\s*\(?Yo ake no uta\)?\s*$/u,
+  titleLatin: 'Yo ake no uta',
+  // As a person writes the same title.
+  titleTyped: 'yoake no uta',
   song: 'ゆきのよる',
-  songLatin: /^\s*\(?Yuki no yoru\)?\s*$/u,
+  songLatin: 'Yuki no yoru',
 };
 
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;

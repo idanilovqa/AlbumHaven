@@ -9,6 +9,7 @@
 - Repair Album: a title or an album artist whose letters were read wrongly is now corrected in the files too, not only on the screen.
 - Repair Album: a title you have corrected with another program in the meantime stays as you wrote it, and the app reads the file again.
 - An album that was stored under a wrongly read name takes the right one the next time its files are read or saved. Its cover, rating and versions stay with it, and no second album appears.
+- Gallery: a change made by a scan or on another device shows right away while covers are being searched, not only when the search has ended.
 
 ## 0.12.235 - 2026-12-28
 

@@ -2,9 +2,9 @@
 
 30 MP3 files of about 6 MB with a 1 MB picture, the app's save route, a real database. The saves alternate between
 the app as it is and the same app without the read, in one process and so on one processor. The rule, written before
-the first run, over 12 pairs after one that does not count, difference = with - without the read:
-slower: at least 10 pairs slower and their median at least +10 ms. No slowdown found: the median within 10 ms.
-Everything else: not decided.
+this run, over 60 pairs after two that do not count, difference = with - without the read:
+slower: at least 40 pairs slower and their median at least +10 ms. No slowdown found: the median within 10 ms and
+fewer than 40 pairs slower. Everything else: not decided.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from tests.py.test_queued_tag_save_of_renamed_songs_postgres import _publish
 
 pytestmark = pytest.mark.real_media_write_reservations
 
-FILES, PAIRS = 30, 12
+FILES, PAIRS = 30, 60
 
 
 @pytest.fixture
@@ -76,18 +76,20 @@ def test_trial_a_save_of_a_whole_album_with_and_without_the_read(album, monkeypa
         return (time.perf_counter() - began) * 1000
 
     pairs = []
-    for pair in range(PAIRS + 1):
+    for pair in range(PAIRS + 2):
         order = (True, False) if pair % 2 else (False, True)
         pairs.append({reading: save(2 * pair + place, reading) for place, reading in enumerate(order)})
-    pairs = pairs[1:]
+    pairs = pairs[2:]
     differences = [pair[True] - pair[False] for pair in pairs]
     middle, slower = statistics.median(differences), sum(value > 0 for value in differences)
-    verdict = "slower" if slower >= 10 and middle >= 10 else "no slowdown found" if abs(middle) <= 10 else "not decided"
+    verdict = (
+        "slower" if slower >= 40 and middle >= 10
+        else "no slowdown found" if abs(middle) <= 10 and slower < 40 else "not decided")
     for name, reading in (("with", True), ("without", False)):
         times = sorted(pair[reading] for pair in pairs)
-        print(f"[album-save] {name} the read: median {statistics.median(times):.0f} ms, all {[round(t) for t in times]}")
+        print(f"[album-save] {name} the read: median {statistics.median(times):.0f} ms, slowest {[round(t) for t in times[-5:]]}, all {[round(t) for t in times]}")
     print(f"[album-save] differences {[round(value) for value in differences]} median {middle:+.1f} ms, "
           f"{slower} of {PAIRS} slower: {verdict}")
-    print(f"[album-save] the read itself: median {statistics.median(reads[1:]):.1f} ms, "
-          f"all {[round(value) for value in reads[1:]]}")
+    print(f"[album-save] the read itself: median {statistics.median(reads[2:]):.1f} ms, "
+          f"all {[round(value) for value in reads[2:]]}")
     pytest.fail(f"trial: shows its numbers; {verdict}")

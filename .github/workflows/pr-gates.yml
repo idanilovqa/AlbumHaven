@@ -751,7 +751,7 @@ jobs:
       # The Linux fpcalc the repository carries (music_app/vendor/fpcalc), on Linux: its SHA-256 is compared
       # with the pinned value before the program is first run, then the fingerprint tests run it on made-up
       # songs and must reach the texts pinned in the test file, the same the Windows program makes in the
-      # Python jobs. Nothing is downloaded but pytest, the one package this job lacks; the tests use no
+      # Python jobs. Nothing is downloaded but pytest and its dependencies, which this job lacks; the tests use no
       # database, and tests/py/conftest.py is written for the Windows Python jobs and is left out.
       - name: Check and run the Linux fingerprint program
         shell: bash

@@ -242,7 +242,7 @@ def save_release(config: Mapping[str, object], *, library_id: int, album_key: st
 
 
 def build_sound_lookup_worker(*, config: Mapping[str, object]):
-    """The lane. Without both keys, or with an FFmpeg that makes no fingerprints (said once), it looks nothing up and
+    """The lane. Without both keys, or on a computer that makes no fingerprints (said once), it looks nothing up and
     only saves what was approved."""
     import uuid
 
@@ -250,7 +250,7 @@ def build_sound_lookup_worker(*, config: Mapping[str, object]):
     from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
     from music_app.services.library_browse_postgres import schedule_musicbrainz_correction_refresh
     from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentWorker
-    from music_app.services.sound_fingerprint import makes_fingerprints
+    from music_app.services.sound_fingerprint import carried_fpcalc
     from music_app.services.sound_lookups_postgres import SoundLookups
 
     keys = {name: str(config.get(key) or "").strip() for name, key in (
@@ -258,10 +258,10 @@ def build_sound_lookup_worker(*, config: Mapping[str, object]):
     client = ffmpeg = None
     if all(keys.values()):
         ffmpeg = resolve_ffmpeg_executable()
-        if ffmpeg and makes_fingerprints(ffmpeg):
+        if ffmpeg and carried_fpcalc():
             client = AcoustIdClient(**keys)
         else:
-            _logger.info("Songs are not looked up by sound: this FFmpeg makes no fingerprints.")
+            _logger.info("Songs are not looked up by sound: this computer has no FFmpeg, or no fingerprint program is carried for it.")
     asks_discogs = bool(config.get("DISCOGS_CONSUMER_KEY") and config.get("DISCOGS_CONSUMER_SECRET"))
     return MusicBrainzEnrichmentWorker(
         processor=SoundLookupProcessor(store=SoundLookups(config), client=client, ffmpeg_executable=ffmpeg,

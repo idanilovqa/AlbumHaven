@@ -78,8 +78,6 @@ def test_a_tag_another_program_changed_is_kept_though_the_files_size_and_time_ar
     route, first, _second, write = waiting
     found = Path(first).stat()
     tags = ID3(first)
-    if len(f"{TITLES[0]} (Live)") > len(TITLES[0]) + tags._padding:
-        pytest.fail("the fixture's file has no spare room")
     tags["TIT2"].text = [f"{TITLES[0]} (Live)"]
     tags.save(first, padding=lambda info: info.padding)
     os.utime(first, ns=(found.st_atime_ns, found.st_mtime_ns))

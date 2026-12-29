@@ -60,7 +60,9 @@ def matchable_tracks(tracks: list[dict[str, object]]) -> list[dict[str, object]]
     source or a ".iso" rip) beside its own split tracks, and a pregap hidden track, are left out;
     when they were, untagged tracks whose numbers start again, in file order (``id``), are
     numbered by disc (one folder of several CUE discs), keeping their tag (``tag_disc_number``). A CUE
-    sheet's song with no disc number is on its image's disc (``cue_disc``)."""
+    sheet's song with no disc number is on its image's disc (``cue_disc``), and an untagged file in one of an
+    album's disc folders on that folder's disc (``_on_folder_discs``)."""
+    tracks = _on_folder_discs(tracks)
     if any(track.get("cue_disc") and not track.get("disc_number") for track in tracks):
         tracks = sorted((
             {**track, "disc_number": int(track["cue_disc"]), "tag_disc_number": track.get("disc_number")}
@@ -85,18 +87,38 @@ def matchable_tracks(tracks: list[dict[str, object]]) -> list[dict[str, object]]
     return sorted(numbered, key=lambda track: (track["disc_number"], int(track["track_number"])))
 
 
+def _on_folder_discs(tracks: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The tracks, each without a disc tag in a disc folder ("CD3 - Instrumental Tracks") on the disc its folder names,
+    keeping its tag (``tag_disc_number``); as they are where the album's tags and folders name fewer than two discs."""
+    if all(_tag(track.get("disc_number")) for track in tracks):
+        return tracks
+    from music_app.services.library import disc_folder_number  # One reader of a folder's disc for copies and matching.
+
+    folders = {track.get("folder") for track in tracks if not _tag(track.get("disc_number")) and track.get("folder")}
+    discs = {folder: disc_folder_number(f"{folder}/track") for folder in folders}
+    if not any(discs.values()) or len({_tag(track.get("disc_number")) or discs.get(track.get("folder")) or 0
+                                       for track in tracks}) < 2:
+        return tracks
+    placed = [{**track, "disc_number": discs[track["folder"]], "tag_disc_number": track.get("disc_number")}
+              if not _tag(track.get("disc_number")) and discs.get(track.get("folder")) else track for track in tracks]
+    return sorted(placed, key=lambda track: (_tag(track.get("disc_number")) or 1000, int(track.get("track_number") or 0)))
+
+
 def tag_places(tracks: list[dict[str, object]], decision: dict[str, object]) -> None:
     """A decision made over discs ``matchable_tracks`` numbered names each file by its own tag
     place again (its pairing and track artists), as everything reading it does: files that
     share a place propose no move."""
-    renumbered = {(track["disc_number"], int(track["track_number"])) for track in tracks if "tag_disc_number" in track}
+    renumbered = {(track["disc_number"], int(track["track_number"] or 0)) for track in tracks if "tag_disc_number" in track}
     if not renumbered:
         return
-    untagged = untagged_disc(track.get("tag_disc_number") for track in tracks)
+    # Two files can share the numbered place (a tagged disc 2 and a "CD2" folder): an entry naming its file is that one's.
+    files = {track["id"]: "tag_disc_number" in track for track in tracks if track.get("id") is not None}
+    untagged = untagged_disc(track.get("tag_disc_number", track.get("disc_number")) for track in tracks)
     edition = decision.get("edition") or {}
     for entry in [*(edition.get("track_pairing") or []), *(edition.get("unpaired_release_positions") or []),
                   *(decision.get("track_artists") or [])]:
-        if (entry.get("disc_number"), int(entry.get("track_number") or 0)) in renumbered:
+        if (entry.get("disc_number"), int(entry.get("track_number") or 0)) in renumbered \
+                and files.get(entry.get("local_track_id"), True):
             entry["disc_number"] = untagged
 
 

@@ -88,6 +88,7 @@ from music_app.services.musicbrainz_track_order import (
     exchanged_songs,
     file_runs,
     lengths_agree_in_place,
+    on_release_discs,
     pair_copies,
     pair_tracks,
     release_signals,
@@ -402,9 +403,36 @@ def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror
             if larger.get(kept):
                 outcome[kept] = {**(outcome.get(kept) or {}), **larger[kept]}
     for whole, album, result in zip(albums, folded, outcome.get("albums") or []):
+        _pair_second_run(album, result, (outcome.get("releases") or {}).get(result.get("release_mbid") or ""))
         pair_copies(album, (result.get("edition") or {}).get("track_pairing"))
         _pair_second_copy(whole, result)
     return outcome
+
+
+# What an album compared as one disc of its release says of the files past that disc.
+_ONE_DISC_SIGNALS = frozenset({"superset", "bonus_extras", "incomplete", "partial_copy", "closest_edition"})
+
+
+def _pair_second_run(album: dict[str, object], result: dict[str, object], release: dict[str, object] | None) -> None:
+    """An album without disc tags whose numbers start again, decided with files left over: where the release's
+    discs hold every file at its own number (``on_release_discs``), each is that disc's track, not an extra song.
+    Its pairing keeps the files' own tag places; nothing is asked."""
+    pairing = (result.get("edition") or {}).get("track_pairing")
+    tracks = album.get("tracks") or []
+    if result.get("state") != "release" or not release or pairing is None or len(pairing) >= len(tracks):
+        return
+    placed = on_release_discs(tracks, release)
+    paired = pair_tracks(placed, release) if placed else None
+    if not paired or paired["quality"] != "order_exact" or paired["unpaired"] or paired["unconfirmed"]:
+        return
+    result["edition"] = _edition_fields(paired, placed, release)
+    result["disc_position"] = None
+    whole = len(tracks) == sum(len(medium.get("tracks") or []) for medium in release.get("media") or [])
+    result["signals"] = sorted(set(result.get("signals") or ()) - _ONE_DISC_SIGNALS | {"track_list"}
+                               | ({"track_count"} if whole else {"incomplete"}))
+    for entry in paired["pairing"] + paired["missing"]:
+        if "disc_number" in entry:
+            entry["disc_number"] = 1
 
 
 def _one_list(album: dict[str, object]) -> dict[str, object]:

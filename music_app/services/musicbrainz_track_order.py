@@ -29,6 +29,7 @@ import re
 from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
+from itertools import permutations
 
 from music_app.services.musicbrainz_evidence import (
     album_signals,
@@ -675,6 +676,50 @@ def _crossed_places(local_tracks: list[dict[str, object]], remote: list[dict[str
         return None
     gaps = [_difference(local_tracks[index], remote[index]) for index in apart]
     return (first, second) if all(gap is not None and abs(gap) >= _EXCHANGED_SECONDS for gap in gaps) else None
+
+
+# More files or discs than this at one number are no second run of an album's discs.
+_MOST_RUNS = 4
+
+
+def on_release_discs(local_tracks: list[dict[str, object]], release: dict[str, object]) -> list[dict[str, object]] | None:
+    """An album without any disc tag whose numbers start again (1 to 16, then 1 to 8), each file on the release's disc
+    that lists it: at its own number, by title and length or by a length within 3 s. None unless every file has one such
+    place, one way alone, on at least two discs."""
+    media = {int(medium.get("position") or 1): {int(track.get("position") or 0): track for track in medium.get("tracks") or []}
+             for medium in release.get("media") or []}
+    numbers: dict[int, list[int]] = {}
+    for index, track in enumerate(local_tracks):
+        numbers.setdefault(int(track.get("track_number") or 0), []).append(index)
+    if not 2 <= len(media) <= _MOST_RUNS or any(track.get("disc_number") for track in local_tracks) \
+            or 0 in numbers or not any(len(held) > 1 for held in numbers.values()):
+        return None
+
+    def cost(index: int, disc: int, number: int) -> tuple[int, float] | None:
+        """How well the file is the disc's track of its number (its title first, then its length), or None."""
+        local, listed = local_tracks[index], media[disc].get(number)
+        if listed is None or not may_pair(local, listed) or not _fits(local, listed) and not (
+                same_track_title(local.get("title"), listed.get("title")) and track_length_agrees(local, listed)):
+            return None
+        return (not same_track_title(local.get("title"), listed.get("title")), abs(_difference(local, listed) or 0))
+
+    placed: dict[int, int] = {}
+    for number, held in numbers.items():
+        if len(held) > len(media):
+            return None
+        ways = []
+        for discs in permutations(media, len(held)):
+            costs = [cost(index, disc, number) for index, disc in zip(held, discs)]
+            if None not in costs:
+                ways.append((sum(renamed for renamed, _gap in costs), round(sum(gap for _renamed, gap in costs), 3), discs))
+        ways.sort()
+        if not ways or len(ways) > 1 and ways[0][:2] == ways[1][:2]:
+            return None
+        placed.update(zip(held, ways[0][2]))
+    if len(set(placed.values())) < 2:
+        return None
+    return sorted(({**track, "disc_number": placed[index]} for index, track in enumerate(local_tracks)),
+                  key=lambda track: (track["disc_number"], int(track["track_number"])))
 
 
 def _titles_crossed(pairs: dict[int, int], titled: dict[int, list[int]], fits: Callable[[int, int], bool]) -> bool:

@@ -106,6 +106,68 @@ def _corrections(monkeypatch, *, harbor_tier="cautious"):
     return setup_url, repository, ids
 
 
+OTHER_ARTIST = "00000000-0000-4000-8000-0000000000a7"
+
+
+def _store_other_artists_release(connection, last_length_ms=200_000):
+    """A release with the songs, lengths and title of the album 'rel-cedar', credited to an artist of another name."""
+    connection.execute(
+        "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+        (GROUP, NOW))
+    songs = connection.execute(
+        "select albums.title as album, tracks.title from library.local_tracks tracks join library.local_albums albums"
+        " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number").fetchall()
+    connection.execute("update library.local_tracks set duration_seconds = 200 where album_id ="
+                       " (select id from library.local_albums where album_key = 'rel-cedar')")
+    credit = [{**part, "artist_mbid": OTHER_ARTIST} for part in _credit("Robin Example")]
+    medium = _medium(1, *((song["title"], "Robin Example") for song in songs))
+    for track in medium["tracks"]:
+        track.update(length=200_000, artist_credit=credit)
+    medium["tracks"][-1]["length"] = last_length_ms
+    _store_release(connection, RELEASE, songs[0]["album"], credit, [medium])
+
+
+def _match_artist(connection, found_by):
+    """The album 'rel-cedar' or its artist matched to the artist its release credits."""
+    connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                       " values (%s, 'Robin Example', %s)", (OTHER_ARTIST, NOW))
+    connection.execute("delete from library.local_artist_musicbrainz_matches where local_artist_id ="
+                       " (select artist_id from library.local_albums where album_key = 'rel-cedar')")
+    if found_by == "its album":
+        connection.execute(
+            "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, tag_differs,"
+            " matcher_version) select library_id, album_key, %s, true, 1 from library.local_albums"
+            " where album_key = 'rel-cedar'", (OTHER_ARTIST,))
+        return
+    connection.execute(
+        "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
+        " decision_source, evidence_summary, credit_name) select artists.library_id, artists.id, %s, 'matched', %s,"
+        " 'fixture', case when %s then artists.name end from library.local_albums albums"
+        " join library.local_artists artists on artists.id = albums.artist_id where albums.album_key = 'rel-cedar'",
+        (OTHER_ARTIST, "manual" if found_by == "a person" else "automatic", found_by != "its name"))
+
+
+@pytest.mark.parametrize(("found_by", "mode"), [
+    ("the artist's albums", "review"), ("its album", "review"), ("its name", "auto"), ("a person", "auto")])
+def test_an_artist_found_by_its_albums_alone_does_not_make_another_name_its_own(monkeypatch, found_by, mode):
+    """The approval rule asks whom the tag names. An artist found because the album is on its release is no answer; one
+    found by its name or an alias, or chosen by a person, is."""
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_other_artists_release(connection)
+        _match_artist(connection, found_by)
+        _decide(connection, "rel-cedar")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    repository.refresh(observed_at=NOW)
+
+    assert {(row[0], row[2], row[4]) for row in _rows(repository, "rel-cedar") if row[0] in ("album_artist", "artist")} == {
+        ("album_artist", "Robin Example", mode), ("artist", "Robin Example", mode)}
+    library_writes_tags(setup_url, True)
+    written = {row["field"] for row in repository.album_write(album_key="rel-cedar")["rows"]}
+    assert ("album_artist" in written, "artist" in written) == ((mode == "auto"),) * 2
+
+
 @pytest.mark.parametrize("last_length_ms", [200_000, 260_000])  # every length the same, or one differs
 def test_another_artists_release_shows_its_album_artist_and_writes_it_only_once_approved(
         monkeypatch, last_length_ms):
@@ -113,20 +175,7 @@ def test_another_artists_release_shows_its_album_artist_and_writes_it_only_once_
     # needs a data correction and its artist tags show the credited artist at once.
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute(
-            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
-            (GROUP, NOW))
-        titles = [row["title"] for row in connection.execute(
-            "select tracks.title from library.local_tracks tracks join library.local_albums albums"
-            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number")]
-        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
-        connection.execute("update library.local_tracks set duration_seconds = 200 where album_id ="
-                           " (select id from library.local_albums where album_key = 'rel-cedar')")
-        medium = _medium(1, *((title, "Robin Example") for title in titles))
-        for track in medium["tracks"]:
-            track["length"] = 200_000
-        medium["tracks"][-1]["length"] = last_length_ms
-        _store_release(connection, RELEASE, album["title"], _credit("Robin Example"), [medium])
+        _store_other_artists_release(connection, last_length_ms)
         _decide(connection, "rel-cedar", signals=("artist_differs",))
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))

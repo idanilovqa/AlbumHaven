@@ -13352,18 +13352,14 @@ def _search_preview_sql(
           group by index_text_matches.library_id, index_text_matches.album_id
         ),
 """
-        track_rollups_sql = """        track_rollups as (
-          select
-            library.search_index_albums.album_id,
-            library.search_index_albums.track_count,
-            library.search_index_albums.total_duration_seconds
-          from library.search_index_albums
-          join matched_album_identities
-            on matched_album_identities.library_id = library.search_index_albums.library_id
-           and matched_album_identities.album_id = library.search_index_albums.album_id
-          where library.search_index_albums.is_active
-          ),
-"""
+        track_rollups_sql = ""
+        # Read by its key for each shown album. As a list of its own, joined by the album alone, the planner
+        # expected one row and compared every matching album with every stored one (over 100 million pairs on a
+        # large library).
+        track_rollups_join_sql = """left join library.search_index_albums as track_rollups
+              on track_rollups.library_id = matched_album_rows.library_id
+             and track_rollups.album_id = matched_album_rows.album_id
+             and track_rollups.is_active"""
         missing_album_ids_sql = """          missing_album_ids as materialized (
             select
               search_candidate_album_ids.library_id,
@@ -13469,6 +13465,8 @@ def _search_preview_sql(
           group by matched_track_album_ids.library_id, matched_track_album_ids.album_id
         ),
 """
+        track_rollups_join_sql = """left join track_rollups
+              on track_rollups.album_id = matched_album_rows.album_id"""
         track_rollups_sql = f"""        track_rollups as (
           select
             eligible_album_tracks.album_id,
@@ -13872,8 +13870,7 @@ def _search_preview_sql(
             left join eligible_matched_track_album_ids
               on eligible_matched_track_album_ids.library_id = matched_album_rows.library_id
              and eligible_matched_track_album_ids.album_id = matched_album_rows.album_id
-            left join track_rollups
-              on track_rollups.album_id = matched_album_rows.album_id
+            {track_rollups_join_sql}
           ),
           missing_preview_rows as (
             select

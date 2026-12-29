@@ -789,13 +789,14 @@ def execute_on_one_plan(connection, query, params):
     return cursor
 
 
-def _end_warm_up_read(connection) -> None:
-    # The transaction is read-only. The driver drops a connection's prepared statements on a rollback, so a read
-    # that succeeded commits: the plans it made are what the warm-up is for.
-    if connection.pgconn.transaction_status == TransactionStatus.INTRANS:
+def end_read(connection) -> None:
+    """Ends a transaction that only read. The driver drops every statement a connection keeps prepared on a rollback, so
+    a read Postgres accepted commits, which keeps the plans of the statements after it. A failed one rolls back."""
+    transaction = getattr(connection, "pgconn", None)
+    if transaction is not None and transaction.transaction_status == TransactionStatus.INTRANS:
         connection.commit()
-    else:
-        connection.rollback()
+    elif callable(rollback := getattr(connection, "rollback", None)):
+        rollback()
 
 
 class _BorrowedConnection:
@@ -814,10 +815,10 @@ class _BorrowedConnection:
         return self
 
     def __exit__(self, *_exc_info):
-        _end_warm_up_read(self._connection)
+        end_read(self._connection)
 
     def close(self) -> None:
-        _end_warm_up_read(self._connection)
+        end_read(self._connection)
 
 
 class _WarmUpYielded(BaseException):
@@ -848,7 +849,7 @@ def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) 
     except Exception:
         _LOGGER.warning("Postgres connection warm-up failed", exc_info=True)
     finally:
-        _end_warm_up_read(connection)
+        end_read(connection)
         _restore_session_defaults(connection)
 
 

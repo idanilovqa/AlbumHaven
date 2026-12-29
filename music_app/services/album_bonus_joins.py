@@ -22,6 +22,12 @@ whatever their sizes:
   or an edition of B or M, named as M is, has a later disc of B's name and number of songs.
 - Two albums the matcher holds for two discs of one release are its main discs (``main_disc``) unless the
   edition or B's name calls the later one a bonus or B is plainly M's disc with a name of its own.
+- Full discs of one release are one album (``_full_disc_sets``): every album the matcher holds for a disc of the
+  release is that whole disc in its order, no two of them are one disc, and their titles name one album (the same
+  name before a disc's number, or each begins with the release's title). Each later disc joins the album of the
+  earliest, as the release's disc it is. A set that is less than that stays as above; so do the albums of a box,
+  each under a title of its own. While the user holds a disc of the set apart, no other disc of it is joined anew;
+  a disc already joined stays (decided where the decisions are stored, which knows the user's records).
 - The disc number in a title or folder ("CD2") puts the discs in order: a disc is never the bonus of a later one.
 - A copy of a song of M in another folder counts as that song: it neither hides M's folder nor lacks in an edition.
 - Exactly one M fits (``several_mains`` otherwise), an M that is itself another album's bonus not counted.
@@ -73,6 +79,35 @@ def joined_disc_titles_sql(decisions: str = "library.local_album_musicbrainz_rel
         ) medium on true"""
 
 
+def disc_of_release_sql() -> str:
+    """Whether the joined songs of a join (``joins``) are a whole disc of a release of several discs, by keyed reads:
+    of the release and disc their stored places name, which outlast their own album's row; else (a join decided apart
+    keeps no places, one by its name has none) of the disc their own album is matched to."""
+    return """coalesce((
+          select jsonb_array_length(edition.media) > 1 and cardinality(joins.bonus_track_ids) = (
+                   select jsonb_array_length(media.item -> 'tracks')
+                   from jsonb_array_elements(edition.media) as media(item)
+                   where media.item ->> 'position' = joined_disc.position limit 1)
+          from (
+            select joins.release_mbid as mbid, min(place.item ->> 'disc') as position
+            from jsonb_array_elements(joins.bonus_places) as place(item)
+            where joins.bonus_disc is not null
+            having count(distinct place.item ->> 'disc') = 1
+            union all
+            select own.release_mbid, own.disc_position::text
+            from library.local_album_musicbrainz_releases own
+            where joins.bonus_places is null and own.library_id = joins.library_id
+              and own.album_key = joins.bonus_album_key and own.state = 'release'
+          ) joined_disc
+          join integration.musicbrainz_releases edition on edition.mbid = joined_disc.mbid), false)"""
+
+
+def is_full_disc(disc_of_release: object, title: object, edition: object) -> bool:
+    """Whether a join is of a full disc of the album's release (``disc_of_release_sql``), which Log History calls a
+    disc. One whose title or edition tag calls it a bonus is the album's bonus songs, whatever disc it is."""
+    return bool(disc_of_release) and not _named_bonus({"title": title, "edition": edition})
+
+
 # An album title, edition tag or disc title that calls its songs a bonus.
 _BONUS_NAME = re.compile(r"\b(?:bonus|extras?)\b", re.IGNORECASE)
 # The bonus words a disc's own name carries in brackets: "Lantern Sessions (Bonus Disc)".
@@ -92,8 +127,12 @@ def bonus_join_decisions(albums: list[Mapping[str, object]], results: list[Mappi
                if result.get("release_group_mbid") and album.get("tracks")]
     fits: dict[int, dict[int, dict[str, object]]] = {}
     reasons: dict[int, list[str]] = {}
+    discs = _full_disc_sets(grouped, releases)
     for index, (bonus, bonus_result) in enumerate(grouped):
         fits[index], reasons[index] = {}, []
+        if index in discs:
+            fits[index][discs[index][0]] = discs[index][1]
+            continue
         for other, (main, main_result) in enumerate(grouped):
             if other == index or main_result["release_group_mbid"] != bonus_result["release_group_mbid"]:
                 continue
@@ -122,6 +161,63 @@ def bonus_join_decisions(albums: list[Mapping[str, object]], results: list[Mappi
             decisions.append(_apart(bonus, next(
                 (reason for reason in _REASONS if reason in reasons[index]), "not_on_one_edition")))
     return decisions
+
+
+def _full_disc_sets(grouped: list[tuple[Mapping[str, object], Mapping[str, object]]],
+                    releases: Mapping[str, Mapping[str, object]]) -> dict[int, tuple[int, dict[str, object]]]:
+    """The later discs of each release whose local albums are full discs of it: each album's index with the index
+    of the album of the release's earliest disc among them and the join (the release, the songs' places, the disc).
+    A release is left out when an album holds several of its discs already (folders named after their discs are one
+    album from the scan on), when one of the albums the matcher holds for a disc of it is not that whole disc in its
+    order, when two of them are the same disc, when there is only one, or when their titles name different albums
+    (a box of albums)."""
+    held: dict[str, list[tuple[int, int, list[tuple[int, int]] | None]]] = {}
+    several: set[str] = set()
+    for index, (album, result) in enumerate(grouped):
+        release = releases.get(str(result.get("release_mbid") or ""))
+        if result.get("state") != "release" or not release:
+            continue
+        if not result.get("disc_position"):
+            several.add(str(release.get("id")))
+        elif result.get("diagnostic") != "bonus_disc_of_local_album":
+            position = int(result["disc_position"])
+            held.setdefault(str(release.get("id")), []).append(
+                (position, index, _whole_disc(list(album["tracks"]), release, position)))
+    sets = {}
+    for mbid, albums in held.items():
+        positions = [position for position, _index, _places in albums]
+        if mbid in several or len(albums) < 2 or len(set(positions)) < len(positions) \
+                or any(places is None for *_album, places in albums) \
+                or not _titles_name_one_album([grouped[index][0].get("title") for _position, index, _places in albums],
+                                              releases[mbid].get("title")):
+            continue
+        _first, main, _places = min(albums)
+        sets.update({index: (main, {"release_mbid": mbid, "bonus_places": places, "bonus_disc": position,
+                                    "whole_disc": True})
+                     for position, index, places in albums if index != main})
+    return sets
+
+
+def _titles_name_one_album(titles: list[object], release_title: object) -> bool:
+    names = {_album_name(title) for title in titles}
+    release = fold(release_title)
+    return (len(names) == 1 and "" not in names) or bool(release) and all(
+        fold(title).startswith(release) for title in titles)
+
+
+def _whole_disc(songs: list[Mapping[str, object]], edition: Mapping[str, object],
+                position: int) -> list[tuple[int, int]] | None:
+    """The songs' places when they are the edition's whole disc ``position`` in its order, by their own track
+    numbers; else None."""
+    listed = next((len(medium.get("tracks") or []) for medium in edition.get("media") or []
+                   if int(medium.get("position") or 1) == position), 0)
+    places = _places(songs, edition) if listed and listed == len(songs) else None
+    if places is None or any(disc != position for disc, _place in places):
+        return None
+    numbered = sorted(zip((_whole(song.get("track_number")) or 0 for song in songs),
+                          (place for _disc, place in places)))
+    return places if [place for _number, place in numbered] == list(range(1, listed + 1)) \
+        and len({number for number, _place in numbered}) == listed else None
 
 
 # The reason stored when an album stays apart from several for different ones: the first of these.

@@ -189,6 +189,8 @@ from music_app.services.tracklist_sections import (
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
                           13: "all", 14: "uncertain", 15: "parts", 16: "uncertain", 17: "discs", 18: "uncertain"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
+# The reason of a job that asks MusicBrainz nothing: the releases stored for its albums say whose they are (0967).
+CERTAIN_ALBUM_ARTIST = "certain_album_artist"
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
 _BASE_REQUESTS = 40
@@ -3001,6 +3003,11 @@ class MusicBrainzAlbumReleaseProcessor:
         from music_app.services.musicbrainz_waiting_albums import CONTINUES, settle_waiting, waiting_first
 
         job_id = int(job["id"])
+        if job.get("reason") == CERTAIN_ALBUM_ARTIST:
+            self._repository.store_certain_album_artists(job_id=job_id, worker_id=worker_id, observed_at=observed_at)
+            self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
+                                    observed_at=observed_at)
+            return {"processed": True, "state": "succeeded", "job_id": job_id}
         outcomes, unasked = [], False
         try:
             contexts = self._repository.load_context(job_id=job_id, worker_id=worker_id)

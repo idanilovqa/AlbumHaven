@@ -10,6 +10,7 @@ from music_app.services.musicbrainz_correction_kinds import (
     compare_album,
     completes_cut_off,
     is_drastic,
+    names_another_artist,
     mark_foreign_folders,
     mark_other_albums_folders,
 )
@@ -493,11 +494,8 @@ def test_a_local_position_held_by_two_different_tracks_is_not_compared(pairing):
         [("title", 2, "Second Song")] if pairing else [])
 
 
-@pytest.mark.parametrize("second_length,mode", [
-    (200, "auto"),  # every song and length agrees: the album is that release, its artist applies with Undo
-    (260, "review"),  # one length differs: the change waits for approval
-])
-def test_a_release_credited_to_another_artist_applies_its_artist_only_on_a_perfect_match(second_length, mode):
+@pytest.mark.parametrize("second_length", [200, 260])  # every length agrees, or one differs
+def test_a_release_credited_to_another_artist_waits_for_approval_whole_however_well_it_fits(second_length):
     album = _perfect(_album(["Sail Out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT,
                             artist_name="Fixture Covers", release_credit="Robin Example"))
     album["tracks"][1]["duration_seconds"] = second_length
@@ -506,9 +504,39 @@ def test_a_release_credited_to_another_artist_applies_its_artist_only_on_a_perfe
     album["tracks"] = [{**track, "artist": "Fixture Covers"} for track in album["tracks"]]
     proposals = [_proposal("album_artist", "Fixture Covers", "Robin Example", "sequence_title")]
     for rows in (_rows(album), _rows({**album, "proposals": proposals})):
-        assert sorted(rows) == [("album_artist", 0, "Robin Example", "album_artist_renamed", mode),
-                                ("artist", 1, "Robin Example", "track_artist_renamed", mode),
-                                ("artist", 2, "Robin Example", "track_artist_renamed", mode)]
+        assert sorted(rows) == [("album_artist", 0, "Robin Example", "album_artist_renamed", "review"),
+                                ("artist", 1, "Robin Example", "track_artist_renamed", "review"),
+                                ("artist", 2, "Robin Example", "track_artist_renamed", "review")]
+
+
+@pytest.mark.parametrize(("current", "proposed", "mode"), [
+    ("Fixture Covers", "Robin Example", "review"),  # someone else
+    ("Ada North", "Ben North", "review"),  # one word in common is no shared name
+    ("!!!", "???", "review"),
+    ("Robin Exampel", "Robin Example", "auto"),  # a spelling
+    ("robin example", "Robin Example", "auto"),
+    ("Robin Example", "Röbin Example", "auto"),
+    ("Example, Robin", "Robin Example", "auto"),
+    ("Robin Example Band", "Robin Example", "auto"),  # one name holds the other
+    ("Robin Example", "Robin Example & Casey Sample", "auto"),
+    ("Casey Sample & Robin Example", "Robin Example & Casey Sample", "auto"),
+    ("Unknown Artist", "Robin Example", "auto"),  # a placeholder names no one
+])
+def test_on_a_certain_match_only_another_artists_name_waits_for_approval(current, proposed, mode):
+    album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name=current, release_credit=proposed))
+    assert [row[4] for row in _rows(album) if row[0] == "album_artist"] == [mode]
+    assert names_another_artist(current, proposed) is (mode == "review") or current == "Unknown Artist"
+    # Whoever saved the release by hand already chose its artist.
+    assert [row[4] for row in _rows({**album, "artist_chosen": True}) if row[0] == "album_artist"] == ["auto"]
+
+
+@pytest.mark.parametrize(("matched", "mode"), [("a1", "auto"), ("b2", "review"), (None, "review")])
+def test_another_name_of_the_artist_the_album_is_matched_to_needs_no_approval(matched, mode):
+    album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name="Fixture Covers",
+                            release_credit="Robin Example"))
+    album.update(artist_mbid=matched, release_credit_parts=[
+        {"name": "Robin Example", "artist_name": "Robin Example", "artist_mbid": "a1"}])
+    assert [row[4] for row in _rows(album) if row[0] == "album_artist"] == [mode]
 
 
 @pytest.mark.parametrize("various", [
@@ -1478,7 +1506,7 @@ def test_a_matchers_own_track_number_at_the_place_wins_over_the_gap_renumber():
     # The album artist is the release's own credit: both names where it names them,
     ("Robin Example & Casey Sample", ("album_artist", 0, "Robin Example & Casey Sample", "album_artist_joined", "auto")),
     # and Various Artists only where the release itself says so.
-    ("Various Artists", ("album_artist", 0, "Various Artists", "album_artist_renamed", "auto")),
+    ("Various Artists", ("album_artist", 0, "Various Artists", "album_artist_renamed", "review")),
 ])
 def test_a_promo_split_between_two_artists_takes_each_tracks_artist_and_the_releases_album_credit(release_credit, album_row):
     # Tagged as one artist's album; the release credits each track to one of two artists.

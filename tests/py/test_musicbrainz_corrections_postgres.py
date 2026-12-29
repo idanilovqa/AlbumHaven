@@ -106,12 +106,9 @@ def _corrections(monkeypatch, *, harbor_tier="cautious"):
     return setup_url, repository, ids
 
 
-@pytest.mark.parametrize("last_length_ms,mode,state", [
-    (200_000, "auto", "applied"),  # every song and length the same: the songs' artist applies too, with Undo
-    (260_000, "review", "pending"),  # one length differs: the songs' artist waits for approval
-])
-def test_another_artists_release_applies_the_album_artist_on_a_certain_match_and_the_songs_artist_when_every_track_agrees(
-        monkeypatch, last_length_ms, mode, state):
+@pytest.mark.parametrize("last_length_ms", [200_000, 260_000])  # every length the same, or one differs
+def test_another_artists_release_shows_its_album_artist_and_writes_it_only_once_approved(
+        monkeypatch, last_length_ms):
     # MBID Info matches the album to another artist's release and flags the decision "artist_differs": the album
     # needs a data correction and its artist tags show the credited artist at once.
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
@@ -139,21 +136,28 @@ def test_another_artists_release_applies_the_album_artist_on_a_certain_match_and
 
     rows = _rows(repository, "rel-cedar")
     assert {(row[0], row[2], row[3], row[4], row[5]) for row in rows} == {
-        # The album's own field follows the match's stored certainty: this release has no certainty tier.
-        ("album_artist", "Robin Example", "album_artist_renamed", "auto", "applied"),
-        ("artist", "Robin Example", "track_artist_renamed", mode, state)}
-    # Data Correction Needed lists an album with a change waiting; one whose changes all applied has none.
-    assert [item["album_key"] for item in repository.list_summaries()["items"]] == (
-        [] if state == "applied" else ["rel-cedar"]), "listed as Data Correction Needed only while a change waits"
+        # Another artist's name waits however certain the match is.
+        ("album_artist", "Robin Example", "album_artist_renamed", "review", "pending"),
+        ("artist", "Robin Example", "track_artist_renamed", "review", "pending")}
+    assert [item["album_key"] for item in repository.list_summaries()["items"]] == ["rel-cedar"], "a change waits"
+
+    def written():
+        """The artist names Write to files writes, the album's and its songs'."""
+        return {(row["field"], row["proposed_value"]) for row in repository.album_write(album_key="rel-cedar")["rows"]
+                if row["field"] in ("album_artist", "artist")}
+
+    for writes_tags in (True, False):
+        library_writes_tags(setup_url, writes_tags)
+        assert written() == set(), "not written before approval, whatever the setting"
     with isolatedPostgres._connect(setup_url) as connection:
         shown = connection.execute("select corrected_album_artist from library.local_albums"
                                    " where album_key = 'rel-cedar'").fetchone()
     assert shown["corrected_album_artist"] == "Robin Example", "shown at once"
-    if state == "applied":
-        return
-    assert decide_all(service, action="approve", section="review") == \
-        len(rows) - 1, "Approve all approves the songs' artist changes; the album artist was applied already"
-    assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}, "written only once approved"
+    assert decide_all(service, action="approve", section="review") == len(rows)
+    assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}
+    for writes_tags in (True, False):
+        library_writes_tags(setup_url, writes_tags)
+        assert written() == {("album_artist", "Robin Example"), ("artist", "Robin Example")}, "approved, it is written on both settings"
 
 
 def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_change_is_undone(monkeypatch):

@@ -71,11 +71,13 @@ def bonus_disc_value(release_mbid: object, disc_position: object) -> str:
     """A bonus-disc row's proposed value: the edition and the disc the bonus album is."""
     return f"{release_mbid}:{int(disc_position)}"
 
-# Every artist change, joined, featured or another name: applied, with Undo, on a perfect match (perfect_match).
+# Every artist change, joined, featured or another name: applied, with Undo, on a perfect match (perfect_match), but
+# for an album artist replaced by someone else (names_another_artist).
 PERFECT_MATCH_AUTO_KINDS = frozenset({"track_artist_joined", "track_artist_renamed", "album_artist_joined",
                                       "album_artist_renamed"})
 # An album's own fields are corrected together: every one applies, with Undo, on a certain match (the matcher's
 # stored certainty, ``certain_match``), and every one waits on any other match but for a small fix (SMALL_FIX_KINDS).
+# An album artist replaced by someone else waits on every match (names_another_artist).
 # A song's fields keep their own rule.
 ALBUM_OWN_FIELDS = frozenset({"album", "edition", "year", "album_artist"})
 # Spelling alone: all a credited album artist may give way to.
@@ -327,6 +329,25 @@ def is_drastic(current: object, proposed: object) -> bool:
     return not (_close(whole_a, whole_b)
                 or any(_close(left, right) for left in words_a | _components(a) for right in words_b | _components(b)
                        if min(len(left), len(right)) >= 4))
+
+
+def names_another_artist(current: object, proposed: object) -> bool:
+    """Whether an album artist is replaced by someone else: neither name is a spelling of the other, nor holds the other
+    or its artists whole. One word in common names no one ("Ada North", "Ben North")."""
+    if name_keys(current) & name_keys(proposed):
+        return False
+    a, b = plain_letters_spaced(current), plain_letters_spaced(proposed)
+    words_a, words_b = _words(a), _words(b)
+    if words_a and words_b and (words_a <= words_b or words_b <= words_a):
+        return False
+    return not (_components(a) & _components(b) or _close(_letters(a), _letters(b)))
+
+
+def _credits_own_artist(album: Mapping[str, object]) -> bool:
+    """Whether the release credits the MusicBrainz artist the local one is matched to, under whatever name."""
+    own = str(album.get("artist_mbid") or "").lower()
+    return bool(own) and {str(part.get("artist_mbid") or "").lower()
+                          for part in album.get("release_credit_parts") or ()} == {own}
 
 
 def credited_album_artist(credit: list[dict[str, object]]) -> str:
@@ -1414,6 +1435,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             if row["field"] in ("title", "artist") and (row["disc_number"], row["track_number"],
                                                         int(row.get("local_track_id") or 0)) in proven:
                 row["pair_proven"] = True
+    replaced_by = None
     for row in rows:
         kept, marker = row.pop("kept"), row.pop("marker")
         if row["field"] in ALBUM_OWN_FIELDS:
@@ -1422,14 +1444,24 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             # The original year is the release group's: known, it needs no certain release.
             # A person who saved the release already chose its artist (``artist_chosen``): that never waits again.
             chosen = row["field"] == "album_artist" and album.get("artist_chosen")
-            row["mode"] = "auto" if not kept and (chosen or not review_whole and (
+            # Another artist's name is never written without approval, however certain the match; it is shown meanwhile.
+            replaced = row["kind"] == "album_artist_renamed" and not _credits_own_artist(album) \
+                and names_another_artist(row["current_value"], row["proposed_value"])
+            row["mode"] = "auto" if not kept and (chosen or not review_whole and not replaced and (
                 certain or row["field"] == "year" and album.get("group_known")) or _is_small_fix(row)) else "review"
+            if replaced and not chosen and not kept:
+                replaced_by = (row["current_value"], row["proposed_value"])
         elif marker and certain and not review_whole and not kept:
             row.update(kind="edition_suffix", mode="auto")
         else:
             # An ambiguous pairing does not tell which song a song's change is for.
             row["mode"] = "auto" if not kept and (row["kind"] in automatic and not review_whole or _is_small_fix(row)
                                                   and quality != "ambiguous") else "review"
+    if replaced_by:
+        # The songs' same change is one with it, and waits with it; a song by a third artist keeps its own rule.
+        for row in rows:
+            if row["field"] == "artist" and all(map(_same_name, (row["current_value"], row["proposed_value"]), replaced_by)):
+                row["mode"] = "review"
     _hold_taken_numbers(rows, album, pairs)
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
     # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.

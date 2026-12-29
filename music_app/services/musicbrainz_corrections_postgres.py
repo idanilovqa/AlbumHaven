@@ -485,9 +485,11 @@ _SEVERAL_FILES_INPUT_SQL = f"""(
 _RELEASE_GROUP_TITLE_SQL = """(select release_groups.title from integration.musicbrainz_release_groups release_groups
      where release_groups.mbid = releases.release_group_mbid)"""
 # Three comparison inputs, read by key in both the comparison and the signature (0436, 0437 and 0455 mark them).
-# The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match.
+# The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match. An identity a
+# certain album took from its release is that release's credit, no word on whom the tag names.
 _ARTIST_MBID_SQL = """coalesce((select identity.artist_mbid from library.local_album_artist_identities identity
-     where identity.library_id = albums.library_id and identity.album_key = albums.album_key limit 1),
+     where identity.library_id = albums.library_id and identity.album_key = albums.album_key
+       and not identity.evidence ? 'certain_album' limit 1),
     (select matches.artist_mbid from library.local_artist_musicbrainz_matches matches
      where matches.library_id = artists.library_id and matches.local_artist_id = artists.id
        and matches.state = 'matched'))::text"""

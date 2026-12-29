@@ -329,6 +329,25 @@ def test_being_looked_up_again_changes_nothing_a_person_chose_or_approved(monkey
     assert _list_again(setup_url) == [], "an album a person decided is on no list"
 
 
+def test_only_albums_whose_artist_change_applied_by_itself_are_compared_again(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for key, kind, mode in (("rel-cedar", "album_artist_renamed", "auto"), ("rel-harbor", "case", "auto"),
+                                ("rel-else", "album_artist_renamed", "review")):
+            connection.execute("insert into library.local_album_musicbrainz_correction_rows (library_id, album_key,"
+                               " field, current_value, proposed_value, kind, mode) select library_id, album_key,"
+                               " 'album_artist', 'Ada North', 'Fen Ash', %s, %s from library.local_albums"
+                               " where album_key = %s", (kind, mode, key))
+        connection.commit()
+    _list_again(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        marked = connection.execute(
+            "select albums.album_key, runs.total_albums from library.musicbrainz_correction_refresh_marks marks"
+            " join library.musicbrainz_correction_refresh_runs runs on runs.id = marks.run_id"
+            " join library.local_albums albums on albums.id = marks.album_id where runs.reason = 'rules-22'").fetchall()
+    assert [(row["album_key"], row["total_albums"]) for row in marked] == [("rel-cedar", 1)]
+
+
 def test_which_credit_names_an_albums_artist():
     from music_app.services.musicbrainz_release_identity_postgres import names_album_artist
 

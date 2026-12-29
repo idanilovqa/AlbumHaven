@@ -9,7 +9,7 @@ import {
 // The Edits Queue's search box, through the real UI: two albums with automatic title changes, one titled in Cyrillic.
 // A part of the Cyrillic title, typed in capitals the title does not have, lists that album's applied changes and
 // nothing else; the other album is found by its own title; clearing the box lists the whole queue again. A third album,
-// whose release credits another artist for it and both its songs, has one row for that change: found by the new name, in
+// whose release credits its artist otherwise for it and both its songs, has one row for that change: found by the new name, in
 // Grouped and in Flat, and undone and redone as one.
 const CASE_FOLDER = 'edits-queue-search';
 const CYRILLIC_TITLE = 'Синие фонари и ветер';
@@ -55,7 +55,8 @@ test('FTC-MBID-036 the Edits Queue search finds an applied change by a part of i
     await managedAppLifecycle.restart();
   }
   const [cyrillic, latin, renamed] = fixtures;
-  const releasedArtist = `Robin Vale E2E ${renamed.token}`;
+  // The same words in another order: the same artist, so the change applies by itself.
+  const releasedArtist = renamed.artist.split(' ').reverse().join(' ');
   await galleryActions.goto();
   await galleryActions.waitForGalleryReady();
   await appBarActions.triggerFullRescanAndWait();

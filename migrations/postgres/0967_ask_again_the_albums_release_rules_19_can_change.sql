@@ -7,8 +7,10 @@
 -- a job that sends no request (reason certain_album_artist): the stored release already says whose the album is. It
 -- stands first, so a lookup asked for meanwhile is not kept out for long.
 -- A release, an artist or a correction a person chose is never replaced by a job.
--- Data only: jobs are inserted; no decision, correction or tag is changed here. Rollback: delete the queued jobs of
--- the two reasons.
+-- An album artist another artist's name replaces waits for approval from compare rules 22 on: the albums with such a
+-- change applied by itself are marked to be compared again, as one run per library (0456).
+-- Data only: jobs, marks and run rows are inserted; no decision, correction or tag is changed here. Rollback: delete
+-- the queued jobs of the two reasons.
 
 create temporary table rechecked_albums on commit drop as
 with decided as materialized (
@@ -151,3 +153,27 @@ from rechecked_albums where artist_id is null
 on conflict (library_id, local_album_id, job_kind)
   where state in ('queued', 'leased', 'retry_wait') and local_album_id is not null
 do nothing;
+
+do $runs$
+declare
+  library bigint;
+  run bigint;
+  marked bigint;
+begin
+  for library in select id from library.libraries order by id loop
+    insert into library.musicbrainz_correction_refresh_runs (library_id, reason)
+    values (library, 'rules-22') returning id into run;
+    insert into library.musicbrainz_correction_refresh_marks (album_id, run_id)
+    select distinct albums.id, run
+    from library.local_album_musicbrainz_correction_rows correction
+    join library.local_albums albums
+      on albums.library_id = correction.library_id and albums.album_key = correction.album_key
+    where correction.library_id = library and correction.field = 'album_artist'
+      and correction.kind = 'album_artist_renamed' and correction.mode = 'auto';
+    get diagnostics marked = row_count;
+    update library.musicbrainz_correction_refresh_runs
+    set total_albums = marked, completed_at = case when marked = 0 then now() end
+    where id = run;
+  end loop;
+end
+$runs$;

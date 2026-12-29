@@ -21,7 +21,7 @@ test.beforeEach(async ({ page }) => {
   }));
   await page.goto('http://tag-editor-component.test/');
   for (const file of ['runtime/base-layout.css', 'runtime/track-modal-and-lightbox.css', 'dialog-component.css',
-    'runtime/utilities.css', 'button-component.css', 'runtime/alert-components.css']) {
+    'runtime/utilities.css', 'button-component.css', 'runtime/alert-components.css', 'appearance-backgrounds.css']) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
   }
   for (const file of ['button-component.js', 'editor-page.js', 'runtime/alert-components.js', 'runtime/markup-format-helpers.js',

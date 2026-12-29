@@ -1126,6 +1126,8 @@ function renderUtilityModalShell(options) {
   if (utilityPageFooter && utilityPageFooter.tab !== activeTab) unmountUtilityPageFooter();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  // Settings opened with its body hidden: the focus waited on the window and goes on to the part that scrolls.
+  if (document.activeElement?.classList?.contains?.('utility-modal-dialog')) focusWindow(els.overlay);
   // The box shows the selected tab's own query at once, before its content loads.
   showUtilitySearchBoxForTab(els.search, activeTab);
   if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {

@@ -86,10 +86,19 @@ function holdGalleryBehindOverlays() {
   gallery.classList.toggle('is-behind-overlay', held);
 }
 
+// A phone's pages keep their own focus. What closed gives the focus back before what opened takes it.
+function moveFocusWithOverlays(records) {
+  if (typeof takeWindowFocus !== 'function' || (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) return;
+  const changed = [...new Set((records || []).map(record => record.target))];
+  changed.filter(overlay => overlay.hidden).forEach(giveBackWindowFocus);
+  changed.filter(overlay => !overlay.hidden).forEach(takeWindowFocus);
+}
+
 function installBackgroundOverlayWatch() {
   if (backgroundOverlayWatch || typeof MutationObserver !== 'function') return;
-  backgroundOverlayWatch = new MutationObserver(() => {
+  backgroundOverlayWatch = new MutationObserver((records) => {
     holdGalleryBehindOverlays();
+    moveFocusWithOverlays(records);
     const rail = document.getElementById('shell-navigation-rail');
     if (isBackgroundOverlayOpen()) {
       if (desktopLibraryModeRailHideTimer === null) return;

@@ -1353,6 +1353,26 @@ test('the desktop side bar waits for an open modal to close before its idle coll
   assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), true, 'it collapses once nothing is open');
 });
 
+test('a window that opens takes the focus after the one that closes has given it back, and not on a phone page', () => {
+  const { context } = loadHelper({ isMobile: false });
+  let changed = null;
+  context.MutationObserver = class {
+    constructor(callback) { changed = callback; }
+    observe() {}
+  };
+  const moves = [];
+  context.takeWindowFocus = ({ id }) => moves.push(`${id} takes it`);
+  context.giveBackWindowFocus = ({ id }) => moves.push(`${id} gives it back`);
+  context.syncArtistsDrawerVisibility();
+  const album = { id: 'album', hidden: false };
+  const editor = { id: 'editor', hidden: true };
+  changed([{ target: album }, { target: editor }, { target: album }]);
+  assert.deepEqual(moves, ['editor gives it back', 'album takes it']);
+  context.usesMobilePageLayout = () => true;
+  changed([{ target: album }]);
+  assert.equal(moves.length, 2);
+});
+
 test('the gallery is held behind big overlays until the last is closed, and its scroll bar is measured once', () => {
   const { context } = loadHelper({ isMobile: false });
   const overlays = Object.fromEntries(['track-modal', 'image-lightbox', 'app-form-modal', 'non-album-modal', 'app-confirm-modal'].map(id => [id, { hidden: true, classList: createClassList() }]));

@@ -284,25 +284,6 @@ async function verifyLoopNameDialogContract() {
     assert.equal(modal.hidden, true);
     assert.equal(trigger.focusCalls, 1);
   }
-
-  {
-    const { context, document, modal, input, submit } = createLoopNameDialog();
-    const result = context.showLoopNameDialog();
-    let prevented = 0;
-
-    document.activeElement = submit;
-    modal.dispatch('keydown', { key: 'Tab', preventDefault() { prevented += 1; } });
-    assert.equal(prevented, 1);
-    assert.equal(input.focusCalls, 2);
-
-    document.activeElement = input;
-    modal.dispatch('keydown', { key: 'Tab', shiftKey: true, preventDefault() { prevented += 1; } });
-    assert.equal(prevented, 2);
-    assert.equal(submit.focusCalls, 1);
-
-    modal.dispatch('keydown', { key: 'Escape', target: input });
-    assert.equal(await result, null);
-  }
 }
 
 verifyLoopNameDialogContract().catch((error) => {
@@ -368,25 +349,6 @@ async function verifyLoopDeleteConfirmDialogContract() {
   }
 
   {
-    const { context, document, modal, cancel, accept } = createLoopDeleteConfirmDialog();
-    const result = context.showLoopDeleteConfirmDialog('Focus Loop');
-    let prevented = 0;
-
-    document.activeElement = accept;
-    modal.dispatch('keydown', { key: 'Tab', preventDefault() { prevented += 1; } });
-    assert.equal(prevented, 1);
-    assert.equal(cancel.focusCalls, 2);
-
-    document.activeElement = cancel;
-    modal.dispatch('keydown', { key: 'Tab', shiftKey: true, preventDefault() { prevented += 1; } });
-    assert.equal(prevented, 2);
-    assert.equal(accept.focusCalls, 1);
-
-    cancel.dispatch('click');
-    assert.equal(await result, false);
-  }
-
-  {
     const { context, modal, text, cancel } = createLoopDeleteConfirmDialog();
     const result = context.showLoopDeleteConfirmDialog('Selection Loop');
 
@@ -437,6 +399,148 @@ require('node:test')('a confirmation takes the page\'s open-window mark with it,
       }
     }
   }
+});
+
+// A small page: every part is a node of one tree in document order, with only what the focus code reads.
+function focusPage() {
+  const document = { activeElement: null };
+  const order = [];
+  const node = (id, parent, { tabIndex = -1, classes = [], attributes = [], ...rest } = {}) => {
+    const made = {
+      id, parent, tabIndex, hidden: false, isConnected: true, drawn: true, ...rest,
+      classList: { contains: name => classes.includes(name) },
+      contains(other) { for (let at = other; at; at = at.parent) if (at === made) return true; return false; },
+      closest(selector) {
+        for (let at = made; at; at = at.parent) {
+          if (selector.includes('[hidden]') ? at.hidden : selector.includes('#app-shell') ? at.id === 'app-shell' : at.menu) return at;
+        }
+        return null;
+      },
+      compareDocumentPosition: other => (order.indexOf(other) > order.indexOf(made) ? 4 : 2),
+      getClientRects: () => (made.drawn && !made.closest('[hidden]') ? [{}] : []),
+      querySelector: selector => order.find(other => other !== made && made.contains(other) && other.marks?.includes(selector)) || null,
+      querySelectorAll: () => order.filter(other => other !== made && made.contains(other)),
+      focus(options) { if (made.getClientRects().length) { document.activeElement = made; made.focusedWith = options; } },
+    };
+    order.push(made);
+    return made;
+  };
+  document.body = node('body', null);
+  const shell = node('app-shell', document.body);
+  const card = node('card', shell, { tabIndex: 0 });
+  const player = node('player', document.body);
+  const play = node('play', player, { tabIndex: 0 });
+  const volume = node('volume', player, { tabIndex: 0 });
+  document.querySelector = selector => (selector === '.global-player' ? player : null);
+  const open = [];
+  const windowOf = (id, { classes } = {}) => {
+    const overlay = node(id, document.body, { classes });
+    const dialog = node(`${id}-dialog`, overlay, { marks: ['[role="dialog"]'] });
+    const first = node(`${id}-first`, dialog, { tabIndex: 0 });
+    const scroller = node(`${id}-scroller`, dialog, { marks: ['[data-window-focus]'] });
+    const last = node(`${id}-last`, scroller, { tabIndex: 0 });
+    return { overlay, dialog, first, scroller, last };
+  };
+  const context = loadHelper({}, {
+    document, getComputedStyle: () => ({ visibility: 'visible' }),
+    isBackgroundOverlayOpen: () => open.length > 0, getTopmostOpenModal: () => open.at(-1) || null,
+  });
+  const show = ({ overlay }) => { open.push(overlay); context.takeWindowFocus(overlay); };
+  const close = ({ overlay }) => { overlay.hidden = true; open.splice(open.indexOf(overlay), 1); context.giveBackWindowFocus(overlay); };
+  // Whether the page moved the focus; without that the browser does.
+  const tab = (shiftKey = false) => {
+    let taken = false;
+    context.keepTabInWindow({ key: 'Tab', shiftKey, preventDefault() { taken = true; } });
+    return taken ? document.activeElement.id : 'the browser';
+  };
+  return { document, node, card, play, volume, windowOf, show, close, tab };
+}
+
+require('node:test')('Tab goes round between the topmost window and the player, never through what a window hides', () => {
+  const page = focusPage();
+  const album = page.windowOf('album');
+  page.card.focus();
+  assert.equal(page.tab(), 'the browser', 'no window is open');
+  page.show(album);
+  assert.equal(page.document.activeElement, album.scroller, 'the window has the focus on the part that scrolls');
+  assert.deepEqual({ ...album.scroller.focusedWith }, { preventScroll: true });
+  assert.equal(page.tab(), 'the browser', 'to the control in the scroller');
+  album.last.focus();
+  assert.equal(page.tab(), 'play');
+  page.volume.focus();
+  assert.equal(page.tab(), 'album-first');
+  assert.equal(page.tab(true), 'volume');
+  page.play.focus();
+  assert.equal(page.tab(true), 'album-last');
+  page.card.focus();
+  assert.equal(page.tab(), 'album-first', 'a focus behind the window comes into it');
+  page.document.activeElement = page.document.body;
+  assert.equal(page.tab(true), 'volume');
+  album.dialog.focus();
+  assert.equal(page.tab(true), 'volume', 'backwards from the window itself');
+  const menuItem = page.node('menu-item', page.node('menu', page.document.body, { menu: true }), { tabIndex: 0 });
+  menuItem.focus();
+  assert.equal(page.tab(), 'the browser', 'a menu opened from the window keeps its keys');
+});
+
+require('node:test')('only the topmost window is in the round, without the player under a full-size cover or in an anchored form', () => {
+  const page = focusPage();
+  const album = page.windowOf('album');
+  page.show(album);
+  const confirmation = page.windowOf('confirmation');
+  page.show(confirmation);
+  confirmation.last.focus();
+  assert.equal(page.tab(), 'play');
+  page.volume.focus();
+  assert.equal(page.tab(), 'confirmation-first');
+  page.close(confirmation);
+  for (const alone of [page.windowOf('image-lightbox'), page.windowOf('app-form-modal', { classes: ['app-form-anchored'] })]) {
+    page.show(alone);
+    alone.last.focus();
+    assert.equal(page.tab(), `${alone.overlay.id}-first`);
+    assert.equal(page.tab(true), `${alone.overlay.id}-last`);
+    page.close(alone);
+  }
+});
+
+require('node:test')('closing a window gives the focus back without scrolling, or to the window below, and never to a card that is gone', () => {
+  const page = focusPage();
+  const album = page.windowOf('album');
+  page.card.focus();
+  page.show(album);
+  album.first.focus();
+  const editor = page.windowOf('editor');
+  page.show(editor);
+  page.close(editor);
+  assert.equal(page.document.activeElement, album.first);
+  const second = page.windowOf('second');
+  page.show(second);
+  album.first.isConnected = false;
+  page.close(second);
+  assert.equal(page.document.activeElement, album.scroller, 'what opened it is gone: the window below');
+  page.close(album);
+  assert.equal(page.document.activeElement, page.card);
+  assert.deepEqual({ ...page.card.focusedWith }, { preventScroll: true });
+
+  for (const gone of [{ isConnected: false }, { drawn: false }]) {
+    const other = focusPage();
+    const window = other.windowOf('album');
+    other.card.focus();
+    other.show(window);
+    Object.assign(other.card, gone);
+    delete other.card.focusedWith;
+    other.close(window);
+    assert.equal(other.card.focusedWith, undefined);
+    assert.notEqual(other.document.activeElement, other.card);
+  }
+});
+
+require('node:test')('a window that puts the focus into its own field keeps it there', () => {
+  const page = focusPage();
+  const editor = page.windowOf('editor');
+  editor.last.focus();
+  page.show(editor);
+  assert.equal(page.document.activeElement, editor.last);
 });
 
 require('node:test')('a destructive confirmation shows a red accept button', async () => {

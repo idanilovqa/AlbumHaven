@@ -113,7 +113,7 @@ def test_confirm_removal_deletes_only_missing_album_inventory_and_advances_revis
     # The removal's transaction, and inside it the publication's savepoint (edits always save, R1).
     assert connection.events == ["begin", "begin", "commit", "commit"]
     assert [sql for sql, _params in connection.operations] == [
-        "select pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication'));",
+        "select pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication')) /* missing_album_removal */;",
         "select pg_advisory_xact_lock( hashtextextended('album-haven:local-relation-projection', 0) );",
         "select * from library.confirm_missing_album_removal(%(album_key)s);",
     ]

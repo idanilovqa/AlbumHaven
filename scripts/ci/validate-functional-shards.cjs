@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { MARKS_FILE_ENV, markInvocation, readInvocationMarks } = require('./invocation-marks.cjs');
 const { performance } = require('node:perf_hooks');
 const { spawnSyncWithFileStdout } = require('./playwright-list.cjs');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
@@ -385,12 +386,12 @@ function loadFunctionalCaseMatrix(repoRoot) {
 // execution-wave budget wherever the packer places its cases.
 // Fixed on purpose: a case that leaves both its spec and the registry is caught only here. Adding or removing
 // a case raises or lowers these by hand, as a visible line in the diff.
-const FUNCTIONAL_CASE_COUNT = 425;
+const FUNCTIONAL_CASE_COUNT = 431;
 const FUNCTIONAL_SUITES = Object.freeze({
-  'gallery-search-visual': { cases: 165, maximumWave: 4 },
-  'cover-providers': { cases: 74, maximumWave: 4 },
+  'gallery-search-visual': { cases: 168, maximumWave: 4 },
+  'cover-providers': { cases: 76, maximumWave: 4 },
   'metadata-mutations': { cases: 64, maximumWave: 3 },
-  'playback-utilities': { cases: 122, maximumWave: 6 },
+  'playback-utilities': { cases: 123, maximumWave: 6 },
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every
 // other case, because cases with different environments never share an invocation.
@@ -717,9 +718,20 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   }
   // The write guard's row fingerprints: harness data beside the image, never uploaded.
   const guardRoot = path.join(fixtureWorkRoot, 'write-guard');
+  // Outside the uploaded blob folder, whose files are merged as reports.
+  const marksRoot = path.join(fixtureWorkRoot, 'invocation-marks');
+  // Playwright keeps its compiled test files under TEMP, and each invocation's wrapper gives it a TEMP of its
+  // own (run-playwright.cjs), so every invocation compiled them again: 2.6 s of each one's start in run
+  // 51516459140. One folder for the lane, which only its own invocations use, one after another. It holds
+  // compiled source keyed by each file's path and content, and nothing a case writes.
+  const compileCacheRoot = path.join(fixtureWorkRoot, 'playwright-compile-cache');
+  // Node's own cache of compiled modules (NODE_COMPILE_CACHE), for the wrapper, Playwright and its worker: each
+  // is a new process per invocation that loads the same modules. Kept per lane for the same reason.
+  const nodeCompileCacheRoot = path.join(fixtureWorkRoot, 'node-compile-cache');
   fs.mkdirSync(outputRoot, { recursive: true });
   fs.mkdirSync(blobRoot, { recursive: true });
   fs.mkdirSync(fixtureWorkRoot, { recursive: true });
+  fs.mkdirSync(marksRoot, { recursive: true });
   const portBase = Number(env.ALBUM_HAVEN_FUNCTIONAL_PORT_BASE);
   if (!Number.isInteger(portBase) || portBase < 1025 || portBase > 65532) {
     throw new Error('ALBUM_HAVEN_FUNCTIONAL_PORT_BASE must be a safe TCP port base');
@@ -1085,6 +1097,11 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     const testPaths = [...new Set(invocation.cases.map((ownedCase) => normalizeTestPath(ownedCase.test)))];
     const titlePattern = `(?:${invocation.cases.map((ownedCase) => regexEscape(ownedCase.case)).join('|')})${INLINE_TAGS}$`;
     const blobFile = path.join(blobRoot, `${invocationName}.zip`);
+    // Diagnostics: every process of the invocation appends its wall-clock marks here (invocation-marks.cjs).
+    const marksFile = path.join(marksRoot, `${invocationName}.jsonl`);
+    const marksEnv = { [MARKS_FILE_ENV]: marksFile };
+    fs.rmSync(marksFile, { force: true });
+    markInvocation('runner-spawn', { env: marksEnv });
     const invocationStartedAt = performance.now();
     const result = spawnSyncFn(
       process.execPath,
@@ -1105,14 +1122,34 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       ],
       {
         cwd: repoRoot,
-        env: { ...childEnv, PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile },
+        env: {
+          ...childEnv,
+          PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile,
+          PWTEST_CACHE_DIR: compileCacheRoot,
+          NODE_COMPILE_CACHE: nodeCompileCacheRoot,
+          // Database and media are restored before the next invocation and before a rerun, so what an only case
+          // leaves is read by nobody: it need not start and rescan the app for a next one (libraryForNextCase.js).
+          ...(invocation.cases.length === 1 ? { ALBUM_HAVEN_E2E_LAST_CASE: '1' } : {}),
+          ...marksEnv,
+        },
         stdio: 'inherit',
         windowsHide: true,
       },
     );
+    markInvocation('runner-saw-exit', { env: marksEnv });
     timing('invocation', invocationStartedAt, {
       invocation: invocationName, cases: invocation.cases.length, variant: invocation.imageVariant,
     });
+    // One line per invocation with every mark, once its guard is done (the last mark).
+    const reportMarks = () => {
+      markInvocation('guard-done', { env: marksEnv });
+      const marks = readInvocationMarks(marksFile);
+      if (marks) {
+        process.stdout.write(`[functional-shard-timing] ${JSON.stringify({
+          shard: shardName, phase: 'invocation-marks', invocation: invocationName, ...marks,
+        })}\n`);
+      }
+    };
     // Run 50587190619: a wrapper that ended before Playwright's onBegin left no blob and no line naming
     // how it ended. Every invocation names its exit and which of its cases reached a result.
     const outcome = functionalCaseResults(blobFile, invocation.cases);
@@ -1125,11 +1162,17 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       casesWithResult: invocation.cases.length - outcome.withoutResult.length,
       casesWithoutResult: outcome.withoutResult.length,
     })}\n`);
-    if (result.signal || result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) return { result, outcome };
+    if (result.signal || result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
+      reportMarks();
+      return { result, outcome };
+    }
     // Report only, until each case's owned rows are declared (P9-CI-011): the application tables this
     // invocation, its fixture scenario and its app wrote since the clone.
     const touchedResult = runImage('touched');
-    if (touchedResult.signal) return { result: { signal: touchedResult.signal }, outcome };
+    if (touchedResult.signal) {
+      reportMarks();
+      return { result: { signal: touchedResult.signal }, outcome };
+    }
     const touched = lastJsonLine(touchedResult.stdout, (line) => line?.golden_image === 'touched');
     if (touchedResult.error || touchedResult.status !== 0 || !touched) {
       failed = true;
@@ -1147,6 +1190,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       }
     }
     const writesSignal = reportInvocationWrites(invocation, invocationName);
+    reportMarks();
     return { result: writesSignal ? { signal: writesSignal } : result, outcome };
   };
 
@@ -1220,6 +1264,12 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       for (const { case: caseName, reason } of noResult) process.stderr.write(`functional-shards: ${caseName}: ${reason}\n`);
       process.stdout.write(`[functional-shard-rerun] ${JSON.stringify({
         shard: shardName, invocation: invocationName, cases: failedCases.map((ownedCase) => ownedCase.case), noResult,
+        // The failed attempt is not traced: its log, stack and screenshots (baseFixtures.js testArtifacts) are
+        // attachments inside this invocation's blob report. Evidence written on a developer's machine can hold
+        // that machine's folder paths: never paste or upload it into a pull request or an issue.
+        ...(outcome.reportPresent ? {
+          evidence: rerunEvidence({ invocation: invocationName, shard: shardName, job: options.job, attempt: options.runAttempt }),
+        } : {}),
       })}\n`);
       if (!failedCases.length) continue;
       // The failed cases' retry, from the state their invocation started from: the media restore charges
@@ -1367,11 +1417,28 @@ function selectFunctionalCases(contract, { exactCases = [], areas = [], suites =
     const matches = selectedCases.filter((ownedCase) => (
       ownedCase.case === selector || ownedCase.case.startsWith(`${selector} `)
     ));
-    if (matches.length !== 1) {
-      throw new Error(`Focused case selector ${selector} matched ${matches.length} owned cases; expected exactly one.`);
+    // A case id selects every title that carries it (one case can have a title per variant), as the heavy-gates
+    // dispatch helper does; a title selects itself alone.
+    const caseId = /^FTC-[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(selector);
+    if (caseId ? matches.length === 0 : matches.length !== 1) {
+      throw new Error(`Focused case selector ${selector} matched ${matches.length} owned cases; expected ${caseId ? 'at least one' : 'exactly one'}.`);
     }
   }
   return { shards, selectedCases };
+}
+
+// Where a failed first attempt's attachments are: blobs are uploaded a lane, and a job runs two lanes under a name
+// of its own, so the line names the lane's artifact and the job a reader is looking at.
+function rerunEvidence({ invocation, shard, job, attempt }) {
+  return `${invocation}.zip (report.jsonl) in artifact functional-blob-${shard}-${attempt || '<run attempt>'}`
+    + (job ? `, a lane of job ${job}` : '');
+}
+
+// The job of the run's plan that runs a lane (shardsForRun has checked the plan's hash).
+function planJobOf(argv, lane) {
+  const plan = argv.find((argument) => String(argument).startsWith('--plan='))?.slice('--plan='.length);
+  return JSON.parse(fs.readFileSync(plan, 'utf8')).jobs
+    .find((job) => job.suite === 'functional' && job.lanes.some((candidate) => candidate.name === lane))?.name;
 }
 
 // The lanes a --run-shard runs from: those of the run's plan (--plan, checked against --plan-sha256). There is no
@@ -1437,6 +1504,8 @@ function main(argv = process.argv.slice(2)) {
     const result = runFunctionalShard(runContract, shardArgument.slice('--run-shard='.length), {
       repoRoot,
       focusedCases,
+      job: planJobOf(argv, shardArgument.slice('--run-shard='.length)),
+      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     });
     if (result.signal) {
       process.kill(process.pid, result.signal);
@@ -1459,6 +1528,7 @@ function main(argv = process.argv.slice(2)) {
 
 module.exports = {
   EXPECTED_CONFIGS,
+  FUNCTIONAL_CASE_COUNT,
   FUNCTIONAL_SUITES,
   assertRunnerTempChild,
   functionalCaseAreas,
@@ -1479,6 +1549,8 @@ module.exports = {
   registryOrderErrors,
   shardsForRun,
   validateFunctionalShardContract,
+  planJobOf,
+  rerunEvidence,
 };
 
 if (require.main === module) {

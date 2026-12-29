@@ -244,7 +244,7 @@ test('every reviewed performance target invokes Playwright with one worker', () 
 
 test('a passing first performance run completes without recovery', (t) => {
   const result = runArtistFamilyCiPolicy(t, [
-    { processStatus: 0, actual: 200 },
+    { processStatus: 0, actual: 100 },
   ]);
 
   assert.deepEqual(result.attemptRecords.map((record) => record.attemptNumber), [1]);
@@ -293,21 +293,22 @@ test('a missing-metrics failure is authoritative and does not trigger timing rec
   assert.equal(result.exitCode, 1);
 });
 
-test('a valid CI timing hard failure recovers on attempt two and retains both attempts', (t) => {
+test('a valid CI timing hard failure fails the target on its first attempt; attempt two runs as diagnosis and both are retained', (t) => {
   const result = runArtistFamilyCiPolicy(t, [
     { processStatus: 1, actual: 301 },
-    { processStatus: 0, actual: 200 },
+    { processStatus: 0, actual: 100 },
   ]);
 
   assert.deepEqual(result.attemptRecords.map((record) => record.attemptNumber), [1, 2]);
-  assert.equal(result.exitCode, 0);
+  assert.equal(result.exitCode, 1, 'a later pass never excuses the first attempt');
   assert.equal(result.attemptCount, 2);
-  assert.equal(result.finalStatus, 'passed');
+  assert.equal(result.finalStatus, 'failed');
   assert.equal(result.recoveryUsed, true);
+  assert.equal(result.primaryAttempt, 2, 'the first passing attempt is still named');
   assert.equal(result.selectedContract, 'ci');
 });
 
-test('a valid CI timing hard failure may recover on the final third attempt', (t) => {
+test('a pass on the final third attempt is diagnosis too: the target failed', (t) => {
   const result = runArtistFamilyCiPolicy(t, [
     { processStatus: 1, actual: 301 },
     { processStatus: 1, actual: 350 },
@@ -315,10 +316,11 @@ test('a valid CI timing hard failure may recover on the final third attempt', (t
   ]);
 
   assert.deepEqual(result.attemptRecords.map((record) => record.attemptNumber), [1, 2, 3]);
-  assert.equal(result.exitCode, 0);
+  assert.equal(result.exitCode, 1);
   assert.equal(result.attemptCount, 3);
-  assert.equal(result.finalStatus, 'passed');
+  assert.equal(result.finalStatus, 'failed');
   assert.equal(result.recoveryUsed, true);
+  assert.equal(result.primaryAttempt, 3);
 });
 
 test('three valid CI timing hard failures are terminal', (t) => {
@@ -333,4 +335,5 @@ test('three valid CI timing hard failures are terminal', (t) => {
   assert.equal(result.attemptCount, 3);
   assert.equal(result.finalStatus, 'failed');
   assert.equal(result.recoveryUsed, true);
+  assert.equal(result.primaryAttempt, null);
 });

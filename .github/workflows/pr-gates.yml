@@ -110,7 +110,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\performance-library-image
-          key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
+          key: performance-library-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
           lookup-only: true
 
       # The raw level, the fixture as loaded: loading runs only SQL, never music_app (functional-golden-image.py,
@@ -122,7 +122,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\performance-library-raw-image
-          key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
+          key: performance-library-raw-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
 
       - name: Fetch immutable performance fixture
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
@@ -151,6 +151,13 @@ jobs:
           "ALBUM_HAVEN_FIXTURE_ROOT=$fixed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ALBUM_HAVEN_MEDIA_ROOT=$fixed$($media.Substring($from.Length))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # After the secret-bearing fetch, so nothing of the tested commit runs beside it. The server starts during the installs.
+      - name: Start PostgreSQL in the background
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: ./album-haven-app/.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
         uses: actions/setup-node@v4
@@ -173,6 +180,10 @@ jobs:
       - name: Install Python dependencies
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
         run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
+
+      - name: Wait for PostgreSQL
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
 
       # Loads and prepares the library as a shard's build does (Build-PerformanceImage), with the deploy image the
       # cold-start target starts from, then dumps both.
@@ -214,26 +225,25 @@ jobs:
           key: ${{ steps.raw_library_image_cache.outputs.cache-primary-key }}
 
   test_android:
-    name: Android ${{ matrix.title }}
+    name: &android-unit-name Android ${{ matrix.leg.title }}
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && needs.review_scope.outputs.test_android_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android') }}
+    runs-on: &android-unit-runs-on ubuntu-latest
+    timeout-minutes: &android-unit-timeout-minutes 45
+    permissions: &android-unit-permissions
       contents: read
     # The two flavors' unit tests were 82-85% of one 11.5-22 min job (runs 51013020331 and 51011750493), so the
     # sandbox flavor's run in its own leg. android-promote requires both legs by these names (android-promotion.cjs).
+    # The legs, {leg, title}, are tests/ci/ci-waves.json's units of test_android: the plan puts each here or in the copy.
     strategy:
-      fail-fast: false
+      fail-fast: &android-unit-fail-fast false
       matrix:
-        include:
-          - { leg: build, title: "Build, Lint and Stable Unit Tests" }
-          - { leg: sandbox-unit-tests, title: Sandbox Unit Tests }
-    steps:
+        leg: ${{ fromJSON(needs.review_scope.outputs.test_android_wave1_json != '[]' && needs.review_scope.outputs.test_android_wave1_json || '["none"]') }}
+    steps: &android-unit-steps
       # The head commit itself, not its merge with the base: android-promote builds exactly this
       # commit, so the APK it signs is the one these jobs verified (docs/android-release-signing.md).
       - name: Checkout the pull request head
@@ -265,13 +275,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Compile every variant
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain assembleStableDebug assembleSandboxDebug assembleStableRelease assembleSandboxRelease assembleStableDebugAndroidTest assembleSandboxDebugAndroidTest
 
       # Only a debug build given albumHavenTestServerCa trusts the emulator test server's throwaway CA.
       - name: Release APKs trust no test CA, even when the build is given one
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         working-directory: apps/android-shell
         run: |
           bash ../../scripts/ci/make-test-server-certificate.sh "$RUNNER_TEMP/test-server-tls"
@@ -279,28 +289,28 @@ jobs:
           bash ../../scripts/ci/check-release-network-security.sh "$ANDROID_HOME/build-tools/36.0.0/aapt2" app/build/outputs/apk
 
       - name: Lint
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain lintStableRelease lintSandboxRelease :playback-engine:lintRelease
 
       - name: Kotlin unit and contract-fixture tests
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest
 
       - name: Kotlin unit and contract-fixture tests (sandbox flavor)
-        if: ${{ matrix.leg == 'sandbox-unit-tests' }}
+        if: ${{ matrix.leg.leg == 'sandbox-unit-tests' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain testSandboxDebugUnitTest
 
       - name: Set up Python
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Set up uv
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
         with:
           version: "0.13.13"
@@ -309,7 +319,7 @@ jobs:
       # The app's MP3 and FLAC decoders, built for this Linux host from the APK's C sources, against
       # the server's reference decode. It needs make, a C compiler, ffmpeg and node; Windows skips it.
       - name: Android decoder conformance gate
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         env:
           CI: "1"
         run: |
@@ -320,7 +330,7 @@ jobs:
       # The repository is public, so APKs are never uploaded (owner decision,
       # November 4, 2026); only their checksums are kept as build evidence.
       - name: Record unsigned evidence APK checksums
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -334,12 +344,32 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: android-reports-${{ matrix.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: android-reports-${{ matrix.leg.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             apps/android-shell/app/build/reports/
             apps/android-shell/app/build/test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  # A copy of test_android for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each leg in exactly one of them.
+  test_android_wave2:
+    name: *android-unit-name
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && needs.review_scope.outputs.test_android_wave2_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android') }}
+    runs-on: *android-unit-runs-on
+    timeout-minutes: *android-unit-timeout-minutes
+    permissions: *android-unit-permissions
+    steps: *android-unit-steps
+    strategy:
+      fail-fast: *android-unit-fail-fast
+      matrix:
+        leg: ${{ fromJSON(needs.review_scope.outputs.test_android_wave2_json != '[]' && needs.review_scope.outputs.test_android_wave2_json || '["none"]') }}
 
   # Named for its first emulator: android-promote and its tests look the job up by this name.
   test_android_instrumentation:
@@ -366,7 +396,7 @@ jobs:
     # The real server the real-server leg's cases play from, with a synthetic library.
     services: &instrumentation-services
       postgres:
-        image: postgres:17
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: isolated-android-admin
         ports: [5432:5432]
@@ -376,7 +406,7 @@ jobs:
     env: &instrumentation-env
       ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: postgresql://album_haven_migrator@127.0.0.1:5432/album_haven_fake_e2e
       ALBUM_HAVEN_FAKE_E2E_DATABASE_URL: postgresql://album_haven_app@127.0.0.1:5432/album_haven_fake_e2e
-      REAL_SERVER_LEG: ${{ matrix.leg.job == 'api36-real-server' }}
+      REAL_SERVER_LEG: ${{ startsWith(matrix.leg.job, 'api36-real-server') }}
       # The update cases run first on this leg's fresh emulator, so they never lean on state another
       # case left behind (run 50984342845: after the battery cases, the page never got updates.state).
       UPDATE_LEG: ${{ matrix.leg.job == 'api36-shell-update' }}
@@ -430,6 +460,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+
+      # sdkmanager calls a corrupt download a warning and succeeds, so the emulator action below would go on without an
+      # emulator. Installed and proved here first (one more download of a corrupt package, then a failure that names it),
+      # the action finds both packages in place.
+      - name: Install and prove the Android emulator and the leg's system image
+        run: bash scripts/ci/install-android-emulator.sh "${{ matrix.leg.api }}"
 
       - name: The leg's cases on an API 29 emulator
         if: ${{ matrix.leg.api == 29 }}
@@ -569,7 +605,7 @@ jobs:
           working-directory: apps/android-shell
           script: |
             adb shell settings put global hide_error_dialogs 1
-            status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.leg.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
+            status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" ${{ matrix.leg.job }} || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.leg.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}
@@ -706,6 +742,12 @@ jobs:
       - name: Verify bounded interaction JavaScript contract evidence
         run: node scripts/run-bounded-interactions.cjs --node-evidence "$RUNNER_TEMP/node-tests"
 
+      # Report only: each count limit above what its test measured, widest first.
+      - name: Report the count limits of the JavaScript contracts
+        continue-on-error: true
+        shell: bash
+        run: node scripts/ci/count-limits.cjs --evidence "$RUNNER_TEMP/node-tests/bounded-interactions-evidence.jsonl" --summary "$GITHUB_STEP_SUMMARY"
+
       # Fails the job when the Android classification above failed. The tests still ran, so one run
       # reports both.
       - name: Enforce Android release order
@@ -797,9 +839,24 @@ jobs:
           BROWSER_PLAN_JSON: ${{ needs.review_scope.outputs.browser_plan_json }}
           CI_TIMES_PARTS_DIR: ${{ runner.temp }}\ci-times-parts
         run: |
-          $files = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components)
-          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component job ${{ matrix.shard }} has no files." }
-          node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @files
+          # Two passes (playwright.component.config.js): the job's files on two workers, then its specs that assert
+          # elapsed time alone on one worker. Both run before the step fails.
+          $shared = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components --stage shared)
+          if ($LASTEXITCODE -ne 0) { throw "Component job ${{ matrix.shard }} has no plan." }
+          $alone = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components --stage alone)
+          if ($LASTEXITCODE -ne 0 -or ($shared.Count + $alone.Count) -eq 0) { throw "Component job ${{ matrix.shard }} has no files." }
+          $failed = @()
+          if ($shared.Count) {
+            $env:PLAYWRIGHT_COMPONENT_STAGE = 'shared'
+            node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @shared
+            if ($LASTEXITCODE -ne 0) { $failed += 'shared' }
+          }
+          if ($alone.Count) {
+            $env:PLAYWRIGHT_COMPONENT_STAGE = 'alone'
+            node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @alone
+            if ($LASTEXITCODE -ne 0) { $failed += 'alone' }
+          }
+          if ($failed.Count) { throw "Component stage failed: $($failed -join ', ')." }
 
       # The job's time report (scripts/ci/playwright-times-reporter.cjs): each spec file it ran, and its time from
       # the runner's start of the job, for the gate's exactly-once check and the ci_times store.
@@ -858,6 +915,12 @@ jobs:
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
 
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -888,11 +951,14 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL for Windows Node tests
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "jsw_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -933,7 +999,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "jsw_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -952,31 +1018,38 @@ jobs:
   # Shards run on their own runners and databases; tests/py/pytest_shards.py
   # assigns every test file to exactly one of them by measured time.
   test_python:
-    name: "Python Tests: ${{ matrix.shard }}/${{ strategy.job-total }}"
+    name: &python-name "Python Tests: ${{ matrix.shard }}/8"
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-      - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
-    runs-on: windows-2025
-    timeout-minutes: 30
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.test_python_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
+    runs-on: &python-runs-on windows-2025
+    timeout-minutes: &python-timeout-minutes 30
     strategy:
-      fail-fast: false
+      fail-fast: &python-fail-fast false
+      # Eight shards of three pytest workers each (owner-approved, 2026-12-15): run 49520644147 took at most
+      # 10.0 minutes a job and 7.1 a test step; a shard's three workers take its heavy units first. The shards are
+      # tests/ci/ci-waves.json's units of test_python, which the plan puts in this wave or in the copy's; the name
+      # and ALBUM_HAVEN_PYTEST_SHARD carry their total, 8, since a copy's job-total is only its own list's length.
       matrix:
-        # Eight shards of three pytest workers each (owner-approved, 2026-12-15): run 49520644147 took at most
-        # 10.0 minutes a job and 7.1 a test step; a shard's three workers take its heavy units first.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    env:
+        shard: ${{ fromJSON(needs.review_scope.outputs.test_python_wave1_json != '[]' && needs.review_scope.outputs.test_python_wave1_json || '["none"]') }}
+    env: &python-env
       PYTEST_WORKERS: 3
-    steps:
+    steps: &python-steps
       - name: Checkout
         uses: actions/checkout@v5
 
       # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
+
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1008,11 +1081,14 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL for Python tests
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1030,7 +1106,7 @@ jobs:
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1078,7 +1154,7 @@ jobs:
           $pwfile = Join-Path $root 'pwfile'
           [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
           try {
-            & "$env:PGBIN\initdb.exe" -D "$root\data" -U $owner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+            & "$env:PGBIN\initdb.exe" -D "$root\data" -U $owner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C --no-data-checksums | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
           } finally {
             Remove-Item -LiteralPath $pwfile -Force
@@ -1161,7 +1237,7 @@ jobs:
             $pwfile = Join-Path $dedicatedRoot 'pwfile'
             [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
             try {
-              & "$env:PGBIN\initdb.exe" -D "$dedicatedRoot\data" -U $dedicatedOwner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+              & "$env:PGBIN\initdb.exe" -D "$dedicatedRoot\data" -U $dedicatedOwner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C --no-data-checksums | Out-Null
               if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
             } finally {
               Remove-Item -LiteralPath $pwfile -Force
@@ -1206,7 +1282,7 @@ jobs:
       # the Cloud Verification Gate checks the evidence of every shard together.
       - name: Run Python tests
         env:
-          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/8
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null
@@ -1223,7 +1299,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1237,7 +1313,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1287,6 +1363,26 @@ jobs:
             ${{ runner.temp }}\bounded-interactions-evidence.jsonl
           if-no-files-found: error
           retention-days: 14
+
+  # A copy of test_python for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each shard in exactly one of them.
+  test_python_wave2:
+    name: *python-name
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.test_python_wave2_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
+    runs-on: *python-runs-on
+    timeout-minutes: *python-timeout-minutes
+    env: *python-env
+    steps: *python-steps
+    strategy:
+      fail-fast: *python-fail-fast
+      matrix:
+        shard: ${{ fromJSON(needs.review_scope.outputs.test_python_wave2_json != '[]' && needs.review_scope.outputs.test_python_wave2_json || '["none"]') }}
 
   e2e_production_parity:
     name: "E2E: Production Parity"
@@ -1346,6 +1442,12 @@ jobs:
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
 
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -1374,13 +1476,16 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL for the auth suite
         id: provision_phase7_auth
         if: ${{ needs.review_scope.outputs.run_phase7_auth == 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "p7a_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1417,7 +1522,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "p7a_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1440,7 +1545,7 @@ jobs:
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "p7m_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1480,7 +1585,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "p7m_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1558,6 +1663,12 @@ jobs:
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
 
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -1586,13 +1697,16 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL for the admin suite
         id: provision_phase7_admin
         if: ${{ !cancelled() && steps.setup_phase7_chrome.outcome == 'success' && needs.review_scope.outputs.run_phase7_admin == 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "p7b_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1632,7 +1746,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "p7b_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1684,28 +1798,34 @@ jobs:
 
   # Owner-approved (2026-11-29): the phone suites run on every pull request and gate the merge.
   e2e_mobile:
-    name: "E2E: Phone Layout and Feedback: shard ${{ matrix.shard }}"
+    name: &mobile-name "E2E: Phone Layout and Feedback: shard ${{ matrix.shard }}"
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_mobile') }}
-    runs-on: windows-2025
-    timeout-minutes: 45
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_mobile_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_mobile') }}
+    runs-on: &mobile-runs-on windows-2025
+    timeout-minutes: &mobile-timeout-minutes 45
     # Question 41 (owner-approved): four shards of the layout and feedback spec files, balanced by
     # measured time (scripts/ci/plan-browser-suites.cjs); the gates read the matrix's combined result.
     strategy:
-      fail-fast: false
+      fail-fast: &mobile-fail-fast false
       matrix:
-        shard: ${{ fromJSON(needs.review_scope.outputs.mobile_shards_json) }}
-    steps:
+        shard: ${{ fromJSON(needs.review_scope.outputs.e2e_mobile_wave1_json != '[]' && needs.review_scope.outputs.e2e_mobile_wave1_json || '["none"]') }}
+    steps: &mobile-steps
       - name: Checkout
         uses: actions/checkout@v5
 
       # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
+
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1735,11 +1855,14 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.shard }}" `
@@ -1791,7 +1914,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.shard }}" `
@@ -1837,25 +1960,44 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  e2e_functional:
-    name: "E2E: ${{ matrix.job.name }}"
+  # A copy of e2e_mobile for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each shard in exactly one of them.
+  e2e_mobile_wave2:
+    name: *mobile-name
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_functional') }}
-    runs-on: windows-2025
-    timeout-minutes: 90
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_mobile_wave2_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_mobile') }}
+    runs-on: *mobile-runs-on
+    timeout-minutes: *mobile-timeout-minutes
+    steps: *mobile-steps
     strategy:
-      fail-fast: false
+      fail-fast: *mobile-fail-fast
+      matrix:
+        shard: ${{ fromJSON(needs.review_scope.outputs.e2e_mobile_wave2_json != '[]' && needs.review_scope.outputs.e2e_mobile_wave2_json || '["none"]') }}
+
+  e2e_functional:
+    name: &functional-name "E2E: ${{ matrix.job.name }}"
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_functional_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_functional') }}
+    runs-on: &functional-runs-on windows-2025
+    timeout-minutes: &functional-timeout-minutes 90
+    strategy:
+      fail-fast: &functional-fail-fast false
       # P9-CI-041: each job runs its lanes of the run's plan side by side (scripts/ci/plan-functional-suite.cjs);
       # a runner-exclusive lane runs alone in its job (question 27). The most jobs a plan can hold
       # (MAXIMUM_FUNCTIONAL_JOBS), so every planned job takes a runner at once.
-      max-parallel: 90
+      max-parallel: &functional-max-parallel 90
       matrix:
-        job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_run_json) }}
-    steps:
+        job: ${{ fromJSON(needs.review_scope.outputs.e2e_functional_wave1_json != '[]' && needs.review_scope.outputs.e2e_functional_wave1_json || '["none"]') }}
+    steps: &functional-steps
       - name: Checkout pull request
         uses: actions/checkout@v5
         with:
@@ -1928,6 +2070,12 @@ jobs:
             -Profile functional-core `
             -ManifestSha256 0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752
 
+      # After the secret-bearing fetch, so nothing of the tested commit runs beside it. The server starts during the installs.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -1966,6 +2114,9 @@ jobs:
 
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
+
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
 
       # Each lane provisions, runs and tears down its lane of the plan (scripts/ci/run-functional-job.ps1). The plan
       # already holds only the selected cases, so a focused or intermediate run passes no selection of its own.
@@ -2046,6 +2197,26 @@ jobs:
           path: ${{ runner.temp }}\functional-lane-${{ matrix.job.lanes[1] }}\functional-output-${{ matrix.job.lanes[1] }}
           if-no-files-found: error
           retention-days: 7
+
+  # A copy of e2e_functional for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each job in exactly one of them.
+  e2e_functional_wave2:
+    name: *functional-name
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_functional_wave2_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_functional') }}
+    runs-on: *functional-runs-on
+    timeout-minutes: *functional-timeout-minutes
+    steps: *functional-steps
+    strategy:
+      fail-fast: *functional-fail-fast
+      max-parallel: *functional-max-parallel
+      matrix:
+        job: ${{ fromJSON(needs.review_scope.outputs.e2e_functional_wave2_json != '[]' && needs.review_scope.outputs.e2e_functional_wave2_json || '["none"]') }}
 
   e2e_performance_ci:
     name: &performance-name "E2E Performance: ${{ matrix.shard }}"
@@ -2155,6 +2326,12 @@ jobs:
           "ALBUM_HAVEN_FIXTURE_ROOT=$fixed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ALBUM_HAVEN_MEDIA_ROOT=$fixed$($media.Substring($from.Length))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # After the secret-bearing fetch, so nothing of the tested commit runs beside it. The server starts during the installs.
+      - name: Start PostgreSQL in the background
+        uses: ./album-haven-app/.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -2246,7 +2423,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\performance-library-image
-          key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
+          key: performance-library-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
 
       - name: Restore the cached raw library image
         id: raw_library_image_cache
@@ -2254,7 +2431,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\performance-library-raw-image
-          key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
+          key: performance-library-raw-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
 
       # gallery-artwork-diversity's derived artwork (P9-CI-056) depends only on the pinned generator, the base fixture
       # and the Python packages, not on the app: a hit replaces the generator, and the derivative's checks still run.
@@ -2264,7 +2441,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: artwork-diversity-derivative
-          key: performance-artwork-diversity-derivative-v1-fixtures-v1.0.30-0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-${{ hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements*.txt') }}
+          key: performance-artwork-diversity-derivative-v1-fixtures-v1.0.30-0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-${{ hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements-runtime.txt') }}
+
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
 
       - name: Run sequential isolated performance shard
         env:
@@ -2312,8 +2492,9 @@ jobs:
           .\scripts\ci\run-performance-shard.ps1 @runnerArguments
 
       # The derive script writes the cache's marker last, after every check passed, so only a complete one is saved.
+      # Only main saves it: a cache over 500 MB saved on a pull request's ref serves that pull request alone.
       - name: Save the artwork-diversity derivative to the cache
-        if: ${{ always() && steps.artwork_diversity_cache.outcome == 'success' && steps.artwork_diversity_cache.outputs.cache-hit != 'true' && hashFiles('artwork-diversity-derivative/derivative.json') != '' }}
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.artwork_diversity_cache.outcome == 'success' && steps.artwork_diversity_cache.outputs.cache-hit != 'true' && hashFiles('artwork-diversity-derivative/derivative.json') != '' }}
         uses: actions/cache/save@v4
         with:
           path: artwork-diversity-derivative
@@ -2917,6 +3098,14 @@ jobs:
       e2e_performance_ci_wave3_json: ${{ steps.wave_lists.outputs.e2e_performance_ci_wave3_json || '[]' }}
       test_android_instrumentation_wave1_json: ${{ steps.wave_lists.outputs.test_android_instrumentation_wave1_json || '[]' }}
       test_android_instrumentation_wave2_json: ${{ steps.wave_lists.outputs.test_android_instrumentation_wave2_json || '[]' }}
+      test_python_wave1_json: ${{ steps.wave_lists.outputs.test_python_wave1_json || '[]' }}
+      test_python_wave2_json: ${{ steps.wave_lists.outputs.test_python_wave2_json || '[]' }}
+      e2e_functional_wave1_json: ${{ steps.wave_lists.outputs.e2e_functional_wave1_json || '[]' }}
+      e2e_functional_wave2_json: ${{ steps.wave_lists.outputs.e2e_functional_wave2_json || '[]' }}
+      e2e_mobile_wave1_json: ${{ steps.wave_lists.outputs.e2e_mobile_wave1_json || '[]' }}
+      e2e_mobile_wave2_json: ${{ steps.wave_lists.outputs.e2e_mobile_wave2_json || '[]' }}
+      test_android_wave1_json: ${{ steps.wave_lists.outputs.test_android_wave1_json || '[]' }}
+      test_android_wave2_json: ${{ steps.wave_lists.outputs.test_android_wave2_json || '[]' }}
       run_functional: ${{ steps.classify.outputs.run_functional }}
       run_performance: ${{ steps.classify.outputs.run_performance }}
       run_phase7_auth: ${{ steps.classify.outputs.run_phase7_auth }}
@@ -2995,6 +3184,14 @@ jobs:
           PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/ci/classify-pr-review-scope.cjs
+
+      # The Windows jobs' PostgreSQL binaries: every one of them needs this job, so on a cache miss it alone downloads,
+      # verifies and trims the vendor's archive, and on a hit it only looks the key up.
+      - name: Cache the Windows jobs' PostgreSQL binaries
+        if: ${{ steps.classify.outputs.run_python == 'true' || steps.classify.outputs.run_node_windows == 'true' || steps.classify.outputs.run_functional == 'true' || steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true' }}
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: fill
 
       # A push to main takes over the plan of the pull request run main reuse would take jobs from, so that main
       # reuse compares the same jobs (scripts/ci/main-reuse.cjs candidate, scripts/ci/plan-ci.cjs inheritPlan).
@@ -3156,18 +3353,22 @@ jobs:
           SELECTION_FOCUSED_PERFORMANCE_TARGETS_JSON: ${{ steps.classify.outputs.focused_performance_targets_json }}
         run: node scripts/ci/main-reuse.cjs decide
 
-      # The split definitions' lists from the plan (tests/ci/ci-waves.json), the performance list kept to the shards this
-      # run still runs. Without a plan, or with the repository variable CI_WAVE_COPIES=off, every unit runs in its
-      # original's wave.
+      # The split definitions' lists from the plan (tests/ci/ci-waves.json), the performance and functional lists kept
+      # to the units this run still runs. Without a plan, or with the repository variable CI_WAVE_COPIES=off, every
+      # unit runs in its original's wave.
       - name: Split the plan's units over the waves
         id: wave_lists
         env:
           PERFORMANCE_RUN_JSON: ${{ steps.reuse.outputs.performance_shards_run_json || steps.plan.outputs.performance_shards_json || '[]' }}
+          FUNCTIONAL_RUN_JSON: ${{ steps.reuse.outputs.functional_jobs_run_json || steps.plan.outputs.functional_jobs_json || '[]' }}
+          MOBILE_SHARDS_JSON: ${{ steps.plan.outputs.mobile_shards_json || '[]' }}
           CI_WAVE_COPIES: ${{ vars.CI_WAVE_COPIES }}
         run: >-
           node scripts/ci/plan-ci.cjs wave-lists
           --plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
           --performance-run "$PERFORMANCE_RUN_JSON"
+          --functional-jobs-run "$FUNCTIONAL_RUN_JSON"
+          --mobile-shards "$MOBILE_SHARDS_JSON"
           --copies "$CI_WAVE_COPIES"
           --github-output "$GITHUB_OUTPUT"
 
@@ -3330,6 +3531,9 @@ jobs:
       - name: Plan complete Codex review
         id: plan
         run: node scripts/ci/plan-codex-review.cjs --output-dir .tmp/codex-review
+
+      - name: Install the parser the runtime bundle is built with
+        run: npm ci --ignore-scripts
 
       - name: Verify generated runtime parity before review
         run: |
@@ -3769,11 +3973,14 @@ jobs:
       - test_components
       - test_node_windows
       - test_python
+      - test_python_wave2
       - e2e_production_parity
       - e2e_phase7
       - e2e_phase7_boundary
       - e2e_mobile
+      - e2e_mobile_wave2
       - e2e_functional
+      - e2e_functional_wave2
       - e2e_performance_ci
       - e2e_performance_ci_wave3
     if: ${{ !cancelled() && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'focused-e2e' }}
@@ -3799,19 +4006,28 @@ jobs:
           TEST_COMPONENTS_RESULT: ${{ needs.test_components.result }}
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
+          PYTHON_WAVE2_RESULT: ${{ needs.test_python_wave2.result }}
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           # One job runs both Phase 7 suites and reports each suite's own result.
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
           PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
+          MOBILE_WAVE2_RESULT: ${{ needs.e2e_mobile_wave2.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
+          FUNCTIONAL_WAVE2_RESULT: ${{ needs.e2e_functional_wave2.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           PERFORMANCE_WAVE3_RESULT: ${{ needs.e2e_performance_ci_wave3.result }}
-          # The performance job's and its copy's lists (tests/ci/ci-waves.json): the gate joins the two by them.
+          # The lists of the split jobs this gate reads (tests/ci/ci-waves.json): it joins each original and its copy by them.
           WAVE_LISTS_JSON: >-
             {"e2e_performance_ci": ${{ needs.review_scope.outputs.e2e_performance_ci_wave1_json || 'null' }},
-            "e2e_performance_ci_wave3": ${{ needs.review_scope.outputs.e2e_performance_ci_wave3_json || 'null' }}}
+            "e2e_performance_ci_wave3": ${{ needs.review_scope.outputs.e2e_performance_ci_wave3_json || 'null' }},
+            "e2e_functional": ${{ needs.review_scope.outputs.e2e_functional_wave1_json || 'null' }},
+            "e2e_functional_wave2": ${{ needs.review_scope.outputs.e2e_functional_wave2_json || 'null' }},
+            "test_python": ${{ needs.review_scope.outputs.test_python_wave1_json || 'null' }},
+            "test_python_wave2": ${{ needs.review_scope.outputs.test_python_wave2_json || 'null' }},
+            "e2e_mobile": ${{ needs.review_scope.outputs.e2e_mobile_wave1_json || 'null' }},
+            "e2e_mobile_wave2": ${{ needs.review_scope.outputs.e2e_mobile_wave2_json || 'null' }}}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
         run: |
           $input = @{
@@ -3826,11 +4042,14 @@ jobs:
               test_components = $env:TEST_COMPONENTS_RESULT
               test_node_windows = $env:WINDOWS_RESULT
               test_python = $env:PYTHON_RESULT
+              test_python_wave2 = $env:PYTHON_WAVE2_RESULT
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
               e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)
               e2e_mobile = $env:MOBILE_RESULT
+              e2e_mobile_wave2 = $env:MOBILE_WAVE2_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
+              e2e_functional_wave2 = $env:FUNCTIONAL_WAVE2_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
               e2e_performance_ci_wave3 = $env:PERFORMANCE_WAVE3_RESULT
             }
@@ -3885,19 +4104,23 @@ jobs:
     needs:
       - review_scope
       - e2e_functional
+      - e2e_functional_wave2
       - e2e_performance_ci
       - e2e_performance_ci_wave3
       - test_components
       - e2e_mobile
+      - e2e_mobile_wave2
       - e2e_phase7
       - e2e_phase7_boundary
       - e2e_performance_library_image
       - test_android
+      - test_android_wave2
       - test_android_instrumentation
       - test_android_instrumentation_wave2
       - test_js
       - test_node_windows
       - test_python
+      - test_python_wave2
       - e2e_production_parity
     if: ${{ !cancelled() && needs.review_scope.result == 'success' && needs.review_scope.outputs.ci_plan == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
@@ -3948,15 +4171,16 @@ jobs:
           --reuse "$REUSE_JSON"
           --github-output "$GITHUB_OUTPUT"
 
+      # gh run download reads the run's whole artifact list (download-artifact with a run-id reads only its first 100);
+      # ci-times.cjs names each reused job whose report is still missing.
       - name: Download the reused jobs' time reports
         if: ${{ steps.reused.outputs.run_id != '' }}
         continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ci-times-*
-          run-id: ${{ steps.reused.outputs.run_id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/ci-times-reused-reports
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSED_RUN: ${{ steps.reused.outputs.run_id }}
+        run: gh run download "$REUSED_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'ci-times-*' --dir "$RUNNER_TEMP/ci-times-reused-reports"
 
       # The run's jobs (names and times only), for the run against the model.
       - name: List the run's jobs
@@ -3967,9 +4191,22 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
           --jq '.jobs[] | {name, created_at, started_at, completed_at, conclusion}' > "$RUNNER_TEMP/ci-run-jobs.jsonl"
 
+      # A job main reused did not run here: its minutes come from the list of the run it ran in.
+      - name: List the reused run's jobs
+        if: ${{ steps.reused.outputs.claimed_run != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAIMED_RUN: ${{ steps.reused.outputs.claimed_run }}
+        run: >-
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$CLAIMED_RUN/jobs?per_page=100"
+          --jq '.jobs[] | {name, created_at, started_at, completed_at, conclusion}' > "$RUNNER_TEMP/ci-reused-run-jobs.jsonl"
+
       - name: Merge the measured times
         env:
           REUSED_JOBS: ${{ steps.reused.outputs.jobs }}
+          REUSED_RUN: ${{ steps.reused.outputs.run_id }}
+          CLAIMED_RUN: ${{ steps.reused.outputs.claimed_run }}
         run: >-
           node scripts/ci/ci-times.cjs merge
           --store "$RUNNER_TEMP/ci-times/ci-times.json"
@@ -3977,10 +4214,13 @@ jobs:
           --run "$GITHUB_RUN_ID"
           --reports "$RUNNER_TEMP/ci-times-reports"
           --reused-reports "$RUNNER_TEMP/ci-times-reused-reports"
+          --reused-run "$REUSED_RUN"
           --reused-jobs "$REUSED_JOBS"
           --run-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
           --summary "$GITHUB_STEP_SUMMARY"
           --run-jobs "$RUNNER_TEMP/ci-run-jobs.jsonl"
+          --reused-run-jobs "$RUNNER_TEMP/ci-reused-run-jobs.jsonl"
+          --claimed-run "$CLAIMED_RUN"
           ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--plan "$RUNNER_TEMP/ci-plan/ci-plan.json"' || '' }}
 
       - name: Save the measured times
@@ -4036,11 +4276,14 @@ jobs:
       - test_components
       - test_node_windows
       - test_python
+      - test_python_wave2
       - e2e_production_parity
       - e2e_phase7
       - e2e_phase7_boundary
       - e2e_mobile
+      - e2e_mobile_wave2
       - e2e_functional
+      - e2e_functional_wave2
       - e2e_performance_ci
       - e2e_performance_ci_wave3
       - e2e_performance_library_image
@@ -4048,6 +4291,7 @@ jobs:
       - start_wave_two
       - start_wave_three
       - test_android
+      - test_android_wave2
       - test_android_instrumentation
       - test_android_instrumentation_wave2
       - review_scope
@@ -4090,6 +4334,8 @@ jobs:
               waveLists: Object.fromEntries(Object.keys(waves.WAVES.split).flatMap(waves.definitionsOf)
                 .map((definition) => [definition, JSON.parse(needs.review_scope.outputs[waves.listOutput(definition)] || "null")])),
               performanceRunShards: JSON.parse(needs.review_scope.outputs.performance_shards_run_json || "[]"),
+              functionalJobs: JSON.parse(needs.review_scope.outputs.functional_jobs_run_json || "[]").map((job) => job.name),
+              mobileShards: JSON.parse(needs.review_scope.outputs.mobile_shards_json || "[]"),
               jobResults: {
                 ...Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
                 // e2e_phase7 runs the auth suite and admin shard 1, e2e_phase7_boundary admin shard 2.
@@ -4121,7 +4367,7 @@ jobs:
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
 
       - name: Set up Node.js for Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.test_python.result == 'success' || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && ((needs.test_python.result == 'success' || needs.test_python_wave2.result == 'success') || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -4131,33 +4377,39 @@ jobs:
       # Every attempt of this run, not only the current one: rerunning failed
       # jobs leaves the passing shards' evidence in the attempt that ran them.
       - name: Download Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.test_python.result == 'success' || needs.test_python_wave2.result == 'success') }}
         uses: actions/download-artifact@v4
         with:
           pattern: foundation-versions-python-windows-*
           path: ${{ runner.temp }}/python-shards
 
+      # gh run download reads the run's whole artifact list; download-artifact with a run-id reads only its first
+      # 100 (run 51474791425: 100 of 182, so 4 of the 8 shards). The token reads Actions only (the job's actions: read).
       - name: Download Python contract evidence from the reused run
         if: ${{ github.event_name == 'push' && contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
-        uses: actions/download-artifact@v4
-        with:
-          pattern: foundation-versions-python-windows-*
-          path: ${{ runner.temp }}/python-shards
-          run-id: ${{ fromJSON(needs.review_scope.outputs.reuse_json).runId }}
-          github-token: ${{ github.token }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSED_RUN: ${{ fromJSON(needs.review_scope.outputs.reuse_json).runId }}
+        run: gh run download "$REUSED_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'foundation-versions-python-windows-*' --dir "$RUNNER_TEMP/python-shards"
 
       # Every Python bounded-interaction contract must have measured its own
-      # registered entry in one of the Python shards.
+      # registered entry in one of the Python shards. python-evidence.cjs first fails by name on a shard that
+      # brought no evidence, then combines the shards' files.
       - name: Verify bounded interaction Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.test_python.result == 'success' || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && ((needs.test_python.result == 'success' || needs.test_python_wave2.result == 'success') || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
         shell: bash
         run: |
           evidence="$RUNNER_TEMP/bounded-interactions-evidence.jsonl"
-          for file in "$RUNNER_TEMP"/python-shards/*/bounded-interactions-evidence.jsonl; do
-            if [ -f "$file" ]; then cat "$file"; echo; fi
-          done > "$evidence"
+          node scripts/ci/python-evidence.cjs --dir "$RUNNER_TEMP/python-shards" --out "$evidence"
           npm ci
           node scripts/run-bounded-interactions.cjs --python-evidence "$evidence"
+
+      # Report only: each count limit above what its test measured, widest first. Without the evidence it prints none.
+      - name: Report the count limits of the Python contracts
+        continue-on-error: true
+        shell: bash
+        run: node scripts/ci/count-limits.cjs --evidence "$RUNNER_TEMP/bounded-interactions-evidence.jsonl" --summary "$GITHUB_STEP_SUMMARY"
 
       # The gate's own check of scope's reuse claim: the named run must still prove every job and leg main skipped.
       - name: Verify main-run reuse
@@ -4228,13 +4480,16 @@ jobs:
           TEST_COMPONENTS_RESULT: ${{ needs.test_components.result }}
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
+          PYTHON_WAVE2_RESULT: ${{ needs.test_python_wave2.result }}
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           # One job runs both Phase 7 suites and reports each suite's own result.
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
           PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
+          MOBILE_WAVE2_RESULT: ${{ needs.e2e_mobile_wave2.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
+          FUNCTIONAL_WAVE2_RESULT: ${{ needs.e2e_functional_wave2.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           PERFORMANCE_LIBRARY_IMAGE_RESULT: ${{ needs.e2e_performance_library_image.result }}
           CI_OWNERSHIP_RESULT: ${{ needs.ci_ownership.result }}
@@ -4242,15 +4497,25 @@ jobs:
           START_WAVE_THREE_RESULT: ${{ needs.start_wave_three.result }}
           PERFORMANCE_SHARDS_JSON: ${{ needs.review_scope.outputs.performance_shards_json }}
           PERFORMANCE_SHARDS_RUN_JSON: ${{ needs.review_scope.outputs.performance_shards_run_json }}
+          MOBILE_SHARDS_JSON: ${{ needs.review_scope.outputs.mobile_shards_json }}
           # Each split definition's list (tests/ci/ci-waves.json): the gate holds every definition to its own list.
           WAVE_LISTS_JSON: >-
             {"e2e_performance_ci": ${{ needs.review_scope.outputs.e2e_performance_ci_wave1_json || 'null' }},
             "e2e_performance_ci_wave3": ${{ needs.review_scope.outputs.e2e_performance_ci_wave3_json || 'null' }},
             "test_android_instrumentation": ${{ needs.review_scope.outputs.test_android_instrumentation_wave1_json || 'null' }},
-            "test_android_instrumentation_wave2": ${{ needs.review_scope.outputs.test_android_instrumentation_wave2_json || 'null' }}}
+            "test_android_instrumentation_wave2": ${{ needs.review_scope.outputs.test_android_instrumentation_wave2_json || 'null' }},
+            "test_python": ${{ needs.review_scope.outputs.test_python_wave1_json || 'null' }},
+            "test_python_wave2": ${{ needs.review_scope.outputs.test_python_wave2_json || 'null' }},
+            "e2e_functional": ${{ needs.review_scope.outputs.e2e_functional_wave1_json || 'null' }},
+            "e2e_functional_wave2": ${{ needs.review_scope.outputs.e2e_functional_wave2_json || 'null' }},
+            "e2e_mobile": ${{ needs.review_scope.outputs.e2e_mobile_wave1_json || 'null' }},
+            "e2e_mobile_wave2": ${{ needs.review_scope.outputs.e2e_mobile_wave2_json || 'null' }},
+            "test_android": ${{ needs.review_scope.outputs.test_android_wave1_json || 'null' }},
+            "test_android_wave2": ${{ needs.review_scope.outputs.test_android_wave2_json || 'null' }}}
           ANDROID_INSTRUMENTATION_WAVE2_RESULT: ${{ needs.test_android_instrumentation_wave2.result }}
           PERFORMANCE_WAVE3_RESULT: ${{ needs.e2e_performance_ci_wave3.result }}
           ANDROID_RESULT: ${{ needs.test_android.result }}
+          ANDROID_WAVE2_RESULT: ${{ needs.test_android_wave2.result }}
           ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
           CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
           SELECTED_JOBS_JSON: ${{ needs.review_scope.outputs.selected_jobs_json }}
@@ -4278,17 +4543,21 @@ jobs:
             plannedFunctionalJobs = @($env:PLANNED_FUNCTIONAL_JOBS_JSON | ConvertFrom-Json | ForEach-Object { $_.name })
             performanceShards = @($env:PERFORMANCE_SHARDS_JSON | ConvertFrom-Json)
             performanceRunShards = @($env:PERFORMANCE_SHARDS_RUN_JSON | ConvertFrom-Json)
+            mobileShards = @($env:MOBILE_SHARDS_JSON | ConvertFrom-Json)
             waveLists = $env:WAVE_LISTS_JSON | ConvertFrom-Json
             jobResults = @{
               test_js = $env:TEST_JS_RESULT
               test_components = $env:TEST_COMPONENTS_RESULT
               test_node_windows = $env:WINDOWS_RESULT
               test_python = $env:PYTHON_RESULT
+              test_python_wave2 = $env:PYTHON_WAVE2_RESULT
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
               e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)
               e2e_mobile = $env:MOBILE_RESULT
+              e2e_mobile_wave2 = $env:MOBILE_WAVE2_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
+              e2e_functional_wave2 = $env:FUNCTIONAL_WAVE2_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
               e2e_performance_ci_wave3 = $env:PERFORMANCE_WAVE3_RESULT
               e2e_performance_library_image = $env:PERFORMANCE_LIBRARY_IMAGE_RESULT
@@ -4296,6 +4565,7 @@ jobs:
               start_wave_two = $env:START_WAVE_TWO_RESULT
               start_wave_three = $env:START_WAVE_THREE_RESULT
               test_android = $env:ANDROID_RESULT
+              test_android_wave2 = $env:ANDROID_WAVE2_RESULT
               test_android_instrumentation = $env:ANDROID_INSTRUMENTATION_RESULT
               test_android_instrumentation_wave2 = $env:ANDROID_INSTRUMENTATION_WAVE2_RESULT
               review_scope = $env:REVIEW_SCOPE_RESULT
@@ -4361,6 +4631,23 @@ jobs:
           node scripts/ci/flake-report.cjs --artifacts="$reports" --history=tests/ci/flake-history.json \
             --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF" \
             --summary="$GITHUB_STEP_SUMMARY"
+
+      # Report only: this run's measured times that left TARGET MET, each beside its value in the last recorded run and
+      # its recorded maximum (tests/ci/performance-recorded-maxima.json), read from the performance results the flake
+      # report downloaded. Then every limit beside its slowest recorded value, the ones above the rule marked, so each
+      # release shows a limit a speed-up left too wide. It never changes this job's conclusion: a time over its hard
+      # ceiling fails in its own job.
+      - name: Report the measures that left TARGET MET
+        if: ${{ !cancelled() && steps.flake_report.conclusion != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: >-
+          node scripts/ci/performance-recorded-maxima.cjs report
+          --artifacts "$RUNNER_TEMP/flake-report-inputs"
+          --summary "$GITHUB_STEP_SUMMARY"
+          && node scripts/ci/performance-recorded-maxima.cjs limits
+          --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload flake report
         if: ${{ !cancelled() && steps.flake_report.outcome == 'success' }}

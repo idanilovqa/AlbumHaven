@@ -149,7 +149,9 @@ interface UpdatePorts {
     /** Downloads [manifest]'s APK into app-private storage, reporting bytes received so far. */
     fun download(manifest: UpdateManifest, onProgress: (Long) -> Unit, done: (DownloadResult) -> Unit)
     fun cancelDownload()
-    fun inspect(done: (DownloadInspection) -> Unit)
+
+    /** Takes [manifest]'s APK out of the downloaded files into private storage and reads what it says about itself. */
+    fun inspect(manifest: UpdateManifest, done: (DownloadInspection) -> Unit)
     fun hasVerifiedApk(): Boolean
     fun discardFiles()
     fun canRequestInstalls(): Boolean
@@ -316,7 +318,7 @@ class Updater(
 
     private fun verify(manifest: UpdateManifest) {
         state = UpdateState.Verifying(manifest)
-        ports.inspect { inspection ->
+        ports.inspect(manifest) { inspection ->
             if ((state as? UpdateState.Verifying)?.manifest != manifest) return@inspect
             val rejection = DownloadVerifier.verify(manifest, policy, inspection)
             if (rejection != null) {

@@ -69,6 +69,12 @@ async function authenticatedPageOptions(page, url, options = {}, { mutation = fa
   return { target: target.toString(), options: { ...options, headers } };
 }
 
+// The target and options of a signed-in read, for a caller that sends the same read many times and must not
+// spend a cookie lookup inside each one.
+export function authenticatedPageGetRequest(page, url, options = {}) {
+  return authenticatedPageOptions(page, url, options);
+}
+
 export async function authenticatedPageGet(page, url, options = {}) {
   const request = await authenticatedPageOptions(page, url, options);
   return page.request.get(request.target, request.options);

@@ -1,0 +1,123 @@
+name: Mutation Testing
+
+# Shows which small changes to an owner's code its tests do not notice (P9-TESTARCH-005), for the
+# small named set of owners in tests/ci/measurement-owners.json. Started by hand only: it has no
+# schedule and no threshold, gates nothing and never runs for a pull request. Every job is bounded
+# (its timeout below; the Python run also stops trying mutants after 35 minutes), so a run ends
+# within the hour.
+on:
+  workflow_dispatch:
+    inputs:
+      python_mutants:
+        description: Most Python mutants tried per owner (the same fixed-seed sample on every run)
+        type: number
+        default: 60
+
+permissions:
+  contents: read
+
+# One run at a time: a second start waits instead of taking more runners.
+concurrency:
+  group: mutation-testing
+  cancel-in-progress: false
+
+jobs:
+  owners:
+    name: List the owners
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ids: ${{ steps.owners.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: owners
+        run: echo "ids=$(node -e "console.log(JSON.stringify(require('./tests/ci/measurement-owners.json').owners.map(owner => owner.id)))")" >> "$GITHUB_OUTPUT"
+
+  # Stryker, from its own lock file in tests/ci/mutation: the application's package.json does not name it.
+  javascript:
+    name: "JavaScript owner: ${{ matrix.owner }}"
+    needs: [owners]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        owner: ${{ fromJSON(needs.owners.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tests/ci/mutation/package-lock.json
+      # The owners' tests use the application's own development packages.
+      - run: npm ci
+      - run: npm ci --prefix tests/ci/mutation --ignore-scripts
+      # Stryker has no time limit of its own.
+      - name: Mutate the owner and run its tests
+        timeout-minutes: 35
+        env:
+          OWNER: ${{ matrix.owner }}
+        run: node scripts/ci/mutation-javascript.cjs --owner="$OWNER" --output=mutation-report --summary="$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mutation-javascript-${{ matrix.owner }}
+          path: mutation-report
+          if-no-files-found: error
+          retention-days: 3
+
+  # cosmic-ray, on the runner the Python suite runs on. The owners' tests here need no database.
+  python:
+    name: "Python owner: ${{ matrix.owner }}"
+    needs: [owners]
+    runs-on: windows-2025
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        owner: ${{ fromJSON(needs.owners.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
+      - run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-mutation.txt
+      - name: Mutate the owner and run its tests
+        timeout-minutes: 42
+        env:
+          OWNER: ${{ matrix.owner }}
+          MUTANTS: ${{ inputs.python_mutants }}
+        run: python scripts/ci/mutation_python.py --owner $env:OWNER --output mutation-report --mutants $env:MUTANTS --minutes 35 --summary $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mutation-python-${{ matrix.owner }}
+          path: mutation-report
+          if-no-files-found: error
+          retention-days: 3
+
+  report:
+    name: Mutation report
+    needs: [javascript, python]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutation-*
+          path: mutation-report
+          merge-multiple: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutation-report
+          path: mutation-report
+          if-no-files-found: error
+          retention-days: 90

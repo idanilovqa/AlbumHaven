@@ -167,7 +167,7 @@ def test_other_responses_are_never_marked_as_copies(asgi_app, path):
 
 
 def test_copy_worker_is_served_from_the_origin_root_and_always_revalidated(asgi_app):
-    status, headers, body = run_asgi_request(asgi_app, "GET", "/app-copy-worker.js")
+    status, headers, body = run_asgi_request(asgi_app, "GET", "/app-copy-worker.js", stays_connected=True)
 
     assert status == 200
     assert headers["content-type"].startswith("text/javascript")
@@ -299,7 +299,7 @@ def test_copy_never_outlives_a_short_idle_window(asgi_app):
 def test_app_copy_switched_off_retires_the_worker_and_leaves_the_page_without_it(asgi_app, monkeypatch):
     monkeypatch.setenv("ALBUM_HAVEN_APP_COPY", "off")
 
-    status, headers, body = run_asgi_request(asgi_app, "GET", "/app-copy-worker.js")
+    status, headers, body = run_asgi_request(asgi_app, "GET", "/app-copy-worker.js", stays_connected=True)
     _page_status, _page_headers, page = run_asgi_request(asgi_app, "GET", "/")
 
     assert status == 200
@@ -321,6 +321,61 @@ def test_every_app_page_names_its_account_for_the_place_back_returns_to(asgi_app
     tag = body[body.rindex(b"<script", 0, place_script):body.index(b">", place_script)]
     assert b"defer" not in tag, "it runs before the first paint"
     assert place_script < body.index(b"<body"), "it runs before the first paint"
+
+
+def _offline_line_tags(body: bytes) -> list[tuple[str, dict]]:
+    """Every element inside the app bar's reconnect line, as the real page renders it."""
+    from html.parser import HTMLParser
+
+    class Line(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth = 0
+            self.tags = []
+
+        def handle_starttag(self, tag, attrs):
+            attributes = dict(attrs)
+            if self.depth:
+                self.tags.append((tag, attributes))
+                if tag not in ("path", "circle", "rect", "line"):
+                    self.depth += 1
+            elif attributes.get("id") == "app-copy-offline-notice":
+                self.depth = 1
+
+        def handle_startendtag(self, tag, attrs):
+            if self.depth:
+                self.tags.append((tag, dict(attrs)))
+
+        def handle_endtag(self, tag):
+            if self.depth and tag not in ("path", "circle", "rect", "line"):
+                self.depth -= 1
+
+    parser = Line()
+    parser.feed(body.decode("utf-8"))
+    return parser.tags
+
+
+# The browser and the Android app get the same page (the shell is told apart on the page, by
+# app-copy.js); a copy is fetched with COPY_REQUEST, and app copies can be switched off.
+@pytest.mark.parametrize("app_copy", ["on", "off"])
+@pytest.mark.parametrize("request_headers", [{}, COPY_REQUEST], ids=["page", "copy"])
+def test_the_reconnect_line_renders_no_button_or_other_control(asgi_app, monkeypatch, app_copy, request_headers):
+    if app_copy == "off":
+        monkeypatch.setenv("ALBUM_HAVEN_APP_COPY", "off")
+    _status, _headers, body = run_asgi_request(asgi_app, "GET", "/", headers=request_headers)
+    tags = _offline_line_tags(body)
+
+    # Its two wordings, each the cloud and a text, and nothing else.
+    assert [tag for tag, _ in tags if tag in ("div", "p")] == ["div", "p", "div", "p"]
+    controls = [(tag, attributes) for tag, attributes in tags
+                if tag in ("button", "a", "input", "select", "textarea", "form", "details", "summary")
+                or attributes.get("role") in ("button", "link")
+                or "onclick" in attributes or "tabindex" in attributes or "data-action" in attributes]
+    assert controls == []
+    text = body.decode("utf-8")
+    start = text.index('id="app-copy-offline-notice"')
+    line = text[start:text.index('class="toolbar-right"', start)]
+    assert "Retry" not in line and "Reload" not in line
 
 
 # ---- Library data the worker keeps for views already seen (IAR-W20..IAR-W22) ----

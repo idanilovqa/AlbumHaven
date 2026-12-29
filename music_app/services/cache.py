@@ -283,6 +283,7 @@ def save_cache_to_disk_for_config(
     cover_inventory_checked_at: dict[str, float] | None = None,
     completes_root_change: bool = False,
     after_missing_marks: Callable[[int, object], object] | None = None,
+    cancellation: object | None = None,
 ) -> dict[str, object] | None:
     snapshot_options: dict[str, object] = {
         "relation_views": relation_views,
@@ -302,6 +303,8 @@ def save_cache_to_disk_for_config(
         )
     if publication_commit_guard is not None:
         snapshot_options["publication_commit_guard"] = publication_commit_guard
+    if cancellation is not None:
+        snapshot_options["cancellation"] = cancellation
     if before_commit is not None:
         snapshot_options["before_commit"] = before_commit
     if rebuild_relation_projection:
@@ -425,10 +428,14 @@ def _persist_cache_updates(
         active_file_entries=prepared_file_cache,
         before_commit=complete_in_transaction if hooks else None,
         rebase_under_lock=rebased,
+        caller="entry_update",
     )
     from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 
-    queue_journaled_relation_drain(config, connect=getattr(adapter, "_connect", None))
+    from music_app.services.scan_cache_persistence import replay_connect_options
+
+    connect = getattr(adapter, "_connect", None)
+    queue_journaled_relation_drain(config, connect=connect, **replay_connect_options(connect))
     return {**result, "projection_mode": "stale"}
 
 
@@ -543,17 +550,18 @@ def load_cover_selections_for_config(
 def persist_ordered_cover_selection_for_config(
     config: dict[str, object], *, track_paths: set[str], album_root: Path,
     expected_album_id: int, expected_revision: int, mutation_id: str,
-    references: list[dict[str, object]], commit_guard=None, downloads=None,
+    references: list[dict[str, object]], commit_guard=None, downloads=None, settle_written=None,
 ) -> dict[str, object]:
     """Persist source references through the existing runtime database owner.
 
-    `downloads` maps (candidate_id, generation) to the album file an online choice was saved as.
+    `downloads` maps (candidate_id, generation) to the album file an online choice was saved as;
+    `settle_written` keeps such a file the user's (see `run_cover_mutation`).
     """
     return _select_runtime_scan_cache_adapter(config).persist_ordered_cover_selection(
         track_paths=track_paths, album_root=album_root,
         expected_album_id=expected_album_id, expected_revision=expected_revision,
         mutation_id=mutation_id, references=references, commit_guard=commit_guard,
-        downloads=downloads,
+        downloads=downloads, settle_written=settle_written,
     )
 
 

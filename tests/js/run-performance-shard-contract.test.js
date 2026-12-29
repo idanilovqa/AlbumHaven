@@ -94,6 +94,7 @@ $Browser = 'chrome'
 $PerformanceContract = 'ci'
 function Write-CiJob {}
 function Write-ShardProgress {}
+function Read-MachineSample { return $null }
 function Set-ClearedRuntimeSelectors {}
 function Import-DatabaseEnvironmentExports {}
 function Prepare-PerformanceFixture {}
@@ -134,7 +135,7 @@ test('performance profile runner prepares one isolated fixture before compatible
   ]) {
     assert.match(source, new RegExp(`\\$${parameter}\\b`));
   }
-  assert.match(source, /\[string\]\$ExpectedPostgresMajor\s*=\s*['"]17['"]/);
+  assert.match(source, /\[string\]\$ExpectedPostgresMajor\s*=\s*['"]18['"]/);
   assert.match(source, /foreach\s*\(\$target\s+in\s+\$targetNames\)/i);
   assert.match(source, /\$targetIndex\s*\+=\s*1/);
   assert.doesNotMatch(source, /targetSuffix/i);
@@ -275,6 +276,7 @@ $Browser = 'chrome'
 $PerformanceContract = 'ci'
 function Write-CiJob { param($Target, $Conclusion) Write-Output "JOB:$Target=$Conclusion" }
 function Write-ShardProgress {}
+function Read-MachineSample { return $null }
 function Set-ClearedRuntimeSelectors {}
 function Import-DatabaseEnvironmentExports {}
 function Prepare-PerformanceFixture {}

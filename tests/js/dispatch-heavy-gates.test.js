@@ -6,8 +6,12 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
-  MAX_ACTIVE_HEAVY_RUNS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, workflowInputs, main,
+  MAX_ACTIVE_HEAVY_JOBS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, workflowInputs, decide, main,
 } = require('../../scripts/ci/dispatch-heavy-gates.cjs');
+const { gateJobs: sumGateJobs } = require('../../scripts/ci/heavy-gate-parts.cjs');
+
+// The lanes of the split gates as planned on the day the split was made; the helper plans them from the registry.
+const gateJobs = (gates) => sumGateJobs(gates, (gate) => ({ search: 9, 'problematic-files': 3, 'edit-tags': 14 })[gate]);
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/heavy-gates.yml'), 'utf8')
@@ -32,7 +36,7 @@ const TITLES = [
 function run(argv, runs = [], approvedTitles = () => TITLES) {
   const { gh, calls } = fakeGh(runs);
   const lines = [];
-  const exitCode = main(argv, { gh, resolveCommit: () => SHA, log: (line) => lines.push(line), approvedTitles });
+  const exitCode = main(argv, { gh, resolveCommit: () => SHA, log: (line) => lines.push(line), approvedTitles, gateJobs });
   return { exitCode, calls, output: lines.join('\n') };
 }
 
@@ -105,21 +109,132 @@ test('a queued or in-progress run with the same run-name is a duplicate and is r
   assert.equal(run(['--ref', SHA, '--gates', 'search'], [finished, otherSelection]).exitCode, 0);
 });
 
-test(`at most ${MAX_ACTIVE_HEAVY_RUNS} heavy runs are queued or running account-wide`, () => {
-  assert.equal(MAX_ACTIVE_HEAVY_RUNS, 4, 'K is the owner-approved 4 (2026-12-05)');
-  const others = (count) => Array.from({ length: count }, (_, index) => activeRun(index % 2 ? 'queued' : 'in_progress', { cases: [`FTC-X-${index}`] }));
-  const belowCap = run(['--ref', SHA, '--gates', 'html-reload'], [...others(MAX_ACTIVE_HEAVY_RUNS - 1), activeRun('completed', { gates: ['search'] })]);
-  assert.equal(belowCap.exitCode, 0);
-  const atCap = run(['--ref', SHA, '--gates', 'html-reload'], others(MAX_ACTIVE_HEAVY_RUNS));
-  assert.equal(atCap.exitCode, 1);
-  assert.equal(atCap.calls.length, 1);
-  assert.match(atCap.output, /4 heavy runs are queued or running \(limit 4\)/);
+// A focused run's concurrency group holds its own run id, so GitHub never queues two identical focused runs behind
+// each other: this refusal is their only guard.
+test('a focused duplicate that is still queued or running is refused', () => {
+  for (const status of ['queued', 'in_progress']) {
+    const { exitCode, calls, output } = run(['--ref', SHA, '--gates', 'focused', '--cases', 'FTC-TAGS-015', '--repeat', '5'],
+      [activeRun(status, { gates: ['focused'], cases: ['FTC-TAGS-015'], repeat: 5 })]);
+    assert.equal(exitCode, 1);
+    assert.equal(calls.length, 1, 'a refusal spends only the one read');
+    assert.match(output, new RegExp(`Already ${status}`));
+  }
+});
+
+test('a duplicate is found when GitHub shows its run-name cut at 512 characters', () => {
+  // Run 51390577131's title came back as its first 509 characters and "...".
+  const cases = Array.from({ length: 12 }, (_, index) => `tests/py/test_problematic_files_scanned_rows_postgres.py::test_live_detail_${index}_reads_by_key`);
+  const shown = (name) => (name.length > 512 ? `${name.slice(0, 509)}...` : name);
+  const long = activeRun('queued', { gates: ['focused'], cases });
+  assert.ok(long.display_title.length > 512);
+  const { exitCode, output } = run(['--ref', SHA, '--gates', 'focused', '--cases', cases.join(',')],
+    [{ ...long, display_title: shown(long.display_title) }], () => cases);
+  assert.equal(exitCode, 1);
+  assert.match(output, /Already queued/);
+});
+
+// The workflow's concurrency group, as GitHub evaluates it before any job exists: under 400 characters or the
+// run fails at once with no job ("Concurrency group name must be less than 400 characters", run 51432752078).
+test('the concurrency group stays under 400 characters for every selection, a focused run by its own run id', () => {
+  assert.match(workflow, /^concurrency:\n  group: heavy-gates-\$\{\{ inputs\.ref \}\}-\$\{\{ inputs\.gates \}\}-\$\{\{ inputs\.repeat \}\}-\$\{\{ inputs\.installed \}\}\$\{\{ \(inputs\.cases != '' \|\| inputs\.targets != '' \|\| inputs\.plan_job != ''\) && format\('-run-\{0\}', github\.run_id\) \|\| '' \}\}\n/m);
+  const group = (inputs, runId) => `heavy-gates-${inputs.ref}-${inputs.gates}-${inputs.repeat || '1'}-${inputs.installed || ''}`
+    + (inputs.cases || inputs.targets || inputs.plan_job ? `-run-${runId}` : '');
+  const cases = Array.from({ length: 40 }, (_, index) => `tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_${index}_by_key`);
+  const widest = [
+    buildSelection({ ref: SHA, gates: GATES.filter((gate) => gate !== 'focused'), repeat: MAX_REPEAT, installed: SHA }),
+    buildSelection({ ref: SHA, gates: ['focused'], cases, targets: ['artist-family', 'search-browse'], repeat: MAX_REPEAT }),
+  ];
+  for (const selection of widest) {
+    assert.ok(group(workflowInputs(selection), '99999999999').length < 400, group(workflowInputs(selection), '99999999999'));
+  }
+});
+
+test(`the queued and running heavy runs hold at most ${MAX_ACTIVE_HEAVY_JOBS} runner slots account-wide, counted in jobs`, () => {
+  assert.equal(MAX_ACTIVE_HEAVY_JOBS, 30);
+  const OTHER = 'f'.repeat(40);
+  const all = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions'];
+  const full = { status: 'in_progress', display_title: runName(buildSelection({ ref: OTHER, gates: all })), html_url: 'https://example.test/full' };
+  const focused = (count) => Array.from({ length: count }, (_, index) => activeRun(index % 2 ? 'queued' : 'in_progress', { cases: [`FTC-X-${index}`] }));
+
+  // One full five-gate run holds 26 slots: 4 more jobs fit, a second split gate does not.
+  const fits = run(['--ref', SHA, '--gates', 'html-reload,bounded-interactions', '--cases', 'FTC-TAGS-015'], [...focused(1), full, activeRun('completed', { gates: ['search'] })]);
+  assert.equal(fits.exitCode, 0);
+  assert.match(fits.output, /It asks for 3 jobs; the heavy runs then hold 30 of 30\./);
+  const over = run(['--ref', SHA, '--gates', 'problematic-files'], [...focused(1), full]);
+  assert.equal(over.exitCode, 1);
+  assert.equal(over.calls.length, 1, 'a refusal costs the one read');
+  assert.match(over.output, /This run asks for 4 jobs and the queued and running heavy runs hold 27 \(limit 30\); wait for one to finish:/);
+  assert.match(over.output, /in_progress 26 jobs Heavy gates \["search","problematic-files","html-reload","edit-tags","bounded-interactions"\] on f{40} https:\/\/example\.test\/full/);
+
+  // Many focused runs are one job each; a run whose name does not hold its gates counts as one full gate.
+  assert.equal(run(['--ref', SHA, '--gates', 'html-reload'], focused(29)).exitCode, 0);
+  assert.equal(run(['--ref', SHA, '--gates', 'html-reload'], focused(30)).exitCode, 1);
+  const unnamed = [{ status: 'queued', display_title: 'Heavy Regression Gates', html_url: 'https://example.test/unnamed' }];
+  assert.match(decide(buildSelection({ ref: SHA, gates: ['html-reload'] }), unnamed, { gateJobs }).reason, /then hold 11 of 30/);
+  // A dry run prints the count too, so a dispatch can be sized before it is made.
+  assert.match(run(['--ref', SHA, '--gates', all.join(','), '--dry-run']).output, /It asks for 26 jobs; the heavy runs then hold 26 of 30\./);
+});
+
+function dispatchWithProof(argv, prGates, runs = []) {
+  const calls = [];
+  const lines = [];
+  const gh = (args) => {
+    calls.push(args);
+    if (args.includes('POST')) return '';
+    return JSON.stringify(args[1] === RUNS_ENDPOINT ? runs : prGates);
+  };
+  const exitCode = main(['--ref', SHA, ...argv], { gh, resolveCommit: () => SHA, log: (line) => lines.push(line), approvedTitles: () => TITLES, gateJobs });
+  return { exitCode, calls, output: lines.join('\n'), sent: (calls.find((args) => args.includes('POST')) || []).filter((value) => value.startsWith('inputs[proof_run]')) };
+}
+
+test('a gate dispatch names the commit\'s newest PR Gates run, whose proven cases it takes over', () => {
+  const { exitCode, calls, output, sent } = dispatchWithProof(['--gates', 'search,html-reload'], [{ id: 900, status: 'in_progress', conclusion: null }, { id: 800, status: 'completed', conclusion: 'success' }]);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(sent, ['inputs[proof_run]=900']);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1][1], `repos/{owner}/{repo}/actions/workflows/pr-gates.yml/runs?head_sha=${SHA}&event=pull_request&per_page=5`);
+  assert.match(output, /takes over what PR Gates run 900 proved on this commit/);
+  assert.equal(runName({ ...buildSelection({ ref: SHA, gates: ['search'] }), proofRun: '900' }), `Heavy gates ["search"] on ${SHA} proof 900`);
+});
+
+test('of two PR Gates runs started in one second, the later one is the newest, however they are listed', () => {
+  const twins = [{ id: 899, status: 'completed', conclusion: 'cancelled' }, { id: 900, status: 'in_progress', conclusion: null }];
+  for (const listed of [twins, [...twins].reverse()]) {
+    assert.deepEqual(dispatchWithProof(['--gates', 'search'], listed).sent, ['inputs[proof_run]=900']);
+  }
+});
+
+test('without a usable PR Gates run, or with --no-proof, every case runs', () => {
+  for (const prGates of [[], [{ id: 900, status: 'completed', conclusion: 'cancelled' }, { id: 800, status: 'completed', conclusion: 'success' }]]) {
+    const { sent, output } = dispatchWithProof(['--gates', 'search'], prGates);
+    assert.deepEqual(sent, []);
+    assert.match(output, /runs every case/);
+  }
+  const { sent, calls } = dispatchWithProof(['--gates', 'search', '--no-proof'], [{ id: 900, status: 'in_progress', conclusion: null }]);
+  assert.deepEqual(sent, []);
+  assert.equal(calls.length, 2);
+});
+
+test('a focused, replayed or repeated selection and a gate with nothing to take over ask for no proof', () => {
+  for (const argv of [['--gates', 'search', '--cases', 'FTC-TAGS-015'], ['--targets', 'search-browse'], ['--cases', 'FTC-TAGS-015', '--repeat', '3'],
+    ['--gates', 'search,android-update', '--repeat', '3'], ['--gates', 'html-reload,android-update']]) {
+    const { sent, calls } = dispatchWithProof(argv, [{ id: 900, status: 'in_progress', conclusion: null }]);
+    assert.deepEqual(sent, [], argv.join(' '));
+    assert.equal(calls.length, 2, argv.join(' '));
+  }
+});
+
+test('a run of the same selection is a duplicate whatever proof it names', () => {
+  const active = activeRun('queued', { gates: ['search'] });
+  const { exitCode, output } = dispatchWithProof(['--gates', 'search'], [], [{ ...active, display_title: `${active.display_title} proof 900` }]);
+  assert.equal(exitCode, 1);
+  assert.match(output, /Already queued/);
 });
 
 test('a dry run reads the run list but never dispatches', () => {
   const { exitCode, calls, output } = run(['--ref', SHA, '--gates', 'search', '--dry-run']);
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 1);
+  assert.deepEqual(calls.map((args) => args[1].replace(/\?.*/, '')), ['heavy-gates.yml', 'pr-gates.yml'].map((name) => `repos/{owner}/{repo}/actions/workflows/${name}/runs`));
   assert.match(output, /Dry run/);
 });
 
@@ -143,16 +258,18 @@ test('the workflow names each run exactly as the helper does, so duplicates are 
   assert.match(workflow, new RegExp('^run-name: "Heavy gates \\$\\{\\{ inputs\\.gates \\}\\} on \\$\\{\\{ inputs\\.ref \\}\\}'
     + expression('cases', 'cases') + expression('targets', 'targets') + expression('repeat', 'repeat', "'1'")
     + expression('installed', 'installed')
-    + "\\$\\{\\{ inputs\\.plan_job != '' && format\\(' plan \\{0\\} job \\{1\\}', inputs\\.plan_run, inputs\\.plan_job\\) \\|\\| '' \\}\\}" + '"$', 'm'));
+    + "\\$\\{\\{ inputs\\.plan_job != '' && format\\(' plan \\{0\\} job \\{1\\}', inputs\\.plan_run, inputs\\.plan_job\\) \\|\\| '' \\}\\}"
+    + expression('proof_run', 'proof') + '"$', 'm'));
   assert.match(workflow, /repeat:\n {8}description: [^\n]+\n {8}required: false\n {8}default: "1"/);
 });
 
-test('the gate job validates the selection first and no plan job takes a runner slot', () => {
-  assert.doesNotMatch(workflow, /^ {2}plan:/m);
-  assert.match(workflow, /gate: \$\{\{ fromJSON\(inputs\.gates\) \}\}/);
+test('every job validates the selection first, and the plan job takes no Windows runner', () => {
+  const plan = workflow.slice(workflow.indexOf('\n  plan:\n'), workflow.indexOf('\n  gate:\n'));
+  assert.match(plan, /^ {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 10$/m);
   const steps = workflow.slice(workflow.indexOf('    steps:\n'));
   assert.ok(steps.startsWith('    steps:\n      # Every job checks the whole selection'), 'validation is the first step');
   assert.match(steps, /^ {6}- &validate-selection\n {8}name: Validate gate selection/m);
+  assert.ok(workflow.includes('    steps: &gate-steps\n      - *validate-selection\n'), 'and the first step of every gate job');
 });
 
 function validationScript() {
@@ -189,11 +306,27 @@ test('the workflow validator accepts what the helper dispatches and rejects the 
   assert.equal(replay('["focused"]', '8765', 'functional-job-3'), 0, 'a replayed functional job is a focused selection');
   assert.notEqual(replay('["search"]', '8765', 'functional-job-3'), 0, 'a replayed plan goes with the focused gate');
   assert.notEqual(replay('["focused"]', '8765', ''), 0, 'plan_run and plan_job go together');
+  const proof = (gates, proofRun, { ref = SHA, repeat = '1', cases = '' } = {}) => spawnSync(process.execPath, ['-e', script], {
+    env: { ...process.env, GATES: gates, CASES: cases, TARGETS: '', REPEAT: repeat, INSTALLED: '', PLAN_RUN: '', PLAN_JOB: '', PROOF_RUN: proofRun, REF: ref },
+    encoding: 'utf8',
+  }).status;
+  assert.equal(proof('["search","bounded-interactions"]', '900'), 0);
+  assert.notEqual(proof('["search"]', '900; whoami'), 0);
+  assert.notEqual(proof('["search"]', '900', { ref: 'main' }), 0, 'a proof is of one commit');
+  assert.notEqual(proof('["search","focused"]', '900', { cases: 'FTC-TAGS-015' }), 0, 'a focused selection exists to run again');
+  assert.notEqual(proof('["search","android-update"]', '900', { repeat: '2' }), 0);
 });
 
 test('android-update runs in its own emulator job, validated first, and starts no Windows job alone', () => {
-  assert.match(workflow, /^ {4}if: \$\{\{ inputs\.gates != '\["android-update"\]' \}\}\n {4}runs-on: windows-2025/m);
-  assert.match(workflow, /exclude:\n {10}- gate: android-update/);
+  // Every Windows job needs the plan job, which a run of android-update alone skips, and no matrix holds that gate.
+  assert.match(workflow, /^ {4}if: \$\{\{ inputs\.gates != '\["android-update"\]' \}\}\n {4}runs-on: ubuntu-latest/m);
+  const windows = workflow.match(/^ {4}needs: .+\n {4}if: .+\n {4}runs-on: windows-2025$/gm);
+  assert.equal(workflow.match(/^ {4}runs-on: windows-2025$/gm).length, windows.length);
+  for (const head of windows) {
+    // A job that needs only the plan job is skipped with it; one that also needs the remainder job asks for its success.
+    assert.match(head, /^ {4}needs: plan\n {4}if: \$\{\{ (?!.*(?:always|cancelled))|^ {4}needs: \[plan, remainder\]\n {4}if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && /, head);
+  }
+  assert.deepEqual(require('../../scripts/ci/heavy-gate-parts.cjs').gateMatrix(['android-update'], 'plans').whole, []);
   const job = workflow.slice(workflow.indexOf('\n  android-update:\n'));
   assert.match(job, /if: \$\{\{ contains\(fromJSON\(inputs\.gates\), 'android-update'\) \}\}/);
   assert.ok(job.includes('    steps:\n      - *validate-selection\n'), 'the shared validator is its first step');
@@ -357,4 +490,19 @@ test('--plan <run> --job <name> also replays one planned functional job exactly:
   assert.match(workflow, /run-id: \$\{\{ inputs\.plan_run \}\}/);
   // Only a replay passes -Plan and -PlanJob, so a ref whose gate runner predates them still takes the others.
   assert.match(workflow, /if \(\$env:PLAN_JOB\) \{ \$selection\.Plan = \$env:REPLAYED_PLAN; \$selection\.PlanJob = \$env:PLAN_JOB \}/);
+});
+
+// A failed update case must leave its evidence: the script writes its logs to UPDATE_E2E_REPORTS, and only that folder
+// is uploaded (update-e2e/ also holds the two APKs).
+test('the android-update job keeps the update E2E\'s reports, and only them, also when a repetition fails', () => {
+  const job = workflow.replace(/\r\n/g, '\n').split('\n  android-update:\n')[1];
+  const steps = job.split(/\n(?= {6}- )/);
+  const repeat = steps.find((step) => step.includes('name: Repeat the in-app update E2E on an API 36 emulator'));
+  assert.match(repeat, /\n {10}UPDATE_E2E_REPORTS: \$\{\{ runner\.temp \}\}\/update-e2e\/reports\n/);
+  const upload = steps.find((step) => step.includes("name: Upload the update E2E's reports"));
+  assert.ok(upload, 'the job uploads the reports');
+  assert.ok(steps.indexOf(upload) > steps.findIndex((step) => step.includes('name: Report each repetition')));
+  assert.match(upload, /\n {8}if: \$\{\{ always\(\) \}\}\n/);
+  assert.match(upload, /\n {10}path: \$\{\{ runner\.temp \}\}\/update-e2e\/reports\n/);
+  assert.equal(upload.match(/update-e2e/g).length, 1);
 });

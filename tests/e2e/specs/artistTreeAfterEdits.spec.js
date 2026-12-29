@@ -7,6 +7,7 @@ import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import { holdInventoryPublication, holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
 import { expectEveryAlbumDetailsFrame, expectShownWithinBudgetAndKept } from '../helpers/editTagsFrameExpectations.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
+import { rescanForNextCase } from '../helpers/libraryForNextCase.js';
 
 let ownedFixture;
 
@@ -109,10 +110,7 @@ test.afterEach(async ({ galleryActions, appBarActions }) => {
   } finally {
     ownedFixture = null;
   }
-  await galleryActions.goto();
-  await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait();
-  await appBarActions.waitForScanAndCoverRefreshIdle();
+  await rescanForNextCase({ galleryActions, appBarActions });
 });
 
 test.describe('Artist tree after searches and Album Artist edits', () => {

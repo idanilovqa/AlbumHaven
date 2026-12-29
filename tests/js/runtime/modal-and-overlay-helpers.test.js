@@ -1960,7 +1960,9 @@ function createAlbumCard(viewport, options = {}) {
     'data-remote-cover-url': 'https://images.example/primary-1-thumb.jpg',
   };
   imageElement.getAttribute = (name) => imageElement.attributes[name] || '';
-  context.buildRemoteCoverLookupImageUrl = (url) => `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(url)}`;
+  context.buildRemoteCoverLookupImageUrl = (url, _key, { preview } = {}) => (
+    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(url)}${preview ? '&size=480' : ''}`
+  );
   context.handleAlbumDisplayCoverImageError(imageElement);
   assert.equal(
     context.state.coverFailures.localDisplayPaths['C:/covers/local-primary-1.jpg'],
@@ -1968,12 +1970,24 @@ function createAlbumCard(viewport, options = {}) {
   );
   assert.equal(imageElement.dataset.remoteCoverTried, '1');
   // FTC-COVERS-019 (hosted 46228813754): the fallback asked the provider directly from the browser. It goes
-  // through the app's own remote-image proxy; the page never requests a third-party host.
+  // through the app's own remote-image proxy; the page never requests a third-party host. It is the small picture.
   assert.equal(
     imageElement.src,
-    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent('https://images.example/primary-1-thumb.jpg')}`,
+    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent('https://images.example/primary-1-thumb.jpg')}&size=480`,
   );
 }
+
+test('an online cover is drawn small on cards and in Album Details, and whole in the viewer', () => {
+  const { context } = loadHelper();
+  context.buildRemoteCoverLookupImageUrl = (url, _key, { preview } = {}) => `${url}${preview ? '?size=480' : ''}`;
+  const full = 'https://images.example/full.jpg';
+  const thumbnail = 'https://images.example/thumbnail.jpg';
+  for (const remote_cover_thumbnail_url of [thumbnail, null]) {
+    const album = { name: 'Online', remote_cover_url: full, remote_cover_thumbnail_url };
+    assert.equal(context.buildAlbumDisplayCoverUrl(album), `${remote_cover_thumbnail_url || full}?size=480`);
+    assert.equal(context.buildAlbumLightboxCoverUrl(album), full);
+  }
+});
 
 {
   const { context } = loadHelper();
@@ -2294,6 +2308,49 @@ test('a full-size preload that fails falls back to the viewer download of that p
   assert.equal(image.src, '/cover?selection_id=a');
   assert.equal(image.hidden, false);
 });
+
+// Offline, a cover the player alone has shown is kept only at the display size.
+for (const opened of ['from its decoded picture in Album Details', 'with no picture on the page']) {
+  test(`with only the small cover kept, Album Details and the full-size viewer show it, opened ${opened}`, async () => {
+    const { context, image, loading } = loadLightboxForPreloads();
+    const error = new FakeElement('image-lightbox-error');
+    const retry = new FakeElement('image-lightbox-retry');
+    error.hidden = true;
+    retry.hidden = true;
+    const overlay = new FakeElement('image-lightbox');
+    context.getLightboxElements = () => ({ image, loading, error, retry, overlay });
+    const album = { key: 'album', name: 'Album', cover_ref: 'cover-reference' };
+    const small = context.buildAlbumDisplayCoverUrl(album);
+    assert.match(small, /^\/cover\/cover-reference\?size=480&v=/, 'the picture Album Details shows');
+
+    const details = new FakeElement('album-details-cover');
+    details.src = small;
+    details.getBoundingClientRect = () => ({ width: 640 });
+    const failing = { decode: () => Promise.reject(new Error('not kept')) };
+    await context.sharpenAlbumDetailsCover(details, album, () => true, { devicePixelRatio: 1, createImage: () => failing });
+    assert.match(failing.src, /size=1000/, 'a sharper picture was asked for');
+    assert.equal(details.src, small);
+
+    const [item] = context.buildLightboxGalleryItemsForAlbum(album);
+    if (opened.startsWith('from')) context.state.lightbox.openingPreview = { src: item.src, preview: small };
+    context.showStandaloneLightboxItem(item);
+    if (opened.startsWith('from')) assert.equal(image.src, small, 'shown at once');
+    // The original and its one repeat fail; the small cover is the next source.
+    context.__preloaders[0].onerror();
+    context.__preloaders[1].onerror();
+    assert.equal(context.__preloaders[2].src, small);
+    context.__preloaders[2].onload();
+    context.__preloaders[2].resolveDecode();
+    await flushLightboxPromises();
+
+    assert.equal(image.src, small);
+    assert.equal(image.hidden, false);
+    assert.equal(loading.hidden, true);
+    assert.equal(error.hidden, true, 'no missing-cover message');
+    assert.equal(retry.hidden, false);
+    assert.equal(retry.textContent, 'Retry full-size cover');
+  });
+}
 
 test('lightbox exhausts broken sources without a native broken image and retries full source on reopen', async () => {
   const { context } = loadHelper();
@@ -5209,6 +5266,8 @@ function searchClearPage() {
   } : null);
   const revealed = [];
   context.revealAlbumTrackTableRow = (row) => revealed.push(row);
+  const held = [];
+  context.keepAlbumTrackTableRowRevealed = (row, duration) => held.push({ path: row.dataset.trackRowPath, duration });
   const timers = [];
   context.scheduleBrowserTimeout = (callback, delay) => { timers.push({ callback, delay }); return timers.length; };
   const show = (query, tracks) => {
@@ -5217,7 +5276,7 @@ function searchClearPage() {
   };
   const settleFrames = () => { for (let frame = 0; frame < 20; frame += 1) fixture.flushAnimationFrame(); };
   const row = (path) => table.querySelectorAll('[data-track-row-path]').find(item => item.dataset.trackRowPath === path);
-  return { ...fixture, show, settleFrames, row, revealed, timers };
+  return { ...fixture, show, settleFrames, row, revealed, held, timers };
 }
 
 const looseTrack = (index) => ({ path: `D:/Loose/${index}.mp3`, title: `Track ${index}`, duration_seconds: 60 });
@@ -5239,6 +5298,7 @@ test('COLL-SEARCH-CLEAR-01: a cleared search keeps its selection and reveals and
 
   assert.ok(page.row(full[249].path), 'every batch of the full list is drawn');
   assert.deepEqual(page.revealed.map(item => item.dataset.trackRowPath), [found], 'the first found track is revealed');
+  assert.deepEqual(page.held, [{ path: found, duration: 2400 + 250 }], 'and held in view while it flashes');
   assert.equal(page.row(found).classList.contains('album-track-table__row--found'), true, 'and flashes');
   assert.equal(page.row(selected).classList.contains('album-track-table__row--selected'), true, 'the selection is kept');
   assert.deepEqual(Array.from(context.nonAlbumTrackSelectionController.getSelectedPaths()), [selected]);
@@ -5252,6 +5312,7 @@ test('COLL-SEARCH-CLEAR-01: a cleared search keeps its selection and reveals and
   context.repaintNonAlbumPage(true);
   page.settleFrames();
   assert.deepEqual(page.revealed.map(item => item.dataset.trackRowPath), [found, found]);
+  assert.deepEqual(page.held.at(-1), { path: found, duration: 1400 + 250 }, 'the redrawn row is held for the time left');
   assert.equal(page.row(found).classList.contains('album-track-table__row--found'), true);
   assert.equal(page.row(found).style.getPropertyValue('animation-delay'), '-1000ms');
   assert.equal(page.timers.at(-1).delay, 1400 + 250);
@@ -5424,6 +5485,100 @@ test('the album track table reveals a row centred and clear of the sticky header
   context.revealAlbumTrackTableRow(row);
   assert.equal(scroller.scrollTop, 160);
   assert.ok(row.getBoundingClientRect().top >= header.getBoundingClientRect().bottom, 'the whole row shows below the header');
+
+  // Revealed again where it already is (a held row's first size report), it ends in the same place.
+  context.revealAlbumTrackTableRow(row);
+  assert.equal(scroller.scrollTop, 160);
+});
+
+// The found loose track ended above the list's top edge when rows above it were drawn after the reveal (their
+// estimated 61 px became 45 px): the row is revealed again each time the list's height changes.
+function heldRowFixture() {
+  const { context } = loadHelper();
+  const listeners = new Map();
+  const list = { name: 'list' };
+  const scroller = { scrollTop: 0, scrollHeight: 4000, clientHeight: 400, parentElement: null, children: [list],
+    getBoundingClientRect: () => ({ top: 100, height: 400 }), contains: () => false,
+    addEventListener: (type, listener) => listeners.set(type, listener),
+    removeEventListener: (type, listener) => { if (listeners.get(type) === listener) listeners.delete(type); } };
+  const place = { rowTop: 900 };
+  const row = { isConnected: true, parentElement: scroller, contains: () => false,
+    getBoundingClientRect: () => ({ left: 10, top: place.rowTop - scroller.scrollTop, height: 40 }) };
+  context.getComputedStyle = node => ({ overflowY: node === scroller ? 'auto' : 'visible' });
+  context.document.elementFromPoint = () => null;
+  const observers = [];
+  context.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.observed = []; this.connected = true; observers.push(this); }
+    observe(node) { this.observed.push(node); }
+    disconnect() { this.connected = false; }
+  };
+  const timers = [];
+  context.scheduleBrowserTimeout = (callback, delay) => { timers.push({ callback, delay }); return timers.length; };
+  const cleared = [];
+  context.clearBrowserTimeout = (id) => cleared.push(id);
+  return { context, scroller, list, row, place, observers, timers, cleared, listeners };
+}
+
+test('a held row is revealed again when rows drawn above it change the height of the list', () => {
+  const { context, scroller, list, row, place, observers, timers } = heldRowFixture();
+  context.revealAlbumTrackTableRow(row);
+  context.keepAlbumTrackTableRowRevealed(row, 2650);
+  assert.equal(scroller.scrollTop, 620);
+  assert.deepEqual(observers[0].observed, [list], 'the list inside the scroller is watched, not the scroller\'s own box');
+  assert.equal(timers[0].delay, 2650);
+
+  // A ResizeObserver reports each watched element once when the watch starts. The row is where its reveal put it,
+  // so that first report moves nothing: no second scroll the user could see.
+  observers[0].callback();
+  assert.equal(scroller.scrollTop, 620, 'the first report leaves the list where the reveal put it');
+
+  // 45 rows above the row drawn at 45 px instead of the estimated 61 px: the row moves 721 px up, out of view.
+  place.rowTop -= 721;
+  assert.ok(row.getBoundingClientRect().top < 100, 'the row is above the list\'s top edge');
+  observers[0].callback();
+  assert.equal(scroller.scrollTop, 620 - 721);
+  assert.equal(row.getBoundingClientRect().top + 20, 300, 'the row is centred in the list again');
+});
+
+test('a held row is let go when the user scrolls, when its time ends, when it leaves the page and when another row is held', () => {
+  for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+    const { context, scroller, row, place, observers, listeners, cleared } = heldRowFixture();
+    context.keepAlbumTrackTableRowRevealed(row, 2650);
+    listeners.get(type)();
+    assert.equal(observers[0].connected, false, `${type} ends the hold`);
+    assert.equal(listeners.size, 0, 'and its listeners go');
+    assert.deepEqual(cleared, [1], 'and its timer');
+    place.rowTop -= 721;
+    assert.equal(scroller.scrollTop, 0, 'the list stays where the user left it');
+  }
+
+  const timed = heldRowFixture();
+  timed.context.keepAlbumTrackTableRowRevealed(timed.row, 2650);
+  timed.timers[0].callback();
+  assert.equal(timed.observers[0].connected, false, 'the hold ends with the flash');
+  assert.equal(timed.listeners.size, 0);
+
+  const redrawn = heldRowFixture();
+  redrawn.context.keepAlbumTrackTableRowRevealed(redrawn.row, 2650);
+  redrawn.row.isConnected = false;
+  redrawn.observers[0].callback();
+  assert.equal(redrawn.observers[0].connected, false, 'a row that left the page is not held');
+  assert.equal(redrawn.scroller.scrollTop, 0);
+
+  const replaced = heldRowFixture();
+  replaced.context.keepAlbumTrackTableRowRevealed(replaced.row, 2650);
+  replaced.context.keepAlbumTrackTableRowRevealed(replaced.row, 1650);
+  assert.equal(replaced.observers[0].connected, false, 'the earlier hold ends');
+  assert.equal(replaced.observers[1].connected, true);
+  assert.equal(replaced.timers[1].delay, 1650);
+});
+
+test('a list that does not scroll holds nothing', () => {
+  const { context, scroller, row, observers, listeners } = heldRowFixture();
+  scroller.scrollHeight = scroller.clientHeight;
+  context.keepAlbumTrackTableRowRevealed(row, 2650);
+  assert.equal(observers.length, 0);
+  assert.equal(listeners.size, 0);
 });
 
 for (const mobile of [false, true]) {

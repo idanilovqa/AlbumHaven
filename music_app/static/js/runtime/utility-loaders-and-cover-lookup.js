@@ -56,6 +56,8 @@ async function loadProblematicFiles(force = false, options = {}) {
   }
   state.utility.problematicArtistHasMore = !refreshesShownList;
   state.utility.problematicArtistNextCursor = '';
+  state.utility.problematicPageLoadFailed = false;
+  state.utility.problematicPageFailureToasted = {};
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0) + 1;
   state.utility.problematicSummaryRequestToken = requestToken;
   if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
@@ -120,7 +122,10 @@ async function loadProblematicFiles(force = false, options = {}) {
         const freshSelectedSummary = summaryItems.find(item => item.key === selectedKey);
         const sameProblems = (left, right) => JSON.stringify([...(left?.problem_reasons || [])].sort())
           === JSON.stringify([...(right?.problem_reasons || [])].sort());
+        // While a save of the album runs, its detail is not read: the save may be taking the album off the list.
+        // The fresh row waits for the save's end, which brings the album's own entry or reads the detail.
         const selectedDetail = selectedAlbum
+          && !problematicSaveOwnsAlbum(selectedKey)
           && (selectedAlbum.detail_loaded === true || selectedAlbum.musicbrainz_detail)
           && (!freshSelectedSummary || sameProblems(selectedAlbum, freshSelectedSummary))
           ? selectedAlbum : null;
@@ -326,6 +331,38 @@ async function loadProblematicFiles(force = false, options = {}) {
 
 let problematicServerSearchTimer = 0;
 
+function renderProblematicFilesTabIfOpen() {
+  if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+}
+
+// A later page of the list (albums or Artist rows) that could not be read. Its rows are missing and nothing is
+// loading, so the list's end says so in the words a failed first page uses, with that failure's toast, where it
+// said "Loading more results…". Nothing asks again by itself: the next scroll to the list's end does. The text
+// is the standing signal, so an owner ('albums' or 'artists') toasts for the first failure of a streak only; a
+// page of its own that arrives (endProblematicPageFailureStreak) or reading the list again ends the streak.
+function noteProblematicPageLoadFailed(owner) {
+  state.utility.problematicPageLoadFailed = true;
+  const toasted = state.utility.problematicPageFailureToasted || {};
+  if (!toasted[owner]) {
+    state.utility.problematicPageFailureToasted = { ...toasted, [owner]: true };
+    showToast('Unable to load problematic files.', 'error', 3200);
+  }
+  renderProblematicFilesTabIfOpen();
+}
+
+function endProblematicPageFailureStreak(owner) {
+  if (state.utility.problematicPageFailureToasted?.[owner]) {
+    state.utility.problematicPageFailureToasted = { ...state.utility.problematicPageFailureToasted, [owner]: false };
+  }
+}
+
+// A page request starting after such a failure: the list's end says "Loading more results…" again.
+function clearProblematicPageLoadFailure() {
+  if (!state.utility.problematicPageLoadFailed) return false;
+  state.utility.problematicPageLoadFailed = false;
+  return true;
+}
+
 async function loadNextProblematicArtistPage() {
   const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
   const activeRequest = state.utility.problematicArtistLoadPromise;
@@ -335,15 +372,21 @@ async function loadNextProblematicArtistPage() {
   ) return activeRequest;
   if (state.utility.problematicArtistHasMore === false) return null;
   const cursor = String(state.utility.problematicArtistNextCursor || '');
+  const asksAgain = clearProblematicPageLoadFailure();
+  let failed = false;
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?artists=true&limit=50&cursor=${encodeURIComponent(cursor)}`, {
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        failed = true;
+        return null;
+      }
       const data = await response.json();
       if (Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken) return null;
       const { summaryItems } = validateProblematicSummaryPayload(data);
+      endProblematicPageFailureStreak('artists');
       const known = new Set((state.utility.problematicArtistItems || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
       const changed = additions.length > 0 || data.cursor_restarted === true;
@@ -364,13 +407,17 @@ async function loadNextProblematicArtistPage() {
       return additions;
     } catch (error) {
       console.warn('[AlbumHaven][Utilities] Problematic Files artist page failed.', error);
+      failed = true;
       return null;
     } finally {
       if (state.utility.problematicArtistLoadPromise === request) state.utility.problematicArtistLoadPromise = null;
+      // A list read again since owns its own pages; this page's failure is not its failure.
+      if (failed && Number(state.utility.problematicSummaryRequestToken || 0) === summaryToken) noteProblematicPageLoadFailed('artists');
     }
   })();
   request.problematicSummaryRequestToken = summaryToken;
   state.utility.problematicArtistLoadPromise = request;
+  if (asksAgain) renderProblematicFilesTabIfOpen();
   return request;
 }
 
@@ -391,12 +438,17 @@ async function loadNextProblematicFilesPage() {
   const cursor = String(state.utility.problematicNextCursor || '');
   let answered = false;
   let dropped = false;
+  let failed = false;
+  const asksAgain = clearProblematicPageLoadFailure();
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?limit=50&cursor=${encodeURIComponent(cursor)}`, {
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        failed = true;
+        return null;
+      }
       const data = await response.json();
       // A refresh started since (a new token) or committed since (a new cursor) owns the list now: rows read
       // after this page's cursor would skip the rows between the refreshed list's end and it (FTC-UTIL-PROBLEMS-009).
@@ -423,18 +475,24 @@ async function loadNextProblematicFilesPage() {
         ]));
       }
       answered = true;
+      endProblematicPageFailureStreak('albums');
       return additions;
     } catch (error) {
       console.warn('[AlbumHaven][Utilities] Problematic Files page failed.', error);
+      failed = true;
       return null;
     } finally {
       if (state.utility.problematicPageLoadPromise === request) state.utility.problematicPageLoadPromise = null;
+      // As for a dropped answer: a list read again since, or already past this cursor, owns its own pages.
+      if (failed && Number(state.utility.problematicSummaryRequestToken || 0) === requestToken
+          && String(state.utility.problematicNextCursor || '') === cursor) noteProblematicPageLoadFailed('albums');
       // Rendered once the page is no longer in flight, so a list still at its end asks for the next one,
       // from the current cursor when this answer was dropped (a refresh still loading renders when it lands).
       if ((answered || (dropped && !state.utility.loading)) && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
     }
   })();
   state.utility.problematicPageLoadPromise = request;
+  if (asksAgain) renderProblematicFilesTabIfOpen();
   return request;
 }
 
@@ -445,6 +503,25 @@ function problematicServerQueryUrl({ q, reasons }, cursor = '') {
   reasons.forEach((reason) => params.append('reason', reason));
   if (cursor) params.set('cursor', cursor);
   return `/utilities/problematic-files?${params}`;
+}
+
+// A search's or filter's answer is newer than the rows loaded before it: an album it lists replaces its loaded row,
+// whose old problems kept the album off the filtered list (FTC-UTIL-PROBLEMS-010). As in a refresh of the list a
+// loaded detail with the same problems stays, and so does the row of an album a save still running makes.
+function replaceOlderProblematicRows(items) {
+  const saving = new Set(Object.values(state.utility.pendingProblematicSaveTasks || {})
+    .flatMap((entry) => (entry?.optimisticAlbums || []).map((album) => String(album?.key || ''))));
+  const newer = new Map(items.filter((item) => item?.key && !saving.has(String(item.key)))
+    .map((item) => [String(item.key), item]));
+  const problems = (item) => JSON.stringify([...(item?.problem_reasons || [])].sort());
+  for (const owner of ['problematicFiles', 'problematicArtistItems']) {
+    const loaded = state.utility[owner] || [];
+    const isOlder = (item) => newer.has(String(item?.key || '')) && !((item.detail_loaded === true || item.musicbrainz_detail)
+      && problems(item) === problems(newer.get(String(item.key))));
+    if (loaded.some(isOlder)) {
+      state.utility[owner] = loaded.map((item) => (isOlder(item) ? newer.get(String(item.key)) : item));
+    }
+  }
 }
 
 function scheduleProblematicServerSearch() {
@@ -508,6 +585,7 @@ async function searchProblematicFilesOnServer(query) {
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
   state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+  replaceOlderProblematicRows(state.utility.problematicServerSearchItems);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
@@ -536,6 +614,7 @@ async function loadNextProblematicServerSearchPage() {
       const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
       const pageItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
       const additions = pageItems.filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      replaceOlderProblematicRows(pageItems);
       state.utility.problematicServerSearchItems = data?.cursor_restarted === true
         ? pageItems
         : [...state.utility.problematicServerSearchItems, ...additions];
@@ -555,6 +634,16 @@ async function loadNextProblematicServerSearchPage() {
   })();
   state.utility.problematicServerSearchLoadPromise = request;
   return request;
+}
+
+// The album a tag save still running was started from; the save decides whether it stays listed.
+function problematicSaveOwnsAlbum(albumKey) {
+  return Boolean(albumKey) && String(state.utility.problematicMutation?.albumKey || '') === albumKey;
+}
+
+// The album a settled save has just taken off the list, until a list read shows it evaluated.
+function problematicSaveTookAlbumOff(albumKey) {
+  return (state.utility.problematicSettledSaves || []).some((save) => save.originalKey === albumKey && !save.answer);
 }
 
 async function loadProblematicAlbumDetail(albumKey, force = false, options = {}) {
@@ -608,7 +697,8 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
       } finally {
         parseMs = roundProblematicUtilityMs(getProblematicUtilityNow() - parseStartedAt);
       }
-      if (!response.ok && options.allowMissing === true && responseStatus === 404) {
+      if (responseStatus === 404 && (options.allowMissing === true || problematicSaveOwnsAlbum(normalizedKey)
+        || problematicSaveTookAlbumOff(normalizedKey))) {
         return null;
       }
       if (!response.ok) {
@@ -907,6 +997,7 @@ async function fetchCoverForAlbum(album, options = {}) {
       : [data.updated_album].filter(Boolean);
     if (Number(data.downloaded_count || 0) > 0) {
       markAlbumCoverRefsFresh(updatedAlbums);
+      window.AlbumHavenAppCopy?.forgetCovers(updatedAlbums.map(updated => updated.cover_ref));
     }
     applyUpdatedAlbumsToCurrentView(updatedAlbums, { originalAlbum: album, preserveScroll: true, preserveGrouping: true });
     updateTrackModalIfStillShowingAlbum(album, updatedAlbums);
@@ -1078,6 +1169,11 @@ async function performAlbumMove(album, action, options = {}) {
 }
 
 async function fetchUnsuccessfulAlbumCovers() {
+  // An open Library menu keeps its rows, so this row can outlive the idle library it was shown for.
+  if (state.status?.covers_in_progress) {
+    showToast('Album cover scan is already running.', 'info', 2200);
+    return false;
+  }
   const previousStatus = { ...state.status };
   const statusAction = claimLibraryStatusAction(true);
   statusAction.coverPreparation = true;
@@ -1173,6 +1269,11 @@ async function fetchUnsuccessfulAlbumCovers() {
 }
 
 async function cancelAlbumCoverScan() {
+  // An open Library menu keeps its rows, so this row can outlive the cover scan it was shown for.
+  if (!state.status?.covers_in_progress) {
+    showToast('No album cover scan is running.', 'info', 2200);
+    return false;
+  }
   const previousStatus = { ...state.status };
   const statusAction = claimLibraryStatusAction(false);
   let cancellationStatus = null;
@@ -3566,7 +3667,13 @@ function renderTagEditorArtwork(selectedPaths) {
     ? String(state.tagEditor.anchorPath || '')
     : (selectedPaths[0] || '');
   const track = (state.tagEditor.tracks || []).find((item) => getTagEditorTrackIdentity(item) === focusedPath);
-  const coverRef = track?.cover_ref || state.tagEditor.album?.cover_ref || '';
+  const album = state.tagEditor.album;
+  const coverRef = track?.cover_ref || album?.cover_ref || '';
+  // The address the gallery and Album Details already show this cover at: small, and new as soon as the cover is.
+  const coverSrc = coverRef && buildCoverUrl(coverRef, {
+    size: DISPLAY_COVER_MAX_SIZE,
+    revision: (coverRef === album?.cover_ref && albumCoverUrlRevision(album)) || albumCoverUrlRevision(track),
+  });
   const label = getTagEditorTrackDisplayName(track) || 'selected track';
   // Only an actor who may read paths gets a track's real location (`display_path`). A CUE track shows the
   // image file it plays (owner-only: only the owner's CUE structure carries it).
@@ -3576,7 +3683,7 @@ function renderTagEditorArtwork(selectedPaths) {
   const locationLabel = folderPath
     || (track?.cue_structure ? String(track.cue_structure.media_file_name || '') || 'No image' : '');
   const artwork = coverRef
-    ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
+    ? `<img src="${escapeHtml(coverSrc)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
   const canOpenFolder = Boolean(folderPath) && !(typeof window !== 'undefined' && window.AlbumHavenCapabilities
     && !window.AlbumHavenCapabilities.allows('library.files.open_location'));

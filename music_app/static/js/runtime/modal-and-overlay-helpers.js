@@ -1963,6 +1963,10 @@ function flashLooseTracksFoundRow() {
   if (left <= 0) state.ui.looseTracksFoundRow = null;
   if (left <= 0 || !row) return;
   if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
+  // Rows above it drawn after this reveal change the list's height: it stays in view while it flashes.
+  if (typeof keepAlbumTrackTableRowRevealed === 'function') {
+    keepAlbumTrackTableRowRevealed(row, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
+  }
   // A redrawn row continues the blinks already shown, so the track blinks exactly twice in all; a row kept through
   // the redraw is already blinking.
   if (!row.classList.contains('album-track-table__row--found')) {
@@ -2700,7 +2704,7 @@ function handleAlbumDisplayCoverImageError(imageElement) {
   if (remoteFallbackUrl && imageElement instanceof HTMLImageElement && imageElement.dataset?.remoteCoverTried !== '1') {
     imageElement.dataset.remoteCoverTried = '1';
     // Through the app's remote-image proxy: the page never requests a provider's host itself.
-    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl);
+    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl, '', { preview: true });
     return false;
   }
   const trackModalVisual = typeof imageElement.closest === 'function'
@@ -2817,7 +2821,9 @@ function buildAlbumRemoteCoverUrl(album, options = {}) {
   ).trim();
   if (!remoteUrl) return '';
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
-  return buildRemoteCoverLookupImageUrl(remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`);
+  return buildRemoteCoverLookupImageUrl(
+    remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`, { preview: preferThumbnail },
+  );
 }
 
 // A saved loop's full-size artwork, the scoped `/cover?loop_id=…` URL the server projects; '' for anything else.
@@ -2843,6 +2849,20 @@ function albumHasDisplayCover(album) {
 // album's current cover file. Only image addresses use the hash; it never identifies a saved art choice.
 function albumCoverUrlRevision(album) {
   return String(album?.cover_revision || album?.cover_file_sha256 || '').trim();
+}
+
+// The last revision the gallery showed each played cover at: it may move on to other albums while the song plays.
+// A cover changed outside this page meanwhile shows once the gallery has loaded its album again.
+const playerCoverRevisions = new Map();
+
+// The small cover both players show, at the gallery's address once the playing album has been loaded there.
+function playerCoverUrl(track) {
+  const coverRef = String(track?.coverRef || '');
+  if (!coverRef) return '';
+  const album = state.gallery?.albumIndex?.get(state.player.playbackQueue?.albumRef);
+  const shownRevision = album?.cover_ref === coverRef ? albumCoverUrlRevision(album) : '';
+  if (shownRevision) playerCoverRevisions.set(coverRef, shownRevision);
+  return buildCoverUrl(coverRef, { size: DISPLAY_COVER_MAX_SIZE, revision: playerCoverRevisions.get(coverRef) });
 }
 
 function buildAlbumDisplayCoverUrl(album) {

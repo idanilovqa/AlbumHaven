@@ -535,9 +535,10 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'gallery-source-switch',
       'loose-tracks-open',
       'search-during-scan',
+      'presses-during-scan-worker',
     ]
   );
-  assert.equal(targets.length, 34);
+  assert.equal(targets.length, 35);
 });
 test('resolveRequestedTargets rejects an unknown performance group', () => {
   assert.throws(() => _private.resolveRequestedTargets({
@@ -708,7 +709,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['scan-add-album'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-metadata'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-page'], 'scanner-index-cache');
-  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 23);
+  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 24);
   assert.equal(classesByTarget['paired-search-calibration'], 'real-app-library-browse-load');
 });
 
@@ -1546,6 +1547,13 @@ test('buildScanStatusSamplesEnv uses a cross-process nonce for identical attempt
   }
 });
 
+test('the search target during a scan gets a copy of the app log, other synthetic targets none', () => {
+  const { PERFORMANCE_TARGETS } = performanceRunner;
+  const env = _private.buildScanStatusSamplesEnv(PERFORMANCE_TARGETS['search-during-scan'], 4174, 1);
+  assert.match(env.ALBUM_HAVEN_SCAN_APP_LOG_PATH, /search-during-scan-port-4174-attempt-1-.*\.app\.log$/);
+  assert.deepEqual(_private.buildScanStatusSamplesEnv(PERFORMANCE_TARGETS['search-browse'], 4174, 1), {});
+});
+
 test('scan status sample file is removed when the Playwright attempt throws', (t) => {
   const originalSpawnSync = childProcess.spawnSync;
   let samplesPath = '';
@@ -2059,17 +2067,21 @@ test('formatSuiteTerminalSummary prints overall pass counts and a flat failed-te
   assert.match(plainText, /- Utilities > Rules UI reports library_browse telemetry and timing/);
 });
 
+// A result row with its metric's checked-in budget: one over the hard ceiling unless the caller says otherwise.
 function validTimingValidation(overrides = {}) {
+  const metricId = overrides.metricId || 'artist-family.treeNealSelectionMs';
+  const contractName = overrides.contractName || 'ci';
+  const budget = require('../../scripts/performance-times-contract.cjs').resolveTimingBudget(metricId, contractName);
   return {
     key: 'treeNealSelectionMs',
-    metricId: 'artist-family.treeNealSelectionMs',
-    contractName: 'ci',
+    metricId,
+    contractName,
     units: 'ms',
-    actual: 301,
-    targetMaximum: 100,
-    graceMs: 200,
-    hardCeiling: 300,
-    allowedMaximum: 300,
+    actual: budget.hardCeiling + 1,
+    targetMaximum: budget.targetMaximum,
+    graceMs: budget.graceMs,
+    hardCeiling: budget.hardCeiling,
+    allowedMaximum: budget.hardCeiling,
     passed: false,
     performanceStatus: 'hard-fail',
     ...overrides,
@@ -2103,10 +2115,6 @@ test('classifyPerformanceAttempt permits recovery only for complete CI timing ha
       validTimingValidation({
         key: 'treeCosmicSelectionMs',
         metricId: 'artist-family.treeCosmicSelectionMs',
-        actual: 301,
-        targetMaximum: 100,
-        hardCeiling: 300,
-        allowedMaximum: 300,
       }),
     ],
   }, 'ci'), {
@@ -2119,7 +2127,7 @@ test('classifyPerformanceAttempt permits recovery only for complete CI timing ha
 test('classifyPerformanceAttempt treats target-met and grace-used as terminal passes', () => {
   for (const timing of [
     validTimingValidation({ actual: 90, passed: true, performanceStatus: 'target-met' }),
-    validTimingValidation({ actual: 250, passed: true, performanceStatus: 'grace-used' }),
+    validTimingValidation({ actual: validTimingValidation().hardCeiling, passed: true, performanceStatus: 'grace-used' }),
   ]) {
     assert.deepEqual(_private.classifyPerformanceAttempt({
       status: 0,
@@ -2192,7 +2200,7 @@ test('local timing hard failures remain single-attempt failures', () => {
     functionalChecksComplete: true,
     nonTimingChecksComplete: true,
     validationResults: [validTimingValidation({
-      contractName: 'local', actual: 301, targetMaximum: 100, hardCeiling: 300,
+      contractName: 'local',
     })],
   }, 'local'), {
     outcome: 'hard-fail',
@@ -2954,7 +2962,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 34);
+  assert.equal(calls.length, 35);
   assert.equal(calls.every((call) => call.options.windowsHide === true), true);
   assert.equal(
     calls.every((call) => call.options.maxBuffer >= 64 * 1024 * 1024),
@@ -2966,7 +2974,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   );
   assert.deepEqual(
     calls.map((call) => call.args.slice(0, 3).map((arg) => path.basename(arg))),
-    new Array(34).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
+    new Array(35).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
   );
   assert.equal(calls.every((call) => call.options.stdio?.[3] === 1), true);
   assert.equal(calls[3].args.includes('--real-app-port=5001'), true);
@@ -3224,7 +3232,7 @@ test('runSequentialPerformanceSuite keeps fixed per-invocation timeouts even aft
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 34);
+  assert.equal(calls.length, 35);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
   }
@@ -3330,7 +3338,7 @@ function useJobSummary(t) {
   return () => (fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '');
 }
 
-for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one app for its members and recovers only the failing member alone${recoversOnAttempt ? ', whose recovered pass the job summary names' : ''}`, (t) => {
+for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one app for its members and recovers only the failing member alone${recoversOnAttempt ? ', whose later pass the job summary names while the target stays failed' : ''}`, (t) => {
   usePreloadedFixtureEnv(t, 'artist-family');
   const readSummary = useJobSummary(t);
   const originalSpawnSync = childProcess.spawnSync;
@@ -3398,7 +3406,7 @@ for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one a
     targetInput: 'search-all-artists,artist-family', realAppBasePort: 5001, scanAppBasePort: 4174,
   });
 
-  assert.equal(exitCode, recoversOnAttempt ? 0 : 1);
+  assert.equal(exitCode, 1, 'the member failed on its first attempt, whatever its later attempts did');
   const [batchArgs, ...recoveryRuns] = spawns;
   assert.deepEqual(batchArgs.slice(0, 3), [
     'test',
@@ -3417,13 +3425,14 @@ for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one a
   assert.deepEqual(
     [policy('search-all-artists'), policy('artist-family')].map(({ finalStatus, attemptCount }) => ({ finalStatus, attemptCount })),
     [{ finalStatus: 'passed', attemptCount: 1 }, recoversOnAttempt
-      ? { finalStatus: 'passed', attemptCount: 2 }
+      ? { finalStatus: 'failed', attemptCount: 2 }
       : { finalStatus: 'failed', attemptCount: 3 }],
   );
+  const { actual, hardCeiling } = validTimingValidation();
   assert.equal(readSummary(), recoversOnAttempt
-    ? '- [performance-recovery] artist-family: attempt 1 failed (treeNealSelectionMs 301 ms over its 300 ms hard ceiling); '
-      + 'passed on recovery attempt 2\n'
-    : '', 'only a recovered pass is announced');
+    ? `- [performance-recovery] artist-family: attempt 1 failed (treeNealSelectionMs ${actual} ms over its ${hardCeiling} ms hard ceiling); `
+      + 'attempt 2 passed, which is diagnosis only: the first attempt decides, and the target failed\n'
+    : '', 'only a failure that a later attempt did not repeat is announced');
   assert.ok(fs.existsSync(path.join(
     _private.resolvePerformanceTargetArtifactRoot(performanceRunner.PERFORMANCE_TARGETS['search-all-artists']),
     'history', 'searchAllArtistsLocal', 'index.json',

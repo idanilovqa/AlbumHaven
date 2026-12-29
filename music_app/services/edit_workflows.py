@@ -1,24 +1,31 @@
 from __future__ import annotations
 
 from collections import ChainMap
-from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 import errno
+import logging
+from threading import local
 from time import perf_counter, sleep
 import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
-from music_app.services.edit_tag_timings import EditTagTimingRecorder
+from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_persistence_stages, persistence_stage
+from music_app.services.file_write_access import HELD_BY_ANOTHER_PROGRAM, windows_open_error
 from music_app.services.metadata import TagVerificationError
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
+from music_app.services.tag_edit_left_alone import WRITE_BROKE_OFF, file_stamp, known_stamp, same_file_stamp
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
+    StructuralTagEditTracksNotCurrent,
 )
 
+
+_LOGGER = logging.getLogger(__name__)
 
 JsonDict = dict[str, object]
 ConfigDict = dict[str, object]
@@ -38,44 +45,98 @@ SetSaver = Callable[[ConfigDict, set[str]], None]
 
 _RESTORE_ATTEMPTS = 5
 _RESTORE_RETRY_SECONDS = 0.2
+_HELD_FILES_WAIT_SECONDS = 3.0
+
+
+class HeldFilePatience(local):
+    """How long one save still waits for files other programs hold: about 3 s per writer thread, all its files
+    together. A held file met after that gets one try, so an album of them never waits file after file."""
+
+    def __init__(self) -> None:
+        self.left = _HELD_FILES_WAIT_SECONDS
+
+    def pause(self, seconds: float) -> bool:
+        """Wait, no longer than what is left; False once nothing is."""
+        if self.left <= 0:
+            return False
+        seconds = min(seconds, self.left)
+        self.left = round(self.left - seconds, 6)
+        with persistence_stage("retry_wait"):
+            sleep(seconds)
+        return True
 
 
 def restore_media_tag_values(
     apply_repairs_worker: RepairWorker,
     path: str,
     previous_values: dict[str, str],
+    *,
+    patience: HeldFilePatience | None = None,
 ) -> None:
     """Write previous tag values back; the writer reads them back and raises on a mismatch.
 
     A restore that reports no change, or not every field, is not a rollback. A file
     that a watcher or player holds for a moment fails with an OS error, so that
-    restore is retried before it counts as failed.
+    restore is retried before it counts as failed; ``patience`` is shared by one save's restores.
     """
     _path, changed, changed_fields = write_media_tags_retrying_transient_errors(
-        apply_repairs_worker, path, previous_values,
+        apply_repairs_worker, path, previous_values, patience=patience, before=file_stamp(path),
     )
     if not changed or set(changed_fields) != set(previous_values):
         raise RuntimeError(f"{path}: compensation did not verify every requested field")
 
 
-def _is_missing_file(exc: BaseException) -> bool:
-    """A file that is not on disk (cut or deleted outside the app), as the writer or mutagen reports it."""
+def _error_chain(exc: BaseException) -> Iterator[BaseException]:
+    """The error and those it wraps, outermost first."""
     # The app's writer chains mutagen's error with "from", and mutagen wraps the OS error as MutagenError(error).
     pending, seen = [exc], set()
     while pending and len(seen) < 8:
-        error = pending.pop()
+        error = pending.pop(0)
         if error is None or id(error) in seen:
             continue
         seen.add(id(error))
-        if isinstance(error, FileNotFoundError) or getattr(error, "errno", None) == errno.ENOENT:
-            return True
-        pending.extend((error.__cause__, error.__context__))
-        pending.extend(arg for arg in error.args[:1] if isinstance(arg, BaseException))
-    return False
+        yield error
+        pending[:0] = [
+            error.__cause__, error.__context__, *(arg for arg in error.args[:1] if isinstance(arg, BaseException)),
+        ]
+
+
+def _is_missing_file(exc: BaseException) -> bool:
+    """A file that is not on disk (cut or deleted outside the app), as the writer or mutagen reports it."""
+    return any(
+        isinstance(error, FileNotFoundError) or getattr(error, "errno", None) == errno.ENOENT
+        for error in _error_chain(exc)
+    )
+
+
+@contextmanager
+def _failed_write_marked(path: str, before: list[float] | None) -> Iterator[None]:
+    """Mark a failed write's error with what the write left behind: ``write_broke_off`` when it may have stopped after
+    its first byte, ``write_finished`` when only a later step failed. ``before`` is the file's size and time as last
+    read; a file is looked at only after a failure."""
+    try:
+        yield
+    except Exception as exc:
+        chain = list(_error_chain(exc))
+        step = next((error for error in chain if hasattr(error, "tag_write_step")), None)
+        # Only a refused open names its file: nothing was written by that step.
+        refused = any(isinstance(error, OSError) and error.filename is not None for error in chain)
+        exc.write_broke_off = (
+            step is not None and step.tag_write_step == "save" and not refused
+            and (before is None or not same_file_stamp(file_stamp(path), before))
+        )
+        exc.write_finished = step is not None and not step.file_unchanged and not exc.write_broke_off
+        raise
+
+
+def _write_broke_off(exc: BaseException) -> bool:
+    return getattr(exc, "write_broke_off", False)
 
 
 def _unsaved_reason(exc: BaseException) -> str:
     """Why one file was not saved, in the owner's words for Log History (no path, no raw error)."""
+    if _write_broke_off(exc):
+        return WRITE_BROKE_OFF
     if _is_missing_file(exc):
         return "the file is missing"
     if isinstance(exc, TagVerificationError):
@@ -83,26 +144,69 @@ def _unsaved_reason(exc: BaseException) -> str:
     return "the file could not be written"
 
 
+def _refused_open(exc: BaseException) -> tuple[str, OSError] | None:
+    """The step and error of an open that was refused while the file still held its old tags; None for anything else,
+    an error in the middle of a write included."""
+    if _is_missing_file(exc):
+        return None
+    chain = list(_error_chain(exc))
+    step = next((error for error in chain if hasattr(error, "tag_write_step")), None)
+    # Only an open (or a change of the file's flags) names the file in its error; a read or write does not. The
+    # nearest one counts: behind it may stand the failure this write is putting right.
+    refused = next((error for error in chain if isinstance(error, OSError)), None)
+    if step is None or refused is None or refused.filename is None or not step.file_unchanged:
+        return None
+    return step.tag_write_step, refused
+
+
 def write_media_tags_retrying_transient_errors(
     apply_repairs_worker: RepairWorker,
     path: str,
     values: dict[str, str],
+    *,
+    patience: HeldFilePatience | None = None,
+    before: list[float] | None = None,
 ) -> tuple[str, bool, list[str]]:
-    """One tag write; an OS error (a file another program holds for a moment, as Windows' indexer or a virus
-    scanner does right after a save: "[Errno 13] Permission denied", sandbox1 2026-12-06) is retried with
-    back-off (about 3 s in all) before it counts as failed."""
-    for attempt in range(_RESTORE_ATTEMPTS):
+    """One tag write, tried again while another program holds the file (as Windows' indexer or a virus scanner does
+    right after a save, sandbox1 2026-12-06), with back-off while ``patience`` (shared by the files of one save) lasts.
+
+    Only a refused open is repeated: nothing of the file was written then. A refused permission fails at once."""
+    patience = patience or HeldFilePatience()
+    pauses = [_RESTORE_RETRY_SECONDS * (2 ** attempt) for attempt in range(_RESTORE_ATTEMPTS - 1)]
+    tries, waited_ms, retried_when_free, held = 0, 0.0, False, None
+    while True:
+        tries += 1
         try:
-            return apply_repairs_worker(path, values)
+            with _failed_write_marked(path, before):
+                written = apply_repairs_worker(path, values)
         except Exception as exc:
-            # A missing file does not come back by waiting, so only a passing lock is retried.
-            transient = (
-                isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
-            ) and not _is_missing_file(exc)
-            if not transient or attempt + 1 == _RESTORE_ATTEMPTS:
-                raise
-        sleep(_RESTORE_RETRY_SECONDS * (2 ** attempt))
-    raise AssertionError("unreachable")
+            refusal = _refused_open(exc)
+            number = refusal and windows_open_error(path, writing=refusal[0] == "save")
+            if number == 0 and not retried_when_free:
+                # The holder let go between the refusal and the question.
+                retried_when_free, held = True, (*refusal, number)
+                continue
+            if number in HELD_BY_ANOTHER_PROGRAM:
+                held = (*refusal, number)
+                wait_started = perf_counter()
+                if pauses and patience.pause(pauses.pop(0)):
+                    waited_ms += (perf_counter() - wait_started) * 1000.0
+                    continue
+            if held is not None:
+                _log_held_file((*refusal, number) if refusal else held, "failed", tries, waited_ms)
+            raise
+        if held is not None:
+            _log_held_file(held, "written", tries, waited_ms)
+        return written
+
+
+def _log_held_file(held: tuple[str, OSError, int], outcome: str, tries: int, waited_ms: float) -> None:
+    """Never the error's own text: it holds the file's path. winerror 0: the file was free again when asked."""
+    step, error, number = held
+    _LOGGER.warning(
+        "Tag write needed %d tries: %s, step=%s waited_ms=%.0f error=%s winerror=%s errno=%s",
+        tries, outcome, step, waited_ms, type(error).__name__, number, error.errno,
+    )
 
 
 def previous_tag_values(entry: JsonDict, fields) -> dict[str, str]:
@@ -177,6 +281,21 @@ def _album_log_context(album: JsonDict) -> dict[str, object]:
     }
 
 
+def track_names_for_refusal(album: Mapping[str, object], paths: Iterable[str]) -> list[str]:
+    """Each path's track title from the request's album, or the album's name: never the path."""
+    titles = {
+        str(track.get("path") or "").strip(): str(track.get("title") or "").strip()
+        for track in album.get("tracks") or [] if isinstance(track, Mapping)
+    }
+    fallback = str(album.get("name") or album.get("title") or "").strip() or "this album"
+    return sorted({titles.get(path) or fallback for path in paths})
+
+
+def tracks_not_in_library_text(names: Iterable[str]) -> str:
+    """The refusal for tracks the library no longer holds. The failed-save alert shows this text."""
+    return "These tracks are no longer in the library: " + ", ".join(names) + ". Reload the album and try again."
+
+
 def _record_tag_edit_failure(
     *,
     album: JsonDict,
@@ -249,13 +368,25 @@ def _log_intent_checkpoint_failure(
                 pass
 
 
-def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs):
+def _write_media_tags(
+    apply_repairs_worker, verified_media_write, raw_path, entry, repairs, file_stages=None, patience=None,
+):
     """Write one file's tags; under a media-write reservation, only once its identity matches the track the editor
-    loaded (design 2026-12-08, section 4)."""
-    if verified_media_write is None:
-        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
-    with verified_media_write(raw_path, entry):
-        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+    loaded (design 2026-12-08, section 4). ``file_stages`` takes the time of each step, a failed write's too."""
+    def write(path, values):
+        # Each try opens the file and compares its identity afresh.
+        with nullcontext() if verified_media_write is None else verified_media_write(raw_path, entry):
+            return apply_repairs_worker(path, values)
+
+    started_at = perf_counter()
+    with collect_persistence_stages() as stages:
+        try:
+            return write_media_tags_retrying_transient_errors(
+                write, raw_path, repairs, patience=patience, before=known_stamp(entry),
+            )
+        finally:
+            if file_stages is not None:
+                file_stages.append({**stages, "total": (perf_counter() - started_at) * 1000.0})
 
 
 def _run_edit_jobs(
@@ -274,6 +405,8 @@ def _run_edit_jobs(
     edit_write_workers: int,
     keep_saved_files: Callable[[BaseException], bool] | None = None,
     verified_media_write: Callable[..., AbstractContextManager[None]] | None = None,
+    file_stages: list[dict[str, float]] | None = None,
+    left_alone: dict[str, str] | None = None,
 ) -> tuple[list[JsonDict], list[str], JsonDict | None]:
     """Write every job's tags. A failure puts every written file back and returns the logged failure. When
     ``keep_saved_files`` accepts every failure and some file was saved, only the failed files are put back: the
@@ -286,10 +419,12 @@ def _run_edit_jobs(
     future_map = {}
     completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]] = []
     failures: list[tuple[int, str, Exception]] = []
+    patience = HeldFilePatience()
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
             future = executor.submit(
-                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs,
+                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs, file_stages,
+                patience,
             )
             future_map[future] = (job_index, raw_path, entry, repairs)
 
@@ -299,7 +434,7 @@ def _run_edit_jobs(
                 _path, changed, changed_fields = future.result()
             except Exception as exc:
                 failures.append((job_index, raw_path, exc))
-                if isinstance(exc, TagVerificationError):
+                if isinstance(exc, TagVerificationError) or getattr(exc, "write_finished", False):
                     # The writer saved before it read back: the file may hold the new values, so it is put back too.
                     completed_changes.append((job_index, raw_path, entry, repairs, sorted(repairs)))
                 continue
@@ -339,7 +474,11 @@ def _run_edit_jobs(
     if failures:
         failed_paths = {path for _index, path, _exc in failures}
         reasons = {path: _unsaved_reason(exc) for _index, path, exc in failures}
-        compensation_failures: list[str] = []
+        # Nothing is written into a file whose write broke off: its old tags would go over moved audio.
+        unfinished = {} if left_alone is None else left_alone
+        unfinished.update({path: reasons[path] for _index, path, exc in failures if _write_broke_off(exc)})
+        compensation_failures = [f"{path}: {reasons[path]}" for path in sorted(unfinished)]
+        restore_patience = HeldFilePatience()
 
         def put_back(changes) -> None:
             for _job_index, raw_path, entry, repairs, changed_fields in sorted(changes):
@@ -349,9 +488,12 @@ def _run_edit_jobs(
                 try:
                     restore_media_tag_values(
                         apply_repairs_worker, raw_path, previous_tag_values(entry, fields),
+                        patience=restore_patience,
                     )
                 except Exception as exc:
                     compensation_failures.append(f"{raw_path}: {exc}")
+                    if _write_broke_off(exc):
+                        unfinished[raw_path] = reasons[raw_path] = _unsaved_reason(exc)
 
         # EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): save the tracks that can be saved. A failed file
         # that cannot be put back fails the whole batch, as before, so the library never holds unknown values.
@@ -374,7 +516,7 @@ def _run_edit_jobs(
             )
         failure_payload = _record_tag_edit_failure(
             album=album,
-            paths=failed_paths,
+            paths=failed_paths | set(unfinished),
             error_text=error_text,
             config=config,
             logger=logger,
@@ -382,16 +524,11 @@ def _run_edit_jobs(
             log_app_event=log_app_event,
             reasons=reasons,
         )
+        entries = {raw_path: entry for raw_path, entry, _repairs in repair_jobs}
         if partial:
-            entries = {raw_path: entry for raw_path, entry, _repairs in repair_jobs}
             failure_payload["edit_outcome"] = "partially_saved"
             failure_payload["unsaved_tracks"] = [
-                {
-                    "path": path,
-                    "title": str(entries[path].get("title") or ""),
-                    "file_name": PureWindowsPath(path).name,
-                    "reason": reasons[path],
-                }
+                {"path": path, **_track_shown_as(path, entries[path]), "reason": reasons[path]}
                 for path in sorted(failed_paths)
             ]
             completed_changes = [change for change in completed_changes if change[1] not in failed_paths]
@@ -405,7 +542,9 @@ def _run_edit_jobs(
         # EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): a file cut before Apply is "missing", never "read-only",
         # and the page counts the files that could not be saved.
         missing_paths = [path for _index, path, exc in failures if _is_missing_file(exc)]
-        if missing_paths:
+        if unfinished:
+            _name_unfinished_tracks(failure_payload, unfinished, entries)
+        elif missing_paths:
             failure_payload["failure_stage"] = "media_missing"
             failure_payload["failed_file_count"] = len(missing_paths)
         else:
@@ -417,6 +556,16 @@ def _run_edit_jobs(
     return _keep_completed_changes(
         completed_changes, updated_file_cache, update_cache_entry_after_repairs,
     ), skipped_files, None
+
+
+def _track_shown_as(path: str, entry: JsonDict) -> JsonDict:
+    return {"title": str(entry.get("title") or ""), "file_name": PureWindowsPath(path).name}
+
+
+def _name_unfinished_tracks(failure_payload: JsonDict, paths: Iterable[str], entries: Mapping[str, JsonDict]) -> None:
+    """The page names the files whose write broke off: the person has to check that each still plays."""
+    failure_payload["failure_stage"] = "media_unfinished"
+    failure_payload["unfinished_tracks"] = [_track_shown_as(path, entries[path]) for path in sorted(paths)]
 
 
 def _keep_completed_changes(
@@ -707,6 +856,7 @@ def _handle_edit_tags_request_after_reservation(
     prepare_tag_edit_intent: TagEditIntentPreparer | None = None,
     mark_tag_edit_files_verified: TagEditIntentCheckpoint | None = None,
     narrow_tag_edit_intent: Callable[[str, list[str]], None] | None = None,
+    settle_failed_tag_edit_intent: Callable[[str, dict[str, str]], None] | None = None,
     validate_proposals: Callable | None = None,
     reservation_wait_ms: float = 0.0,
     request_phases_ms: Mapping[str, float] | None = None,
@@ -829,6 +979,18 @@ def _handle_edit_tags_request_after_reservation(
                 log_app_event=log_app_event,
             )
             return failure_payload, 409
+        except StructuralTagEditTracksNotCurrent as exc:
+            # The same refusal, in the same words, as the request's own check for tracks the library lost.
+            failure_payload = _record_tag_edit_failure(
+                album=album,
+                paths=prospective_changed_paths,
+                error_text=tracks_not_in_library_text(track_names_for_refusal(album, exc.paths)),
+                config=config,
+                logger=logger,
+                append_log_history=append_log_history,
+                log_app_event=log_app_event,
+            )
+            return {**failure_payload, "code": "tracks_not_in_library"}, 409
         except Exception as exc:
             failure_payload = _record_tag_edit_failure(
                 album=album,
@@ -876,6 +1038,8 @@ def _handle_edit_tags_request_after_reservation(
                     "path": path,
                     "old_values": old_values,
                     "requested_values": requested_values,
+                    # After a stop it tells which files' writes had begun.
+                    "file_before": known_stamp(entry) if path in repairs_by_path else None,
                 }
             )
         if intent_changes:
@@ -905,6 +1069,20 @@ def _handle_edit_tags_request_after_reservation(
                     perf_counter() - intent_prepare_started
                 ) * 1000.0
 
+    left_alone: dict[str, str] = {}
+
+    def settle_failed_intent() -> None:
+        if not tag_edit_intent_id or settle_failed_tag_edit_intent is None:
+            return
+        try:
+            settle_failed_tag_edit_intent(tag_edit_intent_id, left_alone)
+        except Exception as exc:
+            _log_intent_checkpoint_failure(
+                log_app_event, config, logger, album, tag_edit_intent_id, sorted(repairs_by_path),
+                "Tag edit failed-save checkpoint failed", f"Failed to settle the failed save's intent: {exc}",
+            )
+
+    file_stages: list[dict[str, float]] = []
     media_writes_started = perf_counter()
     changed_files, job_skipped_files, job_error = _run_edit_jobs(
         album=album,
@@ -932,11 +1110,14 @@ def _handle_edit_tags_request_after_reservation(
             else lambda _failure: True
         ),
         verified_media_write=getattr(structural_tag_edit_reservation, "verified_media_write", None),
+        file_stages=file_stages,
+        left_alone=left_alone,
     )
     media_writes_ms = (perf_counter() - media_writes_started) * 1000.0
     unsaved_tracks: list[JsonDict] = []
     if job_error is not None:
         if job_error.get("edit_outcome") != "partially_saved":
+            settle_failed_intent()
             return job_error, 500
         unsaved_tracks = job_error["unsaved_tracks"]
     skipped_files.extend(job_skipped_files)
@@ -1010,6 +1191,7 @@ def _handle_edit_tags_request_after_reservation(
         )
     except Exception as exc:
         compensation_failures: list[str] = []
+        restore_patience = HeldFilePatience()
         changed_fields_by_path = {
             path: set(item.get("fields") or [])
             for path, item in changed_file_map.items()
@@ -1021,9 +1203,12 @@ def _handle_edit_tags_request_after_reservation(
             try:
                 restore_media_tag_values(
                     apply_repairs_worker, path, previous_tag_values(entry, fields),
+                    patience=restore_patience,
                 )
             except Exception as compensation_exc:
                 compensation_failures.append(f"{path}: {compensation_exc}")
+                if _write_broke_off(compensation_exc):
+                    left_alone[path] = _unsaved_reason(compensation_exc)
         error_text = f"Failed to save track exceptions: {exc}"
         if compensation_failures:
             error_text += (
@@ -1032,13 +1217,17 @@ def _handle_edit_tags_request_after_reservation(
             )
         failure_payload = _record_tag_edit_failure(
             album=album,
-            paths=[path for path, _entry, _value in exception_updates],
+            paths=[*left_alone, *(path for path, _entry, _value in exception_updates)],
             error_text=error_text,
             config=config,
             logger=logger,
             append_log_history=append_log_history,
             log_app_event=log_app_event,
+            reasons=left_alone,
         )
+        settle_failed_intent()
+        if left_alone:
+            _name_unfinished_tracks(failure_payload, left_alone, {path: entry for path, entry, _ in repair_jobs})
         failure_payload["edit_outcome"] = "recovery_pending" if compensation_failures else "failed_rolled_back"
         return failure_payload, 500
     for path, entry, override_payload in exception_updates:
@@ -1108,6 +1297,7 @@ def _handle_edit_tags_request_after_reservation(
         timing_recorder.record("reservation_wait", reservation_wait_ms)
         timing_recorder.record("intent_prepare", intent_prepare_ms)
         timing_recorder.record("media_writes", media_writes_ms)
+        timing_recorder.record_media_write_files(file_stages)
         timing_recorder.record(
             "files_verified_checkpoint", files_verified_checkpoint_ms
         )

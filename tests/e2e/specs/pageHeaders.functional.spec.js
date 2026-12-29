@@ -104,12 +104,12 @@ test.describe('phone page headers', () => {
             `${label} hamburger has no outline`).toEqual([true, 'none', '0px']);
           expect(header.title.fontSize, label).toBe(gallery.title.fontSize);
           expect(Math.abs(header.title.run.middle - gallery.title.run.middle), `${label} title on the Gallery title line`).toBeLessThanOrEqual(1);
-          expect(Math.abs(header.menu.icon.middle - header.title.run.middle), `${label} hamburger centred on the title line`).toBeLessThanOrEqual(1);
+          expect(Math.abs(header.menu.icon.middle - header.title.run.middle - PageHeaders.ICON_DROP), `${label} hamburger level with the title line's letters`).toBeLessThanOrEqual(1);
           const lead = header.back || header.menu;
           if (header.back) {
             backs.push(header);
             expect(header.back.box.left, `${label} Back follows the hamburger`).toBeGreaterThanOrEqual(header.menu.box.right - 0.5);
-            expect(Math.abs(header.back.icon.middle - header.title.run.middle), `${label} Back centred on the title line`).toBeLessThanOrEqual(1);
+            expect(Math.abs(header.back.icon.middle - header.title.run.middle - PageHeaders.ICON_DROP), `${label} Back level with the title line's letters`).toBeLessThanOrEqual(1);
             expect(Math.abs(header.back.box.left - backs[0].back.box.left), `${label} Back keeps one place`).toBeLessThanOrEqual(1);
             expect(Math.abs(header.title.run.left - backs[0].title.run.left), `${label} title keeps one place after Back`).toBeLessThanOrEqual(1);
           } else {
@@ -143,7 +143,7 @@ test.describe('phone page headers', () => {
         const label = `${artist}: ${JSON.stringify(header)}`;
         expect(header.info, label).not.toBeNull();
         expect(Math.abs(header.info.box.middle - header.title.run.middle), `${label} "i" centred on the name`).toBeLessThanOrEqual(1);
-        expect(Math.abs(header.menu.icon.middle - header.title.run.middle), `${label} hamburger centred on the name`).toBeLessThanOrEqual(1);
+        expect(Math.abs(header.menu.icon.middle - header.title.run.middle - PageHeaders.ICON_DROP), `${label} hamburger level with the name's letters`).toBeLessThanOrEqual(1);
         const infoGap = header.info.glyph.left - header.title.run.right;
         expect(infoGap, `${label} "i" sits right after the name`).toBeGreaterThanOrEqual(0);
         expect(infoGap, `${label} "i" sits right after the name`).toBeLessThanOrEqual(12);
@@ -153,6 +153,42 @@ test.describe('phone page headers', () => {
         expect(header.summary.run.bottom - header.title.run.top, `${label} two lines at most`).toBeLessThanOrEqual(2 * 24 + 4);
       });
     }
+    await stepLogger.step('the title and the line under it keep one place from screen to screen', async () => {
+      const place = ({ title, summary }) => [title.run.top, title.run.height, title.fontSize, summary?.run.top, summary?.run.height, summary?.fontSize];
+      const artist = place(await headers.readHeader());
+      const expectPlace = async (name) => {
+        const header = await headers.readHeader();
+        const now = place(header);
+        expect(now, `${name}: ${JSON.stringify(header)}`).toEqual(header.summary ? artist : [...artist.slice(0, 3), undefined, undefined, undefined]);
+      };
+      const expectAlbum = async (name) => {
+        await expect(mobile.trackTable).toBeVisible();
+        await expect(mobile.pageTitle).toBeVisible();
+        await expectPlace(name);
+      };
+      await headers.startTitleRecording();
+      await mobile.openFirstAlbumBody();
+      await expectAlbum('album');
+      await mobile.scrollRegion('album', 4000);
+      await expectPlace('album, scrolled');
+      await page.goBack();
+      await expect(mobile.galleryContextName).toHaveText('Mastodon');
+      await expectPlace('artist, after Back');
+      await page.goForward();
+      await expectAlbum('album, after Forward');
+      const places = await headers.finishTitleRecording();
+      expect(places, 'one place in every frame').toHaveLength(1);
+      await page.reload();
+      await expectAlbum('album, after a reload');
+      for (const tab of UTILITY_TABS) {
+        await page.goto(`/?mobile_page=utilities&utility_tab=${tab}`);
+        await expect(headers.mobilePageTitle).not.toBeEmpty();
+        await expectPlace(`Settings ${tab}`);
+      }
+      await galleryActions.goto('/?surface=albums&q=mastodon');
+      await galleryActions.waitForGalleryReady();
+      await expectPlace('search results');
+    });
     // Owner (2026-12-01): Neal Morse's page is the family header. It has no "i" by design; its hamburger is centred on
     // the family name, the count sits under the name and the buttons keep the title line.
     await stepLogger.step('Neal Morse family header', async () => {
@@ -162,7 +198,7 @@ test.describe('phone page headers', () => {
       const header = await headers.readHeader();
       const label = `Neal Morse family: ${JSON.stringify(header)}`;
       expect(header.info, `${label} the family header has no "i"`).toBeNull();
-      expect(Math.abs(header.menu.icon.middle - header.title.run.middle), `${label} hamburger centred on the family name`).toBeLessThanOrEqual(1);
+      expect(Math.abs(header.menu.icon.middle - header.title.run.middle - PageHeaders.ICON_DROP), `${label} hamburger level with the family name's letters`).toBeLessThanOrEqual(1);
       expect(header.title.run.left, `${label} the name follows the hamburger`).toBeGreaterThanOrEqual(header.menu.box.right - 0.5);
       expect(header.summary.run.top, `${label} count under the name`).toBeGreaterThanOrEqual(header.title.run.bottom - 1);
       expect(Math.abs(header.summary.run.left - header.title.run.left), `${label} count under the name`).toBeLessThanOrEqual(1);

@@ -47,7 +47,14 @@ const { proveRegistry } = require('./prove-functional-registry.cjs');
 
 const SCHEMA_VERSION = 1;
 
+// The store's measured minutes of the jobs outside the plan (ci-times.cjs mergeJobMinutes), for the run model.
+function measuredJobMinutes(store) {
+  const measured = ciTimes.jobMinutes(store);
+  return Object.fromEntries(Object.keys(RUN_MODEL.unplannedJobs).filter((id) => measured[id]?.length).map((id) => [id, measured[id]]));
+}
+
 function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
+  const times = { source: timesSource, jobMinutes: measuredJobMinutes(store) };
   const profiles = {};
   for (const [profile, targets] of Object.entries(selection.performance || {})) {
     if (!PERFORMANCE_PROFILES[profile]) throw new Error(`unknown performance profile ${profile}`);
@@ -63,7 +70,7 @@ function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
   const target = cases.length ? chooseFunctionalTarget((targetSeconds) => {
     try {
       return {
-        times: { source: timesSource },
+        times,
         jobs: [...others, ...planFunctional({ cases, store, registry, limits: { ...FUNCTIONAL_LIMITS, targetSeconds } }).jobs],
       };
     } catch (error) {
@@ -78,7 +85,7 @@ function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
   const suites = [performance, browser, functional];
   const planned = Object.fromEntries(['jobs', 'moves', 'warnings', 'estimated'].map((key) => [key, suites.flatMap((suite) => suite[key])]));
   if (target?.warning) planned.warnings.push(target.warning);
-  const predicted = predictRun({ times: { source: timesSource }, jobs: planned.jobs });
+  const predicted = predictRun({ times, jobs: planned.jobs });
   planned.run = {
     functionalTargetSeconds: target?.targetSeconds ?? null,
     candidates: target?.candidates ?? [],
@@ -87,6 +94,7 @@ function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
     waves: predicted.waves,
     // Each split definition's units, original and copy (tests/ci/ci-waves.json): the planner alone decides them.
     lists: predicted.lists,
+    unplannedPlacedBy: predicted.unplannedPlacedBy,
   };
   return planned;
 }
@@ -115,7 +123,9 @@ function planRun({ selection, store, storeSource, run = {} }) {
     headSha: run.headSha || null,
     // Seconds on the reference machine (ci-times.cjs); unconverted: the units still planned from samples without a CPU model.
     times: { source: storeSource.source, ...(storeSource.reason ? { reason: storeSource.reason } : {}),
-      reference: ciTimes.CPU_FACTORS.reference, unconverted: ciTimes.unmodelledCount(store) },
+      reference: ciTimes.CPU_FACTORS.reference, unconverted: ciTimes.unmodelledCount(store),
+      // The measured minutes the unplanned jobs were placed by; a job not named here was placed by the checked-in ones.
+      jobMinutes: measuredJobMinutes(store) },
     jobs: planned.jobs,
     moves: planned.moves,
     warnings: planned.warnings,
@@ -126,21 +136,32 @@ function planRun({ selection, store, storeSource, run = {} }) {
 }
 
 // The matrix list of each split definition and its copy, as review_scope outputs (<original>_wave<n>_json): the plan's
-// lists, a performance list kept to the shards this run still runs (main reuses the others), an instrumentation leg
-// as the matrix takes it. A plan without lists (one taken over from before the waves, or no plan) runs every unit in
-// the original's wave, and so does a run with the copies turned off (the repository variable CI_WAVE_COPIES=off), which
-// goes back to one definition a job without a release.
-function waveListOutputs(plan, { performanceRun, copies = '' }) {
+// lists, each unit as the matrix takes it, kept to the units this run still runs (main reuses the others). runUnits:
+// the run's own units of a definition whose units a run input holds (tests/ci/ci-waves.json unitsFrom). A plan without
+// lists (one taken over from before the waves, or no plan), or lists made before a definition was split (no list for
+// it or its copy), runs every unit in the original's wave, and so does a run with the copies turned off (the
+// repository variable CI_WAVE_COPIES=off), which goes back to one definition a job without a release. A unit the run
+// runs that the plan's lists put in no wave, or in both, is an error naming it.
+function waveListOutputs(plan, { runUnits = {}, copies = '' }) {
   if (!['', 'off'].includes(copies)) throw new Error(`CI_WAVE_COPIES must be empty or off, not ${copies}`);
-  const lists = copies === 'off' ? null : plan?.run?.lists;
+  const planLists = copies === 'off' ? null : plan?.run?.lists;
   const outputs = {};
   for (const [original, { copy, unitsFrom }] of Object.entries(ciWaves.WAVES.split)) {
-    const units = ciWaves.unitsOf(original);
-    const all = units ? units.map(ciWaves.unitName) : performanceRun;
+    const units = ciWaves.unitsOf(original) || runUnits[unitsFrom];
+    if (!Array.isArray(units)) throw new Error(`wave-lists needs the run's ${unitsFrom} for ${original}`);
+    const names = units.map(ciWaves.unitName);
+    const lists = planLists && [original, copy].some((definition) => Object.hasOwn(planLists, definition)) ? planLists : null;
+    const planned = Object.fromEntries([original, copy].map((definition) => [definition,
+      lists ? (lists[definition] || []).map(String) : (definition === original ? names : [])]));
+    if (lists) {
+      for (const name of names) {
+        const count = [original, copy].filter((definition) => planned[definition].includes(name)).length;
+        if (count !== 1) throw new Error(`${original}'s unit ${name} is in ${count === 0 ? 'no wave' : 'both waves'} of the plan`);
+      }
+    }
     for (const definition of [original, copy]) {
-      const planned = lists ? lists[definition] || [] : (definition === original ? all : []);
-      const kept = unitsFrom ? planned.filter((unit) => performanceRun.includes(unit)) : planned;
-      outputs[ciWaves.listOutput(definition)] = JSON.stringify(units ? kept.map((name) => units.find((unit) => unit.job === name)) : kept);
+      const kept = planned[definition].filter((name) => names.includes(name));
+      outputs[ciWaves.listOutput(definition)] = JSON.stringify(kept.map((name) => units[names.indexOf(name)]));
     }
   }
   return outputs;
@@ -360,6 +381,10 @@ function formatSummary(plan) {
       `- waves (tests/ci/ci-waves.json): ${run.waves.map((wave) => wave.length).join(' / ')} jobs; `
         + Object.entries(run.lists || {}).map(([definition, units]) => `${definition} ${units.length}`).join(', '),
       `- whole run: median ${run.medianMinutes} min, p90 ${run.p90Minutes} min; slowest functional job p90 ${run.slowestFunctionalP90Minutes} min`);
+    if (run.unplannedPlacedBy) {
+      lines.push(`- unplanned jobs placed by measured minutes: ${run.unplannedPlacedBy.store} from the store, `
+        + `${run.unplannedPlacedBy.fallback} from the checked-in fallback (tests/ci/ci-run-model.json)`);
+    }
     if (run.candidates.length) {
       lines.push(`- functional target ${run.functionalTargetSeconds / 60} min: the shortest whole-run p90 of the targets whose `
         + `slowest functional job stays within ${RUN_MODEL.slowestFunctionalP90Seconds / 60} min at p90`, '',
@@ -398,7 +423,13 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     const job = argument(rest, '--job');
     const files = JSON.parse(env.BROWSER_PLAN_JSON || '{}')[job];
     if (!files) throw new Error(`the run's plan has no browser job ${job}`);
-    for (const file of files[argument(rest, '--suite')] || []) write(`${file}\n`);
+    // --stage: a group's alone files (ci-plan-constraints.json) or the rest; a job runs each stage in its own pass.
+    const stage = argument(rest, '--stage');
+    if (stage && !['shared', 'alone'].includes(stage)) throw new Error(`--stage is shared or alone, not ${stage}`);
+    const alone = BROWSER_CONSTRAINTS[job.slice(0, job.indexOf(':'))]?.alone || [];
+    for (const file of files[argument(rest, '--suite')] || []) {
+      if (!stage || alone.includes(file) === (stage === 'alone')) write(`${file}\n`);
+    }
     return 0;
   }
   if (command === 'plan') {
@@ -438,11 +469,17 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     return 0;
   }
   if (command === 'wave-lists') {
-    // --plan may be missing (no plan this run); --performance-run is review_scope's performance_shards_run_json.
+    // --plan may be missing (no plan this run). The run's units of the definitions a run input holds: --performance-run
+    // (performance_shards_run_json), --functional-jobs-run (functional_jobs_run_json), --mobile-shards (mobile_shards_json).
     const planFile = argument(rest, '--plan');
     const plan = planFile && fs.existsSync(planFile) ? JSON.parse(fs.readFileSync(planFile, 'utf8')) : null;
     const copies = argument(rest, '--copies') || '';
-    const outputs = waveListOutputs(plan, { performanceRun: JSON.parse(argument(rest, '--performance-run') || '[]'), copies });
+    const runUnits = {
+      performanceRunShards: JSON.parse(argument(rest, '--performance-run') || '[]'),
+      functionalJobs: JSON.parse(argument(rest, '--functional-jobs-run') || '[]'),
+      mobileShards: JSON.parse(argument(rest, '--mobile-shards') || '[]'),
+    };
+    const outputs = waveListOutputs(plan, { runUnits, copies });
     if (copies === 'off') process.stdout.write('::notice::CI_WAVE_COPIES=off: every split job runs all its units in its original\'s wave\n');
     fs.appendFileSync(argument(rest, '--github-output'), Object.entries(outputs).map(([key, value]) => `${key}=${value}\n`).join(''), 'utf8');
     return 0;
@@ -532,10 +569,12 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     return 0;
   }
   if (command === 'reused') {
-    // The plan's job ids main reused, for ci-times.cjs merge --reused-jobs, and the run they come from.
+    // The plan's job ids main reused, for ci-times.cjs merge --reused-jobs, and the run they come from. claimed_run
+    // is the run main reused anything of, a job outside the plan included: its job list gives those jobs' minutes.
     const reuse = JSON.parse(argument(rest, '--reuse') || 'null');
     const ids = reusedJobIds(JSON.parse(fs.readFileSync(argument(rest, '--plan'), 'utf8')), reuse);
-    fs.appendFileSync(argument(rest, '--github-output'), `run_id=${ids.length ? reuse.runId : ''}\njobs=${JSON.stringify(ids)}\n`, 'utf8');
+    fs.appendFileSync(argument(rest, '--github-output'),
+      `run_id=${ids.length ? reuse.runId : ''}\njobs=${JSON.stringify(ids)}\nclaimed_run=${reuse?.runId ?? ''}\n`, 'utf8');
     return 0;
   }
   if (command === 'verify') {

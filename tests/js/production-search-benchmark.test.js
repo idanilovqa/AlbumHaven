@@ -384,9 +384,9 @@ test('production search budgets, readiness, and sanitized timings are exact', as
   assert.deepEqual(performanceTimes['search-browse.searchBrowseReadyMs'].local, {
     targetMs: 800, graceMs: 400, hardCeilingMs: 1200,
   });
-  assert.deepEqual(performanceTimes['search-browse.searchBrowseReadyMs'].ci, {
-    targetMs: 800, graceMs: 400, hardCeilingMs: 1200,
-  });
+  // The "ci" budget follows the recorded maximum (tests/js/performance-recorded-maxima.test.js): never more than local.
+  assert.ok(performanceTimes['search-browse.searchBrowseReadyMs'].ci.targetMs <= 800);
+  assert.ok(performanceTimes['search-browse.searchBrowseReadyMs'].ci.hardCeilingMs <= 1200);
   assert.equal(
     performanceTimes['artist-family-local-managed-chrome.devinSearchResultsReadyMs'],
     undefined,

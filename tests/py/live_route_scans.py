@@ -115,14 +115,37 @@ def add_filler_tracks(fixture, total_tracks: int) -> None:
     from tests.e2e.support import isolatedPostgres
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        album = connection.execute(
-            "select a.library_id, a.artist_id, (select count(*) from library.local_tracks t "
-            "where t.library_id = a.library_id) as tracks from library.local_albums a order by a.id limit 1"
-        ).fetchone()
-        missing = total_tracks - int(album["tracks"])
-        if missing <= 0:
-            return
-        first = int(album["tracks"]) + 1
+        added = insert_filler_tracks(connection, fixture, total_tracks)
+    if added:
+        isolatedPostgres.settle_maintenance(fixture.setup_url)
+
+
+def insert_filler_tracks(connection, fixture, total_tracks: int, *, skip_repeated_marks: bool = True) -> int:
+    """`add_filler_tracks`' rows, written on `connection` in its open transaction; returns the tracks added.
+
+    One statement inserts the filler albums, their tracks and the tracks' files. Each album's own insert journals
+    it, so the marks of that album by its tracks and files repeat it in the same transaction, and a track of a
+    titled album is never loose: the same row triggers a clone skips (`_REPEATED_CLONE_MARKS`) are skipped here,
+    each re-enabled in the transaction that disabled it. With them on, the 160,000-track seed's one statement
+    was still running 60 s into the playlist contract's 281 s (PR Gates 51516459140).
+    `skip_repeated_marks=False` leaves them on: tests/py/test_filler_seed_identity_postgres.py proves that both
+    ways leave every table the same rows.
+    """
+    from tests.py.test_isolated_postgres_live import _REPEATED_CLONE_MARKS
+
+    album = connection.execute(
+        "select a.library_id, a.artist_id, (select count(*) from library.local_tracks t "
+        "where t.library_id = a.library_id) as tracks from library.local_albums a order by a.id limit 1"
+    ).fetchone()
+    missing = total_tracks - int(album["tracks"])
+    if missing <= 0:
+        return 0
+    first = int(album["tracks"]) + 1
+    skipped = [(table, trigger) for table, triggers in _REPEATED_CLONE_MARKS.items() for trigger in triggers
+               ] if skip_repeated_marks else []
+    with connection.transaction():
+        for table, trigger in skipped:
+            connection.execute(f"alter table library.{table} disable trigger {trigger}")
         connection.execute(
             """
             with numbers as (
@@ -146,4 +169,6 @@ def add_filler_tracks(fixture, total_tracks: int) -> None:
             {"library_id": album["library_id"], "artist_id": album["artist_id"],
              "missing": missing, "first": first, "root": fixture.roots[0]["path"]},
         )
-    isolatedPostgres.settle_maintenance(fixture.setup_url)
+        for table, trigger in skipped:
+            connection.execute(f"alter table library.{table} enable trigger {trigger}")
+    return missing

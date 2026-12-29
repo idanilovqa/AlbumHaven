@@ -1,30 +1,24 @@
 import { expect, test } from '../support/performanceFixtures.js';
 
-import {
-  expectTimingBudget,
-  measureInteractionToPaint,
-  performanceTimingBudget,
-} from '../helpers/index.js';
+import { expectLongTaskBudget, expectTimingBudget, longTaskKey, performanceTimingBudget } from '../helpers/index.js';
 import {
   requirePostgresRuntimeEnv,
   waitForPostgresBrowseWarmRoot,
   waitForStartupWarmupComplete,
 } from '../helpers/realAppBenchmarkHelpers.js';
+import { QUERY, SCAN_STEPS, searchDuringScanSteps, watchScanSteps } from './searchDuringScanSteps.js';
 
-// The released «Ремиксы» MP3s are real files, so the album stays in the library through a full rescan. That
-// rescan marks the fixture's logical-only files missing for several minutes; the shard restores the database
-// after this target, so the case ends with the scan still running.
-const QUERY = 'Ремиксы';
-const ARTIST = 'ДДТ';
-const ALBUM = 'Ремиксы';
-// The main-thread freeze guard the synthetic-large interaction targets share.
-const MAX_INTERACTION_LONG_TASK_MS = 200;
-// Search latency (owner, 12-01, sandbox2): a search naming an artist exactly serves that artist's whole page with its
-// family, duplicate warnings and Loose Tracks answer. During a scan it waited on per-search index maintenance and
-// a library-wide Loose Tracks read (2.9 s); the owner's during-scan budget applies.
-const EXACT_ARTIST_QUERY = ARTIST;
 const BUDGETS = Object.freeze(Object.fromEntries(['idleSearchMs', 'scanSearchMs', 'scanArtistSearchMs'].map(
   (key) => [key, performanceTimingBudget(`search-during-scan.${key}`)],
+)));
+// A trivial read during the scan: the scan shares the server's process here, and has to let requests go first.
+const PRESS_KEYS = SCAN_STEPS.flatMap((step) => ['P50Ms', 'P95Ms', 'MaxMs'].map((statistic) => `${step}Press${statistic}`));
+const PRESS_BUDGETS = Object.freeze(Object.fromEntries(PRESS_KEYS.map(
+  (key) => [key, performanceTimingBudget(`search-during-scan.${key}`)],
+)));
+// The main-thread freeze guard of each search: its longest browser task, by its own budget.
+const LONG_TASK_BUDGETS = Object.freeze(Object.fromEntries(Object.keys(BUDGETS).map(
+  (key) => [key, performanceTimingBudget(`search-during-scan.${longTaskKey(key)}`)],
 )));
 
 test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan', () => {
@@ -38,18 +32,8 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
     stepLogger,
   }) => {
     requirePostgresRuntimeEnv('the search during scan benchmark');
-    const measurements = {};
-    const timedSearch = async (key, query = QUERY) => {
-      let submittedAt = 0;
-      const measurement = await measureInteractionToPaint(
-        page,
-        () => searchToolbarActions.search(query, { recordSubmissionBoundary() { submittedAt = Date.now(); } }),
-        // What the user sees: the album card shows under its artist. A request-quiet wait would also count the
-        // scan's own gallery refreshes, which do not hide the result.
-        () => galleryActions.waitForFirstAlbumVisibleUnderHeading(ARTIST, { album: ALBUM, timeout: 120000 }),
-      );
-      measurements[key] = { ...measurement, query, submittedMs: Date.now() - submittedAt };
-    };
+    const steps = searchDuringScanSteps({ appBarActions, galleryActions, page, searchToolbarActions, stepLogger });
+    const { measurements, timedSearch } = steps;
 
     await stepLogger.step('Warm the real app root', async () => {
       await galleryActions.goto('/');
@@ -68,31 +52,16 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 
-    await stepLogger.step('Start a full rescan and search while it runs', async () => {
-      await appBarActions.triggerFullRescanAndWaitForBusy();
-      await timedSearch('scanSearchMs');
-      // The comparison only means something if the scan was still running when the result showed.
-      expect(await appBarActions.isScanIndicatorBusy(), 'the full rescan was still running at the result').toBe(true);
-    });
+    const marks = watchScanSteps();
+    await steps.searchDuringFullRescan();
+    const presses = await steps.samplePressesByScanStep(marks);
+    const pressTimings = Object.fromEntries(SCAN_STEPS.flatMap((step) => [
+      [`${step}PressP50Ms`, presses[step].p50Ms],
+      [`${step}PressP95Ms`, presses[step].p95Ms],
+      [`${step}PressMaxMs`, presses[step].maxMs],
+    ]));
 
-    await stepLogger.step('Search an artist by its exact name while the rescan runs', async () => {
-      await searchToolbarActions.clearSearch({ submitWithEnter: true });
-      await searchToolbarActions.waitForQuery('', { timeout: 120000 });
-      await timedSearch('scanArtistSearchMs', EXACT_ARTIST_QUERY);
-      expect(await appBarActions.isScanIndicatorBusy(), 'the full rescan was still running at the result').toBe(true);
-    });
-
-    for (const [key, measurement] of Object.entries(measurements)) {
-      await searchDuringScanLocalReport.recordTimingCheckpoint({
-        key,
-        label: key,
-        timingMs: measurement.submittedMs,
-        details: {
-          query: measurement.query, interactionMs: measurement.durationMs,
-          maxLongTaskMs: measurement.maxLongTaskMs, longFrames: measurement.longFrames,
-        },
-      });
-    }
+    await steps.recordMeasurements(searchDuringScanLocalReport, presses);
     searchDuringScanLocalReport.setMetricsPayload({
       query: QUERY,
       idleSearchMs: measurements.idleSearchMs.submittedMs,
@@ -100,13 +69,22 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       scanArtistSearchMs: measurements.scanArtistSearchMs.submittedMs,
       idleSearchMaxLongTaskMs: measurements.idleSearchMs.maxLongTaskMs,
       scanSearchMaxLongTaskMs: measurements.scanSearchMs.maxLongTaskMs,
+      ...pressTimings,
+      presses,
     });
+    for (const [key, timingMs] of Object.entries(pressTimings)) {
+      searchDuringScanLocalReport.recordTerminalTimingOutcome(
+        PRESS_BUDGETS[key].metricId,
+        key,
+        expectTimingBudget(expect.soft, timingMs, PRESS_BUDGETS[key], key),
+      );
+    }
     for (const [key, measurement] of Object.entries(measurements)) {
-      expect.soft(
-        measurement.maxLongTaskMs,
-        `${key} produced a ${measurement.maxLongTaskMs} ms browser main-thread task. `
-          + `Longest frames: ${JSON.stringify(measurement.longFrames)}`,
-      ).toBeLessThanOrEqual(MAX_INTERACTION_LONG_TASK_MS);
+      searchDuringScanLocalReport.recordTerminalTimingOutcome(
+        LONG_TASK_BUDGETS[key].metricId,
+        longTaskKey(key),
+        expectLongTaskBudget(expect.soft, measurement, LONG_TASK_BUDGETS[key], key),
+      );
       searchDuringScanLocalReport.recordTerminalTimingOutcome(
         BUDGETS[key].metricId,
         key,

@@ -7,8 +7,8 @@ import { GalleryActions } from '../actions/index.js';
 import { GalleryPage, NavigationPanel } from '../poms/index.js';
 import { GallerySourceSwitch } from '../poms/gallerySourceSwitch.js';
 import {
-  albumNeverRequested, failedStaticRequests, goOffline, primeCopy, keptPages, keptStaticPaths, recordOfflineLine,
-  requestedAlbumKeys, slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
+  albumNeverRequested, failedStaticRequests, goOffline, primeCopy, keptPages, keptStaticPaths, readAppliedViewEvidence,
+  recordOfflineLine, requestedAlbumKeys, slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
@@ -69,7 +69,7 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
     await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
     await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
     await expect(galleryPage.appCopyOfflineNotice).toContainText('Offline');
-    // The device itself has no network: the line says Offline, never Server unavailable (owner, 2026-12-06).
+    // The device itself has no network: the line says Offline, never Server unavailable.
     await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
     await expect(galleryPage.appCopyNoticeFullText).toHaveText("You're offline. Showing your library as last seen, changes are off until you reconnect");
     await expect(galleryPage.appCopyNoticeShortText).toHaveText('Offline');
@@ -100,6 +100,26 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
       .toEqual([]);
     expect(navigations).toEqual([]);
     expect(await visibleAlbumNames(galleryPage)).toEqual(albumsOnline);
+
+    // Back online with the server down behind its tunnel: the line says so once a check finds it, and changes
+    // stay off.
+    await context.setOffline(true);
+    await page.goto(`${relay.origin}${LIBRARY_PATH}`);
+    await galleryActions.waitForGalleryReady();
+    // The step starts from the copy, read-only, with its line shown: a wrong start fails here, not later.
+    await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
+    await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
+    await expect(scanControl).toBeHidden();
+    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
+    // The tunnel breaks the connections open to its stopped server: a keep-alive connection from before the
+    // outage must not carry the account check to it (run 51340192502: answered 200 through one, 12 of 12).
+    await relay.gateway(530);
+    await context.setOffline(false);
+    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'server');
+    await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
+    await expect(galleryPage.appCopyNoticeFullText).toHaveText("Can't reach the server. Showing your library as last seen, changes are off until it answers");
+    await expect(galleryPage.appCopyNoticeShortText).toHaveText('Server unavailable');
+    await expect(scanControl).toBeHidden();
   } finally {
     await context.setOffline(false);
     await relay.restore();
@@ -212,7 +232,14 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
     await target.goto(unseenUrl.href, { waitUntil: 'load' });
     expectTimingBudget(expect, Date.now() - targetStarted, UNREACHABLE_VIEW_BUDGET, `page load of ${unseen} offline`);
     const targetGallery = new GalleryPage(target, testInfo);
-    await expect(targetGallery.unreachable).toBeVisible();
+    // On failure only: what put another view on screen (run 51597427765 kept nothing that says).
+    await expect(targetGallery.unreachable).toBeVisible().catch(async (error) => {
+      await testInfo.attach('ftc-iar-w10-applied-view-evidence', {
+        body: JSON.stringify(await readAppliedViewEvidence(targetGallery), null, 2),
+        contentType: 'application/json',
+      });
+      throw error;
+    });
     await expect(targetGallery.galleryContextName).toHaveText(unseen);
     await expect(targetGallery.unreachableTitle).toHaveText('Offline');
     await expect(targetGallery.unreachableDetail).toHaveText(`Can't load ${unseen}, check your network or try again later`);

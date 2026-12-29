@@ -109,6 +109,21 @@ operate, or contribute to the application.
 - Scroll and navigation regressions must also assert the requested target's
   visible identity in page chrome, its exact unobscured content boundary, and
   the absence of clipped leading content after layout settles.
+- A failing test means the app is broken until proven otherwise (owner rule,
+  restated 2026-12-23). Fix the app. Change a test's expectation only when an
+  intentional, owner-approved behavior change made it wrong, and never to make
+  a run pass.
+- Returning to the app (owner-locked, 2026-12-23): the Android app's page is
+  kept as it was left. A return shows it at once, takes taps at once, shows
+  the song playing now at its current time, and never loads the page again
+  because of what played or was sent while the app was away.
+  `apps/android-shell/app/src/androidTest/java/org/albumhaven/shell/ReturnWhilePlayingTest.kt`
+  (FTC-SHELL-028, -029) and `ReturnToAppTest.kt` are the acceptance contract. Do not
+  remove, weaken, skip, retime or rewrite their expectations, limits or steps
+  without the owner's explicit approval of the exact change. The shell sends a
+  page that is not shown no periodic events, and the page asks for the current
+  state on return (`resyncAndroidNativePlayback`) instead of replaying what
+  waited.
 - Report security problems through the process in `SECURITY.md`.
 
 ## Mandatory pre-implementation data-volume gate
@@ -255,7 +270,9 @@ This rule outranks convenience and applies to every agent, chat, and change.
   a route, middleware, poller, scheduler, or watcher reaches, instead of a
   lease from the shared pool (BI-15); and filesystem, media or database work per item of a
   loop over the whole library state (`library-state-scan-io`) in a save,
-  finalize, watcher or reconciler entry narrower than `background-batch`. Fix BI-08 by making a route that awaits nothing a plain
+  finalize, watcher or reconciler entry narrower than `background-batch`; and, in any
+  runtime module, an `offset 0` subquery joined as a set to another relation (BI-21): key it by the outer
+  row in a lateral, or compute the set once in a materialized CTE. Fix BI-08 by making a route that awaits nothing a plain
   `def`, or by handing the blocking part to `run_in_threadpool` after
   authorization. Fix BI-05 at the owning boundary: load once and pass the
   snapshot down, or write a batch in one transaction; do not add a
@@ -299,16 +316,27 @@ This rule outranks convenience and applies to every agent, chat, and change.
   neighbours, not the same load, so a failure may not repeat). Never
   start `heavy-gates.yml` with `gh workflow run` or the web UI: the helper
   pins the commit, names the run after its selection, and refuses a
-  duplicate of a queued or in-progress run and any dispatch while the
-  account already has its cap of heavy runs queued or running (owner rule,
-  2026-12-05). A refusal is final; wait or cancel your own older run, never
+  duplicate of a queued or in-progress run and any dispatch that would take
+  the queued and running heavy runs past their budget of 30 runner slots.
+  The budget counts jobs, not runs, and the helper prints how many jobs a
+  dispatch asks for (`--dry-run` prints it without dispatching). A refusal
+  is final; wait or cancel your own older run, never
   work around it. Wait with `gh run watch`; read failures
   with `gh run view --log-failed`, the job summary timing table, and the
-  `heavy-gate-<gate>` artifact. Locally, `scripts/run-regression-gate.ps1
-  -Gate <gate>` runs the same stages.
+  run's artifacts. A gate run as one job leaves `heavy-gate-<gate>-<attempt>`.
+  A split gate (search, problematic-files, edit-tags) leaves
+  `heavy-gate-<gate>-checks-<attempt>` (checks and measured targets),
+  `heavy-gate-<gate>-<lane>-<attempt>` for a lane that left results, and
+  `heavy-gate-blobs-<gate>-<lane>` (each lane's case reports, which the
+  gate's verdict job reads); `heavy-gate-plan` holds the lanes' plan. Locally,
+  `scripts/run-regression-gate.ps1 -Gate <gate>` runs the same stages, one
+  after another.
 - Start heavy gates sparingly (owner rule, 2026-12-05). The account runs at
   most 40 GitHub-hosted jobs at once (GitHub Pro), counted per job across every workflow,
-  and each gate is a `windows-2025` job that holds a slot for up to hours.
+  and a gate holds `windows-2025` slots for up to an hour. A gate with a
+  functional stage (search, problematic-files, edit-tags) runs as one job
+  for its checks and measured targets plus one job per functional lane, at
+  most ten at once; every other gate is one job.
   Start one run per commit, passing every gate, case and target it needs to
   one helper call; never start one run per gate or per case. Each run title
   names its commit, gates, cases and targets. When you push a newer commit,
@@ -346,8 +374,20 @@ This rule outranks convenience and applies to every agent, chat, and change.
   and heavy run; more than that queue. `gh run view --log` truncates after very
   long lines: read a job's complete log with
   `gh api repos/<owner>/<repo>/actions/jobs/<id>/logs`.
-- A hosted run satisfies a gate only when that gate's job succeeded on the
-  commit being handed off. It uses isolated PostgreSQL 17, released synthetic
+- A hosted run satisfies a gate only when the job named `Gate: <gate>`
+  succeeded on the commit being handed off. For a split gate that is its
+  verdict job, which needs every part of the gate and proves that every
+  functional case of the gate either ran exactly once or was taken over by
+  name; a green lane or checks job alone satisfies nothing. A case is taken
+  over only from a PR Gates run of this repository on the same commit and
+  tree, where it passed on its first attempt in a job that succeeded. The
+  Python contract tests of the bounded-interactions gate are taken over the
+  same way, with the measurements that job recorded, and only from the same
+  PostgreSQL major version and runner image; its static validation, guard
+  tests and JavaScript contracts always run. A measured target, and a case or
+  contract that checks a time, is never taken over; whatever has no such proof
+  runs, and so does everything in a focused or repeated run or with the
+  helper's `--no-proof`. It uses isolated PostgreSQL 18, released synthetic
   fixtures, and the `local` timing contract. It is not the pull-request
   pipeline: it never records review coverage or authorizes merge or
   publication.
@@ -385,7 +425,8 @@ This rule outranks convenience and applies to every agent, chat, and change.
   artist-tree filtering or selection, pagination, or search-related rendering.
 - The command is the complete local search gate: PostgreSQL/API contracts,
   JavaScript and component tests, every `gallery-search-visual` functional
-  E2E suite case (planned into lanes from the case registry, each run exactly once),
+  E2E suite case (planned into lanes from the case registry, each run exactly once, or on a
+  hosted run taken over as "Where the mandatory regression gates run" allows),
   and the measured `artist-family`, `search-all-artists`, and
   `search-browse` performance targets. Do not replace it with a narrower test
   selection. Keep the timed cold duplicate-projection cache-miss test in this

@@ -11,6 +11,8 @@ export class ScanPage extends BasePage {
     this.dismissHealthWarning = this.healthWarningToast.getByRole('button', { name: 'Dismiss', exact: true });
     this.healthWarning = page.locator('#library-scan-warning');
     this.terminalError = page.locator('#library-loader .on-page-alert--error');
+    // The menu row that opens the status page: the first row on a menu opened while the library is busy, else
+    // "Open Library Status Page". An open menu keeps its rows, so the row found is the row clicked.
     this.openStatusPage = page.locator('[data-status-action="go-to-scan-page"]:visible');
     this.title = page.locator(this.titleSelector);
     this.status = page.locator(this.statusSelector);

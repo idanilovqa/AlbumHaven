@@ -101,3 +101,28 @@ test('coverage.py is installed only by the weekly report, never by a gating job'
     .filter(name => /requirements-coverage|\bcoverage[=>]=|-m coverage\b/.test(read(path.join(workflows, name))));
   assert.deepEqual(users.filter(name => name !== 'coverage.yml'), []);
 });
+
+test('the coverage workflow starts by hand or on its schedule only, and judges nothing', () => {
+  const read = file => fs.readFileSync(path.join(repoRoot, file), 'utf8');
+  const workflow = read('.github/workflows/coverage.yml');
+  const triggers = /^on:\n((?: .*\n|\n)+)/m.exec(workflow.replaceAll('\r\n', '\n'))[1];
+  assert.deepEqual(triggers.match(/^ {2}\w+(?=:)/gm).map(name => name.trim()), ['workflow_dispatch', 'schedule']);
+  assert.match(workflow, /^permissions:\r?\n {2}contents: read\r?\n/m);
+  assert.doesNotMatch(workflow, /secrets\.|fail[-_]under|--fail-under/);
+  assert.doesNotMatch(`${read('tests/ci/coverage.ini')}${read('requirements-coverage.txt')}`, /fail_under/);
+});
+
+test('the Python measurement combines the data of every pytest worker and shard, with the tests PR Gates runs', () => {
+  const read = file => fs.readFileSync(path.join(repoRoot, file), 'utf8');
+  const workflow = read('.github/workflows/coverage.yml');
+  assert.match(read('requirements-coverage.txt'), /^pytest-cov==\d/m);
+  for (const file of ['requirements.txt', 'requirements-runtime.txt']) assert.doesNotMatch(read(file), /^pytest-cov\b/m);
+  // pytest-cov gives each pytest-xdist worker a data file of its own; `parallel` keeps them apart.
+  assert.match(read('tests/ci/coverage.ini'), /^parallel = true$/m);
+  assert.match(workflow, /python -m pytest .*-n \$env:PYTEST_WORKERS --dist worksteal .*--cov --cov-config=tests\/ci\/coverage\.ini --cov-report= /);
+  assert.match(workflow, /ALBUM_HAVEN_PYTEST_SHARD: \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/);
+  assert.match(workflow, /python -m coverage combine --rcfile=tests\/ci\/coverage\.ini /);
+  // The per-test data stays a one-day hand-off between jobs; the kept report holds only summaries.
+  assert.match(workflow, /name: python-coverage-data-\$\{\{ matrix\.shard \}\}\r?\n(?: {10}.*\r?\n)*? {10}retention-days: 1\r?\n/);
+  assert.match(workflow, /scripts\/ci\/python_test_contexts\.py --data /);
+});

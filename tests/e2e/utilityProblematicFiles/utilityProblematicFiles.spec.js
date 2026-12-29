@@ -1,5 +1,6 @@
 import { assertCompactProblematicSummary } from '../helpers/problematicPayloadEvidence.js';
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 import { setProblematicCompleteListHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
@@ -25,12 +26,14 @@ import {
   partitionProblematicFilesRuntimeLogs,
   performanceTimingBudget,
   readCompletedResponseDurationMs,
+  slowestTimingOutcome,
   summarizeProblematicFilesDiagnostics,
 } from '../helpers/index.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-UTIL-PROBLEMS-010';
 const READY_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.readyMs'));
+const BOUNDED_RESPONSE_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.boundedResponseMs'));
 const READY_TARGET_MS = READY_BUDGET.targetMaximum;
 const READY_GRACE_MS = READY_BUDGET.graceMs;
 const SUMMARY_PATHNAME = '/utilities/problematic-files';
@@ -41,9 +44,9 @@ const NOTHING_WORD = 'attt';
 const PAGE_SIZE = 50;
 const LIBRARY_ROWS = 706;
 const QUIET_MS = 2000;
-const SEARCH_BUDGET = Object.freeze(performanceTimingBudget('utility-problematic-files-isolated-postgres.searchReadyMs'));
+const SEARCH_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.searchReadyMs'));
 const REENTER_BUDGET = Object.freeze(performanceTimingBudget(
-  'utility-problematic-files-isolated-postgres.problematicCachedReenterMs',
+  'problematic-files-focused.cachedReenterMs',
 ));
 // Album-level problems have no track to name; every other type names its tracks and their values (BUGFIX-30).
 const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Album not found']);
@@ -138,10 +141,11 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
     await stepLogger.step('Measure a newly selected populated detail independently', async () => {
       const detailLoads = await utilityProblematicFilesActions.startDetailLoadObservation();
-      const startedAt = performance.now();
+      const startedAt = startClock();
       const selected = await utilityProblematicFilesActions.selectListItemByIndex(1);
       const selectedDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       detailReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
+      await stopClock();
       // Owner: one click loads and shows its album's detail once, and it stays (no second load or render
       // when later list pages arrive).
       const { detailRequests, detailContentRenders } = await detailLoads.finish();
@@ -216,7 +220,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         timeout: 120000,
         intervals: [500, 1000, 2000],
       }).toContain('Album not found');
-      const startedAt = performance.now();
+      const startedAt = startClock();
       await utilityProblematicFilesActions.applySingleProblemFilter('Album not found');
       try {
         await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
@@ -229,6 +233,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const missingSelection = await utilityProblematicFilesActions.selectListItemByIndex(0);
       const missingDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       missingAlbumReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
+      await stopClock();
       expect(missingDetail.problemReasons).toContain('Album not found');
 
       const activeBefore = await utilityProblematicFilesActions.readActiveListItem();
@@ -334,6 +339,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       viewDataSource: summary.view_data_source,
     };
     problematicFilesFocusedLocalReport.setMetricsPayload(focusedMetrics);
+    const boundedResponseOutcome = evaluateTimingBudget(focusedMetrics.boundedResponseMs, BOUNDED_RESPONSE_BUDGET);
 
     await stepLogger.step('Verify runtime failures are clean or authenticated intentional cover cancellations', async () => {
       const runtimePartition = partitionProblematicFilesRuntimeLogs(
@@ -349,26 +355,27 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         selectedContract: READY_BUDGET.contractName,
         functionalChecksComplete: true,
         nonTimingChecksComplete: true,
-        expectedMetricIds: [READY_BUDGET.metricId],
-        results: [{
-          key: 'readyMs',
-          metricId: READY_BUDGET.metricId,
-          contractName: READY_BUDGET.contractName,
+        expectedMetricIds: [READY_BUDGET.metricId, BOUNDED_RESPONSE_BUDGET.metricId],
+        results: [['readyMs', readinessOutcome], ['boundedResponseMs', boundedResponseOutcome]].map(([key, outcome]) => ({
+          key,
+          metricId: outcome.metricId,
+          contractName: outcome.contractName,
           units: 'ms',
-          actual: readyMs,
-          targetMaximum: READY_BUDGET.targetMaximum,
-          graceMs: READY_BUDGET.graceMs,
-          hardCeiling: READY_BUDGET.hardCeiling,
-          allowedMaximum: READY_BUDGET.hardCeiling,
-          performanceStatus: readinessOutcome.status,
-          passed: readinessOutcome.passed,
-        }],
+          actual: outcome.actualMs,
+          targetMaximum: outcome.targetMaximum,
+          graceMs: outcome.graceMs,
+          hardCeiling: outcome.hardCeiling,
+          allowedMaximum: outcome.hardCeiling,
+          performanceStatus: outcome.status,
+          passed: outcome.passed,
+        })),
       },
     });
     // Timing verdicts follow the retained metrics so a hard failure keeps its evidence.
     expectTimingBudgetOutcome(expect, readinessOutcome, 'Problematic Files populated detail readiness');
     expectTimingBudgetOutcome(expect, detailReadinessOutcome, 'Problematic Files selected detail readiness');
     expectTimingBudgetOutcome(expect, missingAlbumReadinessOutcome, 'Problematic Files Missing Albums readiness');
+    expectTimingBudgetOutcome(expect, boundedResponseOutcome, 'Problematic Files first page response');
   });
 
   test('Problematic Files paints its bounded first page before the complete tree and keeps the filter icon stable', async ({
@@ -396,7 +403,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
     try {
       await settingsModalAppBarActions.prepareToOpenSettings();
-      const firstPageStartedAt = performance.now();
+      const firstPageStartedAt = startClock();
       const boundedResponse = page.waitForResponse((response) => {
         const url = new URL(response.url());
         return url.pathname === SUMMARY_PATHNAME && url.searchParams.has('limit');
@@ -405,6 +412,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await boundedResponse;
       await utilityProblematicFilesActions.waitForFirstVisible({ timeout: 120000 });
       const firstPageReadiness = evaluateTimingBudget(performance.now() - firstPageStartedAt, READY_BUDGET);
+      await stopClock();
       await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
       expectTimingBudgetOutcome(expect, firstPageReadiness, 'Problematic Files first populated page readiness');
       expect(
@@ -531,6 +539,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
   test('FTC-UTIL-PROBLEMS-016 search before the complete list and paging and filters stay complete and bounded and Rules re-entry reloads nothing', async ({
     galleryActions,
     page,
+    problematicFilesSearchLocalReport,
     settingsModalAppBarActions,
     stepLogger,
     utilityProblematicFilesActions,
@@ -585,10 +594,11 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await stepLogger.step('An off-page word shows all its albums at once, never a part and never "Nothing found"', async () => {
         const expected = rowsShowingWord(inventory, words.offPage).map((item) => item.key);
         const frames = await startProblematicFrameRecorder(tab);
-        const startedAt = performance.now();
+        const startedAt = startClock();
         await utilityProblematicFilesActions.search(words.offPage);
         await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
         timings.push(['cold off-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         offPageResults = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key);
         const recorded = (await frames.finish()).filter((frame) => frame.search === words.offPage);
         expect(offPageResults).toEqual(expect.arrayContaining(expected));
@@ -606,19 +616,21 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('The same search again shows the same albums, fast', async () => {
         await utilityProblematicFilesActions.clearSearch();
-        const startedAt = performance.now();
+        const startedAt = startClock();
         await utilityProblematicFilesActions.search(words.offPage);
         await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
         timings.push(['repeat off-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         expect((await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key)).toEqual(offPageResults);
       });
 
       await stepLogger.step('"attt" says "Nothing found." and stops asking', async () => {
         const frames = await startProblematicFrameRecorder(tab);
-        const startedAt = performance.now();
+        const startedAt = startClock();
         await utilityProblematicFilesActions.search(NOTHING_WORD);
         await utilityProblematicFilesActions.waitForNoSearchResults(NOTHING_WORD);
         timings.push(['no-match search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         const quiet = recordProblematicRequests(page, PROBLEMATIC_PATHS);
         await page.waitForTimeout(QUIET_MS);
         const { summary, detail } = quiet.stop();
@@ -733,10 +745,11 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('A word more than one page of albums show lists all of them as the list scrolls', async () => {
         const expected = rowsShowingWord(inventory, words.manyPages).map((item) => item.key);
-        const startedAt = performance.now();
+        const startedAt = startClock();
         await utilityProblematicFilesActions.search(words.manyPages);
         await utilityProblematicFilesActions.waitForSearchResults(words.manyPages);
         timings.push(['many-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         expect(await utilityProblematicFilesActions.scrollListToEnd({ timeout: 120000 })).toBeGreaterThan(PAGE_SIZE);
         const results = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 }))
           .map((item) => item.key);
@@ -769,6 +782,15 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     } finally {
       await setProblematicCompleteListHeld(testInfo, false);
     }
+    // One row a measure, its slowest value, retained before the verdicts so a hard failure keeps its evidence.
+    const slowestSearch = slowestTimingOutcome(timings, SEARCH_BUDGET);
+    const slowestReenter = slowestTimingOutcome(timings, REENTER_BUDGET);
+    problematicFilesSearchLocalReport.setMetricsPayload({
+      slowestSearchMs: slowestSearch.actualMs, slowestReenterMs: slowestReenter.actualMs,
+    });
+    problematicFilesSearchLocalReport.recordTerminalTimingOutcome(SEARCH_BUDGET.metricId, 'searchReadyMs', slowestSearch);
+    problematicFilesSearchLocalReport.recordTerminalTimingOutcome(REENTER_BUDGET.metricId, 'cachedReenterMs', slowestReenter);
+    problematicFilesSearchLocalReport.recordContractCompletion();
     for (const [label, outcome] of timings) expectTimingBudgetOutcome(expect, outcome, `Problematic Files ${label}`);
   });
 });

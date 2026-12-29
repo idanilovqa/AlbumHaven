@@ -45,53 +45,164 @@ test('each job starts in its definition\'s wave; a split job fills wave one long
       if (own) assert.equal(job.runsIn, index + 1 === own.wave ? job.definition : own.copy, job.id);
     }
   }
-  // 24 functional, two Android build and one image job leave nine of wave one's 36 slots to the 13 split units.
+  // The fixed jobs of wave one take their slots first; the split units, longest first, fill the rest of its 36.
   assert.equal(waves[0].length, model.FIRST_WAVE);
   const split = (wave) => wave.filter((job) => ciWaves.WAVES.split[job.definition]);
-  assert.equal(split(waves[0]).length, model.FIRST_WAVE - 27);
+  const fixedFirst = jobs.filter((job) => !ciWaves.WAVES.split[job.definition] && ciWaves.DEFINITION_WAVES[job.definition] === 1);
+  assert.ok(fixedFirst.length > 0 && fixedFirst.every((job) => waves[0].includes(job)));
+  assert.equal(split(waves[0]).length, model.FIRST_WAVE - fixedFirst.length);
   const shortestFirst = Math.min(...split(waves[0]).map((job) => job.minutes));
   assert.ok([...split(waves[1]), ...split(waves[2])].every((job) => job.minutes <= shortestFirst));
-  // Each unit is in exactly one list of its job, an instrumentation leg in the order of android-connected-jobs.json.
+  // Python, functional, phone and Android unit jobs are split too: their units go by time like the others'.
+  assert.deepEqual(Object.keys(ciWaves.WAVES.split).sort(), ['e2e_functional', 'e2e_mobile', 'e2e_performance_ci',
+    'test_android', 'test_android_instrumentation', 'test_python']);
+  // Each unit is in exactly one list of its job; units this file or another lists keep that list's order.
   const lists = model.splitLists(waves);
-  assert.deepEqual([...lists.e2e_performance_ci, ...lists.e2e_performance_ci_wave3].sort(), jobs.filter((job) => job.suite === 'performance').map((job) => job.unit).sort());
-  const legs = ciWaves.unitsOf('test_android_instrumentation').map((leg) => leg.job);
-  const instrumentation = [...lists.test_android_instrumentation, ...lists.test_android_instrumentation_wave2];
-  assert.deepEqual([...instrumentation].sort(), [...legs].sort());
-  for (const definition of ciWaves.definitionsOf('test_android_instrumentation')) {
-    assert.deepEqual(lists[definition], legs.filter((leg) => lists[definition].includes(leg)));
+  for (const [original, { copy }] of Object.entries(ciWaves.WAVES.split)) {
+    const own = jobs.filter((job) => job.definition === original).map((job) => String(job.unit)).sort();
+    // This plan has no phone jobs; every other split definition has units.
+    assert.ok(own.length > 0 || original === 'e2e_mobile', original);
+    assert.deepEqual([...lists[original], ...lists[copy]].map(String).sort(), own, original);
+    const order = ciWaves.unitsOf(original)?.map(ciWaves.unitName);
+    for (const definition of order ? [original, copy] : []) {
+      assert.deepEqual(lists[definition], order.filter((unit) => lists[definition].includes(unit)), definition);
+    }
   }
   // With room for all of them, every split unit runs in wave one and the copies have nothing.
-  const roomy = model.splitLists(model.wavesOf(model.runJobs(withPerformance(planAt(1800), 2))));
-  assert.deepEqual([roomy.e2e_performance_ci_wave3, roomy.test_android_instrumentation_wave2], [[], []]);
+  const roomy = model.splitLists(model.wavesOf(model.runJobs(withPerformance(planAt(5400), 2))));
+  assert.deepEqual(ciWaves.copies().map((copy) => roomy[copy]), ciWaves.copies().map(() => []));
 });
 
-// The review_scope outputs of the lists (plan-ci.cjs wave-lists): the plan decides them, the performance list keeps only
-// the shards the run still runs, an instrumentation leg goes as the matrix takes it, and without the plan's lists every
-// unit runs in its original's wave.
+// The run model names the unit each unplanned split job runs, so the planner can place it: a Python shard by its
+// number, an Android unit leg by its leg, each exactly once.
+test('every unplanned job of a split definition names its unit, and each unit has one job', () => {
+  const unplanned = Object.values(require('../../tests/ci/ci-run-model.json').unplannedJobs);
+  for (const original of Object.keys(ciWaves.WAVES.split).filter((definition) => ciWaves.unitsOf(definition))) {
+    const named = unplanned.filter((job) => job.definition === original).map((job) => job.unit);
+    assert.deepEqual([...named].sort(), ciWaves.unitsOf(original).map(ciWaves.unitName).sort(), original);
+  }
+});
+
+// An unplanned job is placed by its slowest sample: a long job started in a later wave ends the run late, a short one
+// started early costs a slot for a while. The samples are kept by hand, so the last recorded run checks them: a job
+// that took far longer there than the model's slowest sample (over a minute and over a fifth) fails here by name.
+test('no unplanned job is placed by minutes far below the last recorded run', () => {
+  const { unplannedJobs, lastRecordedRun } = require('../../tests/ci/ci-run-model.json');
+  assert.deepEqual(Object.keys(lastRecordedRun.minutes).sort(), Object.keys(unplannedJobs).sort());
+  const placed = Object.fromEntries(model.runJobs(planAt(780)).filter((job) => !job.planned).map((job) => [job.id, job.minutes]));
+  const stale = Object.entries(lastRecordedRun.minutes)
+    .filter(([id, recorded]) => recorded - placed[id] > Math.max(1, recorded / 5))
+    .map(([id, recorded]) => `${id}: placed by ${placed[id]} min, run ${lastRecordedRun.run} took ${recorded}`);
+  assert.deepEqual(stale, []);
+  for (const [id, { minutes }] of Object.entries(unplannedJobs)) assert.equal(placed[id], Math.max(...minutes), id);
+});
+
+// The measured source: the CI Times store's job minutes (ci-times.cjs mergeJobMinutes), which every run's job list
+// keeps current. The checked-in minutes above are only the fallback for a job the store has no sample of.
+test('an unplanned job is placed by the store\'s measured minutes when the store has them, else by the checked-in ones', () => {
+  const { unplannedJobs } = require('../../tests/ci/ci-run-model.json');
+  const plan = { ...planAt(780), times: { source: 'store', jobMinutes: { 'Python Tests: 1/8': [21.5, 19], 'Python Tests: 2/8': [3.1] } } };
+  const placed = Object.fromEntries(model.runJobs(plan).filter((job) => !job.planned).map((job) => [job.id, job]));
+  assert.equal(placed['Python Tests: 1/8'].minutes, 21.5);
+  assert.deepEqual(placed['Python Tests: 1/8'].samples, [21.5, 19]);
+  assert.equal(placed['Python Tests: 2/8'].minutes, 3.1);
+  assert.equal(placed['Python Tests: 3/8'].minutes, Math.max(...unplannedJobs['Python Tests: 3/8'].minutes));
+  // A job the model does not name is not added, and the prediction names how many jobs each source placed.
+  const predicted = model.predictRun({ ...plan, times: { ...plan.times, jobMinutes: { ...plan.times.jobMinutes, 'Some Other Job': [99] } } });
+  assert.deepEqual(predicted.unplannedPlacedBy, { store: 2, fallback: Object.keys(unplannedJobs).length - 2 });
+  assert.equal(model.predictRun(planAt(780)).unplannedPlacedBy.store, 0);
+  // The slowest job measured long is in wave one, whatever the checked-in minutes say.
+  assert.ok(predicted.waves[0].includes('Python Tests: 1/8'));
+});
+
+test('the CI Times job hands the merge this run\'s job list and, on main, the reused run\'s', () => {
+  const workflow = readPrGates();
+  const merge = workflow.slice(workflow.indexOf('- name: Merge the measured times'), workflow.indexOf('- name: Save the measured times'));
+  assert.match(merge, /--run-jobs "\$RUNNER_TEMP\/ci-run-jobs\.jsonl"/);
+  assert.match(merge, /--reused-run-jobs "\$RUNNER_TEMP\/ci-reused-run-jobs\.jsonl"/);
+  assert.match(merge, /--claimed-run "\$CLAIMED_RUN"/);
+  assert.match(merge, /CLAIMED_RUN: \$\{\{ steps\.reused\.outputs\.claimed_run \}\}/);
+  const list = workflow.slice(workflow.indexOf("- name: List the reused run's jobs"), workflow.indexOf('- name: Merge the measured times'));
+  assert.match(list, /if: \$\{\{ steps\.reused\.outputs\.claimed_run != '' \}\}/);
+  assert.match(list, /continue-on-error: true/);
+  assert.match(list, /actions\/runs\/\$CLAIMED_RUN\/jobs\?per_page=100"\s+--jq '\.jobs\[\] \| \{name, created_at, started_at, completed_at, conclusion\}' > "\$RUNNER_TEMP\/ci-reused-run-jobs\.jsonl"/);
+});
+
+// The review_scope outputs of the lists (plan-ci.cjs wave-lists): the plan decides them, a list whose units a run input
+// holds keeps only the units the run still runs, each unit goes as the matrix takes it, and without the plan's lists
+// every unit runs in its original's wave.
+const functionalJob = (name) => ({ name, lanes: [`${name}-lane`] });
+const runUnits = (performance) => ({
+  performanceRunShards: performance, functionalJobs: ['f1', 'f2', 'f3'].map(functionalJob), mobileShards: ['1', '2', '3'],
+});
+function listsPlan() {
+  const legs = ciWaves.unitsOf('test_android_instrumentation');
+  return { run: { lists: {
+    e2e_performance_ci: ['p1', 'p2'], e2e_performance_ci_wave3: ['p3'],
+    test_android_instrumentation: [legs[1].job], test_android_instrumentation_wave2: legs.filter((_, index) => index !== 1).map((leg) => leg.job),
+    test_python: ['6'], test_python_wave2: ['1', '2', '3', '4', '5', '7', '8'],
+    e2e_functional: ['f1', 'f3'], e2e_functional_wave2: ['f2'],
+    e2e_mobile: ['3', '2', '1'], e2e_mobile_wave2: [],
+    test_android: [], test_android_wave2: ['build', 'sandbox-unit-tests'],
+  } } };
+}
+const parsed = (outputs) => Object.fromEntries(Object.entries(outputs).map(([key, value]) => [key, JSON.parse(value)]));
+
 test('the wave lists the jobs read come from the plan alone, and an empty one stays an empty list', () => {
   const { waveListOutputs } = require('../../scripts/ci/plan-ci.cjs');
   const legs = ciWaves.unitsOf('test_android_instrumentation');
-  const plan = { run: { lists: {
-    e2e_performance_ci: ['p1', 'p2'], e2e_performance_ci_wave3: ['p3'],
-    test_android_instrumentation: [legs[1].job], test_android_instrumentation_wave2: legs.filter((_, index) => index !== 1).map((leg) => leg.job),
-  } } };
-  const outputs = waveListOutputs(plan, { performanceRun: ['p1', 'p3'] });
-  assert.deepEqual(Object.fromEntries(Object.entries(outputs).map(([key, value]) => [key, JSON.parse(value)])), {
+  const androidUnits = ciWaves.unitsOf('test_android');
+  const plan = listsPlan();
+  // Main reuses p2 and f3: their lists drop them.
+  const outputs = waveListOutputs(plan, { runUnits: { ...runUnits(['p1', 'p3']), functionalJobs: ['f1', 'f2'].map(functionalJob) } });
+  assert.deepEqual(parsed(outputs), {
     e2e_performance_ci_wave1_json: ['p1'], e2e_performance_ci_wave3_json: ['p3'],
     test_android_instrumentation_wave1_json: [legs[1]], test_android_instrumentation_wave2_json: legs.filter((_, index) => index !== 1),
+    test_python_wave1_json: [6], test_python_wave2_json: [1, 2, 3, 4, 5, 7, 8],
+    e2e_functional_wave1_json: [functionalJob('f1')], e2e_functional_wave2_json: [functionalJob('f2')],
+    e2e_mobile_wave1_json: ['3', '2', '1'], e2e_mobile_wave2_json: [],
+    test_android_wave1_json: [], test_android_wave2_json: androidUnits,
   });
-  assert.equal(waveListOutputs(plan, { performanceRun: ['p1', 'p2'] }).e2e_performance_ci_wave3_json, '[]');
+  assert.equal(waveListOutputs(plan, { runUnits: runUnits(['p1', 'p2']) }).e2e_performance_ci_wave3_json, '[]');
   // Without the plan's lists, or with the copies turned off (CI_WAVE_COPIES=off), the originals run everything.
-  const off = waveListOutputs(plan, { performanceRun: ['p1', 'p2', 'p3'], copies: 'off' });
-  assert.deepEqual([off.e2e_performance_ci_wave1_json, off.e2e_performance_ci_wave3_json, off.test_android_instrumentation_wave2_json],
-    ['["p1","p2","p3"]', '[]', '[]']);
-  assert.throws(() => waveListOutputs(plan, { performanceRun: [], copies: 'no' }), /CI_WAVE_COPIES must be empty or off, not no/);
+  const off = parsed(waveListOutputs(plan, { runUnits: runUnits(['p1', 'p2', 'p3']), copies: 'off' }));
+  const everything = {
+    e2e_performance_ci_wave1_json: ['p1', 'p2', 'p3'], test_android_instrumentation_wave1_json: legs,
+    test_python_wave1_json: [1, 2, 3, 4, 5, 6, 7, 8], e2e_functional_wave1_json: ['f1', 'f2', 'f3'].map(functionalJob),
+    e2e_mobile_wave1_json: ['1', '2', '3'], test_android_wave1_json: androidUnits,
+  };
+  const copiesEmpty = Object.fromEntries(ciWaves.copies().map((copy) => [ciWaves.listOutput(copy), []]));
+  assert.deepEqual(off, { ...everything, ...copiesEmpty });
+  assert.throws(() => waveListOutputs(plan, { runUnits: runUnits([]), copies: 'no' }), /CI_WAVE_COPIES must be empty or off, not no/);
   for (const without of [null, { jobs: [] }]) {
-    assert.deepEqual(waveListOutputs(without, { performanceRun: ['p1'] }), {
-      e2e_performance_ci_wave1_json: '["p1"]', e2e_performance_ci_wave3_json: '[]',
-      test_android_instrumentation_wave1_json: JSON.stringify(legs), test_android_instrumentation_wave2_json: '[]',
-    });
+    assert.deepEqual(parsed(waveListOutputs(without, { runUnits: runUnits(['p1', 'p2', 'p3']) })), { ...everything, ...copiesEmpty });
   }
+});
+
+// The planner places every unit by its time; a unit the plan put in no wave, or in both, stops the lists by its name.
+test('a unit the plan puts in no wave or in both waves is an error that names it', () => {
+  const { waveListOutputs } = require('../../scripts/ci/plan-ci.cjs');
+  const missing = listsPlan();
+  missing.run.lists.test_python_wave2 = missing.run.lists.test_python_wave2.filter((unit) => unit !== '7');
+  assert.throws(() => waveListOutputs(missing, { runUnits: runUnits(['p1', 'p2', 'p3']) }), /^Error: test_python's unit 7 is in no wave of the plan$/);
+  const twice = listsPlan();
+  twice.run.lists.e2e_functional_wave2.push('f1');
+  assert.throws(() => waveListOutputs(twice, { runUnits: runUnits(['p1', 'p2', 'p3']) }), /^Error: e2e_functional's unit f1 is in both waves of the plan$/);
+  const leg = listsPlan();
+  leg.run.lists.test_android_wave2 = ['build'];
+  assert.throws(() => waveListOutputs(leg, { runUnits: runUnits(['p1', 'p2', 'p3']) }), /test_android's unit sandbox-unit-tests is in no wave/);
+  // A plan made before a job was split holds no list for it or its copy: its units all run in the original's wave.
+  const older = listsPlan();
+  delete older.run.lists.test_python;
+  delete older.run.lists.test_python_wave2;
+  const fromOlder = parsed(waveListOutputs(older, { runUnits: runUnits(['p1', 'p2', 'p3']) }));
+  assert.deepEqual([fromOlder.test_python_wave1_json, fromOlder.test_python_wave2_json], [[1, 2, 3, 4, 5, 6, 7, 8], []]);
+  assert.deepEqual(fromOlder.e2e_functional_wave2_json, [functionalJob('f2')]);
+  // One list of the two is enough to hold the plan to it.
+  delete older.run.lists.e2e_functional_wave2;
+  assert.throws(() => waveListOutputs(older, { runUnits: runUnits(['p1', 'p2', 'p3']) }), /e2e_functional's unit f2 is in no wave of the plan/);
+  // A run input that is missing is an error too, not an empty job.
+  assert.throws(() => waveListOutputs(listsPlan(), { runUnits: { performanceRunShards: [] } }), /wave-lists needs the run's functionalJobs for e2e_functional/);
 });
 
 test('review_scope writes the lists even when the run made no plan', () => {
@@ -102,11 +213,21 @@ test('review_scope writes the lists even when the run made no plan', () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'wave-lists-'));
   const output = path.join(folder, 'github-output');
   execFileSync(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'ci', 'plan-ci.cjs'), 'wave-lists',
-    '--plan', path.join(folder, 'missing.json'), '--performance-run', '["scan-library"]', '--github-output', output]);
+    '--plan', path.join(folder, 'missing.json'), '--performance-run', '["scan-library"]',
+    '--functional-jobs-run', '[{"name":"functional-job-1","lanes":["a"]}]', '--mobile-shards', '["1"]', '--github-output', output]);
   const lines = fs.readFileSync(output, 'utf8').trim().split('\n');
   const split = Object.keys(ciWaves.WAVES.split).flatMap(ciWaves.definitionsOf);
   assert.deepEqual(lines.map((line) => line.split('=')[0]).sort(), split.map(ciWaves.listOutput).sort());
   assert.ok(lines.includes('e2e_performance_ci_wave1_json=["scan-library"]') && lines.includes('e2e_performance_ci_wave3_json=[]'));
+  assert.ok(lines.includes('e2e_functional_wave1_json=[{"name":"functional-job-1","lanes":["a"]}]') && lines.includes('e2e_mobile_wave1_json=["1"]'));
+  assert.ok(lines.includes('test_python_wave1_json=[1,2,3,4,5,6,7,8]') && lines.includes('test_python_wave2_json=[]'));
+  // review_scope hands the step every run input the lists are cut to.
+  const workflow = readPrGates().replace(/\r\n/g, '\n');
+  const step = workflow.slice(workflow.indexOf('- name: Split the plan\'s units over the waves\n')).split('\n      - name: ', 1)[0];
+  for (const flag of ['--performance-run "$PERFORMANCE_RUN_JSON"', '--functional-jobs-run "$FUNCTIONAL_RUN_JSON"', '--mobile-shards "$MOBILE_SHARDS_JSON"']) {
+    assert.ok(step.includes(flag), flag);
+  }
+  assert.match(step, /FUNCTIONAL_RUN_JSON: \$\{\{ steps\.reuse\.outputs\.functional_jobs_run_json \|\| steps\.plan\.outputs\.functional_jobs_json \|\| '\[\]' \}\}/);
   fs.rmSync(folder, { recursive: true, force: true });
 });
 
@@ -119,7 +240,9 @@ test('a fallback plan is set to the reference machine by the fallback level; a s
 
 test('the rule takes the shortest whole-run p90 among the targets whose slowest functional job stays within 17.5 min', () => {
   assert.equal(model.MODEL.slowestFunctionalP90Seconds, 1050);
-  const chosen = model.chooseFunctionalTarget((target) => planAt(target));
+  // From 10 min on, so that the made-up plans reach both sides of the limit.
+  const chosen = model.chooseFunctionalTarget((target) => planAt(target),
+    { ...model.MODEL, functionalTargets: { ...model.MODEL.functionalTargets, fromSeconds: 600 } });
   const limit = model.MODEL.slowestFunctionalP90Seconds / 60;
   const within = chosen.candidates.filter((candidate) => candidate.slowestFunctionalP90Minutes <= limit);
   assert.ok(within.length > 0 && within.length < chosen.candidates.length, 'some targets pass the limit and some do not');
@@ -131,11 +254,11 @@ test('the rule takes the shortest whole-run p90 among the targets whose slowest 
 // Run 51303958530: with the times of 51282626774 the functional suite needed more than 60 shared lanes at 10 min, and
 // that one candidate stopped the whole plan. A target that cannot be planned is now named, never chosen.
 test('a functional target that cannot be planned is skipped and named; with none plannable the plan fails', () => {
-  const chosen = model.chooseFunctionalTarget((target) => (target === 600 ? null : planAt(target)));
-  assert.deepEqual(chosen.candidates.find((candidate) => candidate.targetSeconds === 600), { targetSeconds: 600, unplannable: true });
-  assert.notEqual(chosen.targetSeconds, 600);
-  assert.equal(chosen.candidates.length, (1080 - 600) / 60 + 1, 'every target stays a candidate row');
-  assert.throws(() => model.chooseFunctionalTarget(() => null), /^Error: functional cannot be planned at any target from 10 to 18 min$/);
+  const chosen = model.chooseFunctionalTarget((target) => (target === 900 ? null : planAt(target)));
+  assert.deepEqual(chosen.candidates.find((candidate) => candidate.targetSeconds === 900), { targetSeconds: 900, unplannable: true });
+  assert.notEqual(chosen.targetSeconds, 900);
+  assert.equal(chosen.candidates.length, (1080 - 900) / 60 + 1, 'every target stays a candidate row');
+  assert.throws(() => model.chooseFunctionalTarget(() => null), /^Error: functional cannot be planned at any target from 15 to 18 min$/);
 
   const { planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
   const ciTimes = require('../../scripts/ci/ci-times.cjs');

@@ -135,11 +135,16 @@ def _start_library_warmup(
         if freeze_startup_objects is None or stop_requested.is_set():
             return
         try:
-            runtime.logger.info("Start-up objects frozen for garbage collection: %s", freeze_startup_objects())
+            began = time.perf_counter()
+            frozen = freeze_startup_objects()
+            runtime.logger.info(
+                "Start-up objects frozen for garbage collection: %s elapsed_ms=%d", frozen, (time.perf_counter() - began) * 1000)
         except Exception:
             runtime.logger.exception("Freezing start-up objects failed.")
 
     def warm_library_state() -> None:
+        # This thread starts before "ready" is logged: its own start shows how long each of its phases took.
+        _startup_timing(runtime.logger, "warmup-started")
         try:
             if postgres_authoritative:
                 if recover_persistence is not None:
@@ -351,6 +356,9 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.cover_references import CoverReferenceStore
     from music_app.services.track_references import TrackReferenceStore
     from music_app.services.private_route_boundary import install_private_route_boundary
+    from music_app.services.request_shape_guard import RequestShapeGuard
+    from music_app.services.response_protection import ResponseProtection
+    from music_app.services.route_templates import describe_endpoints
     from music_app.services.http_compression import JsonGzipMiddleware
     from music_app.services.compressed_static_files import (
         CompressedStaticFiles,
@@ -429,8 +437,8 @@ def _configure_asgi_app(app, runtime) -> None:
     @app.middleware("http")
     async def require_runtime_javascript_revalidation(request, call_next):
         if (
-            not request.url.path.startswith("/static/")
-            and request.url.path != "/status"
+            not request.scope["path"].startswith("/static/")
+            and request.scope["path"] != "/status"
         ):
             cover_preview_backfill = getattr(
                 app.state,
@@ -440,7 +448,7 @@ def _configure_asgi_app(app, runtime) -> None:
             if cover_preview_backfill is not None:
                 cover_preview_backfill.note_foreground_activity()
             local_cover_inventory = getattr(app.state, "local_cover_inventory", None)
-            if local_cover_inventory is not None and request.url.path not in {
+            if local_cover_inventory is not None and request.scope["path"] not in {
                 "/utilities/cover-lookup/tasks", "/utilities/cover-lookup/tasks/counts",
                 # An open lookup asks this every 3 seconds: counted as activity, it would hold back for good the
                 # re-read of the changed folder it waits for.
@@ -450,7 +458,7 @@ def _configure_asgi_app(app, runtime) -> None:
         response = await call_next(request)
         # Reads of /static/ are answered by StaticAssetFastPath before this middleware.
         cache_control = runtime_asset_cache_control(
-            request.url.path,
+            request.scope["path"],
             response.status_code,
             request.scope.get("query_string", b""),
             app.state.runtime_asset_version,
@@ -479,6 +487,8 @@ def _configure_asgi_app(app, runtime) -> None:
     )
     # Around everything: background warm-up steps aside from a request's arrival until its response starts.
     app.add_middleware(foreground_requests.ForegroundRequestMiddleware)
+    app.add_middleware(ResponseProtection, hsts_seconds=lambda: app.state.config.get("ALBUM_HAVEN_HSTS_SECONDS") or 0)
+    app.add_middleware(RequestShapeGuard)
     app.mount("/static", static_files, name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)
@@ -499,6 +509,7 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(playback_control_router)
     app.include_router(android_artifacts_router)
     app.include_router(download_links_router)
+    describe_endpoints(app)
 
 
 def create_asgi_app():
@@ -542,7 +553,7 @@ def create_asgi_app():
         start_background_refresh_for_state,
     )
     from music_app.services.musicbrainz_artist_attention_backfill import MusicBrainzArtistAttentionBackfill
-    from music_app.services.musicbrainz_artist_sync import MusicBrainzArtistSync
+    from music_app.services.musicbrainz_artist_sync import ArtistSyncWake, MusicBrainzArtistSync
     from music_app.services.musicbrainz_enrichment import MusicBrainzEnrichmentScheduler
     from music_app.services.musicbrainz_enrichment_api import (
         build_musicbrainz_enrichment_api_service,
@@ -690,6 +701,10 @@ def create_asgi_app():
 
             # Slice 4: the worker runs library scans; web queues them and shows the fields the worker announces.
             runtime.library_state[SCAN_RUNS_IN_WORKER_KEY] = WorkerScanControl(runtime.config, runtime.logger)
+            from music_app.services.worker_library import COVERS_RUN_IN_WORKER_KEY, WorkerCoverControl
+
+            # Slice 4 part 2: cover runs work on the worker's library state; web queues their start and stop.
+            runtime.library_state[COVERS_RUN_IN_WORKER_KEY] = WorkerCoverControl(runtime.config)
         # Case 64: the Loose Tracks store's start-up owner (a build only when start-up preparation needs it).
         from music_app.services.loose_track_store import LooseTrackStoreOwner
 
@@ -739,6 +754,12 @@ def create_asgi_app():
         if web_hosts_background:
             _app.state.cover_provider_cache_pruner.start()
         configure_stream_map_store(runtime.config)
+        from music_app.services.lastfm_postgres import LastfmPostgresAdapter
+
+        try:
+            await run_in_threadpool(LastfmPostgresAdapter(runtime.config).seal_saved_session_keys)
+        except Exception as error:
+            runtime.logger.error("Saved Last.fm session keys were not encrypted: %s", type(error).__name__)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
             runtime,
@@ -922,15 +943,19 @@ def create_asgi_app():
             start_musicbrainz_enrichment_worker(_app)
             if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
                 # Counts the artists older than the attention rows once (migration 0369), then stops.
-                _app.state.musicbrainz_attention_backfill = MusicBrainzArtistAttentionBackfill(
-                    runtime.config, logger=runtime.logger,
-                )
-                _app.state.musicbrainz_attention_backfill.start()
-                # The owner's MusicBrainz sync runs here in batches, never inside its request.
-                _app.state.musicbrainz_artist_sync = MusicBrainzArtistSync(
-                    MusicBrainzEnrichmentPostgresRepository(runtime.config), logger=runtime.logger,
-                )
-                _app.state.musicbrainz_artist_sync.start()
+                # Worker mode: the worker hosts both (music_app.worker.kinds); web only wakes the sync.
+                if web_hosts_background:
+                    _app.state.musicbrainz_attention_backfill = MusicBrainzArtistAttentionBackfill(
+                        runtime.config, logger=runtime.logger,
+                    )
+                    _app.state.musicbrainz_attention_backfill.start()
+                    # The owner's MusicBrainz sync runs here in batches, never inside its request.
+                    _app.state.musicbrainz_artist_sync = MusicBrainzArtistSync(
+                        MusicBrainzEnrichmentPostgresRepository(runtime.config), logger=runtime.logger,
+                    )
+                    _app.state.musicbrainz_artist_sync.start()
+                else:
+                    _app.state.musicbrainz_artist_sync_wake = ArtistSyncWake(runtime.config)
             if web_hosts_background:
                 start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
@@ -992,10 +1017,11 @@ def create_asgi_app():
         # cover replace/delete owner check reads matching albums by key.
         from music_app.services.ordered_cover_sources import OrderedCoverSourceIdentityOwner
 
-        _app.state.cover_source_identity = OrderedCoverSourceIdentityOwner(
-            runtime.config, progress=runtime.library_state.update, logger=runtime.logger,
-        )
-        _app.state.cover_source_identity.start()
+        if web_hosts_background:  # worker mode: the worker's covers lane hosts it and announces its progress
+            _app.state.cover_source_identity = OrderedCoverSourceIdentityOwner(
+                runtime.config, progress=runtime.library_state.update, logger=runtime.logger,
+            )
+            _app.state.cover_source_identity.start()
 
         _app.state.reconcile_library_root_changes = watch_host.reconcile_root_changes
         _app.state.library_watch_service = runtime.library_watch_service
@@ -1021,7 +1047,7 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT,
                 apply_inventory_revision_announcement,
             )
-            from music_app.services import library_scan_job, problematic_index
+            from music_app.services import library_scan_job, ordered_cover_sources, problematic_index, worker_library
             from music_app.services.library_watch_worker import web_watch_announcements
             from music_app.services.state import _CACHE_LOCK as state_cache_lock
             from music_app.worker import ROLES, build_runner
@@ -1036,11 +1062,15 @@ def create_asgi_app():
                                                      runtime.logger),
                 **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths,
                                           runtime.library_state),
+                **ordered_cover_sources.web_announcements(runtime.library_state),
+                **worker_library.web_announcements(runtime.library_state, state_cache_lock),
             }
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
                                       roles=ROLES if web_hosts_background else (), logger=runtime.logger,
-                                      announcements=announcements)
+                                      announcements=announcements,
+                                      status_check=None if web_hosts_background else library_scan_job.scan_status_check(
+                                          runtime.library_state, state_cache_lock, runtime.logger))
                 await run_in_threadpool(runner.start)
                 _app.state.background_runner = runner
             except Exception:

@@ -1,6 +1,6 @@
 const path = require('node:path');
+const { CHROME_LAUNCH_ARGS } = require('../../scripts/playwright-runtime-flags.cjs');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
-const { offscreenHeadlessArgs } = require('../../scripts/playwright-runtime-flags.cjs');
 
 const repositoryRoot = path.join(__dirname, '..', '..');
 const chromeExecutable = String(process.env.PLAYWRIGHT_CHROME_EXECUTABLE || '').trim();
@@ -11,7 +11,7 @@ const chromeExecutable = String(process.env.PLAYWRIGHT_CHROME_EXECUTABLE || '').
 test.use({
   launchOptions: {
     ...(chromeExecutable ? { executablePath: chromeExecutable } : {}),
-    args: ['--blink-settings=editingBehaviorType=0', ...offscreenHeadlessArgs()],
+    args: [...CHROME_LAUNCH_ARGS, '--blink-settings=editingBehaviorType=0'],
   },
 });
 

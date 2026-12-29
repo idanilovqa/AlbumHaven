@@ -1,5 +1,212 @@
 # Changelog
 
+## 0.12.235 - 2026-12-28
+
+- Gallery: when another gallery view is chosen while more albums are loading, the albums that were on their way are asked for again instead of staying away until the next scroll.
+
+## 0.12.234 - 2026-12-28
+
+- Covers: when automatic covers have been found, an open artist page or search reads only the changed albums' covers instead of loading the whole page again.
+- Covers: a cover the app found by itself while it looks through a music folder is no longer replaced by the older one, as long as the album's files have not changed.
+- While the app looks through a whole music folder for changes, saving no longer waits for minutes. A tag save in that folder can still wait for some seconds.
+- Looking through a whole music folder for changes takes less than half the time when little has changed.
+- Problematic Files: the list keeps its place after a repair.
+- Phone: the menu icon and the back arrow stand level with the title.
+- Settings: while the list of problematic files loads, album preloads that have not been sent yet wait for it. A click on an album never waits.
+
+## 0.12.233 - 2026-12-27
+
+- Android: when you come back to the app after music played in the background, the player shows the current song and time at once. Before, it ran through every song and position played in the meantime. If the album has ended, its last song stands there as finished.
+- If the app could not reach its database right after a start, it stopped looking for changes in your music folders until the next restart. It now goes on.
+- Android: coming back after a long time away no longer freezes the page or loads it again because of those old positions.
+
+## 0.12.232 - 2026-12-27
+
+- Server: FastAPI 0.168.5 and Starlette 1.11.2, the current versions of the web framework.
+- Server: a request whose Host header is not one plain name or address is refused, and access is always decided from the page that answers.
+- Server: very long lists of byte ranges are ignored, and the size of a JSON request is limited: 64 KB before sign-in, 48 MB after.
+- Covers: images from the web are fetched from public addresses only and shown only when they are real pictures (JPEG, PNG, GIF, WebP, AVIF and similar). SVG files are no longer accepted.
+- Covers: a proxy set only in the Windows settings is no longer used for these images; one set in the environment still is. A proxy or image server on your own network must be named in `ALBUM_HAVEN_OUTBOUND_PRIVATE_HOSTS` (see `.env.example`).
+- Server: every page tells the browser that no other site may show it in a frame. `ALBUM_HAVEN_HSTS_SECONDS` can also tell browsers to use only HTTPS; it is off by default.
+- Last.fm: with `ALBUM_HAVEN_SECRETS_KEY` set, connections are saved encrypted, and those saved earlier are encrypted at the next start. Keep the key: without it, accounts must connect Last.fm again.
+- Settings: where the server names the folders open to the library (`ALBUM_HAVEN_LIBRARY_BROWSE_BASES`), a new library folder must be inside one of them. Folders saved earlier stay.
+- Sign-in: wrong passwords from one IPv6 connection are counted together.
+- Server: `MUSIC_APP_HOST` sets the address it listens on, and the sign-in secret can be replaced without breaking open pages (`ALBUM_HAVEN_AUTH_HMAC_PREVIOUS_SECRET`).
+- Server: the old address `/refresh`, which started a scan when opened, is gone. The app's own scan buttons are unchanged.
+- Android: the page inside the Sandbox app can no longer be inspected over USB. Debug builds still allow it.
+- Server: the Python packages are pinned to the versions the tests run on.
+- Start of the app: a memory clean-up a few seconds after a start no longer holds up a page opened at that moment.
+
+## 0.12.231 - 2026-12-27
+
+- Galleries: when nothing in the library has changed for a day, an open page no longer loads its whole view again on opening and every 25 seconds after that.
+- Start of the app: the browser loads about 160 KB less, because the script it gets no longer carries comments.
+- Cover previews: moving them to another folder can no longer delete them when the old and new folder are really the same place, or when one lies inside the other.
+- Android: music goes on when the network changes just as the app sends a request, and a seek or the next song pressed at that moment is no longer lost.
+
+## 0.12.230 - 2026-12-27
+
+- Full rescan: at its end only the albums that changed are written into the gallery. Before, one change wrote every album again, so the app answers sooner while a rescan finishes.
+- Full rescan: the artist connections are saved in small portions, so searches and pages beside it wait less.
+- Full rescan: an artist's album count in the gallery is corrected if it was wrong.
+- Saving the playback position and opening Problematic Files no longer wait while the app catches up on the changes of a whole library folder.
+- Edit Tags: a save no longer sets off a recalculation of the whole gallery while an earlier change is still being worked in.
+- Covers: an album without a cover is also searched without the edition in its title, such as "Deluxe Edition". A manual lookup asks for that title last.
+- Covers: the Bandcamp search opens only pages that can be the album, and keeps a cover it has found when a later page takes too long.
+- Covers: the first automatic search after a start no longer loses seconds of its search time to preparing the secure connection.
+- Covers: a search with nothing found is tried again after 12 hours, or after one hour when a provider failed.
+- Covers: an album folder without a picture takes the front cover from its "Scans" folder when that picture is nearly square. Albums whose files did not change get it with the next Full Rescan.
+- Start: old album exclusions are looked up directly. Before, every album was read for them.
+- Android: an app update that Android saved under another name installs, and an unfinished download left behind is removed.
+- Playback: a song you start right after reloading the page goes on where it stopped, also when you press Play very early.
+
+## 0.12.229 - 2026-12-27
+
+- Phones: the header's title and the line under it stand in the same place on every screen.
+
+## 0.12.228 - 2026-12-27
+
+- Full rescan: the scan lets pages and presses go first while it loads the stored files, groups them into albums and saves what it found. Before, a small request could wait about a second for it. A few single waits of up to about six tenths of a second remain in each rescan.
+- Covers: a cover you choose while the app is saving an automatic one for the same album stays. Before, the automatic one could replace it.
+- Full rescan in the separate background worker: the scan steps aside for pages again and reads the stored files once.
+- Full rescan in the separate background worker: the app knows that a scan has ended also when the worker's message about it does not arrive, and galleries and searches no longer take over part of the scan's work while it runs.
+- Tests: the time a small request takes during a full rescan now has limits of its own, one set for each step of the scan.
+
+## 0.12.227 - 2026-12-26
+
+- Edit Tags: a save now waits about three seconds for a file that another program holds, such as a virus scanner. Before, it failed at once.
+- Edit Tags: when a write stops in the middle of a file, nothing more is written into that file. The message names it and asks you to check that it still plays; the other files are put back.
+- Edit Tags: the same holds after the app was stopped during a save. A file that may be only half written is left alone at the next start, and Log History says why. A file another program changed in between is left alone and named too.
+- Full rescan: the list of stored files is read page by page through its index. Before, every page read all files of the library's folders.
+- Full rescan in the separate background worker: closing the app while the scan groups the stored files into albums no longer waits until all of them are grouped.
+- Saves and galleries that touch hundreds of artist names look up their aliases faster.
+- Log: a wait for the library's write lock names the work that waited.
+- Tests: a tap in the Android tests can no longer turn into a long press.
+
+## 0.12.226 - 2026-12-26
+
+- Saved library: a page opened from the saved copy now always has the script that says "Offline" and refuses edits, also when the browser cannot load it. An artist never opened before says by name that it cannot load; before, the saved library could show in its place.
+- Saved library: a page from the saved copy accepts no edits until that script runs. If it never runs, the page stays read-only and shows the Offline line.
+- Pages saved before this update get the script in the background, so opening the library takes no longer than before.
+- On a server that takes longer than ten seconds to answer, the older picture of a cover still shows first.
+
+## 0.12.225 - 2026-12-26
+
+- Covers: after a cover is saved, a page loads only that album again and puts the new cover on its card and in Album Details, also in another tab or on another device. Before, it loaded the whole gallery view. Whatever the page cannot place for certain still loads the view.
+- Player: a page reloaded right after a pause keeps its Play button and plays on from the same place. Before, it could show "Playing in another tab" over its own song.
+- Problematic Files: an album whose problem has changed since the list loaded is shown under its new problem. Before, that list could say "Nothing found."
+- Moving generated previews to another folder no longer reads more and more of the preview list as it goes on after an earlier, smaller move.
+- Tests: a page test no longer waits up to four minutes for a browser that has already closed.
+
+## 0.12.224 - 2026-12-26
+
+- Players: the player bar and the compact player load the small cover instead of the original, so a song with a very large cover no longer costs a big download and a big picture in a small box.
+- Offline: where the saved library holds only the original of a cover, it is shown in place of the small one. Saving a cover in the app drops the older pictures kept of it, so a slow server cannot bring the old cover back.
+- Covers that exist only online are drawn from a small picture on the gallery's cards, once the gallery has loaded, and in Album Details; the full-size viewer still opens the whole one.
+- The cover for a phone's media card: when the server takes longer than a second for it, one log line says where the time went. It names no file and no title.
+- Tests: the Problematic Files tests wait until the list holds a change just saved, not only until it can be read.
+
+## 0.12.223 - 2026-12-25
+
+- Server: an error logged while requests are being answered no longer holds them. Its log lines name each file, line and function, without the source text; reading that text from a cold disk had held every request for over two seconds. The harmless Windows error of a connection the browser closed is left out of the log however the server is started.
+- Edit Tags: the small artwork beside the folder loads the small cover instead of the original, so the window no longer stands still for a moment after it opens on an album with a very large cover. A cover saved a moment ago is shown there at once.
+- Tests: more of the times a performance case judges are rows of its report, and what a case had noted before it failed is kept.
+- Tests: a gallery clock ends when the artist's gallery is on the screen, not when the page merely holds its cards. The two start-up ends of the artist tree are read on the page's own clock.
+- Tests: 25 time limits and ten memory limits come down to what the last ten full checks allow. None goes up.
+- CI: each performance target records the machine's speed before and after its cases, and the full check lists every limit beside the slowest recorded value.
+
+## 0.12.222 - 2026-12-25
+
+- Saved library: when the server takes connections but answers none, a page opened from the saved copy finishes loading, its images and covers answered by the copy. Before, it stayed loading until the browser gave up after minutes.
+- Slow database statements that reserve files for writing now say in the server's log who asked (a tag save, the folder watcher or the removal of duplicate copies) and whether for more files than one reservation locks.
+- Tests: a measured wait ends in the frame in which its condition holds, not at Playwright's next look up to a second later. Conditions, places and limits are unchanged.
+- Tests: the selected start-up's artist tree is recorded in the frame in which its gallery first shows, so a slow look no longer meets the complete tree that the page rightly asks for later.
+- CI: the heavy gates find the right one of two full checks started in the same second, so they take over what it proved. The printed Postgres log names every slow plan and prints a file reservation's plan whole.
+
+## 0.12.221 - 2026-12-25
+
+- Artist Info: when the gallery draws its rows again while an artist's panel is open (an album was added, or the window got narrower), the panel stays joined to its "i" button. Before, the button looked closed until the next scroll or resize.
+- CI: the full check, the heavy gates and the coverage run use PostgreSQL 18, started beside the installation of the dependencies.
+- CI: a heavy gates run takes over ordinary functional cases and Python contracts that passed on their first attempt in the full check of exactly the same code, and names each one. Measured targets and everything that checks a time always run.
+- Tests: the bounded-interaction guard for changed paths says which contracts each path selected or why none, refuses a file that is not a list of paths, and follows changed SQL text to the modules that run it.
+
+## 0.12.220 - 2026-12-25
+
+- Artist tree: a rebuild of the tree waits while a row is pressed, so the press still opens its artist.
+- Artist view: an answer dropped because of an edit made during its load is asked for once more, so a click on an artist is not lost.
+- Album details: the buttons over the cover stay in place when a save redraws the open album, so a press held on one still works.
+- Offline copy: an address that was never kept shows that the server cannot be reached instead of another address's kept library, also when the copy's own script did not run.
+- Server start: building the Loose Tracks store and replaying waiting library changes use database connections of their own, so the start-up warm-up no longer waits up to 10 s for one. The cover source lookup takes a connection only while it works and tries again when that fails at the start.
+- Stopping the server: background work queued during the stop ends with one log line instead of an error; the next start picks the changes up.
+- Tests: a component run whose cases all passed no longer fails because a leftover Chrome helper process was not recognised.
+
+## 0.12.219 - 2026-12-25
+
+- Stopping or cancelling a scan: a scan that is already saving its result stops between the steps of that save and has its running database statement cancelled, instead of holding the stop until the whole save has finished. A cancelled save writes nothing. A scan cancelled or stopped while it is still reading its saved file list leaves that read between two pages instead of finishing it.
+- No other change while the app runs its background work in the server, which is the default. The next three changes apply only with the background worker switched on (`ALBUM_HAVEN_BACKGROUND_MODE=worker`).
+- Background worker: after a full rescan the library watcher is re-armed by the worker that runs it, and "Library watcher needs attention" clears only once that watcher runs again. Before, the message cleared while the worker's watcher was told nothing. Where no watcher is configured, the scan clears the message itself, as before.
+- Background worker: a change too large for one message from the worker to the server (a scan or cover update naming very many albums or paths) is sent in parts and applied whole. Before, such a message was refused and the server did not hear of the change.
+- Tests: a new measured case checks that the server still answers quickly while a full rescan runs in the background worker process, and a run fails when the test app had to kill its worker at its stop. The existing search-during-scan case now also records how long a simple request takes during the scan. A scan-job test no longer depends on another test having set up the log level first.
+
+## 0.12.218 - 2026-12-25
+
+- Library menu: an open menu keeps the rows it opened with until it closes, so a status update no longer changes a row under a click already on its way ("Go to Library Status Page" could become Full Rescan). A reopened menu shows the current state.
+- Library menu: a cover row that is out of date says so and sends nothing: "Album cover scan is already running." for Fetch Album Covers after a cover scan began, and "No album cover scan is running." for Cancel Album Cover Scan after it ended.
+- Status: while the library is busy, status is read once a second with the Library menu open or closed; the ten-times-faster reads with the menu open are removed.
+- Player: a song whose waveform cannot be built within the decoder's bound (for example a VBR MP3 without a length header) shows no waveform, as before, and the server answers "Waveform unavailable" instead of an internal error.
+- Background worker (only with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, on Windows): the worker now really lowers its CPU priority, and a refused hand-over of its standard input is logged with the Windows error while the start goes on.
+- Tests and CI: the production-parity check treats property definers, handle evaluations and functions passed by name as writes; in-page recorders stop when their case has read them; a failing attempt keeps its first failed step, its state-changing requests and each tab's long tasks; an Android connected leg keeps its device log; a bounded-interaction contract measured against its own registry keeps its counts.
+
+## 0.12.217 - 2026-12-24
+
+- Artist view after a tag save: a card whose album's relations are still waiting to be published is marked as settling, so the view asks again and shows the saved result instead of keeping the old cards.
+- Stopping the server: the start-up catch-up of library changes checks for the stop between drives, batches of folders, roots and files, so a stop no longer waits up to 10 s for it. A stopped pass saves nothing and the next start reads the same changes again.
+- Server log: start-up recovery logs each step's own time and the warm-up logs its start; the line for a slow status request names the step it waited in.
+- CI: a performance target that breaks its hard ceiling fails on its first attempt, and a later passing attempt is reported as diagnosis only. The bounded-interaction gate keeps its stages' JUnit files and rejects an `offset 0` subquery joined as a set (BI-21). The Android emulator and its system image are installed and proved before an emulator starts. Recorded performance maxima include two more full runs.
+- Heavy gates: a gate with a functional stage runs its lanes side by side, one job per lane, each gate has its own verdict job, and the dispatch helper counts runner slots in jobs.
+- Tests: fixes for tests that could fail on timing alone: the listen outbox checkpoint, the cover-cache seed for albums sharing a cover query, the held MusicBrainz response, saved-loop repeat, the phone rating read, the status page opened from the Library menu, and the wheel to the gallery's loaded end. A silent worker command and a slow Admin open now name what happened.
+
+## 0.12.216 - 2026-12-24
+
+- No change while the app runs its background work in the server, which is the default. The changes below apply only with the background worker switched on (`ALBUM_HAVEN_BACKGROUND_MODE=worker`).
+- Background worker: a scan's Full Rescan and cover-retry options travel with its job. Cover runs (Fetch Covers, the automatic batch after a scan or a library change, and Cancel) work in the worker on its own copy of the library; the server shows their progress and reloads covers from the worker's announcements. The server keeps no in-memory copy of the library; the status album count comes from the stored count.
+- Background worker: the MusicBrainz attention backfill, the MusicBrainz artist sync and the cover source identity pass run in the worker.
+
+## 0.12.215 - 2026-12-24
+
+- Problematic Files: when a later page of the list fails to load, the list says "Unable to load problematic albums." under its last row instead of "Loading more results…", and shows the usual toast once. It asks again when you scroll at the end of the list or read the list again, never by itself.
+- Loose Tracks: a row the browser has not drawn yet takes the height it has once drawn, so the library-wide list no longer starts about a third too tall and shrinks as it is scrolled.
+- Library changes: publishing relations looks names and connection keys up without reading everything written since the last vacuum (migration 0491 turns the pending lists of eight relation indexes off), and replaced relation entries are deleted by key. A long catch-up's batches no longer slow down as it goes.
+- Edit Tags: a save that moves a track to another album finds the artist's album of that title by key (migration 0490 adds the index), a blank-Album save reads its album's tracks through the album index alone, and a keyed missing-albums read looks each named album up by its key.
+- Server log: the line for a request answered later than 1 s also says how much processor time the server and its event loop had in that time.
+- Tests: every application module is imported once before the first Python test; a crashed Chrome names its crashing thread's frames in the component and phone suites too, and its evidence names an error by its code or class, never by its message; attached logs keep query parameter names and drop their values; FTC-UTIL-PROBLEMS-001 watches the Rules row from before Yes; the whole-scope rewrite is measured with its own header as the only header row; the journal replay test records what each batch reads.
+
+## 0.12.213 - 2026-12-24
+
+- Edit Tags: a save finds its tracks, folder files, artists and relation rows by key and updates them by id, so its work no longer depends on how recently the database refreshed its statistics. An edit that changes the artist stores the split artist and its credits as a complete build does, also when the Album tag is blank. An edit of a track that has no current file row is refused and names the track.
+- First scan and large rescans: a whole-library save of more than 500 tracks, and more than four times the tracks the database knows of, refreshes the statistics of its tables as it goes, at most seven times (migration 0486). Its reads stay a fixed number of rows per album instead of growing with the square of the albums. Any other save is unchanged.
+- Search: submitting an exact artist name that is outside the loaded part of the artist tree reads the tree around that name once and selects the artist without waiting for the search answer. Two artists of that name select nothing, as before.
+- Loose Tracks: after a search is cleared, the found track stays whole inside the list while the rows above it settle to their real height. It could end above the list's top edge.
+- Background worker: stopping it wakes its job listener at once instead of waiting out up to a second of its read, so every stop and restart of the app is that much shorter.
+- Tests: the side bar player tests never pause their clock in the past; the album-close measure waits, outside its timing, until no picture is loading and the Close button is steady, and prints where a slow close's time went; the seek test prints one line per seek and a breakdown for a slow one; the tag-edit size contracts read their statement breakdown through the statistics function and fail under their own name when that read fails; the without-statistics tests' seed saves without the bulk save's statistics refresh; the preview move's read contract vacuums its table before it measures.
+
+## 0.12.212 - 2026-12-24
+
+- No change to the app. This release changes the pull-request pipeline and tests only.
+- CI limits: the hosted ("ci") performance ceilings follow the values recorded in eleven full runs instead of the local budgets: 116 time ceilings come down (a ceiling is 1.5 times the slowest recorded value, or that value plus 50 ms), and 13 memory and response-size ceilings get hosted values of their own. A check fails any hosted ceiling above its limit; a replay keeps every recorded value under its ceiling and shows how often runner variation alone would break one (four values in four of the eleven runs). The local budgets do not change.
+- CI: the Cloud Verification Gate lists the measured times that left their target, with the recorded maximum beside each. The run model places the Python, Android and JavaScript jobs by minutes it measures itself. On main, a GitHub read answered with a server error is asked again before the run gives up reusing the pull request's jobs. The component job runs its three specs that assert elapsed time alone, after the shared pass. Two manual workflows measure the tests: coverage with the tests that run each line, and mutation testing for five named owners.
+- Tests: bounded-interaction evidence carries the measured counts at both sizes; a functional lane compiles its test files and Node modules once; a worker's browser sign-in is marked in the invocation timings; the notification-history performance case reports a slow value with its number instead of a wait timeout; a slow Python seed skips the marks its albums already made, and the Python shard weights follow it.
+
+## 0.12.211 - 2026-12-24
+
+- Status: the status poll no longer waits while a library change catch-up publishes. Reading the watcher's health takes a lock of its own; in one test run, five polls had waited 5 to 16 s.
+- Account, admin and sign-in pages render off the request loop, so rendering one no longer pauses other requests.
+- Library changes: a catch-up that runs long logs its progress every minute.
+- Live updates: stopping the server wakes its change listener at once instead of waiting out its read.
+- Problematic Files: saving a cover task reads the album id from its key only after the key matched (migration 0482). A normal task's save could otherwise fail on the id cast; this was possible, never observed.
+- CI: Python, functional, phone and Android unit jobs get copies that start in the second wave, placed by measured time. On main, downloads from the reused pull-request run read its whole artifact list, and missing Python contract evidence fails by shard name. A heavy-gates run with a long case list starts its jobs. The Android heap step waits for a root shell; the update gate keeps a failed case's reports.
+- Tests: an isolated test app starts faster (both ports are checked at once, and unchanged cover files are not decoded again), each functional invocation marks where its time goes, and cases put back the account, Last.fm and playback handover state they change; the offline line is tested to never gain a button; a failed completion snapshot no longer ends a passed Playwright run.
+
 ## 0.12.210 - 2026-12-23
 
 - Offline line: when the device comes back online, the line keeps saying "You're offline" until the server answers, then goes. It no longer says "Can't reach the server" for a moment while the server answers. It says the server is unavailable only once a check made since the device came back fails: at once for a refused connection, and after two unanswered checks (up to about 20 s) when the server holds the connection silently. The Android app shows the same.

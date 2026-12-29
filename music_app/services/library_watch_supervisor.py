@@ -38,6 +38,16 @@ class LibraryRootCatchUpError(RuntimeError):
         super().__init__(f"Library change catch-up could not reconcile roots {sorted(self.root_ids)}.")
 
 
+class LibraryCatchUpStopped(Exception):
+    """The supervisor was stopped while its catch-up ran, and the catch-up ended at its next stop check.
+
+    A stopped pass is a crashed pass (playback-media, PR Gates 2026-12-24: a stop waited its whole 10 s for a
+    start-up catch-up that never looked for it). It saves no journal checkpoint and requests no folder check, so
+    the next start reads the same journal span and the same whole roots again; what it had already reconciled
+    stays, because reading a folder again changes nothing. No root is marked as having missed changes.
+    """
+
+
 class LibraryWatchSupervisor:
     def __init__(
         self,
@@ -78,6 +88,9 @@ class LibraryWatchSupervisor:
         self._next_restart_at = 0.0
         self._last_catch_up_at: float | None = None
         self._last_failed_root_retry_at: float | None = None
+        # A pass that includes drives without a readable journal neither ended nor had its failure recorded:
+        # the next one includes them.
+        self._whole_roots_owed = False
 
     @property
     def status(self) -> str:
@@ -87,6 +100,11 @@ class LibraryWatchSupervisor:
     def requires_server_restart(self) -> bool:
         """True only while recovery is on and the watcher could not be restarted."""
         return self._status == UNRECOVERABLE
+
+    @property
+    def stopping(self) -> bool:
+        """True from ``stop`` on: the running catch-up ends at its next check with ``LibraryCatchUpStopped``."""
+        return self._stop.is_set()
 
     def start(self) -> None:
         if self._thread is not None:
@@ -184,12 +202,19 @@ class LibraryWatchSupervisor:
         self._next_restart_at = now + self._backoff_seconds[self._failed_restarts - 1]
 
     def _run_catch_up(self, *, include_journal_less_roots: bool) -> None:
+        """Never raises: the start-up pass runs outside ``tick``, and an error there would end the supervision."""
         self._last_catch_up_at = self._clock()
+        self._whole_roots_owed = include_journal_less_roots or self._whole_roots_owed
         try:
-            self._catch_up(include_journal_less_roots)
-        except LibraryRootCatchUpError as error:
+            self._catch_up(self._whole_roots_owed)
+        except LibraryCatchUpStopped:
+            self._logger.info("Library change catch-up stopped with its supervisor; the next start runs it again.")
+            return
+        except Exception as error:
             self._logger.exception("Library change catch-up failed.")
-            self._report_missed_changes(error.root_ids)
-        except Exception:
-            self._logger.exception("Library change catch-up failed.")
-            self._report_missed_changes()
+            try:
+                self._report_missed_changes(error.root_ids if isinstance(error, LibraryRootCatchUpError) else None)
+            except Exception:
+                self._logger.exception("Missed library changes could not be recorded; the next catch-up covers them.")
+                return
+        self._whole_roots_owed = False

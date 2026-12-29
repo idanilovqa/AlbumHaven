@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { BasePage } from './basePage.js';
 
 // Records the marker's painted width and colours on every animation frame until finished.
@@ -80,6 +80,7 @@ export class AlbumSourceMarkers extends BasePage {
   }
 
   async startFrames(marker) {
+    // parity-check: allow-read-only-measurement-evaluate -- records the marker's rendered state on each frame; reads only
     const handle = await marker.evaluateHandle(recordMarkerFrames);
     return {
       async finish() {

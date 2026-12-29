@@ -1220,10 +1220,16 @@ require('node:test')('a confirmed save shows the saved cover on the gallery card
   const { context, views, album } = savingRuntime();
   context.fetch = async () => ({
     ok: true,
-    json: async () => ({ ok: true, selected_covers_revision: 5, selected_covers: [{ selection_id: 'new-front', kind: 'local' }] }),
+    json: async () => ({
+      ok: true, selected_cover_ref: 'cover-jpg', selected_covers_revision: 5,
+      selected_covers: [{ selection_id: 'new-front', kind: 'local' }],
+    }),
   });
+  const dropped = [];
+  context.window.AlbumHavenAppCopy = { forgetCovers: (references) => dropped.push([...references]) };
 
   assert.equal(await context.saveOrderedCoverSelection(), true);
+  assert.deepEqual(dropped, [['cover-jpg']], 'the offline copy drops its older pictures of the saved file');
   const saved = '/cover?library_id=23&album_id=72&selection_id=new-front';
   assert.equal(album.selected_covers[0].image_url, saved, 'the lightbox opens the full image');
   // Owner 2026-12-07: the artbox loaded the full original (a large scan) for a long time after a save.

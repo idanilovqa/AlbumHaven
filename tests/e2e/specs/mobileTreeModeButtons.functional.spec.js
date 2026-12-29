@@ -23,39 +23,44 @@ test.describe('phone navigation tree mode buttons', () => {
     let cardsBefore = [];
     let galleryMutations;
 
-    await stepLogger.step('Open an artist gallery and the library drawer', async () => {
-      await galleryActions.goto('/?surface=albums&artist=Metallica');
-      await galleryActions.waitForGalleryReady();
-      await expect(mobileLayout.galleryContextName).toHaveText('Metallica');
-      cardsBefore = await mobileLayout.readGalleryCardKeys();
-      expect(cardsBefore.length).toBeGreaterThan(0);
-      await mobileLayout.libraryButton.click();
-      await expect(rail).toHaveAttribute('aria-hidden', 'false');
-      // Count gallery DOM changes while the mode buttons are used.
-      galleryMutations = await mobileLayout.startGalleryMutationCount();
-      loads.length = 0;
-    });
-
-    for (const [mode, shownTree, hiddenTree] of [
-      ['collections', mobileLayout.collectionsTree, mobileLayout.artistsTree],
-      ['artists', mobileLayout.artistsTree, mobileLayout.collectionsTree],
-    ]) {
-      await stepLogger.step(`The ${mode} mode button only switches the shown tree`, async () => {
-        await mobileLayout.navigationModeButton(mode).click();
-        // The kept follow-on side panel (#159 merge, 6de0470d4) shows one tree element named by data-navigation-tree.
-        await expect(mobileLayout.artistList).toHaveAttribute('data-navigation-tree', mode === 'collections' ? 'custom-collections' : mode);
-        await expect(mobileLayout.navigationModeButton(mode)).toHaveAttribute('aria-pressed', 'true');
-        await expect(shownTree).toBeVisible();
-        await expect(hiddenTree).toBeHidden();
-        await expect(rail).toHaveAttribute('aria-hidden', 'false');
-        await expect(mobileLayout.nonAlbumPage).toBeHidden();
-        // A mode button that started a gallery load would hold the gallery not-ready until it finishes.
+    // The gallery mutation count starts at the end of the first step and is read in each mode step.
+    try {
+      await stepLogger.step('Open an artist gallery and the library drawer', async () => {
+        await galleryActions.goto('/?surface=albums&artist=Metallica');
         await galleryActions.waitForGalleryReady();
-        expect(loads, 'a mode button never loads a gallery or Loose Tracks').toEqual([]);
-        expect(await mobileLayout.readGalleryMutationCount(galleryMutations)).toBe(0);
-        expect(await mobileLayout.readGalleryCardKeys()).toEqual(cardsBefore);
         await expect(mobileLayout.galleryContextName).toHaveText('Metallica');
+        cardsBefore = await mobileLayout.readGalleryCardKeys();
+        expect(cardsBefore.length).toBeGreaterThan(0);
+        await mobileLayout.libraryButton.click();
+        await expect(rail).toHaveAttribute('aria-hidden', 'false');
+        // Count gallery DOM changes while the mode buttons are used.
+        galleryMutations = await mobileLayout.startGalleryMutationCount();
+        loads.length = 0;
       });
+
+      for (const [mode, shownTree, hiddenTree] of [
+        ['collections', mobileLayout.collectionsTree, mobileLayout.artistsTree],
+        ['artists', mobileLayout.artistsTree, mobileLayout.collectionsTree],
+      ]) {
+        await stepLogger.step(`The ${mode} mode button only switches the shown tree`, async () => {
+          await mobileLayout.navigationModeButton(mode).click();
+          // The kept follow-on side panel (#159 merge, 6de0470d4) shows one tree element named by data-navigation-tree.
+          await expect(mobileLayout.artistList).toHaveAttribute('data-navigation-tree', mode === 'collections' ? 'custom-collections' : mode);
+          await expect(mobileLayout.navigationModeButton(mode)).toHaveAttribute('aria-pressed', 'true');
+          await expect(shownTree).toBeVisible();
+          await expect(hiddenTree).toBeHidden();
+          await expect(rail).toHaveAttribute('aria-hidden', 'false');
+          await expect(mobileLayout.nonAlbumPage).toBeHidden();
+          // A mode button that started a gallery load would hold the gallery not-ready until it finishes.
+          await galleryActions.waitForGalleryReady();
+          expect(loads, 'a mode button never loads a gallery or Loose Tracks').toEqual([]);
+          expect(await mobileLayout.readGalleryMutationCount(galleryMutations)).toBe(0);
+          expect(await mobileLayout.readGalleryCardKeys()).toEqual(cardsBefore);
+          await expect(mobileLayout.galleryContextName).toHaveText('Metallica');
+        });
+      }
+    } finally {
+      await mobileLayout.stopGalleryMutationCount(galleryMutations);
     }
 
     await stepLogger.step('Choosing an artist from the tree loads its gallery exactly once', async () => {

@@ -88,6 +88,13 @@ join bootstrap_library on bootstrap_library.id = library.libraries.id;
 """
 
 
+# A health warning's upsert or clear waits for this lock. A new row that only names the library (a cover reference, a
+# playback claim) does not: `for update` made every such request wait until the whole publication committed.
+_LOCK_LIBRARY_WATCH_HEALTH_SQL = (
+    _LOAD_LIBRARY_WATCH_HEALTH_SQL.rstrip().rstrip(";") + " for no key update of libraries;"
+)
+
+
 class LibraryRootUnhealthyError(RuntimeError):
     """A destructive publication cannot establish healthy affected roots."""
 
@@ -105,8 +112,7 @@ def guard_destructive_library_publication(connection, root_ids):
     # lock. Health upserts/clears update this same row, serializing the decision
     # with other processes until inventory publication commits.
     row = connection.execute(
-        _LOAD_LIBRARY_WATCH_HEALTH_SQL.rstrip().rstrip(";")
-        + " for update of libraries;"
+        _LOCK_LIBRARY_WATCH_HEALTH_SQL
     ).fetchone()
     payload = _row_value(row, "library_watch_health")
     if not isinstance(payload, Mapping) or any(str(root_id) in payload for root_id in root_ids):
@@ -124,8 +130,7 @@ def guard_recovery_library_publication(
     """Allow recovery over known warnings while rejecting newer failures."""
 
     row = connection.execute(
-        _LOAD_LIBRARY_WATCH_HEALTH_SQL.rstrip().rstrip(";")
-        + " for update of libraries;"
+        _LOCK_LIBRARY_WATCH_HEALTH_SQL
     ).fetchone()
     payload = _row_value(row, "library_watch_health")
     if not isinstance(payload, Mapping):
@@ -327,8 +332,18 @@ class LibraryWatchHealthService:
         self._store = store
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._pending: dict[str, LibraryWatchHealthProblem] = {}
+        # Lock order, outermost first, and never taken the other way round:
+        #   _persistence_lock: one store write or clear at a time (_record's upsert, _clear_recovered).
+        #   _lock: every health decision. The publication guards hold it for their whole publication, so a
+        #     warning recorded meanwhile lands after its commit. A clear removes only warnings observed before
+        #     its recovery started (store and memory alike), so it never removes one recorded during it.
+        #   _pending_view_lock: only while `_pending` itself changes (always under _lock) or is copied by
+        #     load_problems. Nothing else is taken or done while it is held.
+        # /status reads health through load_problems, which takes only the last: it never waits for a
+        # publication (FTC-LIBROOTS-027: 5-16 s behind a whole-root catch-up).
         self._lock = Lock()
         self._persistence_lock = Lock()
+        self._pending_view_lock = Lock()
         self._recovered_before: dict[str, str] = {}
         self._recovery_generation: dict[str, int] = {}
 
@@ -379,7 +394,8 @@ class LibraryWatchHealthService:
                     problem = replace(problem, detected_at=observed_at, event_id=str(uuid4()))
             pending = self._pending.get(root_id)
             if pending is None or pending.last_observed <= problem.last_observed:
-                self._pending[root_id] = problem
+                with self._pending_view_lock:
+                    self._pending[root_id] = problem
         # Publish pending health before waiting, so new warnings fail closed
         # while an earlier write or recovery owns the persistence boundary.
         with self._persistence_lock:
@@ -389,14 +405,18 @@ class LibraryWatchHealthService:
             self._store.upsert(problem)
             with self._lock:
                 if self._pending.get(root_id) is problem:
-                    self._pending.pop(root_id, None)
+                    with self._pending_view_lock:
+                        self._pending.pop(root_id, None)
         return True
 
     def load_problems(self) -> list[LibraryWatchHealthProblem]:
-        persisted = {problem.root_id: problem for problem in self._store.load()}
-        with self._lock:
-            persisted.update(self._pending)
-        return sorted(persisted.values(), key=lambda problem: problem.root_id)
+        # Pending first: a writer upserts a warning before it pops it, so one persisted between the two reads
+        # is in the stored ones. A pending warning still wins over its stored older self.
+        with self._pending_view_lock:
+            pending = dict(self._pending)
+        problems = {problem.root_id: problem for problem in self._store.load()}
+        problems.update(pending)
+        return sorted(problems.values(), key=lambda problem: problem.root_id)
 
     def root_allows_destructive_reconciliation(self, root_id: object) -> bool:
         normalized = str(root_id or "").strip()
@@ -507,7 +527,8 @@ class LibraryWatchHealthService:
                     )
                     problem = self._pending.get(root_id)
                     if problem is not None and problem.last_observed <= detected_before:
-                        self._pending.pop(root_id, None)
+                        with self._pending_view_lock:
+                            self._pending.pop(root_id, None)
         return cleared
 
 

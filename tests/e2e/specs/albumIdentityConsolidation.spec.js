@@ -10,6 +10,7 @@ import {
   findLogicalAlbum,
   waitForPositiveLogicalAlbumTrackCounts,
 } from '../helpers/rendererReconciliationHelpers.js';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 const ARTIST = 'ДДТ';
 const SOURCE_ALBUM = 'Студийные записи';
@@ -46,7 +47,7 @@ test.afterEach(async ({ managedAppLifecycle }) => {
   try {
     await restoreDdtStudioRecordsFixture();
   } finally {
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });
 
@@ -383,35 +384,40 @@ test('FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and remo
     await utilityProblematicFilesActions.clearSearch();
     await utilityProblematicFilesActions.waitForSelectedDetailSelection({ expectedTitle: SOURCE_ALBUM });
     const mutationTarget = await utilityProblematicFilesActions.prepareSelectedMutationContinuity();
-    await utilityProblematicFilesActions.openTagEditor();
-    await tagEditorActions.waitForOpen({ expectedTrackCount: TRACKS.length });
-    await tagEditorActions.selectTrackByFilename(TRACKS[13].filename);
-    await tagEditorActions.setTrackNumber(14);
-    await tagEditorActions.selectTrackByFilename(TRACKS[14].filename);
-    await tagEditorActions.setTrackNumber(15);
-    const pendingContinuityPromise = utilityProblematicFilesActions
-      .waitForMutationOverlayAndReadContinuity();
-    await utilityProblematicFilesActions.startNavigationRenderObservation();
-    const acceptedRepair = await tagEditorActions.applyAndReturnAcceptedEdit();
-    const pendingContinuity = await pendingContinuityPromise;
-    expect(pendingContinuity).toMatchObject({
-      listMutations: 0,
-      sameNodes: true,
-      sameOrder: true,
-      sameText: true,
-      overlayText: 'Hold on. Your changes are being applied',
-      spinnerCount: 1,
-      detailBusy: 'true',
-    });
-    expect(Math.abs(pendingContinuity.scrollTop - pendingContinuity.expectedScrollTop))
-      .toBeLessThanOrEqual(1);
-    await acceptedRepair.waitForCompletion({ timeout: 90000 });
-    // By the time the save is confirmed, the overlay has ended and the album has left the list.
-    expect(await utilityProblematicFilesActions.isMutationOverlayShown()).toBe(false);
-    expect((await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key))
-      .not.toContain(mutationTarget.removedKey);
-    const afterRemoval = await utilityProblematicFilesActions
-      .waitForMutationRemovalWithoutSelection(mutationTarget);
+    let afterRemoval;
+    try {
+      await utilityProblematicFilesActions.openTagEditor();
+      await tagEditorActions.waitForOpen({ expectedTrackCount: TRACKS.length });
+      await tagEditorActions.selectTrackByFilename(TRACKS[13].filename);
+      await tagEditorActions.setTrackNumber(14);
+      await tagEditorActions.selectTrackByFilename(TRACKS[14].filename);
+      await tagEditorActions.setTrackNumber(15);
+      const pendingContinuityPromise = utilityProblematicFilesActions
+        .waitForMutationOverlayAndReadContinuity();
+      await utilityProblematicFilesActions.startNavigationRenderObservation();
+      const acceptedRepair = await tagEditorActions.applyAndReturnAcceptedEdit();
+      const pendingContinuity = await pendingContinuityPromise;
+      expect(pendingContinuity).toMatchObject({
+        listMutations: 0,
+        sameNodes: true,
+        sameOrder: true,
+        sameText: true,
+        overlayText: 'Hold on. Your changes are being applied',
+        spinnerCount: 1,
+        detailBusy: 'true',
+      });
+      expect(Math.abs(pendingContinuity.scrollTop - pendingContinuity.expectedScrollTop))
+        .toBeLessThanOrEqual(1);
+      await acceptedRepair.waitForCompletion({ timeout: 90000 });
+      // By the time the save is confirmed, the overlay has ended and the album has left the list.
+      expect(await utilityProblematicFilesActions.isMutationOverlayShown()).toBe(false);
+      expect((await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key))
+        .not.toContain(mutationTarget.removedKey);
+      afterRemoval = await utilityProblematicFilesActions
+        .waitForMutationRemovalWithoutSelection(mutationTarget);
+    } finally {
+      await utilityProblematicFilesActions.stopMutationContinuityObservation();
+    }
     // From the removal on, the rows shown never change: never a partial set followed by the rest.
     const renderRecords = await utilityProblematicFilesActions.finishNavigationRenderObservation();
     const overlayShownAt = renderRecords.findIndex((record) => record.mutationOverlayVisible);

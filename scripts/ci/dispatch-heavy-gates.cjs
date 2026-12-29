@@ -5,16 +5,24 @@
 // per commit carrying every gate, case and target it needs. Before dispatching it reads the
 // workflow's most recent runs in one API call and refuses when
 //   - a queued or in-progress run already has the same run-name (same commit and selection), or
-//   - MAX_ACTIVE_HEAVY_RUNS heavy runs are already queued or running (every heavy run lives in
-//     this repository, so this is the account-wide count).
+//   - the run's jobs would take the heavy runs past MAX_ACTIVE_HEAVY_JOBS runner slots (every heavy
+//     run lives in this repository, so this is the account-wide count). A gate with a functional
+//     stage runs as several jobs side by side (scripts/ci/heavy-gate-parts.cjs), so jobs are counted,
+//     not runs; each dispatch prints how many it asks for.
 // A dispatch therefore costs two requests of the shared 5,000/hour API budget: that read and the
-// dispatch itself. A refusal costs one.
+// dispatch itself, and a third to find the PR Gates run below. A refusal costs one.
+//
+// A run of a gate that can take cases over names the commit's newest PR Gates run (scripts/ci/heavy-gate-proof.cjs): the
+// gates do not repeat a functional case or a contract test it proved on its first attempt. The run's name shows it.
+// --no-proof runs every case, and so does a focused, replayed or repeated selection, which exists to run again.
 //
 //   node scripts/ci/dispatch-heavy-gates.cjs --ref <commit> --gates search,edit-tags \
-//     --cases FTC-TAGS-015 --targets artist-family [--repeat 5] [--dry-run] [--workflow-ref main]
+//     --cases FTC-TAGS-015 --targets artist-family [--repeat 5] [--no-proof] [--dry-run] [--workflow-ref main]
 //
 // --gates, --cases and --targets may repeat and take comma-separated lists; everything is merged
-// into one run. Cases or targets imply the focused gate.
+// into one run. Cases or targets imply the focused gate. --cases takes FTC ids, exact functional
+// titles and pytest node ids (tests/py/test_x.py::test_name). A long list is fine: the workflow's
+// concurrency group leaves it out, and GitHub cuts only the shown run-name, never the input.
 //
 // Diagnosis repeats: --repeat N runs the focused case set, and the android-update gate's in-app
 // update E2E, N times in one job, reporting each repetition and failing on any failed one.
@@ -35,8 +43,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-// K: the most heavy runs queued or running at once, account-wide (owner-approved 4, 2026-12-05).
-const MAX_ACTIVE_HEAVY_RUNS = 4;
+const { MAX_PARALLEL, gateJobs: plannedGateJobs } = require('./heavy-gate-parts.cjs');
+const { PROOF_GATES } = require('./heavy-gate-proof.cjs');
+
+// The most runner slots the queued and running heavy runs may hold together, account-wide, of the 40 the account
+// has for every workflow.
+const MAX_ACTIVE_HEAVY_JOBS = 30;
 
 // The workflow's gate order; the run-name and the dispatched array always use it.
 const GATES = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused', 'android-update'];
@@ -45,6 +57,7 @@ const MAX_REPEAT = 10;
 const WORKFLOW = 'heavy-gates.yml';
 // The newest page of runs; queued and running runs are always among the newest.
 const RUNS_ENDPOINT = `repos/{owner}/{repo}/actions/workflows/${WORKFLOW}/runs?per_page=100`;
+const proofEndpoint = (sha) => `repos/{owner}/{repo}/actions/workflows/pr-gates.yml/runs?head_sha=${sha}&event=pull_request&per_page=5`;
 const ACTIVE_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
 
 function splitList(values) {
@@ -109,39 +122,77 @@ function buildSelection({ ref, gates = [], cases = [], targets = [], repeat = 1,
 }
 
 // Must stay identical to run-name in heavy-gates.yml (tests/js/dispatch-heavy-gates.test.js).
-function runName({ ref, gates, cases, targets, repeat, installed, planRun, planJob }) {
+function runName({ ref, gates, cases, targets, repeat, installed, planRun, planJob, proofRun }) {
   return `Heavy gates ${JSON.stringify(gates)} on ${ref}`
     + (cases.length > 0 ? ` cases ${cases.join(',')}` : '')
     + (targets.length > 0 ? ` targets ${targets.join(',')}` : '')
     + (repeat > 1 ? ` repeat ${repeat}` : '')
     + (installed ? ` installed ${installed}` : '')
-    + (planJob ? ` plan ${planRun} job ${planJob}` : '');
+    + (planJob ? ` plan ${planRun} job ${planJob}` : '')
+    + (proofRun ? ` proof ${proofRun}` : '');
 }
 
-// repeat, installed and the replayed plan are sent only when set, so a workflow ref from before them still accepts
+// repeat, installed, the replayed plan and the proof are sent only when set, so a workflow ref from before them still accepts
 // the dispatch.
-function workflowInputs({ ref, gates, cases, targets, repeat, installed, planRun, planJob }) {
+function workflowInputs({ ref, gates, cases, targets, repeat, installed, planRun, planJob, proofRun }) {
   return {
     ref, gates: JSON.stringify(gates), cases: cases.join(','), targets: targets.join(','),
     ...(repeat > 1 ? { repeat: String(repeat) } : {}),
     ...(installed ? { installed } : {}),
     ...(planJob ? { plan_run: planRun, plan_job: planJob } : {}),
+    ...(proofRun ? { proof_run: proofRun } : {}),
   };
 }
 
-function decide(selection, runs, limit = MAX_ACTIVE_HEAVY_RUNS) {
-  const name = runName(selection);
+// GitHub shows a run-name over 512 characters as its first 509 and "..." (run 51390577131).
+function shownRunName(name) {
+  return name.length > 512 ? `${name.slice(0, 509)}...` : name;
+}
+
+// The gates of a run, from the name the workflow gave it. A name that does not hold them counts as one full gate.
+function runJobs(title, gateJobs) {
+  const listed = /^Heavy gates (\[[^\]]*\]) on /.exec(title || '');
+  try {
+    return gateJobs(JSON.parse(listed[1]).filter((gate) => GATES.includes(gate)));
+  } catch {
+    return MAX_PARALLEL;
+  }
+}
+
+// The slots are counted for a run's whole life, from its dispatch: its lane jobs exist only once its plan job ends. The
+// job that waits for a proof is not counted: it ends before the lanes or the gate that wait for it start.
+function decide(selection, runs, { limit = MAX_ACTIVE_HEAVY_JOBS, gateJobs = plannedGateJobs } = {}) {
+  const name = shownRunName(runName(selection));
   const active = runs.filter((run) => ACTIVE_STATUSES.has(run.status));
-  const duplicate = active.find((run) => run.display_title === name);
+  // The same selection is the same run, whatever proof it names.
+  const duplicate = active.find((run) => run.display_title?.replace(/ proof \d+$/, '') === name);
   if (duplicate) return { dispatch: false, reason: `Already ${duplicate.status}: ${duplicate.html_url}` };
-  if (active.length >= limit) {
+  const asked = gateJobs(selection.gates);
+  const held = active.map((run) => ({ ...run, jobs: runJobs(run.display_title, gateJobs) }));
+  const inUse = held.reduce((sum, run) => sum + run.jobs, 0);
+  if (inUse + asked > limit) {
     return {
       dispatch: false,
-      reason: `${active.length} heavy runs are queued or running (limit ${limit}); wait for one to finish:\n`
-        + active.map((run) => `  ${run.status} ${run.display_title} ${run.html_url}`).join('\n'),
+      reason: `This run asks for ${asked} jobs and the queued and running heavy runs hold ${inUse} (limit ${limit}); `
+        + 'wait for one to finish:\n'
+        + held.map((run) => `  ${run.status} ${run.jobs} jobs ${run.display_title} ${run.html_url}`).join('\n'),
     };
   }
-  return { dispatch: true, reason: `Starting: ${name}` };
+  return { dispatch: true, reason: `Starting: ${name}\nIt asks for ${asked} jobs; the heavy runs then hold ${inUse + asked} of ${limit}.` };
+}
+
+// The commit's newest PR Gates run, for the gates that can take over what it proved. A cancelled one proves nothing.
+function findProof({ ref, gates, repeat }, gh) {
+  if (gates.includes('focused') || repeat > 1 || !gates.some((gate) => PROOF_GATES.includes(gate))) return null;
+  // By id: a pull request opened with its label starts two runs in one second, and the listing puts either first.
+  const [newest] = JSON.parse(gh(['api', proofEndpoint(ref), '--jq', '[.workflow_runs[] | {id, status, conclusion}]']))
+    .sort((left, right) => right.id - left.id);
+  const usable = newest && newest.conclusion !== 'cancelled';
+  return {
+    proofRun: usable ? String(newest.id) : '',
+    reason: usable ? `It takes over what PR Gates run ${newest.id} proved on this commit; --no-proof runs every case.`
+      : `It runs every case: ${newest ? `PR Gates run ${newest.id} was cancelled` : 'this commit has no PR Gates run'}.`,
+  };
 }
 
 // One planned performance job's units, as the focused gate's targets.
@@ -166,11 +217,12 @@ function defaultReadPlan(runId) {
 }
 
 function parseArgs(argv) {
-  const options = { gates: [], cases: [], targets: [], repeat: 1, installed: '', dryRun: false, workflowRef: 'main', plan: '', job: '' };
+  const options = { gates: [], cases: [], targets: [], repeat: 1, installed: '', dryRun: false, noProof: false, workflowRef: 'main', plan: '', job: '' };
   const lists = { '--gates': 'gates', '--cases': 'cases', '--targets': 'targets' };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     if (flag === '--dry-run') { options.dryRun = true; continue; }
+    if (flag === '--no-proof') { options.noProof = true; continue; }
     const value = argv[index + 1];
     if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs a value.`);
     index += 1;
@@ -198,7 +250,7 @@ function defaultResolveCommit(ref) {
 
 function main(argv, {
   gh = defaultGh, resolveCommit = defaultResolveCommit, log = console.log, approvedTitles = approvedFunctionalTitles,
-  readPlan = defaultReadPlan,
+  readPlan = defaultReadPlan, gateJobs = plannedGateJobs,
 } = {}) {
   const options = parseArgs(argv);
   if (options.plan) {
@@ -218,9 +270,14 @@ function main(argv, {
   });
   checkFocusedCases(selection.cases, approvedTitles(selection.ref));
   const runs = JSON.parse(gh(['api', RUNS_ENDPOINT, '--jq', '[.workflow_runs[] | {status, display_title, html_url}]']));
-  const decision = decide(selection, runs);
+  const decision = decide(selection, runs, { gateJobs });
   log(decision.reason);
   if (!decision.dispatch) return 1;
+  const proof = options.noProof ? null : findProof(selection, gh);
+  if (proof) {
+    selection.proofRun = proof.proofRun;
+    log(proof.reason);
+  }
   if (options.dryRun) {
     log(`Dry run; would dispatch on ${options.workflowRef}: ${JSON.stringify(workflowInputs(selection))}`);
     return 0;
@@ -233,7 +290,7 @@ function main(argv, {
 }
 
 module.exports = {
-  MAX_ACTIVE_HEAVY_RUNS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, workflowInputs, decide, main,
+  MAX_ACTIVE_HEAVY_JOBS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, workflowInputs, decide, main,
 };
 
 if (require.main === module) {

@@ -127,9 +127,9 @@ function sampleLightboxFrames(selectors) {
   };
 }
 
-async function startRecording(page, recorder, selectors) {
-  // parity-check: allow-read-only-measurement-evaluate -- install a read-only frame, mutation and load sampler
-  const handle = await page.evaluateHandle(recorder, selectors);
+// `installed` is the handle of a sampler its caller installed by name, so each sampler is read where it is sent.
+async function startRecording(installed) {
+  const handle = await installed;
   let finished = null;
   return {
     async finish() {
@@ -148,17 +148,19 @@ async function startRecording(page, recorder, selectors) {
 /** Every frame of the first artbox's cover stack, every image load inside the cover column, and each cover's
  * picture (its centre colour) before and after. */
 export function recordCoverStackFrames(trackModal) {
-  return startRecording(trackModal.page, sampleCoverStackFrames, trackModal.coverStackFrameSelectors);
+  // parity-check: allow-read-only-measurement-evaluate -- install a read-only frame, mutation and load sampler
+  return startRecording(trackModal.page.evaluateHandle(sampleCoverStackFrames, trackModal.coverStackFrameSelectors));
 }
 
 /** Every frame of the full-size viewer from the click on an artbox: whether it shows an image, which, decoded. */
 export function recordLightboxFrames(trackModal) {
-  return startRecording(trackModal.page, sampleLightboxFrames, {
+  // parity-check: allow-read-only-measurement-evaluate -- install a read-only frame, mutation and load sampler
+  return startRecording(trackModal.page.evaluateHandle(sampleLightboxFrames, {
     overlay: trackModal.lightboxSelector,
     image: trackModal.lightboxImageSelector,
     loading: trackModal.lightboxLoadingSelector,
     trigger: trackModal.artboxArtSelectors.lightboxTrigger,
-  });
+  }));
 }
 
 // Every frame: whether Album Details is open, its active release tab, the page's toasts, and for each artbox
@@ -243,7 +245,8 @@ function sampleArtboxPictureFrames(selectors) {
 /** Every frame of both artboxes from now on: each one's shown picture, Album Details' tab, the toasts, and with
  * `card` ({ name, year }) the picture of that album's gallery card behind Album Details. */
 export function recordArtboxPictureFrames(trackModal, { card = null } = {}) {
-  return startRecording(trackModal.page, sampleArtboxPictureFrames, { ...trackModal.artboxPictureFrameSelectors, card });
+  // parity-check: allow-read-only-measurement-evaluate -- install a read-only frame, mutation and load sampler
+  return startRecording(trackModal.page.evaluateHandle(sampleArtboxPictureFrames, { ...trackModal.artboxPictureFrameSelectors, card }));
 }
 
 /** Watches the page's requests for cover art from now on. */

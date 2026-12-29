@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The emulator's real-server cases, against the HTTPS server the CI job started on the host
 # (tests/e2e/support/phase7AuthApp.py --android-handover-media on port $1, its certificate signed by
-# the throwaway CA $3, which only the debug build installed here trusts). The phone alone first;
+# the throwaway CA $3, which only the debug build installed here trusts). The leg $4 names
+# (tests/ci/android-connected-jobs.json): api36-real-server-return runs the returns to the app after
+# songs played away; api36-real-server the rest, the phone alone first;
 # then the phone and the web together: the web plays first, and the phone's run starts once it does.
 # Reports of each run are kept under $2.
 set -euo pipefail
@@ -9,6 +11,7 @@ set -euo pipefail
 port="$1"
 reports="$2"
 ca="$3"
+leg="$4"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 shell_dir="$root/apps/android-shell"
 
@@ -50,6 +53,12 @@ if [ -n "$qemu" ]; then
 fi
 trap 'kill "$logcat" "$memory" "$devicetop" "$audio" 2>/dev/null || true; sudo pkill -INT -x strace 2>/dev/null || true; sudo dmesg -T 2>/dev/null | grep -iE "killed process|out of memory|oom" > "$reports/host-kills.txt" || true' EXIT
 { adb devices -l; adb shell getprop | grep -iE "adb|qemu"; adb shell ip -br addr; } > "$reports/device-before.txt" 2>&1 || true
+# A probe, never a failure: whether this image's logcat stamps lines with the monotonic clock beside threadtime,
+# and how its runtime words a collection, before a filtered collector log on the tests' clock is built on both.
+{ adb logcat -d -t 200 -v threadtime -v monotonic -v usec; echo "logcat exit $?"; adb shell cat /proc/uptime; } \
+  > "$reports/logcat-monotonic-probe.txt" 2>&1 || true
+{ adb logcat -d -v threadtime | grep -iE " GC |WaitForGc|OutOfMemory|lowmemorykiller" | tail -n 40; } \
+  > "$reports/logcat-collector-probe.txt" 2>&1 || true
 
 run_phone() {
   local class="$1" status=0
@@ -63,6 +72,18 @@ run_phone() {
     > "$reports/$class/device-after.txt" 2>&1 || true
   return "$status"
 }
+
+case "$leg" in
+  api36-real-server-return)
+    run_phone ReturnWhilePlayingTest
+    exit 0
+    ;;
+  api36-real-server) ;;
+  *)
+    echo "::error::Unknown real-server leg: $leg"
+    exit 1
+    ;;
+esac
 
 outage=0
 run_phone PhoneOutageAndFocusTest || outage=$?

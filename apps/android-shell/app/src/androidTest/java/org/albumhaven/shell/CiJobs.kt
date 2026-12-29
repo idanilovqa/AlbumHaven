@@ -18,7 +18,7 @@ annotation class PlaybackJob
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class NetworkDownloadsJob
 
-/** API 36: the shell and its page, the debug origin owning its port, leaving for Settings, and returning to the app; the in-app update runs first, on the fresh emulator. */
+/** API 36: the shell and its page, the debug origin owning its port, a press on a page of a slow app, leaving for Settings, and returning to the app; the in-app update runs first, on the fresh emulator. */
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class ShellJob
@@ -32,3 +32,8 @@ annotation class BatteryJob
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class RealServerJob
+
+/** API 36: returning to the app after songs played away, against the real server; apart, as with these cases one leg outlasts its 15 minutes. */
+@Retention(AnnotationRetention.RUNTIME)
+@Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
+annotation class RealServerReturnJob

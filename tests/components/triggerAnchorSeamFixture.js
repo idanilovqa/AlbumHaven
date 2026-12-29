@@ -1,8 +1,8 @@
 const path = require('node:path');
 const { expect } = require('@playwright/test');
+const { CHROME_LAUNCH_ARGS } = require('../../scripts/playwright-runtime-flags.cjs');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');
 const { launchOwnedChrome } = require('../e2e/helpers/ownedChromeLaunch.cjs');
-const { offscreenHeadlessArgs } = require('../../scripts/playwright-runtime-flags.cjs');
 
 const root = path.resolve(__dirname, '../..');
 
@@ -89,7 +89,7 @@ async function assertMobileRowMenuContinuity(browser, deviceScaleFactor) {
   const { browser: nativeBrowser, close } = await launchOwnedChrome(browser.browserType(), {
     headless: true,
     ...(executablePath ? { executablePath } : { channel: 'chrome' }),
-    args: [`--force-device-scale-factor=${deviceScaleFactor}`, ...offscreenHeadlessArgs()],
+    args: [...CHROME_LAUNCH_ARGS, `--force-device-scale-factor=${deviceScaleFactor}`],
   });
   try {
     const context = await nativeBrowser.newContext({ viewport: { width: 412, height: 830 },

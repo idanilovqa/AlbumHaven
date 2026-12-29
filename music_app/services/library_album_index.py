@@ -14,6 +14,8 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping
 
+from music_app.services.foreground_requests import pause_every
+
 _INDEX_STATE_KEY = "_album_index"
 _YEAR_KEY_SEPARATOR = "::year::"
 
@@ -41,13 +43,16 @@ class LibraryAlbumIndex:
 
     __slots__ = ("albums", "_ranks", "_by_key", "_by_release_key", "_by_track_path")
 
-    def __init__(self, albums: list[object]):
+    def __init__(self, albums: list[object], *, pausing: bool = False):
+        """With `pausing` the walk stops for requests in flight at its pause points: never under a lock."""
         self.albums = albums
         self._ranks: dict[int, float] = {}
         self._by_key: dict[str, list[object]] = {}
         self._by_release_key: dict[str, list[object]] = {}
         self._by_track_path: dict[str, list[object]] = {}
         for rank, album in enumerate(albums):
+            if pausing:
+                pause_every(rank)
             self._ranks[id(album)] = float(rank)
             for mapping, lookup_keys in self._lookups(album):
                 for lookup_key in lookup_keys:
@@ -163,9 +168,27 @@ class LibraryAlbumIndex:
         return derived
 
 
-def publish_library_albums(library_state: dict[str, object], albums: list[object]) -> None:
-    """Publish `albums` together with its index."""
-    library_state[_INDEX_STATE_KEY] = LibraryAlbumIndex(albums)
+def holds_no_library_copy(library_state: Mapping[str, object]) -> bool:
+    """True for web's state while the worker runs the scans (worker mode): nothing loads a library copy into
+    it, so its writers keep none and every reader answers from Postgres. A copy only its saves filled would
+    hold single tracks of an album and answer for the whole of it."""
+    from music_app.services.library_scan_job import SCAN_RUNS_IN_WORKER_KEY
+
+    return library_state.get(SCAN_RUNS_IN_WORKER_KEY) is not None
+
+
+def publish_library_albums(
+    library_state: dict[str, object], albums: list[object], *, index: LibraryAlbumIndex | None = None,
+) -> None:
+    """Publish `albums` together with its index. Indexing a large library takes a third of a second and more, so a
+    caller that publishes under the state's lock builds `index`, of this very list, before it takes the lock."""
+    if holds_no_library_copy(library_state):
+        return
+    if index is None:
+        index = LibraryAlbumIndex(albums)
+    elif index.albums is not albums:
+        raise ValueError("The index belongs to another album list.")
+    library_state[_INDEX_STATE_KEY] = index
     library_state["albums"] = albums
 
 
@@ -178,6 +201,8 @@ def replace_library_albums(
 ) -> None:
     """Republish the current list with `removed` replaced by `added`, deriving
     the index from the current one."""
+    if holds_no_library_copy(library_state):
+        return
     index = library_album_index(library_state).replaced(removed, added, sort_key=sort_key)
     library_state[_INDEX_STATE_KEY] = index
     library_state["albums"] = index.albums
@@ -196,6 +221,8 @@ def merge_file_cache_entries(
     if not isinstance(file_cache, dict):
         # Replacing it would silently drop every other track's entry.
         raise TypeError("The live library file cache is not a mapping; refusing to replace it.")
+    if holds_no_library_copy(library_state):
+        return {**file_cache, **entries}  # the caller's committed entries; nothing is kept
     if entries.keys() <= file_cache.keys():
         file_cache.update(entries)
     else:

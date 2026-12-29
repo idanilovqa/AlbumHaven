@@ -180,7 +180,7 @@ class OrderedCoverSourceIdentityOwner:
             return self._connect()
         from music_app.services.postgres_connections import leased_connection
 
-        # One background-pool lease for the owner's life, never a request connection.
+        # A background-pool lease for one pass, never a request connection.
         return leased_connection(str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""), workload="background")
 
     def run_pass(self, connection: Any) -> None:
@@ -201,10 +201,11 @@ class OrderedCoverSourceIdentityOwner:
             self._progress(progress_fields())
 
     def _run(self) -> None:
-        try:
-            with self._connection() as connection:
-                wait = 0.0
-                while not self._stop.wait(wait):
+        wait = 0.0
+        while not self._stop.wait(wait):
+            try:
+                # Leased per pass and returned before the idle wait: the job platform shares this pool.
+                with self._connection() as connection:
                     try:
                         self.run_pass(connection)
                         wait = IDLE_SECONDS
@@ -212,8 +213,10 @@ class OrderedCoverSourceIdentityOwner:
                         connection.rollback()
                         self._logger.exception("Cover source identities were not recorded; retrying later.")
                         wait = FAILED_RETRY_SECONDS
-        except Exception:
-            self._logger.exception("Cover source identity owner stopped: the database was unavailable.")
+            except Exception:
+                # At start too: a database that was down then is retried, and each failure is logged.
+                self._logger.exception("Cover source identities could not lease a connection; retrying later.")
+                wait = FAILED_RETRY_SECONDS
 
     def start(self) -> None:
         if self._config.get("SHARED_LIBRARY_BROWSE_ONLY") or self._thread is not None:
@@ -226,3 +229,32 @@ class OrderedCoverSourceIdentityOwner:
             return
         self._stop.set()
         self._thread.join(timeout)
+
+
+# Worker mode: the pass runs in the worker (covers lane) and its Library status line is announced to web.
+PROGRESS_ANNOUNCEMENT = "cover_identity_progress"
+_PROGRESS_FIELDS = tuple(progress_fields())
+
+
+def hosted_identity_owner(runner) -> OrderedCoverSourceIdentityOwner:
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import DATABASE_WORKLOAD, announce_to_web, database_url
+
+    def announce(fields: dict[str, object]) -> None:
+        try:
+            with leased_connection(database_url(runner.config), workload=DATABASE_WORKLOAD) as connection:
+                announce_to_web(connection, PROGRESS_ANNOUNCEMENT, fields=fields)
+                connection.commit()
+        except Exception:
+            runner.logger.warning("The cover source identity progress could not be announced to web.", exc_info=True)
+
+    return OrderedCoverSourceIdentityOwner(runner.config, progress=announce, logger=runner.logger)
+
+
+def web_announcements(library_state: dict[str, object]) -> dict[str, Callable[[Mapping[str, object]], None]]:
+    def progress(message: Mapping[str, object]) -> None:
+        fields = message.get("fields")
+        if isinstance(fields, Mapping):
+            library_state.update({name: fields[name] for name in _PROGRESS_FIELDS if name in fields})
+
+    return {PROGRESS_ANNOUNCEMENT: progress}

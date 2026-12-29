@@ -11,7 +11,7 @@ param(
     [string]$GeneratorCommit = '',
     [int]$VariantCount = 0,
     [int]$SourceMaxEdge = 0,
-    [ValidatePattern('^\d+$')][string]$ExpectedPostgresMajor = '17',
+    [ValidatePattern('^\d+$')][string]$ExpectedPostgresMajor = '18',
     # 5432 is the default only on GitHub Actions; elsewhere the isolated test port must be named.
     [ValidateRange(1, 65535)][int]$PostgresPort = $(
         if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { [int]$env:ALBUM_HAVEN_TEST_POSTGRES_PORT }
@@ -137,7 +137,8 @@ $databaseMutatingTargets = @(
     # Seeds its loose tracks before its app starts (Add-PerformanceFixtureScenario).
     'loose-tracks-open',
     # A full rescan of the logical-only fixture marks its unmaterialized files missing.
-    'search-during-scan'
+    'search-during-scan',
+    'presses-during-scan-worker'
 )
 # Targets that reload their own fixture state on every attempt (fixtureState in run-performance-playwright.cjs).
 # A shard restore just before one of them would be a second full reload of the same database (P9-PERFTEST-008).
@@ -175,6 +176,11 @@ function Write-ShardProgress([string]$Message) {
 # On GitHub runners only, the app logs event-loop and threadpool stalls (music_app/services/stall_watch.py).
 if ($env:GITHUB_ACTIONS -eq 'true') { $env:ALBUM_HAVEN_STALL_WATCH = '1' }
 
+# The machine's speed right now (scripts/ci/cpu-sample.cjs --steady). Measurement only: no sample, no failure.
+function Read-MachineSample {
+    try { return (& $nodePath (Join-Path $RepositoryRoot 'scripts\ci\cpu-sample.cjs') --steady | ConvertFrom-Json) } catch { return $null }
+}
+
 function Write-CiJob([string]$Target, [string]$Conclusion) {
     $targetRoot = Join-Path $resultRoot $Target
     New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
@@ -186,7 +192,9 @@ function Write-CiJob([string]$Target, [string]$Conclusion) {
         blocking = $true
         runAttempt = $RunAttempt
         conclusion = $Conclusion
-    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $targetRoot 'ci-job.json') -Encoding utf8
+        # The machine as this target's turn began and after its cases; absent until the target has run.
+        machine = $machineSamples[$Target]
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $targetRoot 'ci-job.json') -Encoding utf8
 }
 
 function Set-ClearedRuntimeSelectors {
@@ -529,6 +537,7 @@ $teardownFailure = $null
 $processCleanupFailureExitCode = 2
 $processCleanupFailed = $false
 $targetPortCleanupFailed = $false
+$machineSamples = @{}
 foreach ($target in $targetNames) { Write-CiJob $target 'initialized' }
 
 try {
@@ -590,6 +599,10 @@ try {
             }
             $restorePreparedDatabaseBeforeNextTarget = $false
         }
+        # The machine as this target's turn begins: after the restore, before the target's preparation, its app's
+        # start and every clock. The after-sample is taken once the runner has returned, with every clock read.
+        $machineBefore = Read-MachineSample
+        $machineAfter = $null
         $preferencesBefore = Get-WorkerPreferences
         if ($guardsWorkerPreferences) { Set-PieceStartingLayout $target }
         if ($null -eq $prepareSeconds) { $prepareSeconds = [Math]::Round($shardClock.Elapsed.TotalSeconds, 1) }
@@ -625,6 +638,7 @@ try {
             } finally {
                 $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $null
             }
+            $machineAfter = Read-MachineSample
             if ($targetExitCode -eq $processCleanupFailureExitCode) {
                 $processCleanupFailed = $true
             }
@@ -651,6 +665,7 @@ try {
                     $unitTargets.Count -eq 1 -or -not (Test-TargetPolicyPassed $unitTarget)))
                 if ($memberFailed -and -not $failedTargets.Contains($unitTarget)) { [void]$failedTargets.Add($unitTarget) }
                 $conclusion = if ($memberFailed) { 'failure' } else { 'success' }
+                $machineSamples[$unitTarget] = [ordered]@{ before = $machineBefore; after = $machineAfter }
                 Write-CiJob $unitTarget $conclusion
                 # A shared-app batch shares its span equally among its members.
                 $unitTimes.Add([ordered]@{

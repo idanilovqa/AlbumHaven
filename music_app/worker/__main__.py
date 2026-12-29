@@ -21,11 +21,18 @@ def _lower_priority(logger: logging.Logger) -> None:
     try:
         if sys.platform == "win32":
             import ctypes
+            from ctypes import wintypes
 
             below_normal = 0x00004000
-            kernel32 = ctypes.windll.kernel32
+            # Declared types: undeclared, the process pseudo-handle is passed as a 32-bit int and refused.
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            kernel32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel32.SetPriorityClass.restype = wintypes.BOOL
             if not kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal):
-                logger.warning("Background worker could not lower its priority.")
+                logger.warning(
+                    "Background worker could not lower its priority (Windows error %s).", ctypes.get_last_error(),
+                )
         else:
             import os
 
@@ -47,12 +54,30 @@ def _take_stdin() -> int:
     finally:
         os.close(null)
     if sys.platform == "win32":
-        import ctypes
         import msvcrt
 
-        std_input_handle = -10
-        ctypes.windll.kernel32.SetStdHandle(std_input_handle, msvcrt.get_osfhandle(0))
+        _set_standard_input_handle(msvcrt.get_osfhandle(0))
     return private
+
+
+def _set_standard_input_handle(handle: int, kernel32=None) -> bool:
+    """Points the Windows standard input handle at `handle`. A failure is logged and the start goes on."""
+    import ctypes
+    from ctypes import wintypes
+
+    if kernel32 is None:
+        # Declared types, so a handle of any size arrives whole.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetStdHandle.argtypes = (wintypes.DWORD, wintypes.HANDLE)
+        kernel32.SetStdHandle.restype = wintypes.BOOL
+    std_input_handle = wintypes.DWORD(-10)
+    if kernel32.SetStdHandle(std_input_handle, handle):
+        return True
+    logging.getLogger("music_app.worker").error(
+        "Background worker could not move its standard input (Windows error %s): children it starts may inherit "
+        "the launcher's pipe, and stopping the worker may then need the launcher's kill.", ctypes.get_last_error(),
+    )
+    return False
 
 
 def _stop_when_stdin_closes(request_stop: Callable[[str], None]) -> threading.Thread:
@@ -82,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--normal-priority", action="store_true", help="Keep normal CPU priority.")
     parser.add_argument("--stop-when-stdin-closes", action="store_true",
                         help="Stop when stdin closes (the launcher's stop; needs no console).")
+    parser.add_argument("--follow-requests", default=None, metavar="NAME",
+                        help="The server's shared memory that says whether it is answering a request.")
     args = parser.parse_args(argv)
 
     logger = logging.getLogger("music_app.worker")
@@ -93,6 +120,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.stop_when_stdin_closes:
         _stop_when_stdin_closes(request_stop)  # first: before anything starts a thread or a child
+
+    if args.follow_requests:
+        from music_app.services.foreground_requests import follow_server
+
+        follow_server(args.follow_requests)
 
     from music_app import _create_asgi_runtime_state
     from music_app.worker import build_runner, parse_roles, worker_roles
@@ -118,15 +150,24 @@ def main(argv: list[str] | None = None) -> int:
 
     runner = build_runner(runtime.config, mode="worker", roles=roles, logger=logger)
     runner.start()
+    if "covers" in roles:
+        from music_app.services.worker_library import announce_cover_state
+
+        # Says at once that no cover run works here: web may still show the run of a worker that died.
+        announce_cover_state(runtime.config, logger)
     try:
         while not stop.wait(1.0):
             pass
     finally:
+        from music_app.services.worker_library import stop_worker_library
+
         try:
-            runner.stop()
+            runner.stop()  # a running scan hands its job back here, so it runs again at the next start
         except TimeoutError:
             logger.exception("Background worker did not stop cleanly; leases expire and are recovered.")
             return 1
+        finally:
+            stop_worker_library()  # cover runs, which no job holds, stop at their next check
     return 0
 
 

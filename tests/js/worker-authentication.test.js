@@ -61,6 +61,42 @@ test('failed authentication closes its context and fails all consumers without r
   assert.equal(calls.filter((call) => call === 'close').length, 1);
 });
 
+test('a browser sign-in is marked from its start to its closed context, and a stored session marks nothing', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-login-marks-'));
+  try {
+    const events = [];
+    const context = {
+      async newPage() { return {}; },
+      async storageState() { return { cookies: [sessionCookie, csrfCookie] }; },
+      async close() { events.push('close'); },
+    };
+    const signedIn = createWorkerAuthentication({
+      browser: { async newContext() { events.push('context'); return context; } },
+      baseURL: 'http://127.0.0.1',
+      sessionFile: '',
+      async authenticate() { events.push('login'); },
+      mark: (name) => events.push(`mark:${name}`),
+    });
+    await signedIn.getStorageState();
+    await signedIn.getStorageState();
+    assert.deepEqual(events, ['mark:worker-login-begin', 'context', 'login', 'close', 'mark:worker-login-end']);
+
+    const sessionFile = path.join(root, 'started.json');
+    fs.writeFileSync(sessionFile, JSON.stringify({ cookies: [sessionCookie, csrfCookie] }));
+    const marks = [];
+    const stored = createWorkerAuthentication({
+      browser: {}, baseURL: 'http://127.0.0.1', sessionFile, mark: (name) => marks.push(name),
+    });
+    await stored.getStorageState();
+    assert.deepEqual(marks, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 for (const cookies of [[sessionCookie], [csrfCookie], []]) {
   test(`incomplete authentication state (${cookies.map((cookie) => cookie.name).join(',') || 'empty'}) is rejected`, async () => {
     const { auth, calls } = fixture({ cookies });

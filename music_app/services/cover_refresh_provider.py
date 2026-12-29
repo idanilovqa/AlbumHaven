@@ -5,6 +5,7 @@ import hashlib
 import logging
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from threading import Lock
 
@@ -79,12 +80,15 @@ _NEGATIVE_CACHE_TTL_SECONDS = cover_provider_cache._NEGATIVE_CACHE_TTL_SECONDS
 
 
 class AutomaticCoverSearchRun:
-    """Stop Spotify for this run after quota, without affecting other providers."""
+    """What the albums of one run share: Spotify stops after its quota answer, Bandcamp is searched for
+    one album at a time, and each Bandcamp account's page is read once."""
 
     def __init__(self):
         self.spotify_disabled = cover_provider_spotify.spotify_cooldown_until() > time.time()
         self._quota_recorded = False
         self._lock = Lock()
+        self.bandcamp_turn = Lock()
+        self.bandcamp_account_albums: cover_provider_bandcamp.AccountAlbums = {}
 
     def disable_spotify(self, *, quota_response: bool = True) -> bool:
         with self._lock:
@@ -448,6 +452,7 @@ def _search_apple(
     user_agent: str,
     *,
     allow_web_fallback: bool,
+    bare_title: bool = False,
 ) -> CoverCandidate | None:
     return cover_provider_apple.search_apple(
         artist,
@@ -457,9 +462,7 @@ def _search_apple(
         user_agent,
         allow_web_fallback=False,
         api_only=True,
-        max_queries=2,
-        build_query_variants=_automatic_query_variants,
-        match_score=cover_provider_matching.match_score,
+        **_automatic_query_plan(bare_title),
         parse_year=cover_provider_matching.parse_year,
         similarity=cover_provider_matching.similarity,
         probe_candidate_metrics=_probe_candidate_metrics,
@@ -474,7 +477,9 @@ def _search_apple(
     )
 
 
-def _search_deezer(artist: str, album: str, edition: str | None, year: int | None, user_agent: str) -> CoverCandidate | None:
+def _search_deezer(
+    artist: str, album: str, edition: str | None, year: int | None, user_agent: str, *, bare_title: bool = False,
+) -> CoverCandidate | None:
     return cover_provider_deezer.search_deezer_cover(
         artist,
         album,
@@ -482,10 +487,8 @@ def _search_deezer(artist: str, album: str, edition: str | None, year: int | Non
         year,
         user_agent,
         http_get_json=_http_get_json,
-        build_query_variants=_automatic_query_variants,
         automatic=True,
-        max_queries=2,
-        match_score=cover_provider_matching.match_score,
+        **_automatic_query_plan(bare_title),
         parse_year=cover_provider_matching.parse_year,
         select_largest_candidate=_select_largest_candidate,
     )
@@ -506,14 +509,48 @@ def _automatic_query_variants(
     return [exact, retry] if retry else [exact]
 
 
-def _search_youtube_music(artist: str, album: str, edition: str | None, year: int | None, user_agent: str) -> CoverCandidate | None:
+def _automatic_query_plan(bare_title: bool) -> dict[str, object]:
+    """Two queries for the title as tagged; one more, without the year, for the title without its edition."""
+    if bare_title:
+        return {
+            "build_query_variants": lambda artist, album, _edition, _year: [(artist, album, None, None)],
+            "max_queries": 1,
+            "match_score": cover_provider_matching.bare_title_match_score,
+        }
+    return {
+        "build_query_variants": _automatic_query_variants,
+        "max_queries": 2,
+        "match_score": cover_provider_matching.match_score,
+    }
+
+
+def _search_youtube_music(
+    artist: str, album: str, edition: str | None, year: int | None, user_agent: str, *, bare_title: bool = False,
+) -> CoverCandidate | None:
     candidates = cover_provider_runtime.search_youtube_music_candidates(
         artist, album, edition, year, user_agent,
-        build_query_variants=_automatic_query_variants,
         automatic=True,
-        max_queries=2,
+        **_automatic_query_plan(bare_title),
     )
     return max(candidates, key=cover_provider_matching.primary_fallback_rank, default=None)
+
+
+def _select_bandcamp_candidate(
+    *, source: str, matches: list[tuple[float, str, dict]], query_mode: str, album: str, year: int | None, **kwargs,
+) -> CoverCandidate | None:
+    """The best match. When the time ended before its image could be measured it is returned unmeasured:
+    the image is then read, and its size checked, as any cover that is downloaded."""
+    try:
+        return _select_largest_candidate(
+            source=source, matches=matches, query_mode=query_mode, album=album, year=year, **kwargs,
+        )
+    except AutomaticCoverDeadlineExceeded:
+        titled = cover_provider_matching.prefer_exact_album_title_matches(matches, target_album=album)
+        score, url, meta = cover_provider_matching.prefer_release_year_matches(titled, target_year=year)[0]
+        return CoverCandidate(
+            source=source, url=url, score=score, matched_artist=meta["artist"], matched_album=meta["album"],
+            matched_year=meta["year"], debug_payload={**meta, "query_mode": query_mode},
+        )
 
 
 def _search_bandcamp(
@@ -524,6 +561,8 @@ def _search_bandcamp(
     user_agent: str,
     *,
     deadline_at: float | None = None,
+    bare_album: str | None = None,
+    account_albums: cover_provider_bandcamp.AccountAlbums | None = None,
 ) -> CoverCandidate | None:
     def bounded_call(callback, *args, **kwargs):
         if deadline_at is None:
@@ -541,12 +580,15 @@ def _search_bandcamp(
         extract_og_image=cover_provider_fallback_web.extract_og_image,
         extract_meta_content=cover_provider_apple.extract_apple_meta_content,
         probe_match_candidates=cover_provider_runtime.probe_match_candidates,
-        select_largest_candidate=_select_largest_candidate,
+        select_largest_candidate=_select_bandcamp_candidate,
         fetch_musicbrainz_bandcamp_context=lambda *args, **kwargs: bounded_call(
             cover_provider_runtime.fetch_musicbrainz_bandcamp_context, *args, **kwargs,
         ),
         should_cancel=(lambda: time.perf_counter() >= deadline_at) if deadline_at is not None else None,
         canonical_album_title=cover_provider_matching.canonical_album_title,
+        bare_album=bare_album,
+        bare_match_score=cover_provider_matching.bare_title_match_score,
+        account_albums=account_albums,
     )
 
 
@@ -594,6 +636,7 @@ def _spotify_collect_album_matches(
     year: int | None,
     enforce_year: bool,
     query_mode: str,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> tuple[list[tuple[float, str, dict]], list[dict]]:
     return cover_provider_spotify.spotify_collect_album_matches(
         query_text,
@@ -605,7 +648,7 @@ def _spotify_collect_album_matches(
         query_mode=query_mode,
         config=Config,
         api_get=_spotify_api_get,
-        match_score=cover_provider_matching.match_score,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         log_event=log_provider_event,
     )
@@ -638,7 +681,10 @@ def _spotify_collect_artist_album_matches(
     )
 
 
-def _search_spotify(artist: str, album: str, edition: str | None, year: int | None, user_agent: str) -> CoverCandidate | None:
+def _search_spotify(
+    artist: str, album: str, edition: str | None, year: int | None, user_agent: str, *, bare_title: bool = False,
+) -> CoverCandidate | None:
+    plan = _automatic_query_plan(bare_title)
     return cover_provider_spotify.search_spotify(
         artist,
         album,
@@ -651,19 +697,26 @@ def _search_spotify(artist: str, album: str, edition: str | None, year: int | No
         reset_rate_limit_state=cover_provider_spotify.reset_spotify_rate_limit_state,
         rate_limited=cover_provider_spotify.spotify_rate_limited,
         search_timed_out=cover_provider_spotify.spotify_search_timed_out,
-        build_query_variants=_automatic_query_variants,
+        build_query_variants=plan["build_query_variants"],
         automatic=True,
-        max_queries=2,
-        collect_album_matches=_spotify_collect_album_matches,
+        max_queries=plan["max_queries"],
+        collect_album_matches=partial(_spotify_collect_album_matches, match_score=plan["match_score"]),
         collect_artist_album_matches=_spotify_collect_artist_album_matches,
         select_largest_candidate=_select_largest_candidate,
         log_event=log_provider_event,
     )
 
 
-def _run_automatic_provider(resolver, args: tuple[object, ...], budget_seconds: float):
+def _run_automatic_provider(
+    resolver, args: tuple[object, ...], budget_seconds: float, *, bare_album: str | None = None,
+):
+    """One provider's search, then (``bare_album``) one by the title without its edition if that found nothing."""
     with automatic_cover_budget(budget_seconds):
         candidate = resolver(*args)
+        if not candidate and bare_album:
+            remaining_automatic_cover_seconds(float("inf"))
+            artist, _album, _edition, year, user_agent = args
+            candidate = resolver(artist, bare_album, None, year, user_agent, bare_title=True)
         if not candidate or not (candidate.debug_payload or {}).get("automatic_probe_interrupted"):
             remaining_automatic_cover_seconds(float("inf"))
         return candidate
@@ -690,14 +743,7 @@ def search_primary_remote_cover(
         (
             "apple",
             "_search_apple",
-            lambda a, b, e, y, ua: _search_apple(
-                a,
-                b,
-                e,
-                y,
-                ua,
-                allow_web_fallback=allow_apple_web_fallback,
-            ),
+            partial(_search_apple, allow_web_fallback=allow_apple_web_fallback),
         ),
         ("deezer", "_search_deezer", _search_deezer),
         ("youtube_music", "_search_youtube_music", _search_youtube_music),
@@ -718,7 +764,12 @@ def search_primary_remote_cover(
     )
     primary_candidates: list[CoverCandidate] = []
     effective_logger = logger or _LOGGER
+    # A process's first request builds the shared SSL context, which can take seconds: done here, before any time
+    # limit starts, so that the first album's providers do not lose that time.
+    cover_provider_http._http_ssl_context()
     album_deadline = time.perf_counter() + _AUTOMATIC_ALBUM_BUDGET_SECONDS
+    # Only an album without any cover is also searched without its edition.
+    bare_album = None if has_local_cover else cover_provider_matching.bare_album_title(album, edition)
     def run_resolver(resolver_name: str, resolver) -> tuple[CoverCandidate | None, dict[str, object]]:
         """One provider's search and its trace entry, on its own thread."""
         started_at = time.perf_counter()
@@ -741,7 +792,7 @@ def search_primary_remote_cover(
 
         try:
             candidate = _run_automatic_provider(
-                resolver, (artist, album, edition, year, user_agent), budget_seconds,
+                resolver, (artist, album, edition, year, user_agent), budget_seconds, bare_album=bare_album,
             )
         except AutomaticCoverDeadlineExceeded:
             return None, with_apple_trace(
@@ -830,30 +881,32 @@ def search_primary_remote_cover(
 
     if not primary_candidates:
         if cover_provider_group_enabled(effective_groups, "bandcamp"):
-            started_at = time.perf_counter()
-            budget_seconds = min(_AUTOMATIC_PROVIDER_BUDGET_SECONDS, album_deadline - started_at)
-            try:
-                if budget_seconds <= 0:
-                    raise AutomaticCoverDeadlineExceeded()
-                bandcamp_deadline = started_at + budget_seconds
-                bandcamp_candidate = _run_automatic_provider(
-                    lambda a, b, e, y, ua: _search_bandcamp(
-                        a, b, e, y, ua, deadline_at=bandcamp_deadline,
-                    ),
-                    (artist, album, edition, year, user_agent),
-                    budget_seconds,
-                )
-                status = "matched" if bandcamp_candidate else "no_candidate"
-            except AutomaticCoverDeadlineExceeded:
+            # One album at a time: Bandcamp's request pace is shared, so albums searched together would spend
+            # their time limits waiting for each other. The wait for the turn is not this album's search time.
+            waiting_since = time.perf_counter()
+            with search_run.bandcamp_turn:
+                started_at = time.perf_counter()
+                budget_seconds = min(_AUTOMATIC_PROVIDER_BUDGET_SECONDS, album_deadline - waiting_since)
                 bandcamp_candidate = None
-                status = "timeout"
-            except AutomaticCoverSearchFailed:
-                bandcamp_candidate = None
-                status = "failed"
-            except Exception as exc:
-                effective_logger.warning("Bandcamp cover resolver failed artist=%r album=%r error=%r", artist, album, exc)
-                bandcamp_candidate = None
-                status = "exception"
+                try:
+                    with automatic_cover_budget(budget_seconds):
+                        remaining_automatic_cover_seconds(float("inf"))
+                        bandcamp_candidate = _search_bandcamp(
+                            artist, album, edition, year, user_agent,
+                            deadline_at=started_at + budget_seconds,
+                            bare_album=bare_album,
+                            account_albums=search_run.bandcamp_account_albums,
+                        )
+                        if not bandcamp_candidate:
+                            remaining_automatic_cover_seconds(float("inf"))
+                    status = "matched" if bandcamp_candidate else "no_candidate"
+                except AutomaticCoverDeadlineExceeded:
+                    status = "timeout"
+                except AutomaticCoverSearchFailed:
+                    status = "failed"
+                except Exception as exc:
+                    effective_logger.warning("Bandcamp cover resolver failed artist=%r album=%r error=%r", artist, album, exc)
+                    status = "exception"
             resolver_trace.append({
                 "resolver": "_search_bandcamp",
                 "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 2),
@@ -1067,6 +1120,10 @@ def ensure_best_cover_for_folder(
     effective_negative_cache_ttl_seconds = float(
         _NEGATIVE_CACHE_TTL_SECONDS if negative_cache_ttl_seconds is None else negative_cache_ttl_seconds
     )
+    if cached:
+        effective_negative_cache_ttl_seconds = min(
+            effective_negative_cache_ttl_seconds, cover_provider_cache.miss_ttl_seconds(cached),
+        )
     detail["negative_cache_ttl_seconds"] = effective_negative_cache_ttl_seconds
     effective_allow_apple_web_fallback = allow_apple_web_fallback and (
         local_cover is None or allow_apple_web_fallback_when_has_cover
@@ -1172,7 +1229,8 @@ def ensure_best_cover_for_folder(
         year=year,
         user_agent=user_agent,
         allow_apple_web_fallback=effective_allow_apple_web_fallback,
-        has_local_cover=local_cover is not None,
+        # A saved choice whose image is out of reach counts as a cover too.
+        has_local_cover=bool(local_cover or selected_cover_path or selected_remote_cover_url),
         candidate_callback=candidate_callback,
         logger=effective_logger,
         enabled_provider_groups=enabled_provider_groups,
@@ -1184,8 +1242,14 @@ def ensure_best_cover_for_folder(
         failed = any(item.get("status") in {"failed", "exception"} for item in resolver_trace)
         detail["reason"] = "remote_search_timed_out" if timed_out else "remote_search_failed" if failed else "remote_search_returned_no_candidate"
         detail["elapsed_ms"] = round((time.perf_counter() - fetch_started_at) * 1000, 2)
-        if not timed_out and not failed:
+        no_answer = "failure" if failed else "timeout" if timed_out else None
+        if not no_answer:
             cache.set(cache_key, {"updated_at": now, "missing": True, "minimum_cover_edge": minimum_edge})
+        elif any(item.get("status") == "no_candidate" for item in resolver_trace):
+            # Some providers found nothing and the others gave no answer: a miss, but not a full one.
+            cache.set(cache_key, {
+                "updated_at": now, "missing": True, "incomplete": no_answer, "minimum_cover_edge": minimum_edge,
+            })
         return local_cover, False, detail
     detail["source"] = candidate.source
     detail["candidate_url"] = candidate.url
@@ -1212,6 +1276,9 @@ def ensure_best_cover_for_folder(
         return local_cover, False, detail
 
     img, width, height = decoded
+    if not candidate.width:
+        # A match found just before the time ended was not measured; from here on it is as any other candidate.
+        candidate.width, candidate.height, candidate.raw_bytes = width, height, raw_bytes
     try:
         remote_width = int(candidate.width or width)
         if not user_controls_cover and (width < minimum_edge or height < minimum_edge):

@@ -104,7 +104,7 @@ def test_rebuild_apply_prefers_migration_database_url(monkeypatch):
     assert fake_connection.committed is True
     assert fake_connection.executed_sql[1].strip() == (
         "select pg_advisory_xact_lock("
-        "hashtext('album-haven:local-inventory-publication'));"
+        "hashtext('album-haven:local-inventory-publication')) /* maintenance */;"
     )
 
 

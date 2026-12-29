@@ -1801,6 +1801,64 @@ require('node:test')('pasted cover applies server-actioned notification when ope
   assert.equal(markCalls[0].options.persist, false);
 });
 
+// A save rewrites cover.jpg under the reference it had, so the offline copy drops its pictures of it: by the
+// reference the server names, and only once it has confirmed the save.
+function coverSaveContext(answer) {
+  const dropped = [];
+  const album = { key: 'saved', name: 'Saved', cover_ref: 'before', tracks: [{ path: 'C:/Music/Saved/01.mp3' }] };
+  const context = loadHelper({
+    deepCloneJson: (value) => JSON.parse(JSON.stringify(value)),
+    getAlbumPathSignature: () => 'saved',
+    getAlbumRequestKey: (value) => String(value?.key || ''),
+    buildCoverUrl: (reference) => `/cover/${reference}`,
+    readCoverUrlReference: (url) => String(url || '').split(/[/?]/)[2] || '',
+    showToast: () => {},
+    fetch: async () => ({ ok: answer.ok, json: async () => answer }),
+  });
+  context.window.AlbumHavenAppCopy = { forgetCovers: (references) => dropped.push([...references]) };
+  context.state.coverLookup.optimisticAlbumCovers = {};
+  context.state.coverLookup.tasks = [{ id: 'save', status: 'completed' }];
+  context.state.coverLookup.modal = {
+    album, taskId: 'save', selectedRemoteId: 'online',
+    pastedImages: [{ id: 'new', data_url: 'data:image/png;base64,x', mime_type: 'image/png' }],
+    possibleMatches: [{ id: 'online', url: 'https://images.example/online.jpg', display_only: false }],
+  };
+  for (const name of ['markAlbumCoverRefsFresh', 'syncCoverLookupAlbumReferences', 'refreshCoverLookupAlbumArtwork',
+    'clearOptimisticAlbumCovers', 'closeCoverLookupModal', 'renderCoverLookupDrawer', 'renderCoverLookupModal',
+    'ensureCoverLookupPolling']) context[name] = () => {};
+  return { context, album, dropped };
+}
+
+for (const accepted of [true, false]) {
+  require('node:test')(`the offline copy drops a cover saved from a pasted picture or a file (accepted=${accepted})`, async () => {
+    for (const save of ['savePastedCoverFromLookup', 'saveLocalCoverFromLookup']) {
+      const { context, dropped } = coverSaveContext({
+        ok: accepted, error: 'refused', selected_cover_ref: 'cover-jpg', updated_album: { key: 'saved', cover_ref: 'cover-jpg' },
+      });
+      await context[save](save.startsWith('savePasted') ? 'new' : 'cover-jpg');
+      assert.deepEqual(dropped, accepted ? [['cover-jpg']] : [], save);
+    }
+  });
+}
+
+for (const status of ['completed', 'failed']) {
+  require('node:test')(`the offline copy drops a cover saved from the internet when its task has ended well (${status})`, async () => {
+    const { context, dropped } = coverSaveContext({
+      ok: true, optimistic_cover_ref: 'cover-jpg', task: { id: 'save', status: 'running', save_generation: 'one' },
+    });
+    await context.saveRemoteCoverFromLookup();
+    assert.deepEqual(dropped, [], 'the file is not written yet');
+
+    // As the task list answers: it never carries the updated albums, but shows the album's cover. The server
+    // may have rewritten another file of the album that holds the same picture.
+    context.applyCoverLookupTaskUpdates({
+      id: 'save', status, save_generation: 'one', matched_cover_ref: 'matched-jpg',
+      current_cover_preview_url: '/cover/front-jpg?size=480&v=new',
+    });
+    assert.deepEqual(dropped, status === 'completed' ? [['cover-jpg', 'matched-jpg', 'front-jpg']] : []);
+  });
+}
+
 require('node:test')('successful pasted save restores same-album notifications the server did not action', async () => {
   const album = {
     key: 'last-trial',
@@ -10529,4 +10587,49 @@ require('node:test')('an ordered save hands the gallery cache the decoded front 
   // A saved cover no card decoded is not on the page: the cache loads it as usual.
   context.rememberSavedOrderedFrontCover(album, [{ selection_id: 'c', image_url: '/cover?selection_id=c' }]);
   assert.deepEqual(shown, [decoded]);
+});
+
+require('node:test')('a saved cover read back is on every copy of its album the page holds, and draws nothing that shows it already', () => {
+  const { context } = coverSaveContext({ ok: true });
+  const copy = (extra) => ({ key: 'saved', cover_ref: 'before', remote_cover_url: 'https://images.example/old.jpg', ...extra });
+  const other = { key: 'other', cover_ref: 'other' };
+  const held = Object.fromEntries(['card', 'base', 'root', 'artist', 'family', 'unmounted', 'open', 'secondTab']
+    .map((name) => [name, copy({ name })]));
+  const groupOf = (...albums) => [{ artist: 'One', albums }];
+  context.state.view = { artist_groups: groupOf(held.card, other), related_filter_base_primary_groups: groupOf(held.base) };
+  context.state.gallery = {
+    reusableRootBrowseView: { artist_groups: groupOf(held.root) },
+    reusableSelectedArtistBrowseViews: { one: { primary_artist_groups: groupOf(held.artist) } },
+    relatedFilterDefaultFamilyGroups: groupOf(held.family),
+  };
+  context.state.modalReleases = [held.open, held.secondTab];
+  context.state.modalReleaseIndex = 0;
+  const drawn = [];
+  const modal = [];
+  Object.assign(context, {
+    virtualGrid: { sections: [{ kind: 'label' }, { kind: 'artist', group: groupOf(held.unmounted)[0] }] },
+    preserveDocumentScrollPosition: (callback) => callback(),
+    getTrackModalElements: () => ({ overlay: { hidden: false } }),
+    albumDetailsShowsCovers: () => false,
+    refreshRenderedAlbumCoverOnly: (album) => drawn.push(album.cover_ref),
+    renderTrackModalRelease: (album) => modal.push(album),
+  });
+  const helpers = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/response-state-helpers.js'), 'utf8');
+  for (const name of ['getRelatedFilterCacheState', 'listHeldAlbums']) {
+    const start = helpers.indexOf(`function ${name}(`);
+    vm.runInContext(helpers.slice(start, helpers.indexOf('\n}', start) + 2), context);
+  }
+  const saved = { key: 'saved', cover_ref: 'after', cover_revision: 'r2', tracks: [{ path: 'one' }] };
+
+  context.showSavedAlbumCovers(new Map([['saved', saved], ['not held', { cover_ref: 'x' }]]));
+
+  for (const [name, album] of Object.entries(held)) {
+    assert.deepEqual({ ...album }, { key: 'saved', name, cover_ref: 'after', cover_revision: 'r2', remote_cover_url: null }, name);
+  }
+  assert.deepEqual(other, { key: 'other', cover_ref: 'other' });
+  assert.deepEqual(drawn, ['after']);
+  assert.deepEqual(modal, [held.open]);
+
+  context.showSavedAlbumCovers(new Map([['saved', saved], ['not held', { cover_ref: 'x' }]]));
+  assert.deepEqual([drawn.length, modal.length], [1, 1], 'the same cover again draws nothing');
 });

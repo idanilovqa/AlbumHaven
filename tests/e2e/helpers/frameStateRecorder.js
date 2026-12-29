@@ -11,6 +11,7 @@
  * records what was on screen and never a state the page changed again before painting it.
  */
 export async function startFrameStateRecorder(page, probes, { maxEntries = 4000, afterPaint = false } = {}) {
+  // parity-check: allow-read-only-measurement-evaluate -- records the distinct states of the named probes per frame and mutation; its message channel is its own after-paint tick
   const recorder = await page.evaluateHandle(({ probes, maxEntries, afterPaint }) => {
     const entries = [];
     const startedAt = performance.now();
@@ -90,6 +91,26 @@ export async function startFrameStateRecorder(page, probes, { maxEntries = 4000,
       return entries;
     },
   };
+}
+
+const PAGE_GONE = /Target page, context or browser has been closed|Target closed|Execution context was destroyed|Cannot find context|frame was detached/i;
+const stoppedRecorders = new WeakSet();
+
+/**
+ * Ends an in-page recorder from a `finally`: runs the `stop()` of the record behind `handle` (it removes the
+ * recorder's own listeners, observers and frame loop) and disposes the handle. A second call does nothing.
+ * A page that is already closed or navigated has no recorder left, so only that error is ignored.
+ */
+export async function stopPageRecorder(handle) {
+  if (!handle || stoppedRecorders.has(handle)) return;
+  stoppedRecorders.add(handle);
+  try {
+    // parity-check: allow-read-only-measurement-evaluate -- stop the recorder's own listeners, observers and frame loop; the app is untouched
+    await handle.evaluate((record) => record.stop());
+    await handle.dispose();
+  } catch (error) {
+    if (!PAGE_GONE.test(String(error?.message || error))) throw error;
+  }
 }
 
 /** The recorded states from the first one that satisfies `predicate` onward (empty when none does). */

@@ -43,6 +43,7 @@ from music_app.services.album_cover_candidate_snapshots_postgres import (
 from music_app.services.album_identity_lineage_postgres import (
     AlbumIdentityLineageRepository,
 )
+from music_app.services.library_album_index import holds_no_library_copy
 from music_app.services.library_indexing import resolve_scan_stage_elapsed_seconds
 from music_app.services.library_browse_postgres import (
     GalleryProjectionPending, InvalidArtistTreeWindow, PostgresLibraryBrowseRepository,
@@ -628,13 +629,17 @@ async def status(request: Request) -> JSONResponse:
 
     try:
         payload["background"] = await run_in_threadpool(background_status, _app_config(request))
+        mark_request_step("status_background_read")
     except Exception as error:
+        mark_request_step("status_background_read")
         await log_caught_off_event_loop(
             logging.getLogger(__name__).warning, "Background work status is unavailable", error=error)
+        mark_request_step("status_background_warning_logged")
         payload["background"] = None
     # In process, this process counts the catch-up; in worker mode its job row does.
     catch_up = gallery_membership_catch_up.progress(_app_config(request)) or job_progress(
         payload["background"], gallery_membership_catch_up.CATCH_UP_JOB_KIND, "albums_done", "albums_total")
+    mark_request_step("status_catch_up_read")
     if catch_up is not None and not payload.get("relations_in_progress"):
         done, total = catch_up
         payload.update({
@@ -663,6 +668,7 @@ async def status(request: Request) -> JSONResponse:
         _project_library_watch_health_for_request,
         request,
     )
+    mark_request_step("status_watcher_health_read")
     health = payload["watcher_health"]
     health["warning_token"] = warning_token(health)
     health["dismissed"] = False
@@ -687,17 +693,21 @@ async def status(request: Request) -> JSONResponse:
             )
         except Exception:
             logging.getLogger(__name__).warning('Operational history revision is unavailable')
+    mark_request_step("status_history_revision_read")
     payload["database_identity"] = await run_in_threadpool(
         _load_application_database_identity_status,
         request,
     )
     identity = payload["database_identity"]
-    if (
-        not payload["scan_in_progress"]
-        and not library_state.get("scan_generation")
-        and not library_state.get("albums")
-        and not library_state.get("file_cache")
-        and identity.get("ready")
+    if identity.get("ready") and (
+        # Worker mode: web never holds the inventory, so the stored count is the only one.
+        holds_no_library_copy(library_state)
+        or (
+            not payload["scan_in_progress"]
+            and not library_state.get("scan_generation")
+            and not library_state.get("albums")
+            and not library_state.get("file_cache")
+        )
     ):
         # Deferred startup has no runtime inventory; reuse the scoped durable count.
         payload["album_total"] = identity.get("catalog_album_count", payload["album_total"])
@@ -1355,6 +1365,32 @@ def _build_postgres_home_payload(request: Request) -> dict[str, object]:
         )
     payload["inventory_mutation_revision"] = inventory_mutation_revision
     return payload
+
+
+# The albums one covers request may name. An id has at most 19 digits, so with its comma 100 of them are at most
+# 2,000 characters: the whole request stays under 4 KB, far below the 8 KB many proxies allow. A page with more
+# changed albums loads its whole view (ALBUM_COVERS_LIMIT in gallery-refresh-and-status.js).
+ALBUM_COVERS_LIMIT = 100
+_LARGEST_ALBUM_ID = 2**63 - 1
+
+
+@router.get("/album-covers")
+def album_covers(request: Request) -> JSONResponse:
+    """The covers of the albums a page names, after a cover run changed them: no view, no tracks."""
+    asked = str(request.query_params.get("ids") or "").split(",", ALBUM_COVERS_LIMIT)
+    if len(asked) > ALBUM_COVERS_LIMIT or not all(
+        text.isascii() and text.isdigit() and len(text) <= 19 and 0 < int(text) <= _LARGEST_ALBUM_ID for text in asked
+    ):
+        return JSONResponse({"ok": False, "error": "Invalid album ids"}, status_code=400)
+    covers = PostgresLibraryBrowseRepository(_app_config(request)).load_album_covers(
+        sorted({int(text) for text in asked}), library_id=request.state.current_actor.current_library_id,
+    )
+    # A session revoked during the read gets no cover.
+    reauthorize_action(request, "library.browse.read")
+    return JSONResponse(
+        {"ok": True, "covers": project_ordered_covers_for_request(request, covers)},
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/album-details")

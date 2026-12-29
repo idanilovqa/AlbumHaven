@@ -7,10 +7,12 @@ import {
   stageOwnedLegacyCoverContamination, stageOwnedLegacyInFolderCover, stageOwnedAutomaticInFolderCover,
   readOwnedLegacyCoverState,
 } from '../helpers/albumSourceOwnershipFixture.js';
-import { setOwnedLegacyCoverRepairProvider } from '../helpers/coverLookupProviderHelpers.js';
+import { setCoverLookupProviderLatency, setOwnedLegacyCoverRepairProvider } from '../helpers/coverLookupProviderHelpers.js';
+import { isSourceTotalsUrl } from '../helpers/productionViewObserver.js';
 import { coverPathForReference, coverReferenceForPath } from '../helpers/coverReferences.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
 import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
+import { rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 let ownedFixture;
 let coverPassScope = null;
@@ -125,13 +127,10 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
       if (ownedFixture) await removeAlbumSourceOwnershipFixture(ownedFixture);
     } finally {
       ownedFixture = null;
-      await managedAppLifecycle.restart();
+      await restartForNextCase(managedAppLifecycle);
     }
     try {
-      await galleryActions.goto();
-      await galleryActions.waitForGalleryReady();
-      await appBarActions.triggerFullRescanAndWait();
-      await appBarActions.waitForScanAndCoverRefreshIdle();
+      await rescanForNextCase({ galleryActions, appBarActions });
       if (scope) await scope.expectOnlyOwnedAlbumsSearched();
     } finally {
       if (scope) await scope.restore();
@@ -569,6 +568,70 @@ test('FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequa
     });
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   } finally {
+    await coverLookupActions.setProviderFixtureMode('normal');
+  }
+});
+
+test('FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again', { tag: '@area:cover-providers' }, async ({
+  galleryActions, coverLookupActions, appBarActions, page, stepLogger, thirdPartyRequestEvidence,
+}, testInfo) => {
+  test.setTimeout(240000);
+  const { artist } = ownedFixture;
+  const albums = ['Wallet Album One', 'Wallet Album Two'];
+  const shownCovers = () => Promise.all(albums.map(async album => (
+    (await galleryActions.waitForAlbumCoverReadyUnderHeading(artist, album)).productionSrc
+  )));
+  const viewReads = [];
+  const coverReads = [];
+  const navigations = [];
+  let lastBusyStatusAt = 0;
+  let before;
+  await stepLogger.step('Open the artist whose two albums have small covers', async () => {
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
+    await galleryActions.waitForGalleryReady();
+    before = await shownCovers();
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/view-data' && !isSourceTotalsUrl(request.url())) viewReads.push(Date.now());
+      if (url.pathname === '/album-covers') coverReads.push(url.searchParams.get('ids').split(','));
+    });
+    page.on('response', async (response) => {
+      if (new URL(response.url()).pathname !== '/status' || !response.ok()) return;
+      const answeredAt = Date.now();
+      const status = await response.json().catch(() => ({}));
+      if (status.covers_in_progress) lastBusyStatusAt = Math.max(lastBusyStatusAt, answeredAt);
+    });
+    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
+  });
+  try {
+    await stepLogger.step('Find better covers for both through the normal scan control while the page stays open', async () => {
+      await setOwnedLegacyCoverRepairProvider(testInfo, { artist, albums });
+      // The page's status checks see the search running, as they do in a library of real size.
+      await setCoverLookupProviderLatency(testInfo, 3);
+      await coverLookupActions.resetProviderFixtureEvidence();
+      await appBarActions.triggerIncrementalScanAndWait();
+      for (const album of albums) await coverLookupActions.waitForAutomaticProviderSearch({ album });
+      await appBarActions.waitForScanAndCoverRefreshIdle();
+    });
+    await stepLogger.step('Both new covers show without a reload, read by one request that names the two albums', async () => {
+      await expect.poll(async () => {
+        const shown = await shownCovers();
+        return shown.map((source, index) => source !== before[index]);
+      }, { timeout: 30000, message: 'Expected both open cards to show their new cover' }).toEqual([true, true]);
+      expect(navigations).toEqual([]);
+      expect(coverReads).toHaveLength(1);
+      expect(new Set(coverReads[0]).size).toBe(2);
+      expect(lastBusyStatusAt, 'The page saw the cover search running.').toBeGreaterThan(0);
+      // Two more status checks: a view load that had to wait would start with one of them.
+      for (let checks = 0; checks < 2; checks += 1) {
+        await page.waitForResponse(response => new URL(response.url()).pathname === '/status' && response.ok(), { timeout: 30000 });
+      }
+      expect(viewReads.filter(readAt => readAt > lastBusyStatusAt), 'View loads after the cover search ended.').toEqual([]);
+      expect(coverReads).toHaveLength(1);
+    });
+    expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
+  } finally {
+    await setCoverLookupProviderLatency(testInfo, 0);
     await coverLookupActions.setProviderFixtureMode('normal');
   }
 });

@@ -1,7 +1,27 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { MobileLayoutPage } from './mobileLayoutPage.js';
 import { UtilityAppearanceTab } from './utilityAppearanceTab.js';
 import { waitForSettledMotion } from '../helpers/settledMotion.js';
+
+// Runs in the page, on every gallery card at once (locator.evaluateAll finds the cards and calls this in the same
+// step): the first card with a numeric rating, and that rating's text, read together. A card drawn again between
+// two steps cannot leave the rating without its card (FTC-PHONE-FEEDBACK-037, PR Gates run 51674354272).
+export function readFirstRatedCardPaint(cards) {
+  for (const card of cards) {
+    for (const row of card.querySelectorAll('.rating-row')) {
+      const text = row.getAttribute('data-rating-value') === '0' ? null : row.querySelector('.rating-text');
+      if (!text) continue;
+      const style = getComputedStyle(text);
+      return {
+        ink: style.color,
+        background: style.backgroundColor,
+        width: text.getBoundingClientRect().width,
+        parent: card.getBoundingClientRect().width,
+      };
+    }
+  }
+  return null;
+}
 
 /** Native phone interactions and read-only visual measurements for the feedback batch. */
 export class MobilePolishPage extends MobileLayoutPage {
@@ -180,7 +200,8 @@ export class MobilePolishPage extends MobileLayoutPage {
     await expect(rating.locator('.rating-text')).toHaveText(/^[1-9]0?\/10$/);
     await expect(rating.locator('.stars')).not.toBeVisible();
     // parity-check: allow-read-only-measurement-evaluate -- verify rendered rating colors and bounds.
-    const paint = await rating.locator('.rating-text').evaluate(node => ({ ink: getComputedStyle(node).color, background: getComputedStyle(node).backgroundColor, width: node.getBoundingClientRect().width, parent: node.closest('.album-card').getBoundingClientRect().width }));
+    const paint = await this.galleryCards.evaluateAll(readFirstRatedCardPaint);
+    expect(paint, 'a gallery card with a numeric rating').not.toBeNull();
     expect(paint.width).toBeLessThan(paint.parent);
     this.expectContrast([paint]);
   }
@@ -239,7 +260,7 @@ export class MobilePolishPage extends MobileLayoutPage {
     expect(actions.x + actions.width).toBeCloseTo(bar.x + bar.width, 0);
     expect(nameMetrics.natural, 'the name is never ellipsized').toBeLessThanOrEqual(nameMetrics.shown + 1);
     if (artistHeader) {
-      expect(actions.y + actions.height, 'an artist header never gets a third line').toBeLessThanOrEqual(count.y + count.height + 8);
+      expect(actions.y, 'an artist header never gets a third line').toBeLessThanOrEqual(count.y + 4.5);
     }
     if (!artistHeader && nameWraps && actions.y >= name.y + nameMetrics.lineHeight) {
       expect(name.x + name.width, 'the buttons move down only when the name takes their room').toBeGreaterThan(actions.x);
@@ -249,8 +270,9 @@ export class MobilePolishPage extends MobileLayoutPage {
       expect(name.x + name.width, 'a wrapped name beside the buttons stops before them').toBeLessThanOrEqual(actions.x + 0.5);
     } else if (controlsBelow) {
       expect(name.x + nameMetrics.natural, 'the buttons move down only when the name needs their room').toBeGreaterThan(actions.x);
-      expect(Math.abs((actions.y + actions.height / 2) - (count.y + count.height / 2)), 'moved buttons sit on the count line')
-        .toBeLessThanOrEqual(2);
+      // The text keeps its place: the buttons start beside the count, which stays right under the name.
+      expect(Math.abs(actions.y - count.y), 'moved buttons start beside the count line').toBeLessThanOrEqual(4.5);
+      expect(count.y - name.y - name.height, 'the count stays right under the name').toBeLessThanOrEqual(0.5);
       expect(count.x + count.width).toBeLessThanOrEqual(actions.x + 0.5);
     } else {
       expect(actions.y, 'the buttons stay on the title line').toBeLessThan(name.y + nameMetrics.lineHeight);

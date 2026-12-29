@@ -426,6 +426,13 @@ def _pair_second_run(album: dict[str, object], result: dict[str, object], releas
         return
     placed = on_release_discs(tracks, release)
     paired = pair_tracks(placed, release) if placed else None
+    if paired and paired["unconfirmed"]:
+        # A file under another title at its own place: its length has proven it there, so it pairs as that song.
+        titles = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track.get("title")
+                  for medium in release.get("media") or [] for track in medium.get("tracks") or []}
+        proven = set(paired["unconfirmed"])
+        paired = pair_tracks([{**track, "title": titles[(track["disc_number"], int(track["track_number"]))]}
+                              if index in proven else track for index, track in enumerate(placed)], release)
     if not paired or paired["quality"] != "order_exact" or paired["unpaired"] or paired["unconfirmed"]:
         return
     result["edition"] = _edition_fields(paired, placed, release)

@@ -12,7 +12,7 @@
 -- Data only: jobs, marks and run rows are inserted; no decision, correction or tag is changed here. Rollback: delete
 -- the queued jobs of the two reasons.
 
-create temporary table rechecked_albums on commit drop as
+create temporary table release_rules_19_albums on commit drop as
 with decided as materialized (
   select albums.id, albums.library_id, albums.artist_id, albums.title, albums.release_year, decision.state,
          decision.release_mbid, decision.release_group_mbid, decision.diagnostic, decision.signals,
@@ -139,7 +139,7 @@ insert into ops.metadata_enrichment_jobs (
 select library_id, artist_id, 'artist', 'musicbrainz_album_releases',
        case when bool_or(lookup) then 'release_rules_19' else 'certain_album_artist' end, 'queued',
        case when bool_or(lookup) then now() else timestamptz '2000-01-01 00:00+00' end, now(), now()
-from rechecked_albums where artist_id is not null
+from release_rules_19_albums where artist_id is not null
 group by library_id, artist_id
 on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
 do nothing;
@@ -149,7 +149,7 @@ insert into ops.metadata_enrichment_jobs (
 select library_id, album_id, 'album', 'musicbrainz_album_releases',
        case when lookup then 'release_rules_19' else 'certain_album_artist' end, 'queued',
        case when lookup then now() else timestamptz '2000-01-01 00:00+00' end, now(), now()
-from rechecked_albums where artist_id is null
+from release_rules_19_albums where artist_id is null
 on conflict (library_id, local_album_id, job_kind)
   where state in ('queued', 'leased', 'retry_wait') and local_album_id is not null
 do nothing;

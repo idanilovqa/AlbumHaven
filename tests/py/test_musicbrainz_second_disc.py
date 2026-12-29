@@ -90,7 +90,11 @@ def test_a_disc_tag_outweighs_the_folder_and_one_disc_folder_alone_says_nothing(
 
 
 def test_a_tagged_file_sharing_a_folder_disc_s_place_keeps_its_tag():
-    tracks = matchable_tracks(_files(MAIN[:2], BONUS[:2], folders=("Quiet Harbour", "Quiet Harbour/CD2"), discs=(2, None)))
-    pairing = [{"local_track_id": track["id"], "disc_number": 2, "track_number": track["track_number"]} for track in tracks]
+    tracks = matchable_tracks(_files(MAIN[:2], BONUS[:2], AGAIN[:2], discs=(2, None, None),
+                                     folders=("Quiet Harbour", "Quiet Harbour/CD2", "Quiet Harbour/CD1")))
+    pairing = [{"local_track_id": track["id"], "disc_number": track["disc_number"], "track_number": track["track_number"]}
+               for track in tracks]
+    assert [entry["disc_number"] for entry in pairing].count(2) == 4, "a tagged file and an untagged one at each place"
     tag_places(tracks, {"edition": {"track_pairing": pairing}})
-    assert {entry["local_track_id"]: entry["disc_number"] for entry in pairing} == {101: 2, 102: 2, 201: 0, 202: 0}
+    assert {entry["local_track_id"]: entry["disc_number"] for entry in pairing} == {
+        101: 2, 102: 2, 201: 0, 202: 0, 301: 0, 302: 0}

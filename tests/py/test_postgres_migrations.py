@@ -456,6 +456,13 @@ def baseline_sql() -> str:
     return BASELINE_MIGRATION.read_text(encoding="utf-8")
 
 
+def test_no_two_migrations_make_a_temporary_table_of_one_name():
+    """A new database takes every migration in one transaction, where a table "on commit drop" stays until its end."""
+    made = [name for path in MIGRATIONS_DIR.glob("*.sql") for name in re.findall(
+        r"^create temp(?:orary)? table (?:if not exists )?(\w+)", path.read_text(encoding="utf-8"), re.MULTILINE | re.IGNORECASE)]
+    assert len(made) > 1 and sorted(made) == sorted(set(made))
+
+
 def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered():
     migration_names = sorted(
         path.name

@@ -2098,9 +2098,9 @@ def test_an_album_played_through_a_cue_sheet_shows_its_title_spelled_right_and_w
     # The sheet is not rewritten, yet the app shows the release's spelling, the edition in its own field.
     album = _album(["Amber", "Cedar"], ["Amber", "Cedar"], pairing=ORDER_EXACT, certain_match=True,
                    title="Quiet Harbor (Deluxe Edition)", release_title="Quiet Harbour",
-                   release_group_title="Quiet Harbour",
-                   tracks=[{"disc_number": 1, "track_number": number, "title": name, "artist": "Band", "cue": True}
-                           for number, name in enumerate(("Amber", "Cedar"), 1)])
+                   release_group_title="Quiet Harbour")
+    for track in album["tracks"]:
+        track["cue"] = True
     rows = {row["field"]: row for row in compare_album(album)["rows"]}
     assert (rows["album"]["proposed_value"], rows["album"]["mode"]) == ("Quiet Harbour", "auto")
     assert rows["edition"]["proposed_value"] == "Deluxe Edition"

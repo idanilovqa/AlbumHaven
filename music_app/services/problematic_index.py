@@ -61,15 +61,17 @@ _LOGGER = logging.getLogger(__name__)
 # filled at 11 or 14 names each item's reasons in the filter once it is filled again.
 # 16: "MBID: No matching edition" is "MBID: Edition missing on MusicBrainz", listed once for either reason or both.
 # 17: no "File rating mismatch": the app rating wins over a file's rating tag.
-BUILDER_VERSION = "17"
+# 18: sibling disc folders are discs, not copies (duplicate results 7): their albums lose "Duplicate files".
+BUILDER_VERSION = "18"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
 # stored Artist Family. 5: copies at their disc and track number, and incomplete copies linked
 # to their fuller album (copy_folder_links); its backfill first classifies every folder and link.
 # 6: a copy linked to its album (a stray or incomplete copy) keeps its own duplicate mark; results stored by
-# version 5 could lack it.
-DUPLICATE_RESULTS_VERSION = "6"
+# version 5 could lack it. 7: a file in a disc folder ("CD3 - Instrumental Tracks") is at that folder's disc, so a
+# disc of other versions of the first disc's songs is no copy of it.
+DUPLICATE_RESULTS_VERSION = "7"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"

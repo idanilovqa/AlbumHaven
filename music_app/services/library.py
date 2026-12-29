@@ -562,6 +562,14 @@ def album_separate_release_key(album_artist: str, album_name: str, edition: str 
     return _album_key(album_artist, album_name, edition)
 
 
+def disc_folder_number(path_value: object) -> int | None:
+    """The disc number the file's own folder names ("CD1", "Disc 2", "CD3 - Instrumental Tracks"), or None for a
+    file in any other folder. Read from the path alone."""
+    raw_path = str(path_value or "").strip()
+    match = _DISC_FOLDER_RE.search(Path(os.path.normpath(raw_path)).parent.name) if raw_path else None
+    return int(match.group(1)) if match else None
+
+
 def _track_album_container(path_value: object) -> str:
     raw_path = str(path_value or "").strip()
     if not raw_path:
@@ -1353,7 +1361,12 @@ def _copy_position(track: Track) -> tuple[int, int, str] | None:
     title = _normalized_duplicate_card_text(getattr(track, "title", None))
     if track_number is None or not title:
         return None
-    return (safe_int(getattr(track, "disc_number", None)) or 1, track_number, title)
+    # Sibling disc folders are discs of one album, whatever their files' tags say: a file in one is at its
+    # folder's disc, so only another file of that disc can be its copy. The tag counts outside a disc folder.
+    disc_number = disc_folder_number(getattr(track, "path", None))
+    if disc_number is None:
+        disc_number = safe_int(getattr(track, "disc_number", None)) or 1
+    return (disc_number, track_number, title)
 
 
 def _copy_format(track: Track) -> str:

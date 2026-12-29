@@ -136,16 +136,32 @@ def test_live_the_performers_a_search_finds_on_an_album_are_the_same_from_the_st
     """A shared release's title finds its members, an unowned compilation's title only its members and none of its
     track artists, and a track finds that track's artist alone."""
     with isolatedPostgres._connect(library.setup_url) as connection:
-        for album, member in (("Second Record", "Beta"), ("Gathering", "Amberline")):
+        # Two tracks by two artists are a split release to the scan, owned by both; here the album is nobody's.
+        assert connection.execute(
+            """update library.local_albums set artist_id = null, metadata = metadata || %s::jsonb
+               where title = 'Gathering'""",
+            (json.dumps({"album_artist": "Various Artists", "is_compilation": True, "split_release": False,
+                         "is_split_album": False}),),
+        ).rowcount == 1
+        assert connection.execute(
+            """delete from library.local_album_featured_artists as credits using library.local_albums as albums
+               where albums.id = credits.album_id and albums.title = 'Gathering'"""
+        ).rowcount >= 1
+        for album, artist, kind in (
+            ("Second Record", "Beta", "featured_member"),
+            ("Gathering", "Amberline", "featured_member"),
+            ("Gathering", "Alpha", "featured_track_artist"),
+            ("Gathering", "Beta", "featured_track_artist"),
+        ):
             assert connection.execute(
                 """insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)
-                   select albums.library_id, albums.id, artists.id, 'featured_member'
+                   select albums.library_id, albums.id, artists.id, %s
                    from library.local_albums as albums
                    join library.local_artists as artists
                      on artists.library_id = albums.library_id and artists.name = %s
                    where albums.title = %s""",
-                (member, album),
-            ).rowcount == 1, (album, member)
+                (kind, artist, album),
+            ).rowcount == 1, (album, artist)
     for query, album, expected in (
         ("second record", "Second Record", {"Beta": True}),
         ("gathering", "Gathering", {"Amberline": True, "Alpha": False, "Beta": False}),

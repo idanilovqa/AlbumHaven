@@ -4,9 +4,11 @@ really gone returns with its file.
 Real publications (a full scan's and the watcher's) into a throwaway database, generated images only. Every album
 has a second picture beside its songs, so a scan always has another cover to offer.
 """
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import os
 import shutil
+import threading
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -270,3 +272,76 @@ def test_live_a_renamed_folder_takes_the_users_cover_along_at_once(chosen, selec
     shutil.move(folder, renamed)
     _publish(fixture, song, publication, folder=renamed)
     _assert_shown(fixture, selection, renamed / cover.name, before=before)
+
+
+@publications
+def test_live_a_save_passes_while_the_disk_holds_a_picture(chosen, monkeypatch, publication):
+    """The publication reads the moved cover on a drive that does not answer; the user saves another album's cover."""
+    from music_app.routes.api_cover_helpers import persist_cover_selection_for_tracks
+
+    fixture, song = chosen
+    other = fixture.entry("Owner/Second/01.flac", album="Other Album")
+    fixture.seed(song, other)
+    folder = Path(song["path"]).parent
+    cover, picked = folder / "chosen.jpg", Path(other["path"]).parent / "picked.jpg"
+    cover.write_bytes(CHOSEN)
+    picked.write_bytes(_jpeg("picked", EDGE))
+    before = _choose(fixture, "older_choice", cover)
+    renamed = folder.with_name("Renamed")
+    shutil.move(folder, renamed)
+
+    reading, answered, real_open, held = threading.Event(), threading.Event(), Path.open, renamed / cover.name
+
+    def slow_open(path, *args, **options):
+        if path == held and not answered.is_set():
+            reading.set()
+            assert answered.wait(60)
+        return real_open(path, *args, **options)
+
+    monkeypatch.setattr(Path, "open", slow_open)
+    with ThreadPoolExecutor(2) as threads:
+        try:
+            published = threads.submit(_publish, fixture, song, publication, folder=renamed)
+            assert reading.wait(60), "the moved picture was never read"
+            saved = threads.submit(
+                persist_cover_selection_for_tracks, {other["path"]}, cover_path=picked,
+                cover_revision=_sha(picked.read_bytes()), explicit_selection=True, config=fixture.config, logger=_Logger())
+            saved.result(timeout=15)
+            assert not published.done()
+            assert _albums(fixture)["Other Album"]["cover_path"] == str(picked)
+        finally:
+            answered.set()
+        published.result(timeout=60)
+    _assert_shown(fixture, "older_choice", held, before=before)
+    assert _albums(fixture)["Other Album"]["cover_path"] == str(picked), "the publication undid the save"
+
+
+@selections
+@publications
+def test_live_a_file_changed_after_it_was_read_is_not_taken(chosen, monkeypatch, selection, publication):
+    from music_app.services import scan_cache_persistence
+
+    fixture, song = chosen
+    folder = Path(song["path"]).parent
+    cover = folder / "chosen.jpg"
+    cover.write_bytes(CHOSEN)
+    before = _choose(fixture, selection, cover)
+    renamed = folder.with_name("Renamed")
+    shutil.move(folder, renamed)
+    moved, lock, replaced = renamed / cover.name, scan_cache_persistence._inventory_publication_advisory_lock_sql, []
+
+    def replaced_before_the_lock(**options):
+        if not replaced:
+            moved.write_bytes(_jpeg("different", EDGE))
+            replaced.append(True)
+        return lock(**options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scan_cache_persistence, "_inventory_publication_advisory_lock_sql", replaced_before_the_lock)
+        _publish(fixture, song, publication, folder=renamed)
+    assert replaced
+    _assert_shown(fixture, selection, cover, before=before)  # left as it was: not the other picture
+
+    moved.write_bytes(CHOSEN)
+    _publish(fixture, {**song, "path": str(renamed / "01.flac")}, publication)
+    _assert_shown(fixture, selection, moved, before=before)

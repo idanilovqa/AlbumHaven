@@ -119,3 +119,56 @@ def test_a_cover_is_looked_for_beside_the_songs_and_beside_their_disc_folders():
     assert set(own_cover_places("chosen.jpg", tracks)) == {
         album / "chosen.jpg", album / "CD1" / "chosen.jpg", album / "CD2" / "chosen.jpg"}
     assert own_cover_places("chosen.jpg", [str(album / "01.flac")]) == [album / "chosen.jpg"]
+
+
+def test_a_large_picture_is_read_a_piece_at_a_time(monkeypatch, tmp_path):
+    from music_app.services import cover_workflow
+
+    monkeypatch.setattr(cover_workflow, "_REVISION_PIECE_BYTES", 1000)
+    monkeypatch.setattr(Path, "read_bytes", None)
+    cover = tmp_path / "large.jpg"
+    cover.write_bytes(b"0123456789" * 1234)
+    revision, stamp = cover_workflow.cover_revision_and_stamp(cover)
+    assert revision == cover_workflow.cover_revision_for_path(cover) == hashlib.sha256(b"0123456789" * 1234).hexdigest()
+    assert stamp == chosen_cover_files.file_stamp(cover)
+
+
+@pytest.mark.parametrize(("winerror", "missing"), [(2, True), (3, False), (53, False)])
+def test_without_a_proof_only_a_folder_that_answered_makes_a_file_missing(monkeypatch, winerror, missing):
+    def stat(_path):
+        raise _missing(winerror)
+
+    monkeypatch.setattr(chosen_cover_files.os, "stat", stat)
+    assert chosen_cover_files.is_plainly_missing("off/chosen.jpg") is missing
+    assert chosen_cover_files.is_plainly_missing("off/chosen.jpg", folder_answered=True)
+
+
+def test_the_search_goes_in_batches_and_stops_between_two_albums_when_the_app_stops(monkeypatch, tmp_path):
+    from music_app.services import cover_workflow, scan_cache_persistence
+
+    chosen, rows, songs = hashlib.sha256(b"chosen").hexdigest(), [], {}
+    for number in range(1, 5):
+        folder = tmp_path / f"Album {number}"
+        folder.mkdir()
+        (folder / "chosen.jpg").write_bytes(b"chosen")
+        rows.append({"id": number, "album_key": str(number), "cover_path": str(tmp_path / "Was" / "chosen.jpg"),
+                     "cover_revision": chosen})
+        songs[str(number)] = [str(folder / "01.flac")]
+    read, real = [], cover_workflow.cover_revision_and_stamp
+    monkeypatch.setattr(cover_workflow, "cover_revision_and_stamp", lambda path: read.append(path) or real(path))
+    monkeypatch.setattr(scan_cache_persistence, "_USER_COVER_BATCH", 2)
+    asked = []
+
+    def prove(stop):
+        asked.clear()
+        read.clear()
+        return scan_cache_persistence._prove_user_covers(
+            lambda after: asked.append(after) or [row for row in rows if row["id"] > after][:2],
+            lambda row: songs[row["album_key"]], lambda: [str(tmp_path)], stop)
+
+    assert list(prove(lambda: False)) == [1, 2, 3, 4]
+    assert asked == [0, 2, 4]
+    proofs = prove(lambda: len(read) == 2)
+    assert list(proofs) == [1, 2]
+    assert read == [tmp_path / "Album 1" / "chosen.jpg", tmp_path / "Album 2" / "chosen.jpg"]
+    assert [proof.change["cover_path"] for proof in proofs.values()] == list(map(str, read))

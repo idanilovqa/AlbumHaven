@@ -2,10 +2,16 @@
 
 A missing answer is not a missing file: a drive that is off, a share that does not answer and a folder that
 cannot be read all report "not found" or fail. A chosen cover counts as gone only when its folder answered.
+
+A publication asks before it takes the inventory lock, which a user's save needs too: ChosenCoverDisk lists
+folders and reads pictures there, and each answer is a CoverProof. Under the lock ``still_holds`` compares only
+the date and size of the one file the proof rests on.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import stat
@@ -35,25 +41,72 @@ def own_cover_places(name: str, track_paths: Iterable[str]) -> list[Path]:
     return [places[key] for key in sorted(places)]
 
 
+Stamp = tuple[int, int]  # a file's date (ns) and size
+
+
+@dataclass(frozen=True)
+class CoverProof:
+    """What the disk said about one album's choice, for the state it was read in."""
+
+    state: str
+    change: dict[str, object] | None  # what must change on the album, or None: the choice is where it was
+    path: str = ""  # the file the change rests on
+    stamp: Stamp | None = None  # None: no file there
+
+    def still_holds(self) -> bool:
+        try:
+            return file_stamp(self.path) == self.stamp
+        except FileNotFoundError:
+            return self.stamp is None
+        except OSError:
+            return False
+
+
+def choice_state(album: Mapping[str, object]) -> str:
+    """The album's stored choice; a proof counts only while it is unchanged."""
+    return json.dumps([album.get(field) for field in ("cover_path", "cover_revision", "selected_covers", "absent_cover")],
+                      sort_keys=True)
+
+
+def file_stamp(path: str | Path) -> Stamp:
+    stored = os.stat(path)
+    return stored.st_mtime_ns, stored.st_size
+
+
+def is_plainly_missing(path: str, *, folder_answered: bool = False) -> bool:
+    """Without a proof, one question: the file is gone from a folder that answered."""
+    try:
+        return not stat.S_ISREG(os.stat(path).st_mode)
+    except FileNotFoundError as error:
+        return folder_answered or getattr(error, "winerror", None) == _FILE_NOT_FOUND
+    except OSError:
+        return False
+
+
 class ChosenCoverDisk:
-    """One publication's questions to the disk. Each folder is listed at most once, and a library root that does
-    not answer is asked once: nothing else in it is touched after that, and every choice there stays as it is."""
+    """One publication's questions to the disk, asked before its lock. Each folder is listed at most once, and a
+    library root that does not answer is asked once: nothing else in it is touched after that, and every choice
+    there stays as it is."""
 
     def __init__(self, load_library_roots: Callable[[], Iterable[str]]) -> None:
         self._load_library_roots = load_library_roots
         self._library_roots: dict[str, Path] | None = None  # read at the first answer that needs them
         self._folders: dict[Path, bool | None] = {}  # listed, missing, or None: did not answer
         self._silent_roots: set[Path] = set()
+        self.stamps: dict[str, Stamp | None] = {}  # the file each answer rests on; None: not there
 
     def is_gone(self, path: Path, revision: str) -> bool:
         """The stored file is gone, or, when ``revision`` is given, the file there holds other bytes."""
         if self._is_silent(path):
             return False
         try:
-            if not stat.S_ISREG(os.stat(path).st_mode):
+            stored = os.stat(path)
+            self.stamps[str(path)] = (stored.st_mtime_ns, stored.st_size)
+            if not stat.S_ISREG(stored.st_mode):
                 return True
-            return bool(revision) and _revision(path) != revision
+            return bool(revision) and self._revision(path) != revision
         except OSError as error:
+            self.stamps[str(path)] = None
             return self._proves_missing(path, error)
 
     def find(self, places: Iterable[str], revision: str) -> str | None:
@@ -63,11 +116,17 @@ class ChosenCoverDisk:
             if self._is_silent(path):
                 continue
             try:
-                if stat.S_ISREG(os.stat(path).st_mode) and _revision(path) == revision:
+                if stat.S_ISREG(os.stat(path).st_mode) and self._revision(path) == revision:
                     return place
             except OSError as error:
                 self._proves_missing(path, error)  # a root that does not answer is not asked again
         return None
+
+    def _revision(self, path: Path) -> str:
+        from music_app.services import cover_workflow  # its image libraries load with the first read
+
+        revision, self.stamps[str(path)] = cover_workflow.cover_revision_and_stamp(path)
+        return revision
 
     def _proves_missing(self, path: Path, error: OSError) -> bool:
         """Whether the failure is true of the file, and not of its folder, drive or share."""
@@ -112,9 +171,3 @@ def _lists(folder: Path, *, must_hold_something: bool) -> bool | None:
         return None if must_hold_something else False
     except OSError:
         return None
-
-
-def _revision(path: Path) -> str:
-    from music_app.services.cover_workflow import cover_revision_for_path  # its image libraries load with the first read
-
-    return cover_revision_for_path(path)

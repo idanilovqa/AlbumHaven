@@ -18539,13 +18539,13 @@
       "workClass": "background-batch",
       "proof": "contract",
       "cardinalities": {
-        "small": 20,
+        "small": 200,
         "production": 1000
       },
       "budgets": {
         "filesystem_enumerations": 4,
         "open_calls": 6,
-        "stat_calls": 2,
+        "stat_calls": 4,
         "pool_leases": 4,
         "leases_held_across_io": 0,
         "sql_statements": 14,
@@ -21495,7 +21495,7 @@
     },
     {
       "id": "py:services/scan_cache_persistence.py#_publish_album_credits",
-      "action": "Republish the affected albums' credits, cover and year; each kept local user cover choice gets one stat (one read only when it lies outside the album's folders) and, when gone, follows its file or shows absent",
+      "action": "Republish the affected albums' credits, cover and year; each kept local user cover choice gets at most one stat, and follows its file or shows absent as proven before the lock",
       "entrypoints": [
         "py:music_app/services/scan_cache_persistence.py#_publish_album_credits:publisher:name"
       ],

@@ -13,6 +13,7 @@ import time
 import pytest
 
 from music_app.services import emptied_cover_return
+from music_app.services.chosen_cover_files import file_stamp
 from music_app.services.emptied_cover_return import (
     BATCH_SIZE, FIRST_WAIT_SECONDS, PASSES_PER_START, RETRY_SECONDS, SCAN_WAIT_SECONDS, EmptiedCoverReturn,
 )
@@ -178,14 +179,14 @@ def test_live_a_folder_that_does_not_answer_is_tried_again(emptied, monkeypatch,
     with monkeypatch.context() as patch:
         if disk == "image_unreadable":
             from music_app.services import cover_workflow
-            real_revision = cover_workflow.cover_revision_for_path
+            real_revision = cover_workflow.cover_revision_and_stamp
 
             def revision(path):
                 if Path(path) == chosen:
                     raise PermissionError("refused")
                 return real_revision(path)
 
-            patch.setattr(cover_workflow, "cover_revision_for_path", revision)
+            patch.setattr(cover_workflow, "cover_revision_and_stamp", revision)
         else:
             real_listdir = os.listdir
 
@@ -224,11 +225,27 @@ def test_live_a_decision_made_during_the_look_wins(emptied, monkeypatch, decisio
         else:
             _write(fixture, "Emptied Album", None, {}, without=("cover_revision", "cover_selection_origin"))
         decided.update(_album(fixture))
-        return (chosen if found else None), True
+        return ((chosen, file_stamp(chosen)) if found else None), True
 
     monkeypatch.setattr(emptied_cover_return, "find_chosen_file", decide_meanwhile)
     assert _look(fixture) is None
     assert decided and _album(fixture) == decided, "the user's newer decision was changed"
+
+
+def test_live_a_picture_changed_after_the_look_is_not_shown(emptied, monkeypatch):
+    fixture, folder = emptied
+    chosen = folder / "chosen.jpg"
+    chosen.write_bytes(CHOSEN)
+    before, find = _album(fixture), emptied_cover_return.find_chosen_file
+
+    def changed_meanwhile(*args, **options):
+        found = find(*args, **options)
+        chosen.write_bytes(OTHER)
+        return found
+
+    monkeypatch.setattr(emptied_cover_return, "find_chosen_file", changed_meanwhile)
+    assert _look(fixture) is None
+    assert _album(fixture) == before, "a picture the user did not choose is shown"
 
 
 def test_live_other_albums_are_never_looked_at(emptied, monkeypatch):
@@ -372,7 +389,7 @@ def _counted_start(fixture, monkeypatch, *, scan_rows=False):
 
     with monkeypatch.context() as patch:
         patch.setattr(postgres_connections, "leased_connection", counted_lease)
-        for owner, name in ((os, "listdir"), (cover_workflow, "cover_revision_for_path"), (covers, "image_dimensions")):
+        for owner, name in ((os, "listdir"), (cover_workflow, "cover_revision_and_stamp"), (covers, "image_dimensions")):
             patch.setattr(owner, name, disk(getattr(owner, name)))
         # The drain it wakes is one shared worker with a contract of its own.
         patch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain",
@@ -402,14 +419,16 @@ def test_live_the_look_costs_what_its_emptied_albums_cost_at_any_library_size(wa
 
     measure_scale_pair(
         interaction_id="py:services/emptied_cover_return.py#EmptiedCoverReturn._run",
-        small=20,
+        small=200,
         large=1_000,
         run=run,
-        # Four albums in one batch, two brought back: a listing and a picture read each, and the size of the two
-        # shown. A connection for the library, the batch's read, its writes and the completion, one at a time.
-        budgets={"filesystem_enumerations": 4, "open_calls": 6, "stat_calls": 2, "pool_leases": 4,
+        # Four albums in one batch, two brought back: a listing and a picture read each; of the two shown the
+        # size, and their date once more under the lock. A connection for the library, the batch's read, its writes
+        # and the completion, one at a time.
+        budgets={"filesystem_enumerations": 4, "open_calls": 6, "stat_calls": 4, "pool_leases": 4,
                  "leases_held_across_io": 0, "sql_statements": 14, "worker_wakes": 1, "scanned_rows": 500},
         growth=("sql_statements", 0),
+        small_reads_by_key=True,  # the planner may read a small library's few-page tables whole
     )
 
 

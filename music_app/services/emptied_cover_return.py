@@ -100,9 +100,10 @@ def _own_folders(track_paths: Iterable[str]) -> dict[Path, set[str]]:
 
 def find_chosen_file(
     track_paths: Iterable[str], revision: str, extensions: Iterable[str], *, not_these: Iterable[str] = (),
-) -> tuple[Path | None, bool]:
-    """The file with exactly the chosen bytes in the album's own folders, and whether all of them answered."""
-    from music_app.services.cover_workflow import cover_revision_for_path
+) -> tuple[tuple[Path, tuple[int, int]] | None, bool]:
+    """The file with exactly the chosen bytes in the album's own folders, with the date and size it was read under,
+    and whether all of the folders answered."""
+    from music_app.services.cover_workflow import cover_revision_and_stamp
 
     folders, kinds = _own_folders(track_paths), {str(extension).lower() for extension in extensions}
     refused, answered = {os.path.normcase(path) for path in not_these}, bool(folders)
@@ -119,8 +120,9 @@ def find_chosen_file(
             if path.suffix.lower() not in kinds or os.path.normcase(path) in refused:
                 continue
             try:
-                if cover_revision_for_path(path) == revision:
-                    return path, True
+                found, stamp = cover_revision_and_stamp(path)
+                if found == revision:
+                    return (path, stamp), True
             except OSError:
                 answered = False  # an image that cannot be read may be the one
     return None, answered
@@ -169,7 +171,7 @@ class EmptiedCoverReturn:
                     break
                 settled, answered = self._look(album)
                 if settled is not None:
-                    found.append((album, settled))
+                    found.append((album, *settled))
                 elif answered:
                     missing.append({"album_id": album["id"], "cover_revision": album["cover_revision"]})
                 else:
@@ -191,26 +193,31 @@ class EmptiedCoverReturn:
         )
         return None
 
-    def _look(self, album: Mapping[str, object]) -> tuple[dict[str, object] | None, bool]:
-        """What shows the album's cover again, or None, and whether its folders answered. Reads only the disk."""
+    def _look(self, album: Mapping[str, object]) -> tuple[tuple[dict[str, object], tuple[int, int]] | None, bool]:
+        """What shows the album's cover again with the proven file's date and size, or None, and whether the album's
+        folders answered. Reads only the disk."""
         from music_app.services.covers import image_dimensions
 
         ordered = album["selected_covers"] if isinstance(album["selected_covers"], list) else []
-        cover, answered = find_chosen_file(
+        found, answered = find_chosen_file(
             album["track_paths"], str(album["cover_revision"]), self._config.get("IMAGE_EXTENSIONS") or (),
             not_these=[str(cover.get("path") or "") for cover in ordered[1:]],
         )
-        if cover is None:
+        if found is None:
             return None, answered
+        cover, stamp = found
         width, height = image_dimensions(cover) or (None, None)
-        return {
+        return ({
             "album_id": album["id"], "shown_path": album["cover_path"],
             "recorded_path": str(ordered[0].get("path") or "") if ordered else str(album["source_path"] or ""),
             "cover_path": str(cover), "cover_revision": album["cover_revision"],
             "local_cover_width": width or None, "local_cover_height": height or None,
-        }, True
+        }, stamp), True
 
-    def _record(self, found: list[tuple[Mapping[str, object], dict[str, object]]], missing: list[dict[str, object]]) -> None:
+    def _record(
+        self, found: list[tuple[Mapping[str, object], dict[str, object], tuple[int, int]]],
+        missing: list[dict[str, object]],
+    ) -> None:
         """Writes one batch's answers on one connection. Each cover shown again commits by itself, so a save of the
         user's waits for one album at most."""
         from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
@@ -226,8 +233,8 @@ class EmptiedCoverReturn:
                     connection.execute(_LOOKED_SQL, {"albums": json.dumps(missing)})
                     connection.commit()
                     self._left_alone += len(missing)
-                for album, settled in found:
-                    shown = return_user_cover(connection, settled)
+                for album, settled, stamp in found:
+                    shown = return_user_cover(connection, settled, stamp)
                     connection.commit()
                     self._brought_back += shown
                     self._left_alone += not shown

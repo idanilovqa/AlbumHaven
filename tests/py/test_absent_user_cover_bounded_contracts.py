@@ -1,9 +1,8 @@
 """Bounded-interaction contract: an album publication checks the disk only for a user's choice it did not read.
 
 Owner (2026-12-07): a user's chosen picture that is gone from its stored path is shown as absent. The watcher's
-album publication (_publish_album_credits) learns that per album: one stat per kept choice in the album's own
-folder, never a folder listing or a read of the chosen bytes (a read only for a choice outside the album's
-folders). Throwaway database and generated files only.
+album publication (_publish_album_credits) learns that per album: at most one stat per kept choice, never a folder
+listing or a read of the chosen bytes; those are done before its lock (_prove_covers_of_snapshot). Throwaway database and generated files only.
 """
 from __future__ import annotations
 
@@ -20,11 +19,15 @@ _PUBLISH = "py:services/scan_cache_persistence.py#_publish_album_credits"
 _ABSENT = 2
 
 
-def _publish(fixture, monkeypatch, album_count: int, *, renamed: str | None = None) -> OperationCounts:
+def _publish(
+    fixture, monkeypatch, album_count: int, *, renamed: str | None = None, before_the_lock: OperationCounts | None = None,
+) -> OperationCounts:
     """Publish ``album_count`` albums with a chosen cover each. ``_ABSENT`` of the covers are gone, or, with
-    ``renamed``, each album's folder (or the one folder above them all) has another name than the stored paths."""
+    ``renamed``, each album's folder (or the one folder above them all) has another name than the stored paths.
+    ``before_the_lock`` counts what the proofs cost; the answer counts the publication alone, which holds the lock."""
+    from music_app.services.publication_cancellation import NO_CANCELLATION
     from music_app.services.scan_cache_persistence import (
-        _publish_album_credits, _synchronize_album_cover_file_entries_sql,
+        _prove_covers_of_snapshot, _publish_album_credits, _synchronize_album_cover_file_entries_sql,
     )
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
@@ -66,11 +69,17 @@ def _publish(fixture, monkeypatch, album_count: int, *, renamed: str | None = No
         covers[title].unlink()  # outside the app
 
     counts = OperationCounts()
+    proofs = {}
     with fixture.adapter._connect_to_database() as connection:
+        if before_the_lock is not None:
+            keys = dict(zip((key for _id, key in album_ids), entries))
+            with count_filesystem_and_media(monkeypatch, before_the_lock):
+                proofs = _prove_covers_of_snapshot(
+                    connection, {key: [entry["path"]] for key, entry in keys.items()}, NO_CANCELLATION)
         with count_filesystem_and_media(monkeypatch, counts):
             _publish_album_credits(
                 connection, fixture.adapter._build_albums, set(), {key for _id, key in album_ids},
-                with_cover_and_year=True,
+                with_cover_and_year=True, cover_proofs=proofs,
             )
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         shown = {
@@ -100,13 +109,17 @@ def test_an_album_publication_checks_the_disk_only_for_absent_user_choices(watch
 
 
 @pytest.mark.parametrize("renamed", ["each album", "their parent"])
-def test_renamed_folders_cost_the_same_disk_work_for_each_album(watcher_repair_inventory, monkeypatch, capsys, renamed):
-    """Per album: one look at the old place, one at the new one and one read of the file there. A missing folder is
-    listed once, and so is each folder above it, however many albums it held."""
+def test_renamed_folders_are_searched_before_the_lock(watcher_repair_inventory, monkeypatch, capsys, renamed):
+    """Before the lock, per album: one look at the old place, one at the new one and one read of the file there. A
+    missing folder is listed once, and so is each folder above it, however many albums it held. Under the lock, which
+    a user's save waits for: one look at the file that was read."""
     for size in (10, 200):
-        counts = _publish(watcher_repair_inventory, monkeypatch, size, renamed=renamed)
+        counts = OperationCounts()
+        locked = _publish(watcher_repair_inventory, monkeypatch, size, renamed=renamed, before_the_lock=counts)
         with capsys.disabled():
-            print(f"\nCD {renamed} renamed, {size} albums: {counts.stat_calls} stats, {counts.open_calls} reads, "
-                  f"{counts.filesystem_enumerations} folder listings")
+            for when, spent in (("before the lock", counts), ("under the lock", locked)):
+                print(f"\nCD {renamed} renamed, {size} albums, {when}: {spent.stat_calls} stats, "
+                      f"{spent.open_calls} reads, {spent.filesystem_enumerations} folder listings")
+        assert (locked.stat_calls, locked.open_calls, locked.filesystem_enumerations) == (size, 0, 0)
         assert (counts.stat_calls, counts.open_calls) == (2 * size, size)
         assert counts.filesystem_enumerations <= 3 + (size if renamed == "each album" else 0)

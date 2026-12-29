@@ -11,11 +11,13 @@ const STEP_SECONDS = 0.02;
 
 // The page's rules (utility-loop-playback.js, bootstrap-utility-event-handlers.js): repeat is a flag any loop's
 // button toggles, playing or paused; a loop that ends starts over only if the flag is on, else it stays at its end.
-function standInLoopPage({ repeatClickSeconds, snapshotSeconds = 0 }) {
+function standInLoopPage({ repeatClickSeconds, snapshotSeconds = 0, stopAfterFirstLook = null }) {
   const audio = { duration: LOOP_SECONDS, currentTime: 0, paused: true, readyState: 4, networkState: 1 };
   let repeat = false;
   let waited = 0;
+  let frozen = false;
   const advance = (seconds) => {
+    if (frozen) return;
     for (let left = seconds; left > 1e-9; left -= STEP_SECONDS) {
       if (audio.paused) continue;
       audio.currentTime += STEP_SECONDS;
@@ -34,7 +36,10 @@ function standInLoopPage({ repeatClickSeconds, snapshotSeconds = 0 }) {
     // The page answers [snapshotSeconds] after it was asked: a busy runner.
     readAudioSnapshot: async () => {
       advance(snapshotSeconds);
-      return { currentTime: audio.currentTime, duration: audio.duration, paused: audio.paused };
+      const seen = { currentTime: audio.currentTime, duration: audio.duration, paused: audio.paused };
+      if (stopAfterFirstLook === 'paused') audio.paused = true;
+      if (stopAfterFirstLook === 'frozen') frozen = true;
+      return seen;
     },
     playButtonForEntry: () => ({ click: async () => { if (audio.currentTime >= LOOP_SECONDS) audio.currentTime = 0; audio.paused = false; } }),
     repeatButtonForEntry: () => ({
@@ -100,6 +105,16 @@ test('a repeating short loop is seen to play wherever in the loop the first look
     await actions.playLoopByName('Expiry Lease Loop');
     assert.equal(audio.paused, false);
     assert.ok(waitedSeconds() < 1, `first look after ${snapshotSeconds} s: waited ${waitedSeconds()} s`);
+  }
+});
+
+test('a loop that stops after the first look is never taken for a playing one', async () => {
+  for (const stopAfterFirstLook of ['paused', 'frozen']) {
+    for (const snapshotSeconds of [0, 0.3, 0.45]) {
+      const { actions } = await loopActions({ repeatClickSeconds: 0, snapshotSeconds, stopAfterFirstLook });
+      await actions.enableRepeatByName('Expiry Lease Loop');
+      await assert.rejects(actions.playLoopByName('Expiry Lease Loop'), /Timeout 60000ms exceeded/, `${stopAfterFirstLook} at ${snapshotSeconds} s`);
+    }
   }
 });
 

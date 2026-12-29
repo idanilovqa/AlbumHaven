@@ -185,8 +185,8 @@ def _refresh_a_batch_of_discogs_albums(connection, repository):
 
 
 def _totals(_connection, repository):
-    kinds, write_count = repository.kinds(section="applied")
-    assert {row["kind"] for row in kinds} == {"case"} and write_count == 0, "Display only: nothing is approved yet"
+    kinds, write_count = repository.kinds(sections=("applied",))
+    assert {row["kind"] for row in kinds["applied"]} == {"case"} and write_count == 0, "Display only: nothing is approved yet"
 
 
 def _first_page(_connection, repository):
@@ -385,14 +385,14 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
 
     def totals():
         return {(section, row["kind"]): (row["albums"], row["rows"])
-                for section in ("applied", "review") for row in repository.kinds(section=section)[0]}
+                for section in ("applied", "review") for row in repository.kinds(sections=(section,))[0][section]}
 
     assert totals() == {("applied", "case"): (7, 7), ("review", "edition_suffix"): (3, 3)}
     def write_counts():
         counts = []
         for on in (True, False):
             library_writes_tags(setup_url, on)
-            counts.append(repository.kinds(section="review")[1])
+            counts.append(repository.kinds(sections=("review",))[1])
         return counts
 
     assert write_counts() == [7, 0], "with Write in tags Write to files counts the automatic rows; Display only none"

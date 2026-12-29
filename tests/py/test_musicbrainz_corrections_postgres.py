@@ -2255,7 +2255,7 @@ def test_empty_disc_numbers_filled_in_are_listed_as_missing_disc_numbers(monkeyp
         for number in (1, 2):
             _propose(connection, "rel-cedar", "disc_number", "0", "2", "track_order", track=number)
     repository.refresh(observed_at=NOW)
-    counts = {row["kind"]: (row["albums"], row["rows"]) for row in repository.kinds(section="applied")[0]}
+    counts = {row["kind"]: (row["albums"], row["rows"]) for row in repository.kinds(sections=("applied",))[0]["applied"]}
     assert counts["disc_missing"] == (1, 2) and not {"track_order", "disc_split"} & set(counts)
     [album] = _kind_page(repository, section="applied", kind="disc_missing", after=None, limit=5)
     assert [(row["field"], row["track_number"], row["current_value"], row["proposed_value"]) for row in album["rows"]] == [
@@ -2362,7 +2362,7 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     rest = repository.write_albums(after=(listed[0]["sort_title"], listed[0]["album_key"]), limit=5)
     assert sorted(album["album_key"] for album in listed + rest) == ["rel-cedar", "rel-harbor"]
     assert sum(album["row_count"] for album in listed + rest) == service.write_count() == 3
-    assert browsing.kinds(section="applied")[1] == 0, "a process that only browses a shared library writes nothing"
+    assert browsing.kinds(sections=("applied",))[1] == 0, "a process that only browses a shared library writes nothing"
 
     cedar = repository.album_write(album_key="rel-cedar")
     assert [(row["field"], row["track_number"]) for row in cedar["rows"]] == [("title", 1)], \

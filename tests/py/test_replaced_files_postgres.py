@@ -50,7 +50,7 @@ def _queue(connection, monkeypatch, *, after=timedelta()):
     with monkeypatch.context() as patched:
         patched.setattr(corrections, "_utc_now", lambda: now)
         listed = repository.kind_pages(section="applied", kinds=["files_convert"], after=None, limit=50, rows=50)
-        kinds = {row["kind"]: (row["albums"], row["rows"]) for row in repository.kinds(section="applied")[0]}
+        kinds = {row["kind"]: (row["albums"], row["rows"]) for row in repository.kinds(sections=("applied",))[0]["applied"]}
     rows = [row for album in listed["files_convert"]["albums"] for row in album["rows"]]
     return [(row["state"], row["made"], {name["name"]: (name["state"], name["reason"])
                                          for name in row["old_files"].values()}) for row in rows], \

@@ -1411,13 +1411,13 @@ _UPKEEP_DUE_SQL = _active_library_cte() + f"""
                    group by library_id, section, grouping, leaves_at
                    having count(*) > 1 or sum(row_count) = 0) as state_counts;
 """
-# One section's groups, and the rows Write to files writes (the 'write' group the setting names).
+# The sections' groups, and the rows Write to files writes (the 'write' group the setting names).
 _KIND_COUNTS_SQL = _active_library_cte() + f"""
     select counts.section, counts.grouping as kind, sum(counts.album_count)::integer as albums,
            sum(counts.row_count)::integer as rows
     from library.musicbrainz_correction_group_counts counts
     join active_library on active_library.library_id = counts.library_id
-    where (counts.section = %(section)s or (counts.section = '{WRITE_SECTION}' and counts.grouping = {_WRITE_GROUP_SQL}))
+    where (counts.section = any(%(sections)s::text[]) or (counts.section = '{WRITE_SECTION}' and counts.grouping = {_WRITE_GROUP_SQL}))
       and counts.leaves_at > %(now)s
     group by counts.section, counts.grouping
     having sum(counts.album_count) > 0
@@ -2992,14 +2992,14 @@ class MusicBrainzCorrectionsPostgresRepository:
                     "folder_name_custom": bool(folder_name_custom), "account_id": actor_account_id,
                     "observed_at": _aware_utc(observed_at)}).fetchone()).get("found"))
 
-    def kinds(self, *, section: str) -> tuple[list[dict[str, object]], int]:
-        """One section's groups with their album and row counts, and how many rows Write to files writes: the
+    def kinds(self, *, sections: tuple[str, ...]) -> tuple[dict[str, list[dict[str, object]]], int]:
+        """Each section's groups with their album and row counts, and how many rows Write to files writes: the
         approved ones, and with "Write in tags" those applied automatically."""
         with self._connect_for_page(self._database_url) as connection:
             counted = [_row_mapping(row) for row in connection.execute(
-                _KIND_COUNTS_SQL, {"section": section, "may_write": self._may_write, "now": _utc_now()}).fetchall()]
-        return ([{field: row[field] for field in ("kind", "albums", "rows")} for row in counted
-                 if row["section"] == section],
+                _KIND_COUNTS_SQL, {"sections": list(sections), "may_write": self._may_write, "now": _utc_now()}).fetchall()]
+        return ({section: [{field: row[field] for field in ("kind", "albums", "rows")} for row in counted
+                           if row["section"] == section] for section in sections},
                 sum(int(row["rows"]) for row in counted if row["section"] == WRITE_SECTION))
 
     def states_ready(self) -> tuple[bool, bool]:
@@ -3415,7 +3415,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                             _MARKS_SQL, {"after": after, "limit": REFRESH_BATCH_MARKS}).fetchall()]
                         later = [_row_mapping(row) for row in connection.execute(_ALBUMS_LATER_MARKS_SQL, {
                             "album_ids": sorted({int(mark["album_id"]) for mark in marks}),
-                            "after": marks[-1]["id"]}).fetchall()] if marks else []
+                            # Fewer than a batch are all there are: none follows them.
+                            "after": marks[-1]["id"]}).fetchall()] if len(marks) == REFRESH_BATCH_MARKS else []
                     if marks:
                         compared, changed = self._refresh_marked(connection, marks + later, now)
                         total += compared

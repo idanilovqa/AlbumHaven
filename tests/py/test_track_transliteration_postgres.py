@@ -415,6 +415,65 @@ def test_an_idle_pass_reads_only_the_indexed_titles_never_the_whole_library(monk
                            for node in nodes), f"an idle pass scans every row of {table}"
 
 
+def test_a_corrected_title_is_read_and_found_while_matching_jobs_still_wait(monkeypatch):
+    """The queue never runs empty here: each step finds another artist job."""
+    from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+    setup_url, repository, albums = _seed(monkeypatch)
+    _both_fallbacks(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set corrected_title = 'センチメートル' where id = %s",
+                           (albums["byousoku"],))
+
+    class Artists:
+        def process_next(self, *, worker_id):
+            return {"processed": True, "state": "needs_review"}
+
+    chain = MusicBrainzEnrichmentChain(Artists(), None, store_latin_readings=repository.refresh_latin_titles)
+    assert chain.process_next(worker_id="w")["processed"]
+    assert ("センチメートル", "Senchimeetoru", "senchimeetoru") in _album_latin_rows(setup_url)
+
+
+def test_what_storing_readings_costs_beside_a_large_library(monkeypatch, capsys):
+    """20,000 songs of 2,000 albums, 4,000 songs of 400 albums titled beyond Latin letters. Between jobs the step runs
+    at most once a minute, so its cost is one pass for all the jobs of that minute."""
+    from time import perf_counter
+
+    setup_url, repository, albums = _seed(monkeypatch)
+    _pinyin_only(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id, artist = connection.execute(
+            "select library_id, artist_id from library.local_albums where id = %s", (albums["latin"],)).fetchone().values()
+        connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " select %s, %s, 'bulk-' || n, case when n <= 400 then '天門 ' else 'Bulk Album ' end || n, '{}'::jsonb"
+            " from generate_series(1, 2000) n", (library_id, artist))
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, duration_seconds, metadata)"
+            " select %s, albums.id, %s, albums.album_key || '-' || n, albums.title || ' ' || n, 1, n, 200, '{}'::jsonb"
+            " from library.local_albums albums cross join generate_series(1, 10) n"
+            " where albums.album_key like 'bulk-%%'", (library_id, artist))
+        connection.execute("analyze library.local_tracks, library.local_albums")
+
+    def timed():
+        began = perf_counter()
+        changed = repository.refresh_latin_titles()
+        return (perf_counter() - began) * 1000, changed
+
+    passes = [timed()]
+    while passes[-1][1]:
+        passes.append(timed())
+        assert len(passes) < 40, "each pass stores some of what is due"
+    assert max(changed for _ms, changed in passes) <= 50, "25 albums of songs and 25 album titles at most"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("analyze library.local_track_latin_titles, library.local_album_latin_titles")
+    nothing_due = sorted(timed()[0] for _ in range(5))
+    with capsys.disabled():  # A passing test's numbers are read in the run's log.
+        print(f"[readings] {len(passes) - 1} passes with work, longest {max(passes)[0]:.1f} ms;"
+              f" nothing due: median {nothing_due[2]:.1f} ms, longest {nothing_due[-1]:.1f} ms")
+
+
 def test_a_page_of_corrected_names_reads_its_own_artists_whatever_the_librarys_size(monkeypatch, record_property):
     """The Latin forms of a gallery page's 200 corrected names, beside 20,000 stored artists."""
     from time import perf_counter

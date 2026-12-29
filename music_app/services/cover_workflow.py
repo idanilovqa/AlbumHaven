@@ -42,6 +42,7 @@ _ALBUM_RELEASE_PART_FOLDER_RE = re.compile(
     re.IGNORECASE,
 )
 _LOCAL_COVER_SELECTION_LOCKS_GUARD = Lock()
+_REVISION_PIECE_BYTES = 1024 * 1024
 _LOCAL_COVER_SELECTION_LOCKS: dict[str, tuple[Lock, int]] = {}
 
 
@@ -1070,7 +1071,17 @@ def run_serialized_cover_selection(
 
 def cover_revision_for_path(cover_path: Path) -> str:
     """Return the stable revision of the exact bytes served as the local cover."""
-    return hashlib.sha256(cover_path.read_bytes()).hexdigest()
+    return cover_revision_and_stamp(cover_path)[0]
+
+
+def cover_revision_and_stamp(cover_path: Path) -> tuple[str, tuple[int, int]]:
+    """The revision, read a piece at a time whatever the file's size, and the (date, size) it was read under."""
+    digest = hashlib.sha256()
+    with cover_path.open("rb") as file:
+        stored = os.fstat(file.fileno())
+        while piece := file.read(_REVISION_PIECE_BYTES):
+            digest.update(piece)
+    return digest.hexdigest(), (stored.st_mtime_ns, stored.st_size)
 
 
 def prepare_local_cover_image(path: Path, image_dimensions) -> tuple[tuple, str]:

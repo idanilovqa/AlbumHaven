@@ -3,6 +3,7 @@ carries of what an emptied album holds. What each statement does is proven on Po
 import pytest
 
 from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
+from music_app.services import emptied_album_choices
 from music_app.services.emptied_album_choices import KINDS
 
 NOTHING = {"holds_album_rating": False, "holds_disc_rating": False, "holds_artist_identity": False}
@@ -53,3 +54,16 @@ def test_a_choice_costs_its_own_carry_and_the_read_of_what_is_dropped(held):
     connection = _Connection([{**NOTHING, "id": 41, "successor_key": "owner::next", **dict.fromkeys(held, True)}])
     retire_vacated_local_albums(connection, [(41, 50)])
     assert len(connection.statements) == 3 + len(held)
+
+
+def test_every_kind_of_choice_says_what_is_lost_of_it_and_the_read_of_what_is_dropped_asks_for_each():
+    for kind in KINDS:
+        assert kind.lost, f"{kind.holds} would go without a word"
+        for label, lost in kind.lost:
+            assert f"'{label}' as label where {lost}" in emptied_album_choices._DROPPED_SQL, label
+
+
+def test_the_mark_of_a_year_edit_is_told_from_a_persons_by_the_source_the_edit_writes():
+    from music_app.services import scan_cache_persistence
+
+    assert emptied_album_choices.EDIT_SPLIT_SOURCE == scan_cache_persistence._SOURCE

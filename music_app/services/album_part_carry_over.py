@@ -321,7 +321,10 @@ ARTWORK_ON_JOIN_SQL = f"""insert into library.local_album_additional_artworks
     select (jsonb_populate_record(null::library.local_album_additional_artworks,
                                   to_jsonb(art) || jsonb_build_object('album_id', base.id))).*
     from {joined_parts_sql("join library.local_album_additional_artworks art on art.album_id = part.id")}
-      and not exists (select 1 from library.local_album_additional_artworks own where own.album_id = base.id)
+      -- Into each free place, but not a picture the album already shows in another one.
+      and not exists (select 1 from library.local_album_additional_artworks own where own.album_id = base.id
+                      and (own.cover_path, own.remote_url) is not distinct from (art.cover_path, art.remote_url))
+    order by part.id
     on conflict do nothing"""
 COVER_ON_JOIN_SQL = f"""update library.local_albums as target
     set cover_path = chosen.cover_path, metadata = (target.metadata - {_COVER_ARRAY}) || chosen.cover

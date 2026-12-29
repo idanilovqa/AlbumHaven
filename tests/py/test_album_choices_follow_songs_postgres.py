@@ -148,6 +148,28 @@ _CHOICES = {
         """select 1 from library.local_albums where id = %(album_id)s and cover_path = %(picture)s
            and metadata ->> 'cover_selection_origin' = 'user'"""),
 }
+# A person's mark that keeps the album apart from others of its name. It is about the name and never follows.
+_SEPARATE = """insert into library.separate_releases (library_id, release_key, metadata)
+    values (%(library_id)s, %(album_key)s, '{"source": "runtime_rule_state_adapter"}')"""
+# Each kind of the list (emptied_album_choices.KINDS) with its choices above and the name Log History gives it.
+_NAMED = {
+    "holds_manual_artist": (["artist picked by hand", "who picked the artist"], "MusicBrainz artist"),
+    "holds_manual_release": (["release picked by hand"], "MusicBrainz release"),
+    "holds_release_unlink": (["release unlinked"], "MusicBrainz unlink"),
+    "holds_filing": ([], "artist page"),
+    "holds_tag_exception": (["tag exception on the album"], "tag exception"),
+    "holds_correction_decision": (["Edits Queue decision"], "Edits Queue decision"),
+    "holds_contribution_flag": (["MusicBrainz lacks it"], '"missing from MusicBrainz" mark'),
+    "holds_keep_together": (["kept together"], '"keep together" mark'),
+    "holds_version_mark": (["version of another album", "another album is its version", "not a version"],
+                           "version mark"),
+    "holds_ignored_problem": (["ignored problem"], "ignored problem"),
+    "holds_cleared_row": (["Edits Queue row cleared"], "cleared Edits Queue row"),
+    "holds_named_folder": (["folder named for a move"], "folder named for a move"),
+    "holds_additional_artwork": (["additional artwork"], "additional artwork"),
+    "holds_chosen_cover": (["cover from the web", "cover from the folder"], "cover"),
+    "holds_separate_release": ([], "separate release mark"),
+}
 # An album holds one front cover, and an unlinked one has no release: two sets hold every kind between them.
 _SECOND_SET = {"release unlinked", "cover from the folder"}
 _NOT_WITH_SECOND_SET = {"release picked by hand", "artist picked by hand", "who picked the artist",
@@ -312,8 +334,7 @@ def test_live_every_choice_goes_along_when_the_album_becomes_a_separate_release(
     fixture = watcher_repair_inventory
     songs, album, kinds = _with_choices(fixture, held)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        connection.execute("insert into library.separate_releases (library_id, release_key) values (%s, %s)",
-                           (album["library_id"], album["album_key"]))
+        connection.execute(_SEPARATE, album)
 
     fixture.seed(*songs)
 
@@ -412,6 +433,130 @@ def test_live_where_every_choice_is_when_the_songs_go_to_two_albums(
     left = _where(fixture, [("on the album the songs left", album), ("with song 2 only", other), ("with song 1", one)],
                   kinds)
     assert left == {}
+
+
+def _dropped(fixture, title="Quiet Harbour"):
+    """What Log History says was dropped of the album."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return [row["message"] for row in connection.execute(
+            """select payload ->> 'message' as message from ops.log_history_events
+               where payload ->> 'event_type' = 'album_choice_dropped' and payload ->> 'album' = %s""",
+            (title,)).fetchall()]
+
+
+def test_every_kind_of_the_list_is_tried_here():
+    from music_app.services.emptied_album_choices import KINDS
+
+    assert set(_NAMED) == {kind.holds for kind in KINDS}
+    assert {name for _choices, name in _NAMED.values()} <= {label for kind in KINDS for label, _lost_sql in kind.lost}
+
+
+@sets
+def test_live_what_no_album_gets_is_named_kind_by_kind(watcher_repair_inventory, held):  # noqa: F811
+    """The songs go to two albums. Whatever neither of them holds afterwards is named in Log History, and nothing
+    else is."""
+    fixture = watcher_repair_inventory
+    songs, album, kinds = _with_choices(fixture, held)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_SEPARATE, album)
+    first, second = _retagged(songs, {})
+
+    fixture.seed({**first, "album": "Lantern Fields"}, {**second, "album": "Harbour Lights"})
+
+    one, other = _album_of(fixture, first["path"]), _album_of(fixture, second["path"])
+    lost = set(_lost(fixture, one, kinds)) & set(_lost(fixture, other, kinds))
+    said = " ".join(_dropped(fixture)).casefold()
+    wrong = {name: "not named" if gone else "named, but not lost" for choices, name in _NAMED.values()
+             if choices and (gone := bool(lost & set(choices))) != (name.casefold() in said)}
+    assert wrong == {}
+    assert "separate release mark" in said
+
+
+def test_live_free_artwork_places_are_filled_and_only_what_is_left_over_is_named(
+        watcher_repair_inventory):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
+    pictures = """select position, remote_url from library.local_album_additional_artworks where album_id = %s
+                  order by position"""
+
+    def show(connection, album, *places):
+        for position, name in places:
+            connection.execute(
+                """insert into library.local_album_additional_artworks (album_id, slot, position, source_kind,
+                     remote_url) values (%s, 1, %s, 'remote', %s)""", (album["album_id"], position, name))
+
+    fixture.seed(*songs, third)
+    successor = _album_of(fixture, third["path"])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        show(connection, successor, (1, "https://covers.example/own.jpg"))
+        show(connection, _album_of(fixture, songs[0]["path"]), (2, "https://covers.example/disc.jpg"),
+             (3, "https://covers.example/own.jpg"))
+    fixture.seed(*_retagged(songs, TITLES["title"]), third)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        held = [tuple(row.values()) for row in connection.execute(pictures, (successor["album_id"],)).fetchall()]
+    assert held == [(1, "https://covers.example/own.jpg"), (2, "https://covers.example/disc.jpg")]
+    assert _dropped(fixture) == [], "nothing is lost: one place was free, the other picture is there already"
+
+    fixture.seed(*_retagged(songs, {}), third)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        show(connection, _album_of(fixture, songs[0]["path"]), (1, "https://covers.example/other.jpg"),
+             (3, "https://covers.example/back.jpg"))
+    fixture.seed(*_retagged(songs, TITLES["title"]), third)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        held = [tuple(row.values()) for row in connection.execute(pictures, (successor["album_id"],)).fetchall()]
+    assert held == [(1, "https://covers.example/own.jpg"), (2, "https://covers.example/disc.jpg"),
+                    (3, "https://covers.example/back.jpg")]
+    assert _dropped(fixture) == ["Additional artwork dropped: the album its files joined has its own."]
+
+
+def test_live_of_two_albums_that_join_one_the_choice_left_over_is_named(watcher_repair_inventory):  # noqa: F811
+    """Both albums' covers were chosen, and the album they become can show one."""
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    third = {**fixture.entry("Owner/Harbour Lights/03.flac", album="Harbour Lights"), "track_number": 3}
+    fixture.seed(*songs, third)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for number, song in enumerate((songs[0], third)):
+            album = _album_of(fixture, song["path"])
+            connection.execute(_CHOICES["cover from the web"][0], album)
+            connection.execute("""update library.local_albums set metadata = metadata
+                                    || jsonb_build_object('remote_cover_url', %s::text) where id = %s""",
+                               (f"https://covers.example/{number}.jpg", album["album_id"]))
+
+    fixture.seed(*_retagged([*songs, third], TITLES["title"]))
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        cover = connection.execute(
+            "select metadata ->> 'remote_cover_url' as url from library.local_albums where id = %s",
+            (_album_of(fixture, third["path"])["album_id"],)).fetchone()["url"]
+    other = {"https://covers.example/0.jpg": "Harbour Lights", "https://covers.example/1.jpg": "Quiet Harbour"}[cover]
+    kept = {"Harbour Lights": "Quiet Harbour", "Quiet Harbour": "Harbour Lights"}[other]
+    assert (_dropped(fixture, other), _dropped(fixture, kept)) == (
+        ["Cover dropped: the album its files joined has its own."], [])
+
+
+@pytest.mark.parametrize("by", ["another program", "Edit Tags"])
+def test_live_a_separate_release_mark_left_with_the_old_name_is_named(watcher_repair_inventory, by):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    fixture.seed(*songs)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_SEPARATE, _album_of(fixture, songs[0]["path"]))
+    fixture.seed(*songs)
+    assert _dropped(fixture) == [], "the mark itself drops nothing"
+
+    if by == "another program":
+        fixture.seed(*_retagged(songs, TITLES["title"]))
+    else:
+        fixture.adapter.persist_structural_tag_edit(
+            changed_paths={song["path"] for song in songs},
+            previous_file_entries={song["path"]: dict(song) for song in songs},
+            updated_file_entries={song["path"]: {**song, **TITLES["title"]} for song in songs},
+            changed_field_names={"album"}, rebuild_relation_projection=True)
+
+    said = _dropped(fixture) + _dropped(fixture, "Lantern Fields")
+    assert said == ["Separate release mark dropped: the album's name changed."]
 
 
 @sets

@@ -35,7 +35,7 @@ test.beforeEach(async ({ page }) => {
     const album = { name: 'Lantern Quay', album_key: 'lantern-quay', id: 7, tracks: oneFile };
     window.state = { ui: {}, utility: {}, coverLookup: {}, tagEditor: {
       album, tracks: oneFile, tracksMode: 'all', selectedPaths: [oneFile[0].path], selectedPath: oneFile[0].path,
-      values: { [oneFile[0].path]: { title: 'Lantern Quay' } },
+      values: { [oneFile[0].path]: getTrackTagInitialValues(oneFile[0], album) },
     } };
     // Stand-ins for what the page around the editor owns.
     window.settleTagEditorSessionMutationClaim = () => {};
@@ -52,6 +52,8 @@ test.beforeEach(async ({ page }) => {
     renderTagEditor();
     attachModalEvents();
     document.addEventListener('click', (event) => handleUtilityBootstrapClick(event));
+    window.handleLibrarySettingsInput = () => false;
+    document.addEventListener('input', (event) => handleUtilityBootstrapInput(event));
   }, { oneFile: ONE_FILE, songs: SONGS });
 });
 
@@ -62,6 +64,7 @@ const rows = (page) => page.locator('#tag-editor-track-list [data-tag-editor-tra
 
 test('TAG-EDITOR-CHANGED: an album changed under the open editor is told in its footer with Reload, and Apply stays off until the reload', async ({ page }) => {
   await expect(rows(page)).toHaveCount(1);
+  await expect(apply(page), 'nothing is edited yet').toBeDisabled();
   await page.getByLabel('Track Name', { exact: true }).fill('Lantern Quay (whole)');
   await expect(apply(page), 'an edit waits to be applied').toBeEnabled();
   await expect(alert(page)).toHaveCount(0);

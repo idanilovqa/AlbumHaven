@@ -143,7 +143,7 @@ _BATCH_SQL = f"""
     )
     select run.id, batch.album_key from run
     left join lateral (
-      -- An album with groups, and one with rows alone: before 0961 a change undone while it waited had no group.
+      -- An album with groups, and one with rows alone: before 0961 a release found by sound and undone had no group.
       select stored.album_key from (
         (select distinct groups.album_key from library.local_album_musicbrainz_correction_groups groups
          where groups.library_id = run.library_id and groups.album_key > run.cursor

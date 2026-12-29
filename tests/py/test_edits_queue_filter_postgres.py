@@ -325,6 +325,12 @@ def _stored(connection):
         " order by album_key, section, grouping, leaves_at::text").fetchall()]
 
 
+def _sections_of(setup_url, album_key):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return [row["section"] for row in connection.execute(
+            f"select distinct section from {GROUPS} where album_key = %s order by section", (album_key,)).fetchall()]
+
+
 def test_the_filter_gives_no_number_until_every_album_is_stored_by_state(monkeypatch):
     setup_url, service = _queue(monkeypatch)
     _add_albums(setup_url, 1, SMALL)
@@ -434,15 +440,34 @@ def test_the_fill_stores_an_album_whose_only_change_was_undone_while_it_waited(m
     assert service.decide_rows(action="undo", section="review", rows=[_named(waited)], actor_account_id=None) == 1
     undone = _choice(service, "undone")
     assert _grouped(service, undone)[waited] == "undone"
-    # As before the states: such an album had no stored group at all.
+    # As before the states: the queue listed nothing of it, only Problematic Files did.
     _before_the_fill(setup_url)
-    with isolatedPostgres._connect(setup_url) as connection:
-        assert connection.execute(f"select count(*) as n from {GROUPS} where album_key = 'scale::1'").fetchone()["n"] == 0
+    assert _sections_of(setup_url, "scale::1") == ["needed"]
 
     service._repository.refresh(observed_at=NOW)
 
     assert service.queue_filter_counts()["ready"] is True
     assert _grouped(service, undone)[waited] == "undone"
+
+
+def test_the_fill_stores_an_album_that_had_rows_and_no_stored_group_at_all(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    _add_albums(setup_url, 1, 1)
+    waited = next(key for key, state in _grouped(service, None).items() if key[0] == "scale::1" and state == "pending")
+    assert service.decide_rows(action="undo", section="review", rows=[_named(waited)], actor_account_id=None) == 1
+    _before_the_fill(setup_url)
+    # A release found by sound needs no correction in Problematic Files: undone, nothing listed its album.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_correction_rows set kind = 'sound_release'"
+                           " where album_key = 'scale::1'")
+        connection.execute("update library.local_album_musicbrainz_corrections set review_count = 0, correction_count = 0"
+                           " where album_key = 'scale::1'")
+        connection.execute(f"delete from {GROUPS} where album_key = 'scale::1'")
+
+    service._repository.refresh(observed_at=NOW)
+
+    assert service.queue_filter_counts()["ready"] is True
+    assert _sections_of(setup_url, "scale::1") == [states.UNDONE_WAITED]
 
 
 def test_a_search_under_a_filter_counts_each_album_once_and_says_a_part_only_when_it_read_one(monkeypatch):

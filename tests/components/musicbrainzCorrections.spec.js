@@ -1944,7 +1944,9 @@ test('EQ-READS: a long kind keeps the room of the page the server brings, so the
   // Its first page is nine albums of 2,000, as the server ends a page at about 50 changes.
   const kind = 'album_title';
   await mountSlowQueue(page, { width: 1440, height: 900 }, { long: kind });
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
+    // The bar is taken once a row was measured, in the same frame: before that no kind knows its room.
+    while (!editsQueueRowStride) await new Promise(requestAnimationFrame);
     window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
     while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
     const box = queueScroller.getBoundingClientRect();
@@ -2236,7 +2238,8 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
   expect(auto.toWritten, 'what it would write, right beside it').toBeGreaterThanOrEqual(0);
   expect(auto.toWritten, 'what it would write, right beside it').toBeLessThanOrEqual(24);
   expect(Math.abs(auto.writeEnd), 'the two end the controls on the right').toBeLessThanOrEqual(1);
-  expect(auto.afterTop, 'the selection actions stay on the left').toBeGreaterThan(20);
+  // With both filter buttons the line is full: the controls' own gap is what is left between the two halves.
+  expect(auto.afterTop, 'the selection actions stay on the left').toBeGreaterThanOrEqual(15);
   await page.evaluate(() => {
     const host = document.createElement('div');
     host.id = 'on-off-switch';

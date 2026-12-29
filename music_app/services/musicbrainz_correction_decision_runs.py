@@ -20,7 +20,7 @@ from music_app.services.edits_queue_states import (
 from music_app.services.loose_track_states import keys_of, listed_keys
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
-    _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
+    _APPROVED_PLAN_KEYS, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
     _DECIDED_AT_SQL, _KEEP_BONUS_DISCS_APART_SQL, _LOCK_SQL, _MAY_BE_DECIDED_SQL, _QUEUE_STATE_SQL,
     _RECORD_DECISION_SQL, MusicBrainzCorrectionsPostgresRepository, _active_library_cte, _aware_utc, _leaves_at_sql,
     _listed_sql, _row_mapping, _transaction, hold_albums)
@@ -164,12 +164,8 @@ _CHOSEN_LISTED_SQL = _listed_sql(states=True) + f"""
         and (correction.id in (select id from named)
              -- A filtered queue's run decides nothing the filter hides: the queue lists a title and the edition changing
              -- with it as one change, so a filter shows both or neither.
-             or %(states)s::text[] is null and (
-               (correction.field in ('album', 'edition') and correction.album_key in (
-                   select album_key from named where field in ('album', 'edition')))
-               or (%(decision)s::text = 'undone' and correction.mode = 'auto' and correction.field in ({_ALBUM_OWN_FIELDS_SQL})
-                 and correction.album_key in (
-                   select album_key from named where mode = 'auto' and field in ({_ALBUM_OWN_FIELDS_SQL})))))
+             or %(states)s::text[] is null and correction.field in ('album', 'edition') and correction.album_key in (
+               select album_key from named where field in ('album', 'edition')))
 """
 # A change decided by hand meanwhile is not the run's: its last batch ends the progress at the total all the same.
 _KEEP_PLACE_SQL = """

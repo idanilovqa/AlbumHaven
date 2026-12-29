@@ -32,7 +32,7 @@ test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) =>
   }
 });
 
-test('FTC-MBID-010 a certain match corrects an album\'s title, artist and year together, and one Undo takes all three back for good; search finds an album by its corrected and by its tag title; a remix shows its own year after the original one, and a re-recording its own alone', { tag: '@area:album-details' }, async ({
+test('FTC-MBID-010 a certain match corrects an album\'s title, artist and year together, and Undo takes one of them back alone, for good; search finds an album by its corrected and by its tag title; a remix shows its own year after the original one, and a re-recording its own alone', { tag: '@area:album-details' }, async ({
   appBarActions,
   galleryActions,
   managedAppLifecycle,
@@ -80,11 +80,11 @@ test('FTC-MBID-010 a certain match corrects an album\'s title, artist and year t
     await trackModalActions.waitForExactAlbumDetails({ title: `${name} • ${title} • ${year}`, trackTitles: songs.map(([song]) => song) });
     await trackModalActions.close();
   };
-  const expectTogether = async (state) => {
-    for (const [kind, from, to] of TOGETHER) {
+  const expectTogether = async (states) => {
+    for (const [index, [kind, from, to]] of TOGETHER.entries()) {
       const row = utilityEditsQueueActions.changeRow(kind, together.album, to);
       await expect(row).toContainText(from);
-      await utilityEditsQueueActions.expectChangeState(kind, together.album, to, state);
+      await utilityEditsQueueActions.expectChangeState(kind, together.album, to, states[index]);
     }
   };
 
@@ -98,7 +98,7 @@ test('FTC-MBID-010 a certain match corrects an album\'s title, artist and year t
       await expect(utilityEditsQueueActions.changeRow('small_edit', remix.album, remix.released)).toHaveCount(1, { timeout: 5000 });
       await expect(utilityEditsQueueActions.changeRow('album_artist_renamed', rerecorded.album, artist.released)).toHaveCount(1, { timeout: 5000 });
     }).toPass({ timeout: MATCHED_WITHIN, intervals: [3000] });
-    await expectTogether('Applied');
+    await expectTogether(['Applied', 'Applied', 'Applied']);
     await utilityEditsQueueActions.expectChangeState('small_edit', remix.album, remix.released, 'Applied');
   });
 
@@ -118,22 +118,21 @@ test('FTC-MBID-010 a certain match corrects an album\'s title, artist and year t
     await expectShown(rerecorded.album, rerecorded, { name: artist.released, title: rerecorded.released, year: rerecorded.year });
   });
 
-  await stepLogger.step('Undo of the year alone takes the title and the artist back too, and no other album\'s changes', async () => {
+  await stepLogger.step('Undo of the year takes the year back alone: the title and the artist stay applied, and so do other albums\' changes', async () => {
     await openQueue();
     await utilityEditsQueueActions.waitForUsable('original_year');
     await utilityEditsQueueActions.undoChange('original_year', together.album, together.original);
-    await expectTogether('Undone');
+    await expectTogether(['Applied', 'Applied', 'Undone']);
     await utilityEditsQueueActions.expectChangeState('small_edit', remix.album, remix.released, 'Applied');
   });
 
-  await stepLogger.step('The album shows its tags again, also after the page is loaded anew, and its files were never changed', async () => {
-    const tagged = { name: artist.tagged, title: together.album, year: together.year };
-    await expect(() => expectShown(together.album, together, tagged)).toPass({ timeout: 60000, intervals: [2000] });
-    expect(await galleryActions.hasVisibleAlbum(together.released), 'no card keeps the corrected title').toBe(false);
+  await stepLogger.step('The album shows its tag\'s year under its corrected title and artist, also after the page is loaded anew, and its files were never changed', async () => {
+    const undone = { name: artist.released, title: together.released, year: together.year };
+    await expect(() => expectShown(together.album, together, undone)).toPass({ timeout: 60000, intervals: [2000] });
     await openQueue();
     await utilityEditsQueueActions.waitForUsable('original_year');
-    await expectTogether('Undone');
-    await expectShown(together.album, together, tagged);
+    await expectTogether(['Applied', 'Applied', 'Undone']);
+    await expectShown(together.album, together, undone);
     await expectShown(remix.released, remix, { name: artist.released, title: remix.released, year: remixYear });
     expect(await readAlbumFileTags(fixture)).toEqual(ALBUMS.flatMap(({ album, songs, year }) => (
       songs.map(([title]) => ({ artist: artist.tagged, albumArtist: artist.tagged, album, title, year })))));

@@ -3800,7 +3800,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/albumCorrected.functional.spec.js",
-      "case": "FTC-MBID-010 a certain match corrects an album's title, artist and year together, and one Undo takes all three back for good; search finds an album by its corrected and by its tag title; a remix shows its own year after the original one, and a re-recording its own alone",
+      "case": "FTC-MBID-010 a certain match corrects an album's title, artist and year together, and Undo takes one of them back alone, for good; search finds an album by its corrected and by its tag title; a remix shows its own year after the original one, and a re-recording its own alone",
       "area": "album-details",
       "suite": "playback-utilities"
     },

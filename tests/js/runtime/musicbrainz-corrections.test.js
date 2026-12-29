@@ -346,12 +346,12 @@ test('Undo on the title and edition row sends both values and leaves one undone 
   assert.deepEqual(plain(listedTitles(parted.context).map((row) => [row.members.length, row.state])), [[2, 'undone']], 'alike again, one row again');
 });
 
-test('undoing an album\'s year takes its title and its edition along, still as one row', async () => {
+test('undoing an album\'s year leaves its title and its edition applied, still as one row', async () => {
   const { context, requests } = openedWithTitles({ edition_suffix: [TITLE_CHANGE, EDITION_CHANGE], original_year: [YEAR_CHANGE] });
   await context.loadUtilityEditsQueue(true);
   await context.decideEditsQueueRows('undo', listedTitles(context).find((row) => row.field === 'year').members);
-  assert.deepEqual(sentRows(requests)[0].sort(), ['album', 'edition', 'year']);
-  assert.deepEqual(plain(listedTitles(context).map((row) => [row.members.length, row.state])).sort(), [[1, 'undone'], [2, 'undone']]);
+  assert.deepEqual(sentRows(requests)[0], ['year']);
+  assert.deepEqual(plain(listedTitles(context).map((row) => [row.members.length, row.state])).sort(), [[1, 'undone'], [2, 'applied']]);
 });
 
 test('deciding a part of a joined change reads the queue again, and deciding all of it does not', async () => {
@@ -964,8 +964,7 @@ test('a row of an album track order decides and updates the whole order, under i
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-approve-kind|Approve kind/);
 });
 
-test('undoing one applied field of an album undoes its other applied album fields, never a song\'s change', async () => {
-  // An album's title, year and album artist are applied together, so Undo on one takes the others listed with it.
+test('undoing one applied field of an album leaves its other fields applied', async () => {
   const field = (name, from, to, kind) => ({ field: name, disc_number: 0, track_number: 0, current_value: from,
     proposed_value: to, kind, mode: 'auto', state: 'applied', track_title: null });
   const year = field('year', '1994', '1977', 'original_year');
@@ -977,7 +976,7 @@ test('undoing one applied field of an album undoes its other applied album field
       body: { albums: [{ ...ALBUM, rows: [year] }], next_after: null } },
     'GET /api/musicbrainz/corrections/edits/album_title?section=applied&limit=50': { status: 200,
       body: { albums: [{ ...ALBUM, rows: [title] }], next_after: null } },
-    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 2 } } });
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1 } } });
   await context.loadUtilityEditsQueue(true);
   const states = () => vm.runInContext(
     "Object.fromEntries(editsQueueListedRows().filter((row) => row.section === 'applied').map((row) => [row.kind, row.state]))", context);
@@ -987,9 +986,9 @@ test('undoing one applied field of an album undoes its other applied album field
   await context.decideEditsQueueRows('undo',
     [vm.runInContext("editsQueueListedRows().find((row) => row.kind === 'original_year')", context)]);
 
-  assert.equal(JSON.stringify(states()), JSON.stringify({ case: 'applied', original_year: 'undone', album_title: 'undone' }));
+  assert.equal(JSON.stringify(states()), JSON.stringify({ case: 'applied', original_year: 'undone', album_title: 'applied' }));
   assert.equal(JSON.stringify(requests[before].slice(0, 3)), JSON.stringify(['POST', '/api/musicbrainz/corrections/rows/undo',
-    { section: 'applied', rows: [picked(year), picked(title)] }]));
+    { section: 'applied', rows: [picked(year)] }]));
 });
 
 test('empty disc numbers filled in are one row of the album, from none', async () => {
@@ -1707,17 +1706,17 @@ test('an undone row offers Redo, which applies its change again: the row reads A
   assert.doesNotMatch(after, /edits-queue-row--undone|action="redo"/);
 });
 
-test('Redo brings what Undo took together: an album\'s own fields, and only those undone', async () => {
+test('Redo takes one field of an album back, and a title with its edition', async () => {
   const field = (name, from, to, state) => ({ ...titleRow(0, from, to), field: name, disc_number: 0, state });
   const { context, detail, requests } = undoneContext([field('album', 'night ferry', 'Night Ferry', 'undone'),
-    field('year', '1998', '1997', 'undone'), field('album_artist', 'harbor lights', 'Harbor Lights', 'applied'),
+    field('edition', '', 'Deluxe', 'undone'), field('year', '1998', '1997', 'undone'),
     { ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone' }], 2);
   await context.loadUtilityEditsQueue(true);
 
   await clickRedo(context, shownRow(detail.innerHTML, 'night ferry'));
 
   const [, , body] = requests.find(([method]) => method === 'POST');
-  assert.deepEqual(body.rows.map((row) => row.field).sort(), ['album', 'year']);
+  assert.deepEqual(body.rows.map((row) => row.field).sort(), ['album', 'edition']);
 });
 
 test('a change that is no longer suggested says so on Redo, and the queue is read again', async () => {

@@ -9644,17 +9644,24 @@ test('a damaged or empty file\'s row says what is wrong with it', () => {
     current_values: [], problem_sentence: sentence,
   });
   const html = context.buildDetectedProblemsHtml({
-    key: 'damaged', tracks: [], problem_reasons: ['Damaged audio file', 'Empty audio file'], album_problem_rows: [],
+    key: 'damaged', tracks: [], problem_reasons: ['Broken Files'], album_problem_rows: [],
     allowed_actions: {},
     track_problem_rows: [
-      row('a.mp3', 'Damaged audio file', 'No sound <could> be read from this file.'),
-      row('b.mp3', 'Empty audio file', 'The file is empty.'),
+      row('a.mp3', 'Broken Files', 'The file is <damaged>.'),
+      row('b.mp3', 'Broken Files', 'The file is empty.'),
       { path: 'c.mp3', reasons: ['Missing year'], ignorable_reasons: [], current_values: [] },
     ],
   });
   assert.deepEqual([...html.matchAll(/data-problem-sentence>([^<]*)</g)].map(match => match[1]),
-    ['No sound &lt;could&gt; be read from this file.', 'The file is empty.']);
-  assert.ok(html.includes('data-problem-exclusion-reason="Damaged audio file"'));
+    ['The file is &lt;damaged&gt;.', 'The file is empty.']);
+  assert.ok(html.includes('data-problem-exclusion-reason="Broken Files"'));
+});
+
+test('a filter saved under one of the two labels before "Broken Files" finds the broken files', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  for (const former of ['Empty audio file', 'Damaged audio file']) {
+    assert.equal(context.normalizeProblemFilterReason(former), 'Broken Files');
+  }
 });
 
 // Owner (2026-11-25): a mixed-folder entry lists the folder's other album after its own tracks, in one table,

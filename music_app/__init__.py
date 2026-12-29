@@ -714,7 +714,7 @@ def create_asgi_app():
 
         _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(runtime.config, logger=runtime.logger)
         _app.state.empty_album_retirement_backfill.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
-        # Migration 0954: the one-time read of the stored files without a length ("Damaged audio file").
+        # Migration 0954: the one-time read of the stored files without a length ("Broken Files").
         from music_app.services.audio_read_check_backfill import AudioReadCheckBackfill
 
         _app.state.audio_read_check_backfill = AudioReadCheckBackfill(runtime.config, logger=runtime.logger)

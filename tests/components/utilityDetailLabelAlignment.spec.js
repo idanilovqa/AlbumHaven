@@ -86,15 +86,15 @@ for (const variant of [
         key: 'loose', name: 'Loose Tracks', problem_reasons: [], album_problem_rows: [], allowed_actions: {},
         tracks: [{ path: 'zeros', title: 'zeros' }, { path: 'empty', title: 'empty' }],
         track_problem_rows: [
-          row('zeros', 'Damaged audio file', 'No sound could be read from this file.'),
-          row('empty', 'Empty audio file', 'The file is empty.'),
+          row('zeros', 'Broken Files', 'The file is damaged.'),
+          row('empty', 'Broken Files', 'The file is empty.'),
         ],
       });
     });
     const rows = page.locator('#utility-problematic-detail [data-problematic-track-path][data-cdt-row-key]');
     await expect(rows).toHaveCount(2);
     for (const [index, reason, sentence] of [
-      [0, 'Damaged audio file', 'No sound could be read from this file.'], [1, 'Empty audio file', 'The file is empty.'],
+      [0, 'Broken Files', 'The file is damaged.'], [1, 'Broken Files', 'The file is empty.'],
     ]) {
       await expect(rows.nth(index).locator('.alert-label')).toHaveText([reason]);
       const text = rows.nth(index).locator('[data-problem-sentence]');

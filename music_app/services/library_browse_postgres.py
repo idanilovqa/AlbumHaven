@@ -8222,28 +8222,30 @@ def _album_artist_differs_from_track_artist(album: Mapping[str, object]) -> bool
     return not any(same_artist_credit_spelling(left, right) for left in album_members for right in track_members)
 
 
-# The labels of a file nothing can be played from, and the sentence an open entry says about each.
-EMPTY_AUDIO_FILE_REASON = "Empty audio file"
-DAMAGED_AUDIO_FILE_REASON = "Damaged audio file"
-_UNREADABLE_FILE_SENTENCES = {
-    EMPTY_AUDIO_FILE_REASON: "The file is empty.",
-    DAMAGED_AUDIO_FILE_REASON: "No sound could be read from this file.",
-}
+# The label of a file that holds no bytes or no sound, and the two labels it replaced: a filter saved under one of
+# them asks for this label, and a file excluded under one stays excluded.
+BROKEN_FILES_REASON = "Broken Files"
+_FORMER_BROKEN_FILES_REASONS = ("Empty audio file", "Damaged audio file")
 
 
-def _unreadable_file_reason(entry: Mapping[str, object]) -> str | None:
+def _file_is_empty(entry: Mapping[str, object]) -> bool:
     # Cached scan entries can synthesize size=0 when the canonical size is unknown.
     size = entry.get("_physical_file_size")
-    if type(size) is int and size == 0:
-        return EMPTY_AUDIO_FILE_REASON
-    return DAMAGED_AUDIO_FILE_REASON if entry.get("audio_read_problem") else None
+    return type(size) is int and size == 0
+
+
+def _broken_file_sentence(entry: Mapping[str, object]) -> str | None:
+    """What an open entry says about a broken file; None for a file that is not broken."""
+    if _file_is_empty(entry):
+        return "The file is empty."
+    return "The file is damaged." if entry.get("audio_read_problem") else None
 
 
 def _file_tags_unreadable(entry: Mapping[str, object]) -> bool:
     """Whether the file's blank tags say nothing: it is empty, or neither its audio nor a tag could be read."""
-    reason = _unreadable_file_reason(entry)
-    return reason == EMPTY_AUDIO_FILE_REASON or (
-        reason is not None and _row_json_mapping(entry.get("audio_read_problem")).get("tags_read") is not True)
+    problem = entry.get("audio_read_problem")
+    return _file_is_empty(entry) or (
+        bool(problem) and _row_json_mapping(problem).get("tags_read") is not True)
 
 
 def _album_tags_unreadable(album: Mapping[str, object]) -> bool:
@@ -8254,8 +8256,7 @@ def _album_tags_unreadable(album: Mapping[str, object]) -> bool:
 
 _PROBLEM_REASON_IDENTITY_CODES = {
     TRACK_ARTIST_UNREADABLE_REASON: "track-artist-unreadable",
-    EMPTY_AUDIO_FILE_REASON: "empty-audio-file",
-    DAMAGED_AUDIO_FILE_REASON: "damaged-audio-file",
+    BROKEN_FILES_REASON: "empty-audio-file",  # the code stored exclusions already hold
     FILE_IDENTITY_ALIAS_REASON: "file-indexed-twice",
     "Mixed album metadata in one folder": "mixed-album-folder",
     "Missing artist": "missing-artist",
@@ -8314,6 +8315,11 @@ def _problem_reason_identity_code(reason: object) -> str:
     if code is not None:
         return code
     return _encoded_problem_reason_identity(normalized_reason)
+
+
+# The other names a stored exclusion of "Broken Files" can hold, from before the two labels were one.
+_FORMER_BROKEN_FILES_CODES = (
+    "damaged-audio-file", *map(_encoded_problem_reason_identity, _FORMER_BROKEN_FILES_REASONS))
 
 
 _LOOSE_IGNORED_REPAIRS_SQL = """
@@ -8405,6 +8411,10 @@ def _problem_reason_is_ignored(
     if not ignored_repair_keys:
         return False
     if _problem_identity_row_key(path, reason, scope=scope) in ignored_repair_keys:
+        return True
+    if reason == BROKEN_FILES_REASON and any(
+            f"{str(path or '')}::problem-{scope}::{code}" in ignored_repair_keys
+            for code in _FORMER_BROKEN_FILES_CODES):
         return True
     return bool(
         legacy_field
@@ -8911,8 +8921,8 @@ def _problematic_encoding_repair_preview(
 
 
 def _physical_file_problem_reasons(entry: Mapping[str, object]) -> Iterable[str]:
-    if unreadable := _unreadable_file_reason(entry):
-        yield unreadable
+    if _broken_file_sentence(entry):
+        yield BROKEN_FILES_REASON
     # A proven copy is a duplicate, whatever its folder holds (owner, 2026-11-24).
     proven_copy = entry.get("local_album_membership_problem") == _OUTSIDE_COPY_REASON
     if entry.get("_mixed_album_folder") is True and not proven_copy:
@@ -9312,9 +9322,8 @@ def _problematic_track_problem_rows(
             row.update({
                 "current_values": _problem_row_current_values(
                     entries_by_path.get(path) or {}, reasons, reason_fields, mixed_fields),
-                **({"problem_sentence": sentence} if (sentence := next(
-                    (_UNREADABLE_FILE_SENTENCES[reason] for reason in reasons if reason in _UNREADABLE_FILE_SENTENCES),
-                    None)) else {}),
+                **({"problem_sentence": _broken_file_sentence(entries_by_path.get(path) or {})}
+                   if BROKEN_FILES_REASON in reasons else {}),
                 "file_type": file_path.suffix.lstrip(".").upper(),
                 "ignorable_reasons": [
                     {
@@ -9350,6 +9359,8 @@ def _problematic_filter_reason(value: object) -> str:
         return "Year mismatch"
     if reason in musicbrainz_problem_labels.RETIRED_REASONS:
         return musicbrainz_problem_labels.RETIRED_REASONS[reason]
+    if reason in _FORMER_BROKEN_FILES_REASONS:
+        return BROKEN_FILES_REASON
     if reason == RETIRED_FILE_RATING_REASON:
         return ""
     return "Incomplete track order" if reason.startswith("Incomplete track order:") else reason
@@ -10006,7 +10017,7 @@ def _utility_problem_ignore_payload(row_payload: Mapping[str, object]) -> dict[s
     elif field == "album":
         reason = _text_problem_reason_fast("Album", str(entry.get("album") or "")) or ""
     elif structured_scope.startswith("problem-"):
-        reason = (
+        reason = BROKEN_FILES_REASON if reason_code in _FORMER_BROKEN_FILES_CODES else (
             _PROBLEM_REASON_BY_IDENTITY_CODE.get(reason_code, "")
             or _decoded_problem_reason_identity(reason_code)
         )
@@ -16991,7 +17002,7 @@ def _problematic_files_sql(
             "select album_id from active_candidate_ids",
             "select album_id from cue_problem_album_ids",
             "select album_id from active_problem_rows where file_size = 0",
-            # "Damaged audio file": only a track without a length or of length 0 can have one, so few stored
+            # "Broken Files": only a track without a length or of length 0 can have a read problem, so few stored
             # entries are opened.
             """select problem.album_id from library.local_tracks tracks
                join active_problem_rows problem on problem.track_id = tracks.id

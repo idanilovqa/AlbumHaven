@@ -3699,6 +3699,8 @@ function normalizeProblemFilterReason(reason) {
   if (normalized === 'Album not found') return 'Files missing';
   if (normalized === 'MusicBrainz has no info') return 'MBID: Album not found';
   if (normalized === 'MusicBrainz: artist undecided') return 'MBID: Artist undecided';
+  // The two labels "Broken Files" replaced.
+  if (normalized === 'Empty audio file' || normalized === 'Damaged audio file') return 'Broken Files';
   // Retired: the app rating wins over a file's rating tag, so a filter for it is dropped.
   if (normalized === 'File rating mismatch') return '';
   return normalized.startsWith('Incomplete track order:')

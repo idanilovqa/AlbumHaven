@@ -40677,6 +40677,8 @@ function normalizeProblemFilterReason(reason) {
 
   if (normalized === 'MBID: No matching edition') return 'MBID: Edition missing on MusicBrainz';
 
+  if (normalized === 'Empty audio file' || normalized === 'Damaged audio file') return 'Broken Files';
+
   if (normalized === 'File rating mismatch') return '';
   return normalized.startsWith('Incomplete track order:')
     ? 'Incomplete track order'

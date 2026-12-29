@@ -357,8 +357,8 @@ async def decide_rows(action: str, request: Request):
     but for a Redo, every change of the queue this action is for ({"all": true}, or of one section with "section"), or a
     selection's changes the page has not read ({"rests": [{"section", "kind", "after", "before", "changes"}], "seen"}: of
     each kind what follows its last page read, a page's ``next_after`` or null for all of it, and how many of the kind the
-    page knows before and after that place; ``seen`` as the queue's read gave it, nothing newer is decided): 202 with the
-    run that decides them in the background, refused while one goes. Both also with the ``filter`` the page is read by
+    page knows before that place that the action still decides, and how many after it;
+    ``seen`` as the queue's read gave it, nothing newer is decided): 202 with the run that decides them in the background, refused while one goes. Both also with the ``filter`` the page is read by
     ({"states", "left", "kinds"}): only its changes."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)

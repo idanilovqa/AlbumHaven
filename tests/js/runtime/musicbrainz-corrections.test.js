@@ -2728,6 +2728,9 @@ test('a filter reads only its changes, says so over the list, and its two button
   await context.decideEditsQueueTop('undo');
   const [, , body] = requests.find(([method]) => method === 'POST');
   assert.equal(JSON.stringify(body), JSON.stringify({ all: true, filter: { states: ['state_applied'], left: [], kinds: [] } }));
+  // Nothing was left to decide, so no run started: the list is read again, with no progress over it.
+  assert.equal(requests.at(-1)[0], 'GET');
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-deciding/);
 });
 
 test('a waiting change undone while the filter shows Undone too is read again, as an undone one with Redo', async () => {
@@ -3163,7 +3166,7 @@ test('Undo and Approve of such a selection decide the read changes, then hand ea
   const sent = undone.requests.filter(([method]) => method === 'POST').map(([, url, body]) => [url.split('/').at(-1), body]);
   assert.deepEqual(sent.map(([action, body]) => [action, body.section, body.rows?.length, body.rests, body.seen]), [
     ['undo', 'applied', 3, undefined, undefined],
-    ['undo', undefined, undefined, [{ section: 'applied', kind: 'case', after: '["b","11"]', before: 2, changes: 84998 },
+    ['undo', undefined, undefined, [{ section: 'applied', kind: 'case', after: '["b","11"]', before: 1, changes: 84998 },
       { section: 'applied', kind: 'spacing', after: null, before: 0, changes: 400 }], SEEN]]);
   assert.equal(undone.run('editsQueue.deciding.total'), 85401, 'the queue shows how far the run is');
   assert.equal(undone.run('editsQueue.selected.size'), 0);
@@ -3174,14 +3177,14 @@ test('Undo and Approve of such a selection decide the read changes, then hand ea
   const asked = approved.requests.filter(([method]) => method === 'POST').map(([, , body]) => body);
   assert.deepEqual(asked.map((body) => [body.section, body.rows?.length, body.rests, body.seen]), [
     ['review', 1, undefined, undefined],
-    [undefined, undefined, [{ section: 'review', kind: 'case', after: '["a","1"]', before: 2, changes: 4 }], SEEN]],
+    [undefined, undefined, [{ section: 'review', kind: 'case', after: '["a","1"]', before: 1, changes: 4 }], SEEN]],
   'only what waits for approval is approved');
 
   // An undone waiting change leaves its kind: the page knows one less before the rest.
   const left = partlyReadQueue({ routes });
   left.run(`shiftClick(${left.rows('review:case')}[1], ${left.rows('applied:accents')}[1])`);
   await left.run("decideEditsQueueTop('undo')");
-  assert.deepEqual(left.requests.filter(([method]) => method === 'POST').at(-1)[2].rests.map((rest) => rest.before), [1, 2, 0]);
+  assert.deepEqual(left.requests.filter(([method]) => method === 'POST').at(-1)[2].rests.map((rest) => rest.before), [1, 0, 0]);
 });
 
 test('Write to files of a selection reads its unread changes first within its limit, and past the limit reads nothing', async () => {

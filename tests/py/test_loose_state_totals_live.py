@@ -80,9 +80,9 @@ def test_live_the_totals_equal_a_count_after_every_statement_that_writes_a_loose
 
     # 5. Approve all, as a run decides it.
     runs = decision_runs.MusicBrainzCorrectionDecisionRuns(fixture.config, connect=isolatedPostgres._connect)
-    # A run counts every change its sections hold, the one approved above too, and decides those that are pending.
+    # A run counts what it decides: the one approved above is not in it.
     assert runs.start(action="approve", sections=["review"], actor_account_id=None,
-                      observed_at=NOW + timedelta(minutes=1))["total_changes"] == 3
+                      observed_at=NOW + timedelta(minutes=1))["total_changes"] == 2
     left, decided = True, 0
     while left:
         left, now_decided, _account = runs.decide_next(observed_at=NOW + timedelta(minutes=1))

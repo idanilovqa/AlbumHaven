@@ -1609,12 +1609,12 @@ test('a Shift-click across kinds selects the unread changes between its rows, co
   await page.evaluate(() => editsQueue.lists.get('case').reveal(editsQueueListRows('case')[0].id));
   await expect(row('case', 1), 'a row above the first click is not').not.toHaveClass(/album-track-table__row--selected/);
 
-  // Undo: the read ones by name, the rest by the place they start at; the queue shows the run.
+  // Undo: the read ones by name, the rest by the place they start at and the two read before it that stay; the queue shows the run.
   await undoPair(page).click();
   await expect(page.locator('[data-edits-queue-deciding]')).toBeVisible();
   const sent = await page.evaluate(() => window.sent);
   expect(sent.map((body) => [body.rows?.length, body.rests, body.seen])).toEqual([[102, undefined, undefined],
-    [undefined, [{ section: 'applied', kind: 'case', after: '["x","99"]', before: 100, changes: 84900 }], '[31, "2026-12-27T10:00:00+00:00"]']]);
+    [undefined, [{ section: 'applied', kind: 'case', after: '["x","99"]', before: 2, changes: 84900 }], '[31, "2026-12-27T10:00:00+00:00"]']]);
 });
 
 // A queue of 150 albums with one change each, in the order Flat stores them: its pages of 50, and the first page of

@@ -352,12 +352,18 @@ def test_live_approve_all_and_undo_all_decide_the_loose_tracks_by_track_as_the_h
     total, checked = decide("approve", ["review"])
 
     assert total == edits.counts(now=NOW)[0]["review"][1] == 4
-    assert checked == sorted(checked) and checked[1:4] == [2, 3, 4] and checked[-1] == 4
+    assert checked == sorted(checked) and checked[1:4] == [2, 3, 3] and checked[-1] == 4
     assert _shown(edits.page(section="review", after=None, limit=9, now=NOW)[0]) == [
         (first, [("title", "approved"), ("year", "approved")]), (second, [("title", "approved")]),
         (asked_again, [("title", "pending")])], "one compared after the request was not on the page"
 
-    assert decide("undo", ["review", "applied"])[0] == 5
+    assert decide("approve", ["review"])[0] == 1, "the approved ones are not counted again"
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        connection.execute("update library.local_track_musicbrainz_corrections set written_at = %s where track_id = %s",
+                           (NOW, second))
+        connection.commit()
+    total, checked = decide("undo", ["review", "applied"])
+    assert total == 5 and checked[-2:] == [4, 5], "a written one is undone, and counted, as an applied one"
     assert {state for _track, changes in _shown(edits.page(section="applied", after=None, limit=9, now=NOW)[0])
             for _field, state in changes} == {"undone"}
     assert certain in [row["track_id"] for row in edits.page(section="applied", after=None, limit=9, now=NOW)[0]]

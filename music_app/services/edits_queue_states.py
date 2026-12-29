@@ -22,6 +22,9 @@ SECTION_OF = {PENDING: "review", APPROVED: "review", APPROVED_SHOWN: "review", H
               UNDONE_WAITED: "applied",
               FAILED_APPLIED: "applied", FAILED_CHOSEN: "applied"}
 STORED_STATES = tuple(SECTION_OF)
+# The stored states of the changes a decision takes, by the state the queue shows them in (its actions name those).
+DECIDED_FROM = {"pending": (PENDING, HELD), "approved": (APPROVED, APPROVED_SHOWN, FAILED_APPROVED),
+                "applied": (APPLIED, CHOSEN, APPLIED_SHOWN, FAILED_APPLIED, FAILED_CHOSEN)}
 # What Write to files writes: these, and those applied by themselves where the library writes automatic changes.
 _ASKED_FOR = (APPROVED, CHOSEN, FAILED_APPROVED, FAILED_CHOSEN)
 _AUTOMATIC = (APPLIED, FAILED_APPLIED)

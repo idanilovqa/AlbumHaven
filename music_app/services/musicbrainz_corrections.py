@@ -306,8 +306,8 @@ class MusicBrainzCorrectionService:
         has this action, as one run in the background; None while another goes, or with nothing to decide. With
         ``rests``, only what follows a page's place (``after``: sort title and key, None for all) in each of these
         kinds, and nothing stored or decided after the page's read (``seen``); of each kind the page knew ``before``
-        changes up to that place and ``changes`` after it, for the run's progress. With ``wanted``, only the changes the
-        filtered queue lists."""
+        changes up to that place that the action still decides and ``changes`` after it, for the run's progress. With ``wanted``,
+        only the changes the filtered queue lists."""
         sections = list(ROW_ACTIONS[action][1]) if section is None else [section]
         selected = {} if wanted is None else {"queue_filter": wanted}
         if rests is not None:

@@ -158,7 +158,7 @@ _IN_RESTS_SQL = f"""(%(rests)s::jsonb is null or exists (
             as rest(section text, kind text, after_title text, after_track bigint)
           where rest.kind = '{KIND}' and rest.section = changes.queue_section
             and (changes.sort_title, changes.track_id) > (rest.after_title, rest.after_track)))"""
-# Their next tracks after ``after``, by the table's key: what they list is counted, and decided where its state allows
+# Their next tracks after ``after``, by the table's key: what they list is decided where its state allows
 # and the track was not asked again after ``started_at``, nor, of a selection's rest, decided after it.
 DECIDE_NEXT_TRACKS_SQL = f"""
     with page as materialized (
@@ -192,7 +192,7 @@ DECIDE_NEXT_TRACKS_SQL = f"""
       returning changes.track_id
     )
     select (select max(track_id) from page) as last_track_id, (select count(*) from page) as tracks,
-           (select count(*) from listed) as changes, (select count(*) from decided) as decided
+           (select count(*) from decided) as decided
 """
 _CLEAR_SQL = _active_library_cte() + f"""
     update {_CHANGES} changes set leaves_at = %(now)s

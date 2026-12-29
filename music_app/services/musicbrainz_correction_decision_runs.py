@@ -15,7 +15,8 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime
 
 from music_app.services.edits_queue_states import (
-    LEFT_SECTION_SQL, SECTION_OF, STORED_STATES, UNDONE_WAITED, QueueFilter, in_queue_sql, left_section)
+    DECIDED_FROM, LEFT_SECTION_SQL, READY_SQL, SECTION_OF, STORED_STATES, UNDONE_WAITED, WRITTEN, QueueFilter,
+    in_queue_sql, left_section)
 from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
@@ -53,29 +54,34 @@ def _loose_changes_sql(sections: str) -> str:
 
 
 _START_RUN_SQL = _active_library_cte() + f"""
-    , newest as (
+    , ready as (
+      -- Until every album has its states (0961's fill), a run counts all its sections hold.
+      select {READY_SQL} as ready from active_library
+    ), newest as (
       select coalesce((select id from library.local_album_musicbrainz_correction_rows order by id desc limit 1), 0) as id
     ), counted as (
       select coalesce(sum(counts.row_count), 0)
              + case when %(kinds)s::text[] is null or %(loose_kind)s = any(%(kinds)s::text[])
                     then {_loose_changes_sql("= any(%(loose_sections)s::text[])")} else 0 end as changes
       from {_COUNTS_SQL} counts
-      where counts.library_id = (select library_id from active_library) and counts.section = any(%(stored)s::text[])
+      where counts.library_id = (select library_id from active_library) and counts.section = any(
+          (select case when ready.ready then %(counted)s::text[] else %(stored)s::text[] end from ready)::text[])
         and not counts.grouping = any(%(passed_by)s::text[]) and {in_queue_sql("counts")}
         -- The loose tracks' changes are counted beside this sum, in the states of the run's sections.
         and counts.grouping <> %(loose_kind)s
         and (%(kinds)s::text[] is null or counts.grouping = any(%(kinds)s::text[]))
     ), rested as (
-      -- Of a selection's rests what is still listed: each kind's count now, less what the page knows before its place.
+      -- Of a selection's rests what is still to decide: each kind's count now, less what the page knows before its place.
       select sum(greatest(0, least(rest.changes, listed.changes - rest.before))) as changes
       from jsonb_to_recordset(%(rests)s::jsonb)
-        as rest(section text, kind text, stored jsonb, loose jsonb, before bigint, changes bigint)
+        as rest(section text, kind text, stored jsonb, counted jsonb, loose jsonb, before bigint, changes bigint)
       cross join lateral (
         select case when rest.kind = %(loose_kind)s
                     then {_loose_changes_sql("in (select jsonb_array_elements_text(rest.loose))")} else (
           select coalesce(sum(counts.row_count), 0) from {_COUNTS_SQL} counts
           where counts.library_id = (select library_id from active_library)
-            and counts.section in (select jsonb_array_elements_text(rest.stored))
+            and counts.section in (
+              select jsonb_array_elements_text(case when ready.ready then rest.counted else rest.stored end) from ready)
             and counts.grouping = rest.kind and {in_queue_sql("counts")}) end as changes
       ) listed
       where not rest.kind = any(%(passed_by)s::text[])
@@ -164,6 +170,7 @@ _CHOSEN_LISTED_SQL = _listed_sql(states=True) + f"""
                  and correction.album_key in (
                    select album_key from named where mode = 'auto' and field in ({_ALBUM_OWN_FIELDS_SQL})))))
 """
+# A change decided by hand meanwhile is not the run's: its last batch ends the progress at the total all the same.
 _KEEP_PLACE_SQL = """
     update library.musicbrainz_correction_decision_runs
     set cursor_album_key = %(cursor)s, loose_track_id = %(loose_track_id)s,
@@ -189,8 +196,10 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
               observed_at: datetime, rests: list[Mapping[str, object]] | None = None,
               queue_filter: QueueFilter | None = None, seen: tuple[int, datetime] | None = None) -> dict[str, object] | None:
         """Record a run of ``action`` over every change of ``sections``, or of ``rests`` (each section, kind, after_title,
-        after_key, after_track, and the page's counts before and changes) as the page had ``seen`` them (the newest
-        change's id, and when); None while one goes, or with none to decide. With ``queue_filter``, only its changes."""
+        after_key, after_track, how many before it the action still decides, and how many changes follow) as the page had
+        ``seen`` them (the newest change's id, and when); None while one goes, or with none to decide. With
+        ``queue_filter``, only its changes. The run's total is what it can decide, by the states' totals, and its
+        progress what it has decided."""
         now = _aware_utc(observed_at)
         seen_row_id, seen_at = (seen[0], min(now, _aware_utc(seen[1]))) if seen else (None, now)
         sections = list(sections)
@@ -199,13 +208,16 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
         left = [] if queue_filter is None else list(queue_filter.left)
         stored_rests = None if rests is None else [
             {**rest, "stored": _stored([str(rest["section"])], states, left),
-             "loose": _loose_sections([str(rest["section"])], states, left), "seen_at": seen_at.isoformat()} for rest in rests]
+             "counted": _to_decide(action, [str(rest["section"])], states, left),
+             "loose": _to_decide(action, [str(rest["section"])], states, left, loose=True), "seen_at": seen_at.isoformat()}
+            for rest in rests]
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 row = connection.execute(_START_RUN_SQL, {
                     "action": action, "sections": sections, "passed_by": _passed_by(action),
                     "states": states, "kinds": kinds, "stored": _stored(sections, states, left),
-                    "states_left": left, "loose_sections": _loose_sections(sections, states, left),
+                    "counted": _to_decide(action, sections, states, left),
+                    "states_left": left, "loose_sections": _to_decide(action, sections, states, left, loose=True),
                     "account_id": actor_account_id, "now": now, "loose_kind": LOOSE_KIND,
                     "seen_row_id": seen_row_id, "rests": _rests_json(stored_rests)}).fetchone()
         return _row_mapping(row) if row is not None else None
@@ -231,12 +243,12 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                     "stored": _stored(run["sections"], run["states"], run["states_left"]),
                     "passed_by": passed_by, "now": now, "limit": RUN_ALBUMS,
                     "rests": _rests_json(run["rests"])}).fetchall()]
-                batch, changes = _bounded(albums)
+                batch = _bounded(albums)
                 decided, changed = self._decide_albums(connection, batch, now, run=run, decision=decision, passed_by=passed_by,
                                                        from_states=[state for section in run["sections"]
                                                                     for state in states[section]]) if batch else (0, ())
                 connection.execute(_KEEP_PLACE_SQL, {
-                    "id": run["id"], "cursor": batch[-1] if batch else run["cursor_album_key"], "changes": changes,
+                    "id": run["id"], "cursor": batch[-1] if batch else run["cursor_album_key"], "changes": decided,
                     # The last album decided, the loose tracks follow from the first.
                     "loose_track_id": 0 if len(batch) == len(albums) < RUN_ALBUMS else None,
                     "done": False, "now": now})
@@ -252,11 +264,10 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
             "kinds": run["kinds"], "from_states": [state for section in run["sections"] for state in states[section]],
             "rests": _rests_json(run["rests"]), "decision": decision, "account_id": run["account_id"],
             "started_at": _seen_at(run), "now": now}).fetchone())
-        done = int(batch["tracks"]) < RUN_LOOSE_TRACKS
+        done, decided = int(batch["tracks"]) < RUN_LOOSE_TRACKS, int(batch["decided"])
         connection.execute(_KEEP_PLACE_SQL, {
-            "id": run["id"], "cursor": run["cursor_album_key"], "changes": int(batch["changes"]),
+            "id": run["id"], "cursor": run["cursor_album_key"], "changes": decided,
             "loose_track_id": batch["last_track_id"] or run["loose_track_id"], "done": done, "now": now})
-        decided = int(batch["decided"])
         return not done, decided, run["account_id"] if decision == "undone" and decided else None
 
     def _decide_albums(self, connection, album_keys: list[str], now: datetime, *, run: Mapping[str, object],
@@ -303,11 +314,15 @@ def _stored(sections: Iterable[str], states: Iterable[str] | None, left: Iterabl
     return [*states, *(left_section(state) for state in states if state in left)]
 
 
-def _loose_sections(sections: Iterable[str], states: Iterable[str] | None, left: Iterable[str]) -> list[str]:
-    """The states' totals that count the loose tracks' changes a run over ``sections`` decides."""
-    sections = list(sections)
-    return [state for state in STORED_STATES if SECTION_OF[state] in sections] if states is None \
-        else _stored(sections, states, left)
+def _to_decide(action: str, sections: Iterable[str], states: Iterable[str] | None, left: Iterable[str], *,
+               loose: bool = False) -> list[str]:
+    """The states' totals that count what ``action`` decides over ``sections``, of a filtered queue only its ``states``':
+    what is approved or undone already is in none of them. A ``loose`` track's written change is undone as an applied one."""
+    decided = ROW_ACTIONS[action][1]
+    able = {stored for section in sections for state in decided[section]
+            for stored in (*DECIDED_FROM[state], *((WRITTEN,) if loose and state == "applied" else ()))}
+    able &= set(STORED_STATES if states is None else states)
+    return _stored(sections, [state for state in STORED_STATES if state in able], left)
 
 
 def _loose_states(sections: Iterable[str], states: Iterable[str] | None, left: Iterable[str]) -> list[str] | None:
@@ -324,8 +339,8 @@ def _rests_json(rests: list[Mapping[str, object]] | None) -> str | None:
     return None if rests is None else json.dumps(rests, ensure_ascii=False)
 
 
-def _bounded(albums: list[Mapping[str, object]]) -> tuple[list[str], int]:
-    """The first of ``albums`` up to RUN_CHANGES changes (always one), and how many changes they hold."""
+def _bounded(albums: list[Mapping[str, object]]) -> list[str]:
+    """The first of ``albums`` up to RUN_CHANGES changes (always one)."""
     keys: list[str] = []
     changes = 0
     for album in albums:
@@ -333,4 +348,4 @@ def _bounded(albums: list[Mapping[str, object]]) -> tuple[list[str], int]:
             break
         keys.append(str(album["album_key"]))
         changes += int(album["changes"])
-    return keys, changes
+    return keys

@@ -460,7 +460,7 @@ function editsQueueRest(section, kind) {
   const listed = (editsQueue.sections[section] || []).find((group) => group.kind === kind);
   // A change stored since the counts were read is in none of them.
   const before = (page?.rows || []).filter((row) => !row.late).length;
-  return { key: editsQueueRestKey(section, kind), section, kind, after: page?.nextAfter ?? null, before,
+  return { key: editsQueueRestKey(section, kind), section, kind, after: page?.nextAfter ?? null,
     changes: Math.max(0, Number(listed?.rows || 0) - before) };
 }
 
@@ -2558,10 +2558,10 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   }
   if (rests.length) {
     const started = await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
-      body: JSON.stringify({ seen: editsQueue.seen, ...(editsQueueFilterOn() ? { filter: editsQueueFilterBody() } : {}), rests: rests.map(({ section, kind, after, before, changes }) => ({ section, kind, after,
-        // A waiting change that was undone just now has left the kind.
-        before: before - (action === 'undo' && section === 'review'
-          ? editsQueue.pages[`${section}:${kind}`]?.rows.filter((row) => !row.late && ids.has(row.id)).length || 0 : 0), changes })) }) }, 'The change could not be saved.', 'queue');
+      body: JSON.stringify({ seen: editsQueue.seen, ...(editsQueueFilterOn() ? { filter: editsQueueFilterBody() } : {}), rests: rests.map(({ section, kind, after, changes }) => ({ section, kind, after,
+        // Of the read ones only what this action could still decide: the run counts no others.
+        before: (editsQueue.pages[`${section}:${kind}`]?.rows || []).filter((row) => !row.late && !ids.has(row.id)
+          && EDITS_QUEUE_DECIDED_STATES[action].includes(row.state)).length, changes })) }) }, 'The change could not be saved.', 'queue');
     if (started) editsQueue.selected = new Set();
     if (started?.run) {
       // The queue is read again when the run ends.

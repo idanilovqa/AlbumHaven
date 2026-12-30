@@ -129,9 +129,7 @@ async function openInfoWindow(page, width, options = null) {
   const modal = read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, '');
   await mount(page, modal, { width, height: 844 });
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/dialog-component.css') });
-  for (const file of ['runtime/browser-dialog-helpers.js', 'runtime/musicbrainz-album-info.js']) {
-    await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
-  }
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/browser-dialog-helpers.js') });
   await page.evaluate(({ long, plain }) => {
     if (plain) { void showAppFormDialog(plain); return; }
     const mbid = (n) => `0e2e0001-0000-4000-8000-0000000001${n}`;

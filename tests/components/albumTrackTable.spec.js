@@ -638,7 +638,9 @@ for (const [device, width] of [['web', 960], ['phone', 390]]) {
   test(`the album's own "!" stands above the first row at the table's right end and never flashes on a tap, ${device}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 720 });
     await page.setContent('<style>body { margin: 0; }</style><main id="mobile-page-outlet"><div id="table"></div></main>');
-    for (const file of [compactDataTableCssPath, albumTrackTableCssPath, trackModalCssPath,
+    // alert-components.css, which every page loads, switches the tap colour off for the whole document.
+    for (const file of [path.join(repositoryRoot, 'music_app/static/css/runtime/alert-components.css'),
+      compactDataTableCssPath, albumTrackTableCssPath, trackModalCssPath,
       path.join(repositoryRoot, 'music_app/static/css/mobile-layout.css')]) await page.addStyleTag({ path: file });
     await page.evaluate(() => {
       window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');

@@ -40,6 +40,15 @@ function forgetPathLikeAlbumKeys(url) {
   window.history.replaceState({ ...kept, mobilePages: cleaned }, '', url.toString());
 }
 
+function renderMobilePageTitle(page) {
+  const title = document.getElementById('mobile-page-title');
+  title.textContent = page.title;
+  // The full-width album layout has its name here; the other two carry theirs in the page (syncMobileAlbumComposition).
+  const shelf = page.kind === 'album' && typeof homeReleaseShelfHtml === 'function'
+    && normalizeAlbumDetailsLayout(document.documentElement.getAttribute('data-album-details-layout')) === 'classic_bar'
+    ? homeReleaseShelfHtml(page.albumKey) : '';
+  if (shelf) title.innerHTML = `<span data-gallery-context-name>${escapeHtml(page.title)}</span>${shelf}`;
+}
 function syncMobilePageShell() {
   const mobile = usesMobilePageLayout();
   const active = mobile ? mobilePageState.pages.at(-1) : null;
@@ -70,7 +79,7 @@ function syncMobilePageShell() {
     setNonAlbumPagePresentation(nonAlbumSurface, mobilePageState.pages.some((page) => page.kind === 'non-album'));
   }
   if (active) {
-    document.getElementById('mobile-page-title').textContent = active.title;
+    renderMobilePageTitle(active);
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
     if (active.loopCount) { const count = document.createElement('span'); count.className = 'mobile-loop-count'; count.textContent = active.loopCount; summary.appendChild(count); }

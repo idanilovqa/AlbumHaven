@@ -2696,6 +2696,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
+    afterTitleHtml: typeof homeReleaseShelfHtml === 'function' ? homeReleaseShelfHtml(album.key) : '',
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
   });
 }

@@ -76940,6 +76940,126 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the classic_bar album window has Add to Library right after the name, in a header no taller than before",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-placement"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the stacked_bar album window has Add to Library right after the name, in a header no taller than before",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-placement"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the editorial_canvas album window has Add to Library right after the name, in a header no taller than before",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-placement"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "a long name ends in an ellipsis before the shelf, which stays whole beside Close",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-placement"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the phone's classic_bar album page has one shelf, beside the album's name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the phone's stacked_bar album page has one shelf, beside the album's name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "the phone's editorial_canvas album page has one shelf, beside the album's name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsShelf.spec.js",
+    "case": "pressing the shelf adds the album and puts it in its place; a refusal takes it out again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-shelf-add"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/homeHeader.spec.js",
     "case": "Home's Recent period is a small dropdown in the header at 1660 px",
     "profile": null,

@@ -117,6 +117,18 @@
     );
   }
 
+  // Add to Library, beside an album's name: a shelf with one empty place. In the library it is only a picture.
+  const shelfDrawing = '<svg viewBox="0 0 36 22" aria-hidden="true">'
+    + '<g class="ui-shelf__left"><rect x="2.5" y="6" width="4" height="13.6" rx=".8" fill="#4d9a94"/><rect x="7.4" y="3" width="5" height="16.6" rx=".8" fill="#b4574c"/><path d="M8.6 6.2h2.6M8.6 16.4h2.6" stroke="#f3dcc0" stroke-width=".8"/></g>'
+    + '<rect class="ui-shelf__place" x="14.2" y="3.9" width="6" height="15.2" rx="1" stroke-width=".9" stroke-dasharray="1.8 1.7"/><path class="ui-shelf__plus" d="M17.2 9.3v4.4M15 11.5h4.4" stroke-width="1.2"/>'
+    + '<g class="ui-shelf__album"><rect x="13.9" y="3.4" width="6.6" height="16.2" rx="1" fill="#e0b45c"/><path d="M15.4 6.3h3.6M15.4 16.7h3.6" stroke="#5d4519" stroke-width=".9"/><path d="M17.2 9.8l1.6 1.7-1.6 1.7-1.6-1.7z" fill="#5d4519"/></g>'
+    + '<g class="ui-shelf__right"><rect x="21.9" y="5" width="4.4" height="14.6" rx=".8" fill="#5f7fc0"/><path d="M23 8h2.2" stroke="#dfe7fb" stroke-width=".8"/><rect x="28.1" y="6.2" width="3.6" height="13.6" rx=".8" fill="#8b6cb5" transform="rotate(-9 29.9 19.8)"/></g>'
+    + '<path d="M1 20.7h34" stroke="#e0b45c" stroke-width="1.1" stroke-linecap="round"/></svg>';
+  function renderShelf(options = {}) {
+    if (options.inLibrary === true) return `<span class="ui-shelf is-in" role="img" aria-label="In your library" title="In your library">${shelfDrawing}</span>`;
+    return renderButtonMarkup({ ariaLabel: 'Add to Library', title: 'Add to Library', className: 'ui-shelf', attributes: options.attributes }, shelfDrawing);
+  }
+
   // External services shown as an icon and plain text, like MusicBrainz's own links list.
   // Each accepts only its own public artist-page URL shape.
   const externalServices = Object.freeze({
@@ -204,7 +216,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderShelf, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

@@ -880,6 +880,7 @@
   }
   /* A long title ends in an ellipsis, which a flex title cannot draw. */
   .mobile-page-header[data-gallery-bar-layout="mobile-primary"] .gallery-bar__title { display: block; }
+  .mobile-page-header[data-gallery-bar-layout="mobile-primary"] .gallery-bar__title:has(> .ui-shelf) { display: flex; gap: 10px; overflow: visible; }
 
   .album-card .gallery-card-info { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-content: start; align-items: center; }
   .album-card .gallery-card-info > .album-title { grid-column: 1 / -1; grid-row: 1; margin: 0; min-width: 0; }

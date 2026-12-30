@@ -17,7 +17,7 @@
 .home-card-separator::after { content: ''; position: absolute; top: 50%; left: 50%; width: 5px; height: 5px; background: var(--separator-tone); transform: translate(-50%, -50%) rotate(45deg); }
 
 /* Filters: one row of the shared coloured labels, scrolled sideways where they do not fit. */
-.home-section-bar.home-labels { flex-wrap: nowrap; gap: 6px; margin: 4px -10px 6px; padding: 8px 10px; overflow-x: auto; scrollbar-width: none; }
+.home-section-bar.home-labels { flex-wrap: nowrap; gap: 6px; margin: -4px -16px -2px; padding: 16px; overflow-x: auto; scrollbar-width: none; }
 /* While a section with a search is shown, the row that holds it stays at the top. */
 .mobile-home > .gallery-bar.home-bar-stays { position: sticky; top: var(--home-bar-gone, 0); background: var(--app-surface); }
 /* On a phone the text under a cover never grows taller than the cover: a review card leaves out its date and genre. */

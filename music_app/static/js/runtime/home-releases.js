@@ -20,6 +20,8 @@ const homeReleasesState = {
   recentMenuRequest: 0,
   longPress: null,
   swallowClickId: '',
+  // Whether each release opened here is in the library: the shelf beside its name.
+  inLibrary: new Map(),
 };
 
 function homeReleasesAllowed(action) {
@@ -298,6 +300,7 @@ function openHomeAlbum(card) {
 
 // A release as the album Album Details draws: its tracks and lengths, nothing to play and no file.
 function homeReleaseDetailsAlbum(release) {
+  if (typeof release.added === 'boolean') homeReleasesState.inLibrary.set(Number(release.id), release.added);
   const tracks = (Array.isArray(release.tracks) ? release.tracks : []).map((track, index) => {
     const seconds = Number(track?.length_seconds) || 0;
     return {
@@ -328,6 +331,7 @@ async function loadHomeReleaseDetails(id) {
 function openHomeReleaseDetails(id, { card = null } = {}) {
   const release = findHomeRelease(id);
   const added = card ? getIndexedAlbum(card.dataset.galleryCardKey) : null;
+  if (added) homeReleasesState.inLibrary.set(Number(id), true);
   const album = release ? homeReleaseDetailsAlbum(release) : {
     // Only what the card shows: the gallery's album also carries its own library address, which has no track list.
     key: `home-release:${Number(id)}`, name: String(added?.name || ''), album_artist: String(added?.album_artist || ''),
@@ -410,10 +414,30 @@ function showHomeReleaseMenu(x, y, id, release = findHomeRelease(id)) {
   placePointerMenu(menu, x, y);
   return true;
 }
+// Beside the name of an album no file of the library holds (Album Details, desktop and phone; owner, 2026-12-30).
+function homeReleaseShelfHtml(albumKey) {
+  const id = Number(HOME_RELEASE_KEY.exec(String(albumKey || ''))?.[1]);
+  const inLibrary = homeReleasesState.inLibrary.get(id);
+  if (inLibrary !== true && (inLibrary !== false || !homeReleasesAllowed('add'))) return '';
+  return ButtonComponent.renderShelf({ inLibrary, attributes: { 'data-home-release-shelf': String(id) } });
+}
+async function addHomeReleaseFromShelf(button) {
+  const id = Number(button.dataset.homeReleaseShelf);
+  if (homeReleasesState.inLibrary.get(id) === true) return;
+  homeReleasesState.inLibrary.set(id, true);
+  button.classList.add('is-in');
+  if (await setHomeReleaseInLibrary(id, true)) {
+    button.title = 'In your library';
+    button.setAttribute('aria-label', 'In your library');
+    return;
+  }
+  button.classList.remove('is-in');
+}
 async function setHomeReleaseInLibrary(id, add) {
   try {
     const payload = await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}/library`, { method: add ? 'POST' : 'DELETE' });
     const known = { added: payload.added === true, can_remove: payload.added === true && payload.can_remove === true };
+    homeReleasesState.inLibrary.set(Number(id), known.added);
     for (const section of ['new', 'upcoming']) {
       const release = homeReleasesState[section].releases?.find(candidate => Number(candidate.id) === Number(id));
       if (!release) continue;
@@ -425,8 +449,11 @@ async function setHomeReleaseInLibrary(id, add) {
     }
     refreshGalleryAfterReleaseChange();
     showToast(add ? 'Added to your library.' : `Removed from your ${releaseListName().toLowerCase()}.`, 'success', 2600);
+    return true;
   } catch (_error) {
+    homeReleasesState.inLibrary.set(Number(id), !add);
     showToast(add ? 'Unable to add this release.' : 'Unable to remove this release.', 'error', 3200);
+    return false;
   }
 }
 function homeReleaseCardId(target) {
@@ -642,6 +669,8 @@ function handleHomeReleasesClick(event) {
   const target = event.target;
   const choice = target.closest?.('[data-home-dropdown-choice]');
   if (choice) { event.preventDefault(); chooseHomeDropdown(choice); return; }
+  const shelf = target.closest?.('[data-home-release-shelf]');
+  if (shelf) { event.preventDefault(); void addHomeReleaseFromShelf(shelf); return; }
   const host = homeReleasesState.host;
   if (!host?.contains(target)) return;
   const tab = target.closest('#mobile-recents-navigation [data-in-page-tab]');

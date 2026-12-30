@@ -124,25 +124,57 @@ user-select: none;
 }
 .ui-filter-pill__label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* A row of filters: quiet grey words; the chosen one glows in the selection colour. No outline. */
+/* A row of filters: quiet grey words; the chosen one takes the suggested cover's thin green frame
+   and glow (.cover-lookup-art-card.is-suggested), at rest: a filter stays chosen, so it does not pulse. */
 :root .ui-filter-pill.ui-filter-pill--glow {
 --dropdown-item-hover-background: color-mix(in srgb, var(--text, #eee) 11%, transparent);
-flex: 0 0 auto; width: auto; height: 28px; padding: 0 13px; border: 0; border-radius: 999px;
+--glow-tone: var(--appearance-success, var(--success, #52d7aa));
+position: relative; flex: 0 0 auto; width: auto; height: 28px; padding: 0 13px; border: 0; border-radius: 999px;
 background: color-mix(in srgb, var(--text, #eee) 6%, transparent);
 color: var(--muted, #9aa7b6);
 font-size: 12.5px; font-weight: 600;
-transition: color .16s ease, background-color .16s ease, filter .16s ease;
+transition: color .16s ease, background-color .16s ease;
 }
 :root .ui-filter-pill.ui-filter-pill--glow:hover { color: var(--text, #eee); }
 :root .ui-filter-pill.ui-filter-pill--glow.is-active {
---glow-tone: var(--appearance-selected-accent, #55c7ff);
---dropdown-item-hover-background: color-mix(in srgb, var(--glow-tone) 20%, var(--app-surface, #111d2c));
-background: var(--dropdown-item-hover-background);
-color: color-mix(in srgb, var(--glow-tone) 45%, var(--text, #fff));
-filter: drop-shadow(0 0 7px color-mix(in srgb, var(--glow-tone) 55%, transparent));
+color: var(--text, #fff);
 }
+/* On a layer of its own: shared menu entries, of which a filter is one, draw no shadow. */
+:root .ui-filter-pill.ui-filter-pill--glow::before {
+content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .2s ease;
+box-shadow: inset 0 0 0 1px var(--glow-tone), 0 0 16px color-mix(in srgb, var(--glow-tone) 58%, transparent);
+}
+:root .ui-filter-pill.ui-filter-pill--glow.is-active::before { opacity: 1; }
 @media (max-width: 900px) { :root .ui-filter-pill.ui-filter-pill--glow { height: 34px; padding: 0 15px; } }
-@media (prefers-reduced-motion: reduce) { :root .ui-filter-pill.ui-filter-pill--glow { transition: none; } }
+@media (prefers-reduced-motion: reduce) { :root .ui-filter-pill.ui-filter-pill--glow, :root .ui-filter-pill.ui-filter-pill--glow::before { transition: none; } }
+
+/* Shelf: Add to Library beside an album's name, no taller than the name's line. Coloured records with one empty place;
+   the album drops halfway in under the pointer and stands in its place once it is in the library. */
+.ui-button.ui-shelf, .ui-shelf {
+--shelf-gold: #e0b45c;
+position: relative; display: inline-block; flex: 0 0 auto; box-sizing: border-box;
+width: 36px; height: 22px; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 4px;
+background: none; box-shadow: none; -webkit-tap-highlight-color: transparent;
+}
+.ui-button.ui-shelf { cursor: pointer; touch-action: manipulation; }
+:root .button.ui-button.ui-shelf:is(:hover, :active, :focus) { background: none !important; border: 0; box-shadow: none; }
+.ui-button.ui-shelf:focus-visible { outline: 2px solid var(--shelf-gold); outline-offset: 3px; }
+:root .ui-shelf svg { display: block; width: 36px; height: 22px; overflow: visible; stroke: none; stroke-width: 1; stroke-linecap: butt; stroke-linejoin: miter; }
+.ui-shelf__place, .ui-shelf__plus { fill: none; stroke: var(--shelf-gold); stroke-linecap: round; transition: opacity .15s ease; }
+.ui-shelf__album { transform: translateY(-13px); opacity: 0; transition: transform .42s cubic-bezier(.3, 1.35, .5, 1), opacity .16s ease; }
+.ui-shelf__left, .ui-shelf__right { transition: transform .28s cubic-bezier(.2, .8, .2, 1); }
+@media (hover: hover) {
+.ui-shelf:not(.is-in):hover .ui-shelf__album { transform: translateY(-6px); opacity: 1; }
+.ui-shelf:not(.is-in):hover .ui-shelf__plus { opacity: 0; }
+.ui-shelf:not(.is-in):hover .ui-shelf__left { transform: translateX(-1px); }
+.ui-shelf:not(.is-in):hover .ui-shelf__right { transform: translateX(1px); }
+}
+.ui-button.ui-shelf.is-in { cursor: default; }
+.ui-shelf.is-in .ui-shelf__album { transform: none; opacity: 1; }
+.ui-shelf.is-in :is(.ui-shelf__place, .ui-shelf__plus) { opacity: 0; }
+/* A finger's room around the small drawing. */
+@media (pointer: coarse) { .ui-button.ui-shelf::after { content: ''; position: absolute; inset: -11px -6px; } }
+@media (prefers-reduced-motion: reduce) { .ui-shelf svg * { transition: none; } }
 
 /* Shared app-bar-style specialization for compact icon actions. */
 .action-button {

@@ -8002,7 +8002,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
     const eyebrow = escapeHtml(config.eyebrow || '');
-    return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>` : ''}<div class="album-details-header__primary-row">${leadingHtml}<h3 class="album-details-header__primary" id="${titleId}">${title}</h3></div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
+    return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>` : ''}<div class="album-details-header__primary-row">${leadingHtml}<h3 class="album-details-header__primary" id="${titleId}">${title}</h3>${String(config.afterTitleHtml || '')}</div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
   }
   const artist = escapeHtml(config.artist || '');
   const album = escapeHtml(config.album || 'Album');
@@ -8026,7 +8026,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     .map((part) => `<span${part.releaseType ? ' class="album-details-header__release-type"' : ''}>${part.value}</span>`);
   const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts].join('');
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
-  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3>${String(config.afterTitleHtml || '')}</div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
 }
 
 
@@ -8303,6 +8303,7 @@ function syncMobileAlbumComposition(album) {
         title: album.display_name || album.name || 'Album',
         eyebrow: centered ? [artist, album.display_year || album.year].filter(Boolean).join(' • ') : artist,
         subtitle: centered ? '' : [album.display_year || album.year, album.total_duration_display].filter(Boolean).join(' • '),
+        afterTitleHtml: typeof homeReleaseShelfHtml === 'function' ? homeReleaseShelfHtml(album.key) : '',
       });
 
       identity.querySelector('.album-details-header__secondary').hidden = centered;
@@ -59653,6 +59654,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
+    afterTitleHtml: typeof homeReleaseShelfHtml === 'function' ? homeReleaseShelfHtml(album.key) : '',
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
   });
 }
@@ -75649,6 +75651,15 @@ function forgetPathLikeAlbumKeys(url) {
   window.history.replaceState({ ...kept, mobilePages: cleaned }, '', url.toString());
 }
 
+function renderMobilePageTitle(page) {
+  const title = document.getElementById('mobile-page-title');
+  title.textContent = page.title;
+
+  const shelf = page.kind === 'album' && typeof homeReleaseShelfHtml === 'function'
+    && normalizeAlbumDetailsLayout(document.documentElement.getAttribute('data-album-details-layout')) === 'classic_bar'
+    ? homeReleaseShelfHtml(page.albumKey) : '';
+  if (shelf) title.innerHTML = `<span data-gallery-context-name>${escapeHtml(page.title)}</span>${shelf}`;
+}
 function syncMobilePageShell() {
   const mobile = usesMobilePageLayout();
   const active = mobile ? mobilePageState.pages.at(-1) : null;
@@ -75679,7 +75690,7 @@ function syncMobilePageShell() {
     setNonAlbumPagePresentation(nonAlbumSurface, mobilePageState.pages.some((page) => page.kind === 'non-album'));
   }
   if (active) {
-    document.getElementById('mobile-page-title').textContent = active.title;
+    renderMobilePageTitle(active);
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
     if (active.loopCount) { const count = document.createElement('span'); count.className = 'mobile-loop-count'; count.textContent = active.loopCount; summary.appendChild(count); }
@@ -77884,6 +77895,8 @@ const homeReleasesState = {
   recentMenuRequest: 0,
   longPress: null,
   swallowClickId: '',
+
+  inLibrary: new Map(),
 };
 
 function homeReleasesAllowed(action) {
@@ -78162,6 +78175,7 @@ function openHomeAlbum(card) {
 
 
 function homeReleaseDetailsAlbum(release) {
+  if (typeof release.added === 'boolean') homeReleasesState.inLibrary.set(Number(release.id), release.added);
   const tracks = (Array.isArray(release.tracks) ? release.tracks : []).map((track, index) => {
     const seconds = Number(track?.length_seconds) || 0;
     return {
@@ -78192,6 +78206,7 @@ async function loadHomeReleaseDetails(id) {
 function openHomeReleaseDetails(id, { card = null } = {}) {
   const release = findHomeRelease(id);
   const added = card ? getIndexedAlbum(card.dataset.galleryCardKey) : null;
+  if (added) homeReleasesState.inLibrary.set(Number(id), true);
   const album = release ? homeReleaseDetailsAlbum(release) : {
 
     key: `home-release:${Number(id)}`, name: String(added?.name || ''), album_artist: String(added?.album_artist || ''),
@@ -78274,10 +78289,30 @@ function showHomeReleaseMenu(x, y, id, release = findHomeRelease(id)) {
   placePointerMenu(menu, x, y);
   return true;
 }
+
+function homeReleaseShelfHtml(albumKey) {
+  const id = Number(HOME_RELEASE_KEY.exec(String(albumKey || ''))?.[1]);
+  const inLibrary = homeReleasesState.inLibrary.get(id);
+  if (inLibrary !== true && (inLibrary !== false || !homeReleasesAllowed('add'))) return '';
+  return ButtonComponent.renderShelf({ inLibrary, attributes: { 'data-home-release-shelf': String(id) } });
+}
+async function addHomeReleaseFromShelf(button) {
+  const id = Number(button.dataset.homeReleaseShelf);
+  if (homeReleasesState.inLibrary.get(id) === true) return;
+  homeReleasesState.inLibrary.set(id, true);
+  button.classList.add('is-in');
+  if (await setHomeReleaseInLibrary(id, true)) {
+    button.title = 'In your library';
+    button.setAttribute('aria-label', 'In your library');
+    return;
+  }
+  button.classList.remove('is-in');
+}
 async function setHomeReleaseInLibrary(id, add) {
   try {
     const payload = await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}/library`, { method: add ? 'POST' : 'DELETE' });
     const known = { added: payload.added === true, can_remove: payload.added === true && payload.can_remove === true };
+    homeReleasesState.inLibrary.set(Number(id), known.added);
     for (const section of ['new', 'upcoming']) {
       const release = homeReleasesState[section].releases?.find(candidate => Number(candidate.id) === Number(id));
       if (!release) continue;
@@ -78289,8 +78324,11 @@ async function setHomeReleaseInLibrary(id, add) {
     }
     refreshGalleryAfterReleaseChange();
     showToast(add ? 'Added to your library.' : `Removed from your ${releaseListName().toLowerCase()}.`, 'success', 2600);
+    return true;
   } catch (_error) {
+    homeReleasesState.inLibrary.set(Number(id), !add);
     showToast(add ? 'Unable to add this release.' : 'Unable to remove this release.', 'error', 3200);
+    return false;
   }
 }
 function homeReleaseCardId(target) {
@@ -78506,6 +78544,8 @@ function handleHomeReleasesClick(event) {
   const target = event.target;
   const choice = target.closest?.('[data-home-dropdown-choice]');
   if (choice) { event.preventDefault(); chooseHomeDropdown(choice); return; }
+  const shelf = target.closest?.('[data-home-release-shelf]');
+  if (shelf) { event.preventDefault(); void addHomeReleaseFromShelf(shelf); return; }
   const host = homeReleasesState.host;
   if (!host?.contains(target)) return;
   const tab = target.closest('#mobile-recents-navigation [data-in-page-tab]');

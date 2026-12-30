@@ -130,7 +130,8 @@ def test_a_sites_own_picture_is_the_cover_when_it_is_square_and_sharp():
     assert [cover["url"] for cover in found] == ["https://x.example/small.jpg"] and asked == []
 
 
-@pytest.mark.parametrize(("artist", "expected"), [("Northlight", "https://covers.example/n.jpg"), ("Someone Else", "")])
+@pytest.mark.parametrize(("artist", "expected"), [
+    ("Northlight", "https://covers.example/n.jpg"), ("", "https://covers.example/n.jpg"), ("Someone Else", "")])
 def test_without_a_good_picture_the_cover_search_answers_for_the_same_album_only(artist, expected):
     match = SimpleNamespace(url="https://covers.example/n.jpg", matched_artist=artist, matched_album="Low Water", raw_bytes=_picture(600, 600))
     found = find_covers("Northlight", "Low Water", pictures=["https://x.example/blurry.jpg"],

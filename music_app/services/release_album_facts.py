@@ -224,6 +224,7 @@ def find_covers(
     match = search(artist, title)
     if match is None or not str(match.url).startswith("https://"):
         return []
-    same = release_identity_key(match.matched_artist, match.matched_album) == release_identity_key(artist, title)
+    # The search asked for this artist: an answer that names none is judged by its title alone.
+    same = release_identity_key(match.matched_artist or artist, match.matched_album) == release_identity_key(artist, title)
     good = same and is_good_cover(match.raw_bytes or fetch(match.url))
     return [{"url": str(match.url), "thumbnail_url": "", "source": "search"}] if good else []

@@ -34,6 +34,7 @@ from music_app.services.app_logging import log_app_message_event as log_provider
 from music_app.services.cover_provider_candidates import (
     CoverCandidate,
     current_use_candidate_debug_payload,
+    matched_artist_name,
     normalize_remote_image_url,
 )
 from music_app.services.cover_provider_groups import (
@@ -337,7 +338,7 @@ def _probe_match_candidates(
             "area": area,
             "sharpness": round(sharpness, 4),
             "album": str(meta.get("album") or meta.get("collectionName") or meta.get("title") or ""),
-            "artist": str(meta.get("artist") or meta.get("artistName") or ""),
+            "artist": matched_artist_name(meta),
             "url": successful_url or normalize_remote_image_url(str(url or "").strip()),
         }
         candidate_year = cover_provider_matching.parse_year(meta.get("year") or meta.get("releaseDate"))

@@ -31,15 +31,16 @@ cannot be read (unreachable is never deleted).
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import logging
 import os
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from pathlib import Path, PurePath
+from contextlib import suppress
+from pathlib import PurePath
 from typing import Any, NamedTuple, TypeVar
 
+from music_app.services.chosen_cover_files import PictureRead, absent_cover_path, picture_file, read_picture
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_reachability import MISSING_DELETED, missing_reasons
 from music_app.services.storage_devices import file_identity, volume_reuses_file_ids
@@ -381,19 +382,17 @@ _EXCEPTIONS_SQL = """
 """
 
 
-class PictureRead(NamedTuple):
-    """A picture's content, and the file it was read from as it was then."""
-
-    sha256: str
-    file: tuple[int, int, int, int]
+class PicturesSoFar(dict[str, PictureRead]):
+    """What a publication read before its lock, when it may still ask for more (PicturesToRead)."""
 
 
 class PicturesToRead(Exception):
-    """A publication met pictures whose content decides, and holds the lock under which none is read."""
+    """A publication met pictures whose content decides, and holds the lock under which none is read. ``known``: those
+    it has read."""
 
-    def __init__(self, paths: Iterable[str]) -> None:
+    def __init__(self, paths: Iterable[str], known: Mapping[str, PictureRead] | None) -> None:
         super().__init__("Chosen pictures must be read before this publication.")
-        self.paths = tuple(paths)
+        self.paths, self.known = tuple(paths), known or {}
 
 
 def reads_moved_pictures(publish: Callable[..., _Result]) -> Callable[..., _Result]:
@@ -405,15 +404,18 @@ def reads_moved_pictures(publish: Callable[..., _Result]) -> Callable[..., _Resu
         try:
             return publish(*args, **kwargs, moved_pictures=None)
         except PicturesToRead as asked:
-            paths = asked.paths
-        return publish(*args, **kwargs, moved_pictures=_read_pictures(paths))
+            paths, known = asked.paths, asked.known
+        return publish(*args, **kwargs, moved_pictures=_read_pictures(paths, known))
 
     return run
 
 
-def pictures_of_moves(connection: Any, incoming: Iterable[Mapping[str, object]]) -> dict[str, PictureRead]:
+def pictures_of_moves(
+    connection: Any, incoming: Iterable[Mapping[str, object]], known: Mapping[str, PictureRead] = {},
+) -> dict[str, PictureRead]:
     """What a full scan reads before it takes the lock: the pictures that decide for the moves it knows of. Keyed
-    reads of the files it will write; it publishes a whole library, so it never runs twice for a picture."""
+    reads of the files it will write; it publishes a whole library, so it never runs twice for a picture. ``known``:
+    those it has read already."""
     files = [
         {"new_path": str(row["private_path"]), "file_volume_id": row["file_volume_id"],
          "file_object_id": str(row["file_object_id"])}
@@ -421,35 +423,27 @@ def pictures_of_moves(connection: Any, incoming: Iterable[Mapping[str, object]])
     ]
     return pictures_of(connection, [
         _mapping(row) for start in range(0, len(files), _FILES_PER_READ) for row in connection.execute(
-            _CHOSEN_MOVES_SQL, {"incoming": json.dumps(files[start:start + _FILES_PER_READ])}).fetchall()])
+            _CHOSEN_MOVES_SQL, {"incoming": json.dumps(files[start:start + _FILES_PER_READ])}).fetchall()], known)
 
 
-def pictures_of(connection: Any, moved: list[Mapping[str, Any]]) -> dict[str, PictureRead]:
+def pictures_of(
+    connection: Any, moved: list[Mapping[str, Any]], known: Mapping[str, PictureRead] = {},
+) -> dict[str, PictureRead]:
     """The pictures that decide for these moves, read; the caller holds no lock."""
     try:
         move_chosen_covers(connection, moved, None)
     except PicturesToRead as asked:
-        return _read_pictures(asked.paths)
+        return _read_pictures(asked.paths, known)
     return {}
 
 
-def _read_pictures(paths: Iterable[str]) -> dict[str, PictureRead]:
-    return {path: read for path in paths if (read := _read_picture(path)) is not None}
-
-
-def _read_picture(path: str) -> PictureRead | None:
-    """None when it cannot be read, or changed meanwhile."""
-    try:
-        before = _picture_file(path)
-        content = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-        return PictureRead(content, before) if _picture_file(path) == before else None
-    except OSError:
-        return None
-
-
-def _picture_file(path: str) -> tuple[int, int, int, int]:
-    found = os.stat(path)
-    return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns
+def _read_pictures(paths: Iterable[str], known: Mapping[str, PictureRead]) -> dict[str, PictureRead]:
+    found = dict(known)
+    for path in paths:
+        with suppress(OSError):  # unreadable, or changed meanwhile
+            if path not in found:
+                found[path] = read_picture(path, os.stat(path))
+    return found
 
 
 class AdoptedMoves(NamedTuple):
@@ -724,7 +718,8 @@ def move_chosen_covers(
     A picture there is the chosen one when its content is what was recorded with the choice: the album's cover
     revision for its cover, the listing of its folder for another picture of an ordered selection. Without a record,
     or with other content, that part of the choice stays as it is. ``pictures`` holds what was read of them before
-    the lock; here only the file is confirmed to be unchanged. None raises PicturesToRead for those that decide.
+    the lock; here only the file is confirmed to be unchanged. None raises PicturesToRead for those that decide, and
+    PicturesSoFar for those it does not hold.
     Returns the moves of the albums with a picture that decides and was not read.
     """
     folders: dict[int, set[tuple[PurePath, PurePath]]] = {}
@@ -742,7 +737,10 @@ def move_chosen_covers(
         local = [str(cover.get("path")) if isinstance(cover, dict) and cover.get("kind") == "local" else ""
                  for cover in selected] if isinstance(selected, list) else []
         source = str(metadata.get("selected_local_cover_source_path") or "")
-        cover_path = str(album["cover_path"] or "")
+        shown = str(album["cover_path"] or "")
+        # A cover shown as absent, because its songs were missed first, comes back with its picture.
+        cover_path = shown or ("" if metadata.get("remote_cover_url") else absent_cover_path(metadata) or (
+            (local[:1] or [""])[0] if isinstance(selected, list) else source))
         places = {path: found for path in {cover_path, source, *local}
                   if (found := _places_after_the_move(path, pairs))}
         if not places:
@@ -753,7 +751,7 @@ def move_chosen_covers(
             recorded = {**_listed_pictures(connection, int(album["id"]), places), **recorded}
         there = {}
         for path, content in recorded.items():
-            if pictures is None:
+            if pictures is None or isinstance(pictures, PicturesSoFar) and not pictures.keys() >= {*places[path]}:
                 unread.update(places[path])
                 continue
             if pictures.keys().isdisjoint(places[path]):
@@ -768,13 +766,11 @@ def move_chosen_covers(
                 for cover, path in zip(selected, local)
             ]
         if there:
-            # A cover shown as absent, because its songs were missed first, comes back with its picture.
-            absent = not cover_path and not metadata.get("remote_cover_url")
-            main = (local[:1] or [""])[0] if isinstance(selected, list) else source
-            changed.append({
-                "id": album["id"], "cover_path": there.get(main if absent else cover_path), "metadata": metadata})
+            if not shown and cover_path in there and (absent := metadata.pop("absent_cover", None)):
+                metadata.update({key: absent[key] for key in ("local_cover_width", "local_cover_height") if key in absent})
+            changed.append({"id": album["id"], "cover_path": there.get(cover_path), "metadata": metadata})
     if unread:
-        raise PicturesToRead(sorted(unread))
+        raise PicturesToRead(sorted(unread), pictures)
     if changed:
         connection.execute(_MOVE_COVERS_SQL, {"albums": json.dumps(changed)})
     return tuple(row for row in moved if row["album_id"] in undecided)
@@ -793,7 +789,7 @@ def _holds(path: str, content: str, pictures: Mapping[str, PictureRead]) -> bool
     """Whether the picture read there had this content, and is still that file."""
     read = pictures.get(path)
     try:
-        return read is not None and read.sha256 == content and _picture_file(path) == read.file
+        return read is not None and read.sha256 == content and picture_file(os.stat(path)) == read.file
     except OSError:
         return False
 

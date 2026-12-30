@@ -14,7 +14,7 @@ another song of the library in its place, as in a renumbered album):
   a file ID can be given to another file later, or no length is known, the size must be the same too.
 
 The album's chosen pictures follow only where the picture in the new folder is proven to be the chosen one, by its
-content (_move_chosen_covers): another picture may have the same name there.
+content (move_chosen_covers): another picture may have the same name there.
 
 A record the same file got under the new path first gives way when nothing of the user's is on it. When both
 records carry user data, neither is touched, and one log line says how many. A record another file left at the new
@@ -319,10 +319,27 @@ _REMOVE_VACATED_SQL = """
     cross join lateral library.remove_deleted_loose_track(vacated.track_id) as removed
 """
 
-_CHOSEN_COVERS_SQL = """
+_IS_CHOSEN_SQL = "(metadata ->> 'cover_selection_origin' = 'user' or jsonb_typeof(metadata -> 'selected_covers') = 'array')"
+_CHOSEN_COVERS_SQL = f"""
     select id, cover_path, metadata from library.local_albums
-    where id = any(%(album_ids)s::bigint[])
-      and (metadata ->> 'cover_selection_origin' = 'user' or jsonb_typeof(metadata -> 'selected_covers') = 'array')
+    where id = any(%(album_ids)s::bigint[]) and {_IS_CHOSEN_SQL}
+"""
+# The incoming files the library holds under another path, in an album with a chosen picture.
+_CHOSEN_MOVES_SQL = f"""
+    select incoming.new_path, files.private_path as old_path, albums.id as album_id
+    from jsonb_to_recordset(%(incoming)s::jsonb)
+      as incoming(new_path text, file_volume_id bigint, file_object_id numeric)
+    cross join lateral (
+      select held.track_id, held.private_path from library.local_track_files held
+      where held.file_volume_id = incoming.file_volume_id and held.file_object_id = incoming.file_object_id
+        and held.private_path <> incoming.new_path offset 0
+    ) as files
+    cross join lateral (
+      select held.album_id from library.local_tracks held where held.id = files.track_id offset 0
+    ) as tracks
+    cross join lateral (
+      select id from library.local_albums where id = tracks.album_id and {_IS_CHOSEN_SQL} offset 0
+    ) as albums
 """
 # What the listing of a picture's folder, or of a folder above it, recorded as its content.
 _LISTED_PICTURES_SQL = """
@@ -371,10 +388,34 @@ def reads_moved_pictures(publish: Callable[..., _Result]) -> Callable[..., _Resu
             return publish(*args, **kwargs, moved_pictures=None)
         except PicturesToRead as asked:
             paths = asked.paths
-        return publish(*args, **kwargs, moved_pictures={
-            path: read for path in paths if (read := _read_picture(path)) is not None})
+        return publish(*args, **kwargs, moved_pictures=_read_pictures(paths))
 
     return run
+
+
+def pictures_of_moves(connection: Any, incoming: Iterable[Mapping[str, object]]) -> dict[str, PictureRead]:
+    """What a full scan reads before it takes the lock: the pictures that decide for the moves it knows of. One
+    keyed query of the files it will write; it publishes a whole library, so it never runs twice for a picture."""
+    files = [
+        {"new_path": str(row["private_path"]), "file_volume_id": row["file_volume_id"],
+         "file_object_id": str(row["file_object_id"])}
+        for row in incoming if row.get("file_volume_id") is not None and row.get("file_object_id") is not None
+    ]
+    return pictures_of(connection, [_mapping(row) for row in connection.execute(
+        _CHOSEN_MOVES_SQL, {"incoming": json.dumps(files)}).fetchall()] if files else [])
+
+
+def pictures_of(connection: Any, moved: list[Mapping[str, Any]]) -> dict[str, PictureRead]:
+    """The pictures that decide for these moves, read; the caller holds no lock."""
+    try:
+        move_chosen_covers(connection, moved, None)
+    except PicturesToRead as asked:
+        return _read_pictures(asked.paths)
+    return {}
+
+
+def _read_pictures(paths: Iterable[str]) -> dict[str, PictureRead]:
+    return {path: read for path in paths if (read := _read_picture(path)) is not None}
 
 
 def _read_picture(path: str) -> PictureRead | None:
@@ -398,6 +439,7 @@ class AdoptedMoves(NamedTuple):
 
     paths: frozenset[str] = frozenset()
     exceptions: Mapping[str, str] = {}
+    undecided: tuple[Mapping[str, Any], ...] = ()  # the moves of albums whose chosen pictures nobody had read
 
 
 def reported_sources(paths: Iterable[str], moves: Iterable[Mapping[str, object]]) -> dict[str, str]:
@@ -427,10 +469,10 @@ def repoint_track_files(
     many files moved. The caller holds the inventory publication lock.
 
     Each move names old_path and new_path, and optionally relative_path and root_id (the destination's).
-    ``moved_pictures`` as in _move_chosen_covers.
+    ``moved_pictures`` as in move_chosen_covers.
     """
     moved = _repoint(connection, moves)
-    _move_chosen_covers(connection, moved, moved_pictures)
+    move_chosen_covers(connection, moved, moved_pictures)
     return len(moved)
 
 
@@ -476,7 +518,7 @@ def adopt_moved_files(
     ``incoming`` holds the entries of the files a publication read (path, size, duration_seconds, file_volume_id,
     file_object_id); ``reported`` names the old path of those a move event explains. One indexed query when a file
     has an identity or a reported move, one stat per row found, and a second query when another file is at an old path.
-    ``moved_pictures`` as in _move_chosen_covers.
+    ``moved_pictures`` as in move_chosen_covers.
     """
     reported = reported or {}
     asked: dict[str, dict[str, object]] = {}
@@ -532,7 +574,7 @@ def adopt_moved_files(
     ])
     # The pictures' folders are the files' own, not the paths some records were set aside under.
     old_paths = {row["new_path"]: row["old_path"] for row in proven}
-    _move_chosen_covers(
+    undecided = move_chosen_covers(
         connection, [{**row, "old_path": old_paths[row["new_path"]]} for row in moved], moved_pictures)
     left = aside.keys() - old_paths.values()
     if left:
@@ -548,7 +590,7 @@ def adopt_moved_files(
     return AdoptedMoves(paths, {
         **{path: "" for path in paths & aside.keys()},
         **{str(row["track_key"]): exception_type_from_payload(row) for row in map(_mapping, stored)},
-    })
+    }, undecided)
 
 
 def files_now_elsewhere(connection: Any, paths: Iterable[str]) -> dict[str, str]:
@@ -655,15 +697,16 @@ def _another_files_record(row: Mapping[str, Any], read: Mapping[str, object]) ->
         (int(row["volume_id"]), int(row["object_id"])), (read["file_volume_id"], int(str(read["file_object_id"])))}
 
 
-def _move_chosen_covers(
+def move_chosen_covers(
     connection: Any, moved: list[Mapping[str, Any]], pictures: Mapping[str, PictureRead] | None,
-) -> None:
+) -> tuple[Mapping[str, Any], ...]:
     """The user's chosen pictures move with their folder, whatever their names; the choice stays the user's.
 
     A picture there is the chosen one when its content is what was recorded with the choice: the album's cover
     revision for its cover, the listing of its folder for another picture of an ordered selection. Without a record,
     or with other content, that part of the choice stays as it is. ``pictures`` holds what was read of them before
     the lock; here only the file is confirmed to be unchanged. None raises PicturesToRead for those that decide.
+    Returns the moves of the albums with a picture that decides and was not read.
     """
     folders: dict[int, set[tuple[PurePath, PurePath]]] = {}
     for row in moved:
@@ -671,8 +714,8 @@ def _move_chosen_covers(
         if pair and row["album_id"] is not None:
             folders.setdefault(int(row["album_id"]), set()).add(pair)
     if not folders:
-        return
-    changed, unread = [], set()
+        return ()
+    changed, unread, undecided = [], set(), set()
     for album in map(_mapping, connection.execute(_CHOSEN_COVERS_SQL, {"album_ids": sorted(folders)}).fetchall()):
         pairs = sorted(folders[int(album["id"])], key=lambda pair: len(str(pair[0])), reverse=True)
         metadata = dict(album["metadata"] or {})
@@ -693,7 +736,10 @@ def _move_chosen_covers(
         for path, content in recorded.items():
             if pictures is None:
                 unread.update(places[path])
-            elif (place := next((place for place in places[path] if _holds(place, content, pictures)), None)):
+                continue
+            if pictures.keys().isdisjoint(places[path]):
+                undecided.add(int(album["id"]))
+            if (place := next((place for place in places[path] if _holds(place, content, pictures)), None)):
                 there[path] = place
         if source in there:
             metadata["selected_local_cover_source_path"] = there[source]
@@ -712,6 +758,7 @@ def _move_chosen_covers(
         raise PicturesToRead(sorted(unread))
     if changed:
         connection.execute(_MOVE_COVERS_SQL, {"albums": json.dumps(changed)})
+    return tuple(row for row in moved if row["album_id"] in undecided)
 
 
 def _listed_pictures(connection: Any, album_id: int, paths: Iterable[str]) -> dict[str, str]:

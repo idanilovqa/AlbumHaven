@@ -213,3 +213,44 @@ def test_live_songs_without_a_chosen_picture_are_published_in_one_run(library, m
     _catch_up(library, old, new)
 
     assert _album(library, new)["track_id"] == track and len(runs) == 1
+
+
+@pytest.mark.parametrize("known", ["before the lock", "under the lock"])
+@pytest.mark.parametrize("swapped", [False, True], ids=["unchanged", "swapped after the read"])
+def test_live_a_full_scan_publishes_once_and_reads_one_picture_of_the_moved_album(
+        library, monkeypatch, known, swapped):  # noqa: F811
+    from music_app.services import gallery_projection_postgres, moved_track_files, scan_cache_persistence
+
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_args, **_kwargs: None)
+    old = _seed(library, library.roots[0], "Owner/Old Folder")
+    _chosen(library, old)
+    new = _move_songs(old)
+    shutil.move(old / "chosen.jpg", new / "chosen.jpg")
+    shutil.rmtree(old)
+    publications, reads = [], []
+    lock_sql, read = scan_cache_persistence._inventory_publication_advisory_lock_sql, moved_track_files._read_picture
+
+    def read_picture(path):
+        reads.append(path)
+        found = read(path)
+        if swapped:
+            Path(path).write_bytes(OTHER)
+        return found
+
+    def count_locks(**options):
+        publications.append(options.get("caller"))
+        return lock_sql(**options)
+
+    monkeypatch.setattr(moved_track_files, "_read_picture", read_picture)
+    monkeypatch.setattr(scan_cache_persistence, "_inventory_publication_advisory_lock_sql", count_locks)
+    if known == "under the lock":
+        monkeypatch.setattr(scan_cache_persistence, "pictures_of_moves", lambda *_args: {})
+
+    _full_rescan(library, old, new)
+
+    assert publications.count("snapshot_save") == 1
+    assert publications.count("moved_covers") == (1 if known == "under the lock" else 0)
+    assert reads == [str(new / "chosen.jpg")]
+    after = _album(library, new)
+    assert after["cover_path"] == (None if swapped else str(new / "chosen.jpg"))
+    assert after["metadata"]["cover_selection_origin"] == "user"

@@ -206,20 +206,26 @@ def test_live_emptied_album_is_retired_whatever_it_holds(watcher_repair_inventor
     assert _rows_keyed_by(fixture, source["album_key"]) == 0
 
 
-def _delete_beside(fixture, source, others, *, marked=False, family=False):
-    """Deletes the album's row beside ``others`` unrelated ones, each with a separate-release mark, in a transaction
-    taken back. The rows the deletion read of the album table and of the marks, its own triggers' reads included,
-    and how many marks of the album it left."""
+def _delete_beside(fixture, source, others, *, others_marked=False, marked=False, family=False):
+    """Deletes the album's row beside ``others`` albums of another artist, in a transaction taken back. The
+    rows the deletion read of the album table and of the marks, its own triggers' reads included, and how many
+    marks of the album it left."""
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         names = {"id": source["id"], "key": source["album_key"], "others": others}
-        connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)
-            select library_id, artist_id, 'unrelated::' || number, 'Unrelated ' || number
-            from library.local_albums, generate_series(1, %(others)s) as number where id = %(id)s""", names)
-        # Without the marks' own triggers: each would read every album to look for the ones its key names.
-        connection.execute("alter table library.separate_releases disable trigger user")
-        connection.execute("""insert into library.separate_releases (library_id, release_key)
-            select library_id, album_key from library.local_albums where starts_with(album_key, 'unrelated::')""")
-        connection.execute("alter table library.separate_releases enable trigger user")
+        # Of another artist: the deletion counts the albums its own artist has left.
+        connection.execute("""with artist as (
+              insert into library.local_artists (library_id, artist_key, name)
+              select library_id, 'unrelated', 'Unrelated' from library.local_albums where id = %(id)s
+              returning id, library_id)
+            insert into library.local_albums (library_id, artist_id, album_key, title)
+            select library_id, id, 'unrelated::' || number, 'Unrelated ' || number
+            from artist, generate_series(1, %(others)s) as number""", names)
+        if others_marked:
+            # Without the marks' own triggers: each would read every album to look for the ones its key names.
+            connection.execute("alter table library.separate_releases disable trigger user")
+            connection.execute("""insert into library.separate_releases (library_id, release_key)
+                select library_id, album_key from library.local_albums where starts_with(album_key, 'unrelated::')""")
+            connection.execute("alter table library.separate_releases enable trigger user")
         if family:
             connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)
                 select library_id, artist_id, album_key || '::live', title || ' Live'
@@ -241,12 +247,16 @@ def _delete_beside(fixture, source, others, *, marked=False, family=False):
     return counted, left
 
 
-def test_live_deleting_an_album_without_a_separate_release_mark_reads_no_other_album_or_mark(watcher_repair_inventory):
-    """The mark is looked for first, by its key. Before that, every deletion read the whole album table for it."""
+@pytest.mark.parametrize("others_marked", [False, True])
+def test_live_deleting_an_album_without_a_separate_release_mark_reads_no_other_album_or_mark(
+        watcher_repair_inventory, others_marked):
+    """The mark is looked for first, by its key. Asked with the albums in one statement, whether every album was read
+    depended on the plan the session kept: test_postgres_migrations has the order they are asked in."""
     fixture = watcher_repair_inventory
     source = _seed_edition_album(fixture)
 
-    reads = {others: _delete_beside(fixture, source, others)[0] for others in (500, 2_000)}
+    reads = {others: _delete_beside(fixture, source, others, others_marked=others_marked)[0]
+             for others in (500, 2_000)}
 
     assert max(reads.values()) < 100, reads
 

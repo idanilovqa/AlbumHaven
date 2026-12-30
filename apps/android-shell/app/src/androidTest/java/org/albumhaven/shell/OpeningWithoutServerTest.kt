@@ -3,6 +3,7 @@ package org.albumhaven.shell
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
+import android.net.Uri
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
@@ -10,6 +11,7 @@ import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,9 +22,9 @@ import org.junit.runner.RunWith
 import kotlin.math.abs
 
 /**
- * What the app shows when it is opened and the server is gone, against the real server (see
- * [RealServerPhone]): the saved library with its line, or, with no saved page, the app's own screen
- * with Retry. Each case leaves its pictures in the job's reports.
+ * What the app shows when it is opened and the server is gone or slow, against the real server (see
+ * [RealServerPhone]): the saved library, with its line only when the server is gone, or, with no saved
+ * page, the app's own screen with Retry. Each case leaves its pictures in the job's reports.
  */
 @RealServerReturnJob
 @RunWith(AndroidJUnit4::class)
@@ -45,16 +47,12 @@ class OpeningWithoutServerTest {
     @Test
     fun ftcShell031ASavedLibraryOpensWithItsLineAndTheLineGoesByItself() {
         val before = phone.launch().also { scenario = it }
-        // Leaving the screen saves the page.
-        before.moveToState(Lifecycle.State.CREATED)
-        Thread.sleep(SAVE_MS)
-        before.moveToState(Lifecycle.State.RESUMED)
-        phone.waitShowing(before, "the page saved on the phone") { pageSaved(before) }
+        savePage(before, "/")
         before.close()
 
         phone.setServerGone(true)
         val app = phone.launch().also { scenario = it }
-        assertEquals("the page comes from the phone", "cache", phone.js(app, "document.querySelector('meta[name=\"album-haven-app-copy\"]')?.content"))
+        assertFromPhone(app)
         phone.waitShowing(app, "the line in the header") { phone.visible(app, LINE, "Server unavailable") }
         phone.picture("opening-saved-page")
         assertFalse("a Retry button", phone.visible(app, "button", "Retry"))
@@ -63,6 +61,50 @@ class OpeningWithoutServerTest {
         phone.setServerGone(false)
         phone.waitShowing(app, "the line gone by itself", LINE_GOES_MS) { !phone.visible(app, LINE) }
         phone.picture("opening-saved-page-server-back")
+    }
+
+    /**
+     * FTC-SHELL-033: a slow server is not a gone one. The usual opening, from the saved page, while the server is
+     * only slow: /health is answered, the check of who is signed in gets no answer for longer than its
+     * two tries of 10 s. The library shows, an album opens, and "Server unavailable" shows at no moment;
+     * once the server is quick again, changes are allowed again.
+     */
+    @Test
+    fun ftcShell033ASlowServerIsNeverCalledUnavailable() {
+        val before = phone.launch().also { scenario = it }
+        savePage(before, "/")
+        // The album and its artist's page, seen once, are kept too.
+        phone.openAlbum(phone.screen(before), RealServerPhone.SHORT_TRACK)
+        savePage(before, "/?artist=${Uri.encode(RealServerPhone.ARTIST)}")
+        waitKept(before, "/album-details?")
+        before.close()
+
+        phone.setSessionsHeld(true)
+        try {
+            val app = phone.launch().also { scenario = it }
+            assertFromPhone(app)
+            noteLine(app)
+            phone.js(app, ASK_BOTH)
+            Thread.sleep(SLOW_WATCH_MS)
+            assertEquals("the server's answers while it is slow", "health 200, account none", phone.js(app, "window.askedBoth"))
+            phone.picture("opening-slow-server")
+            assertNoLine("on the library", app)
+
+            // Its own details come from the phone after 3 s; a second tap would land on the open album.
+            phone.openAlbum(phone.screen(app), RealServerPhone.SHORT_TRACK, retapMs = 30_000)
+            assertFromPhone(app)
+            noteLine(app)
+            Thread.sleep(SLOW_WATCH_MS)
+            assertTrue("the album still open", phone.visible(app, phone.playButton(RealServerPhone.SHORT_TRACK)))
+            phone.picture("opening-slow-server-album")
+            assertNoLine("on the album", app)
+
+            phone.setSessionsHeld(false)
+            phone.waitShowing(app, "changes allowed again", LINE_GOES_MS) { phone.js(app, "AlbumHavenAppCopy.isReadOnly()") == false }
+            assertNoLine("until the server is quick again", app)
+        } finally {
+            phone.setSessionsHeld(false)
+        }
     }
 
     /**
@@ -151,11 +193,53 @@ class OpeningWithoutServerTest {
         return shown
     }
 
-    /** Whether the phone keeps the page the app opens with; the caches answer later, so the page notes it for the next look. */
-    private fun pageSaved(app: ActivityScenario<ShellActivity>) = phone.js(
-        app,
-        "caches.match(location.origin + '/').then((page) => { window.pageSaved = Boolean(page); }); window.pageSaved === true",
-    ) == true
+    /** Leaves the app's screen, which saves the page it shows, and comes back once [address] is kept. */
+    private fun savePage(app: ActivityScenario<ShellActivity>, address: String) {
+        app.moveToState(Lifecycle.State.CREATED)
+        Thread.sleep(SAVE_MS)
+        app.moveToState(Lifecycle.State.RESUMED)
+        waitKept(app, address, exactly = true)
+    }
+
+    /** Waits until the phone keeps [address], or one that begins with it; the caches answer later, so the page notes it for the next look. */
+    private fun waitKept(app: ActivityScenario<ShellActivity>, address: String, exactly: Boolean = false) {
+        val wanted = JSONObject.quote(address)
+        val matches = if (exactly) "kept === location.origin + $wanted" else "kept.startsWith(location.origin + $wanted)"
+        phone.waitShowing(app, "$address kept on the phone") {
+            phone.js(
+                app,
+                """(() => {
+                  void (async () => {
+                    for (const name of await caches.keys()) {
+                      const kept = (await (await caches.open(name)).keys()).map((request) => request.url);
+                      if (kept.some((kept) => $matches)) window.keptOnPhone = $wanted;
+                    }
+                  })();
+                  return window.keptOnPhone === $wanted;
+                })()""",
+            ) == true
+        }
+    }
+
+    private fun assertFromPhone(app: ActivityScenario<ShellActivity>) =
+        assertEquals("the page comes from the phone", "cache", phone.js(app, "document.querySelector('meta[name=\"album-haven-app-copy\"]')?.content"))
+
+    /** From here on the page notes every showing of the line, however short. */
+    private fun noteLine(app: ActivityScenario<ShellActivity>) {
+        phone.js(
+            app,
+            """(() => {
+              const line = document.querySelector('$LINE');
+              window.lineShown = line.hidden ? '' : line.textContent.trim();
+              new MutationObserver(() => { if (!line.hidden) window.lineShown ||= line.textContent.trim(); })
+                .observe(line, { attributes: true, attributeFilter: ['hidden'] });
+              return true;
+            })()""",
+        )
+    }
+
+    private fun assertNoLine(where: String, app: ActivityScenario<ShellActivity>) =
+        assertEquals("the line $where", "", phone.js(app, "window.lineShown"))
 
     private fun showFailedStart(app: ActivityScenario<ShellActivity>) {
         phone.js(
@@ -236,6 +320,18 @@ class OpeningWithoutServerTest {
     private companion object {
         const val RETRY = "[data-startup-retry]"
         const val LINE = "#app-copy-offline-notice"
+
+        /** What the slow server answers within 8 s, asked as the page's own checks ask. */
+        const val ASK_BOTH = """(() => {
+          const ask = (path) => fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+            .then((response) => response.status, () => 'none');
+          void Promise.all([ask('/health'), ask('/app-copy/account')])
+            .then(([health, account]) => { window.askedBoth = 'health ' + health + ', account ' + account; });
+          return true;
+        })()"""
+
+        /** Two checks of 10 s and the 2.5 s between them, then room for a slow emulator. */
+        const val SLOW_WATCH_MS = 30_000L
         const val SETTLE_MS = 250L
 
         /** Time for the page left to be saved before the app is looked at again. */

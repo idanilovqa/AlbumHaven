@@ -358,6 +358,28 @@ def _database_action(setup_database_url: str, action: str) -> None:
         connection.execute(statement)
 
 
+class _HeldSessions:
+    """A server slow only where a request asks who is signed in: the sessions table locked, as a long
+    write holds it. Requests that need no session, /health among them, are answered as ever."""
+
+    def __init__(self, setup_database_url: str) -> None:
+        self._url = setup_database_url
+        self._connection: Any = None
+
+    def hold(self) -> None:
+        self.release()
+        self._connection = psycopg.connect(self._url)
+        # A test that ends without its release leaves no lock behind.
+        self._connection.execute("set local idle_in_transaction_session_timeout = '4min'")
+        self._connection.execute("set local lock_timeout = '10s'")
+        self._connection.execute("lock table app.account_sessions in access exclusive mode")
+
+    def release(self) -> None:
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            connection.close()
+
+
 def _database_state(setup_database_url: str) -> dict[str, object]:
     from psycopg.rows import dict_row
 
@@ -724,8 +746,10 @@ def main() -> None:
         for files in file_snapshots:
             files.capture()
         state.reset_fixture = lambda: _reset_served_fixture(served_apps, restore_fixture, state.reset_in_progress)
-        state.database_action = lambda action: _database_action(
-            setup_database_url, action
+        held_sessions = _HeldSessions(setup_database_url)
+        held_actions = {"hold-sessions": held_sessions.hold, "release-sessions": held_sessions.release}
+        state.database_action = lambda action: (
+            held_actions[action]() if action in held_actions else _database_action(setup_database_url, action)
         )
         state.database_state = lambda: _database_state(setup_database_url)
         _start_thread(smtp_server, "album-haven-phase7-smtp")

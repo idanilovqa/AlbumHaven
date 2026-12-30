@@ -239,7 +239,7 @@ class RealServerPhone : AutoCloseable {
     }
 
     /** Opens the fixture album's details through the library, until [title]'s row shows. */
-    fun openAlbum(screen: Screen, title: String) {
+    fun openAlbum(screen: Screen, title: String, retapMs: Long = ALBUM_RETAP_MS) {
         screen.onActivity { webView(it).loadUrl("$origin/?artist=${Uri.encode(ARTIST)}") }
         // The fixture artist has this one album.
         val album = "[data-open-tracklist]"
@@ -249,7 +249,7 @@ class RealServerPhone : AutoCloseable {
         var tapped = 0L
         waitShowing(screen, "$title in the album") {
             visible(screen, play) || false.also {
-                if (SystemClock.elapsedRealtime() - tapped >= ALBUM_RETAP_MS) {
+                if (SystemClock.elapsedRealtime() - tapped >= retapMs) {
                     tap(screen, album)
                     tapped = SystemClock.elapsedRealtime()
                 }
@@ -409,6 +409,21 @@ class RealServerPhone : AutoCloseable {
     /** The server gone for the app while the phone's network stays: every connection to it is refused. */
     fun setServerGone(gone: Boolean) {
         relay.refusing = gone
+    }
+
+    /**
+     * The server slow for everything that asks who is signed in, which then gets no answer at all,
+     * while /health is answered as ever: its test app locks its own sessions table (phase7AuthApp.py).
+     */
+    fun setSessionsHeld(held: Boolean) {
+        Socket().use { socket ->
+            socket.soTimeout = 20_000
+            socket.connect(InetSocketAddress(HOST_LOOPBACK, serverPort + CONTROL_PORT_OFFSET), 5_000)
+            val action = if (held) "hold-sessions" else "release-sessions"
+            socket.getOutputStream().write("POST /database/$action HTTP/1.0\r\nContent-Length: 0\r\n\r\n".toByteArray())
+            val answer = socket.getInputStream().bufferedReader().readText()
+            check(answer.lineSequence().first().contains(" 200 ")) { "$action answered: $answer" }
+        }
     }
 
     /** The screen as it is now, also left on the CI emulator for the job's reports as `ah-picture-[name].png`. */
@@ -572,6 +587,8 @@ class RealServerPhone : AutoCloseable {
         const val PLAYING_ELSEWHERE = "Playing in another tab"
         const val PLAYBACK_UNAVAILABLE = "Playback unavailable"
 
+        /** The test app's control port, as the workflows start it: 18765 and 18768. */
+        private const val CONTROL_PORT_OFFSET = 3
         private const val SIGN_IN_PATH = "/login"
         private const val PAGE_WAIT_MS = 90_000L
         private const val ALBUM_RETAP_MS = 3_000L

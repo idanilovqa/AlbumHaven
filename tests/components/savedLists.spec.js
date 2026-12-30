@@ -815,7 +815,8 @@ test('a playing Album Top is marked, and the player and the marked list go to th
   await page.getByRole('button', { name: 'Playlists', exact: true }).click();
   await tree(page).getByText('Late night').click();
   await expect(page.locator('#non-album-modal')).toBeVisible();
-  await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
+  // Its button also says "Playing" now.
+  await page.locator('[data-library-navigation-mode="album-tops"]').click();
   await tree(page).getByText('Best of 2024').click();
   await expect(page.locator('#non-album-modal')).toBeHidden();
   await expect.poll(atAlbum).toBe(true);

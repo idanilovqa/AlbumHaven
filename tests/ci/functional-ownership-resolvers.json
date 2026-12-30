@@ -508,6 +508,14 @@
     "library.local_artist_search_projection_current_entries": {
       "kind": "aggregate"
     },
+    "library.local_artist_spellings": {
+      "owner": [
+        [
+          "artist_id",
+          "artist"
+        ]
+      ]
+    },
     "library.local_artists": {
       "owner": [
         [

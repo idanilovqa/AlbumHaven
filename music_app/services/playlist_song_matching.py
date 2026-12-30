@@ -228,14 +228,18 @@ def _artists_spelled(connection: Any, library_id: int, keys: set[str]) -> list[i
     renamed artists get theirs here first (all of them at the first import)."""
     # Both reads go by their index: counts from before the keys were written would have the table read whole.
     connection.execute("set local enable_seqscan = off")
-    waiting = connection.execute(
-        """select artist_id, name from library.local_artist_spellings
-           where library_id = %s and spelled is null order by artist_id for update""", (library_id,)).fetchall()
+    # No order is asked for: the planner would take it from the primary key, past every artist already spelled.
+    waiting = sorted((row["artist_id"], row["name"]) for row in connection.execute(
+        "select artist_id, name from library.local_artist_spellings where library_id = %s and spelled is null",
+        (library_id,)))
     if waiting:
+        # An artist renamed meanwhile keeps waiting.
         connection.execute(
             """update library.local_artist_spellings kept set spelled = sent.spelled
-               from unnest(%s::bigint[], %s::text[]) as sent(artist_id, spelled) where kept.artist_id = sent.artist_id""",
-            ([row["artist_id"] for row in waiting], [artist_key(row["name"]) for row in waiting]))
+               from unnest(%s::bigint[], %s::text[], %s::text[]) as sent(artist_id, name, spelled)
+               where kept.artist_id = sent.artist_id and kept.name = sent.name""",
+            ([artist for artist, _name in waiting], [name for _artist, name in waiting],
+             [artist_key(name) for _artist, name in waiting]))
     found = [row["artist_id"] for row in connection.execute(
         "select artist_id from library.local_artist_spellings where library_id = %s and spelled = any(%s)",
         (library_id, sorted(keys)))]

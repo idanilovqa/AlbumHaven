@@ -7,7 +7,10 @@ const root = path.resolve(__dirname, '../..');
 const read = file => fs.readFileSync(path.join(root, 'music_app', file), 'utf8');
 const stripJinja = markup => markup.replace(/{%[^]*?%}|{{[^]*?}}/g, '');
 const modals = stripJinja(read('templates/partials/primary-modals.html') + read('templates/partials/app-form-modal.html')
-  + read('templates/partials/overlay-shells.html'));
+  + read('templates/partials/overlay-shells.html')
+    // The viewer's close button, as its macro draws it.
+    .replace(/{% call action_button\('Close full-screen cover'[^]*?%}([^]*?){% endcall %}/,
+      '<button type="button" class="image-lightbox-close" id="image-lightbox-close" aria-label="Close full-screen cover">$1</button>'));
 const searchField = stripJinja(read('templates/partials/search-input.html').match(/{% macro search_input\([^]*?-%}([^]*?){%- endmacro %}/)[1])
   .replace('type="search" name="" id=""', 'type="search" id="saved-list-search"').replaceAll('type=""', 'type="button"');
 const runtimeModules = JSON.parse(read('static/js/component-manifest.json')).bundle.modules.filter(file => !file.endsWith('/bootstrap-init.js'));
@@ -130,7 +133,7 @@ async function openLibrary(page, { albumsOfTop = albums } = {}) {
     }
     if (part === 'songs') {
       const after = Number(url.searchParams.get('after'));
-      const reach = songs.findIndex(song => song.track_id === url.searchParams.get('through')) + 1 > 100 ? 130 : after + 100;
+      const reach = songs.findIndex(song => song.path === url.searchParams.get('through')) + 1 > 100 ? 130 : after + 100;
       return answer({ ok: true, list, library_non_album_tracks: songs.slice(after, reach), after: reach >= 130 ? null : 100,
         ...(after ? {} : { duration_seconds: 26000 }) });
     }

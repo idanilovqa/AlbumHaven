@@ -224,6 +224,12 @@ def test_a_renamed_artist_is_found_by_its_new_name_only(db, music):
     assert db.execute(kept, (music.id, "Vesper")).fetchone()["spelled"] is None
     assert read(db, music, song)["missing"] == 1
     assert read(db, music, entry("X:\\gone\\1.mp3", "The Vésper", "Static Bloom", "Rooftops"))["missing"] == 0
+    # A deleted artist leaves no spelling behind.
+    gone = db.execute("""insert into library.local_artists (library_id, artist_key, name) values (%s, 'gone', 'Gone')
+                         returning id""", (music.id,)).fetchone()["id"]
+    assert db.execute(kept, (music.id, "Gone")).fetchone()
+    db.execute("delete from library.local_artists where id = %s", (gone,))
+    assert db.execute(kept, (music.id, "Gone")).fetchone() is None
 
 
 def test_another_artists_song_of_the_same_name_on_an_album_of_the_same_name_is_not_taken(db, music):

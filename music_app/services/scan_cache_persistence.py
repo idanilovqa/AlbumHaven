@@ -96,6 +96,7 @@ from music_app.services.relation_projection_postgres import (
 from music_app.services.postgres_connections import MAINTENANCE_WORKLOAD
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 from music_app.services.postgres_connections import session_connection
+from music_app.services.tag_edit_catch_up import retry_waiting_catch_ups
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
     import psycopg
@@ -1883,6 +1884,7 @@ class PostgresScanCacheAdapter:
             if before_commit is not None:
                 before_commit(connection)
             connection.commit()
+            retry_waiting_catch_ups()
             lap("targeted.commit")
             return {
                 "inventory_mutation_revision": revision,
@@ -4163,6 +4165,7 @@ class PostgresScanCacheAdapter:
                 self._config, deferred_missing_job, connect=self._connect_to_database,
                 after_batches=self._after_missing_marks_job(deferred_missing_job, after_missing_marks),
             )
+        retry_waiting_catch_ups()
         if adopted.undecided:
             repaired_cover_entries.update(self._follow_chosen_covers(adopted.undecided))
         if repaired_cover_entries or newer_cover_selections or moved_exceptions:

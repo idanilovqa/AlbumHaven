@@ -87824,7 +87824,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
-    "case": "FTC-MBID-076 an album without a certain match lists its suggested releases with both services' pages, picking one makes it the album's release, and Undo brings the list back",
+    "case": "FTC-MBID-079 an album without a certain match lists its suggested releases with both services' pages, picking one makes it the album's release, and Undo brings the list back",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",

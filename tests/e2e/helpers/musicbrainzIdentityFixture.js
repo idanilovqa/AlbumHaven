@@ -649,7 +649,7 @@ const CASES = {
     await undecidedHarbourline(fixture);
   },
   // An album its look-up left undecided between two releases, and one it has no label for (musicbrainzShortTags.spec.js).
-  'FTC-MBID-076': async (fixture) => {
+  'FTC-MBID-079': async (fixture) => {
     const { source, band, album, unlabelled, candidates, other } = RELEASE_CANDIDATES;
     const artist = await fixture.infoAlbums(source, band.name, [album, unlabelled], band);
     await fixture.albumTracks(artist, artist.keys[album], MUSICBRAINZ_INFO.pasted.tracks);
@@ -854,7 +854,7 @@ export const MUSICBRAINZ_INFO = {
   },
 };
 
-// FTC-MBID-076: the first candidate is the release the app's MusicBrainz stand-in serves (MUSICBRAINZ_INFO.pasted).
+// FTC-MBID-079: the first candidate is the release the app's MusicBrainz stand-in serves (MUSICBRAINZ_INFO.pasted).
 export const RELEASE_CANDIDATES = {
   source: 'Soundtrack Signal Guest',
   band: { mbid: '0e2e0001-0000-4000-8000-000000000076', name: 'Cinder Wharf', disambiguation: 'estuary quintet' },

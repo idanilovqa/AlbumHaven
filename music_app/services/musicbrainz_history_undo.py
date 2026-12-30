@@ -798,7 +798,7 @@ class HistoryUndo:
                                                  message=str(row.get("release_title") or "")),
                                    scope=history.scope(library_id=library_id, account_id=actor_account_id))
             connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
-                                             "actor": actor_account_id, **logged})
+                                             "actor": actor_account_id, "whole": True, **logged})
             connection.commit()
         # As after a save: the album's journaled marks and its comparison, by key and off the response path.
         queue_journaled_relation_drain(self._config)

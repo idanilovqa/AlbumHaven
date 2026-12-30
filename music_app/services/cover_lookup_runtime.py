@@ -12,6 +12,7 @@ from io import BytesIO
 import logging
 from types import MethodType
 import os
+import re
 from pathlib import Path
 from threading import Event, Lock
 import time
@@ -467,6 +468,23 @@ def _run_prepared_cover_lookup_job(
     )
 
 
+_COVER_ART_ARCHIVE_IMAGE = re.compile(
+    r"https?://coverartarchive\.org/release/([0-9a-f-]{36})/(\d+)(?:-(250|500|1200))?\.(jpg|png|gif)", re.I)
+
+
+def cover_art_archive_store_url(image_url: str) -> str:
+    """Where the Cover Art Archive keeps this picture; '' for any other address.
+
+    The archive's own address answers only with a redirect there, and takes 7 to 12 seconds to do so (2026-12-30).
+    """
+    found = _COVER_ART_ARCHIVE_IMAGE.fullmatch(image_url)
+    if not found:
+        return ""
+    release, picture, size, extension = found.groups()
+    name = f"{picture}_thumb{size}.jpg" if size else f"{picture}.{extension}"
+    return f"https://archive.org/download/mbid-{release}/mbid-{release}-{name}"
+
+
 def fetch_remote_cover_bytes(
     image_url: str,
     *,
@@ -479,12 +497,15 @@ def fetch_remote_cover_bytes(
         resolved_user_agent = str(config["MUSICBRAINZ_USER_AGENT"])
     if resolved_user_agent is None:
         raise ValueError("fetch_remote_cover_bytes requires explicit config or user_agent")
-    result = fetch_remote_image(
-        normalized_url,
-        user_agent=resolved_user_agent,
-        service="manual-remote",
-        context=f"remote-image:{normalized_url}",
-    )
+    for address in filter(None, (cover_art_archive_store_url(normalized_url), normalized_url)):
+        result = fetch_remote_image(
+            address,
+            user_agent=resolved_user_agent,
+            service="manual-remote",
+            context=f"remote-image:{normalized_url}",
+        )
+        if result.payload is not None:
+            break
     return result.payload, result.mime_type
 
 

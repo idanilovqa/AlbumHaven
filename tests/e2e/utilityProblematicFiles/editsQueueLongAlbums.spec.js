@@ -37,6 +37,10 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     expect(seeded.waiting, 'about 15,000 changes wait for approval').toBeGreaterThanOrEqual(14900);
 
     const requests = [];
+    const reads = { started: 0, ended: 0 };
+    const isQueueRead = (request) => new URL(request.url()).pathname.startsWith(QUEUE_PATHNAME);
+    page.on('request', (request) => { if (isQueueRead(request)) reads.started += 1; });
+    for (const end of ['requestfinished', 'requestfailed']) page.on(end, (request) => { if (isQueueRead(request)) reads.ended += 1; });
     page.on('requestfinished', (request) => {
       const { pathname, search } = new URL(request.url());
       if (!pathname.startsWith(QUEUE_PATHNAME)) return;
@@ -95,10 +99,20 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     });
     await utilityEditsQueueActions.expectOpenKindsFilledIn({ maxMounted: 200 });
 
+    // Scrolling to a row reads the pages of the kinds it passes: they are the scroll's, and have ended before a click is timed.
+    const scrollReadsEnded = async () => {
+      let known = -1;
+      await expect.poll(() => {
+        const quiet = reads.started === reads.ended && reads.started === known;
+        known = reads.started;
+        return quiet;
+      }, { message: 'the pages read by scrolling have arrived', intervals: [300], timeout: 30000 }).toBe(true);
+    };
     // Redo, from the click to the row's new state; the counts read after it still counts against the freeze guard.
     const redo = async (kind, id) => stepLogger.step(`Redo a change under ${kind}`, async () => {
       await tab.kindSummary(kind).scrollIntoViewIfNeeded();
       await expect(rowButton(id, 'Redo')).toBeEnabled();
+      await scrollReadsEnded();
       requests.splice(0);
       const counted = queueRead();
       const measured = await measureInteractionToPaint(page, () => rowButton(id, 'Redo').click(), async () => {

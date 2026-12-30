@@ -34,6 +34,15 @@ test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) =>
 const cardsOf = ({ sections }) => JSON.stringify(sections.flatMap(({ blocks }) => blocks.flatMap((block) => block.albums))
   .sort(([left], [right]) => left.localeCompare(right)));
 
+// What a read of the page's traffic gave, or as `unread` why it failed: a page that is left takes its answers along.
+async function readOrReason(read, fields) {
+  try {
+    return fields(await read);
+  } catch (error) {
+    return { unread: error.message };
+  }
+}
+
 test('FTC-MBID-078 two folders the matcher finds to be the two discs of one release become one card on the open gallery page, with no half-joined frame between', { tag: '@area:album-details' }, async ({
   page, appBarActions, galleryActions, managedAppLifecycle, stepLogger,
 }) => {
@@ -59,16 +68,16 @@ test('FTC-MBID-078 two folders the matcher finds to be the two discs of one rele
     const [, path] = /(\/view-data|\/status|\/library\/artist-tree)(?:\?|$)/u.exec(request.url()) || [];
     if (!path) return;
     const at = Date.now();
-    const sizes = await request.sizes().catch(() => null);
-    reads.push({ at, path, ms: Math.round(request.timing().responseEnd), bytes: sizes?.responseBodySize });
+    reads.push({ at, path, ms: Math.round(request.timing().responseEnd),
+      ...await readOrReason(request.sizes(), (sizes) => ({ bytes: sizes.responseBodySize })) });
   });
   page.on('response', async (response) => {
     if (!/\/view-data\?/u.test(response.url())) return;
     const at = Date.now();
-    const view = await response.json().catch(() => null);
-    answers.push({ at, status: response.status(), query: response.url().split('?')[1], albums: view?.album_count,
-      groups: ['primary_artist_groups', 'family_artist_groups', 'artist_groups'].map((name) => (view?.[name] || [])
-        .flatMap((group) => (group.albums || []).map((album) => album.name || album.title || album.album))) });
+    answers.push({ at, status: response.status(), query: response.url().split('?')[1],
+      ...await readOrReason(response.json(), (view) => ({ albums: view.album_count,
+        groups: ['primary_artist_groups', 'family_artist_groups', 'artist_groups'].map((name) => (view[name] || [])
+          .flatMap((group) => (group.albums || []).map((album) => album.name || album.title || album.album))) })) });
   });
   const frames = new GalleryStructureFrames(page);
   await stepLogger.step('The open gallery page of the artist shows the two folders as two cards', async () => {
@@ -84,9 +93,11 @@ test('FTC-MBID-078 two folders the matcher finds to be the two discs of one rele
     const watched = await watchJoin(release, { seconds: JOINED_WITHIN / 1000 });
     await decision.release();
     decision = null;
-    await expect.poll(async () => cardsOf((await frames.read()).frames.at(-1)), { timeout: JOINED_WITHIN, intervals: [250] })
-      .toBe(JOINED);
-    return watched.seen;
+    await expect.poll(async () => {
+      watched.failIfItEnded();
+      return cardsOf((await frames.read()).frames.at(-1));
+    }, { timeout: JOINED_WITHIN, intervals: [250] }).toBe(JOINED);
+    return watched.seen();
   });
 
   // Nothing goes back on it afterwards.

@@ -113,6 +113,8 @@ with connect() as connection:
             seen["applied"] = now
             seen["behind"] = connection.execute(WAITING, (behind, JOB_KIND)).fetchone()["jobs"]
         time.sleep(0.005)
+if "applied" not in seen:
+    raise RuntimeError(f"The join was not applied while it was watched; seen: {seen}")
 print(json.dumps(seen))
 `;
 
@@ -129,12 +131,18 @@ export async function queueJobsBehindTheHeldJoin({ seconds = 180 } = {}) {
   return lastLine(await startOnLibrary(QUEUE_BEHIND, [String(seconds)])).jobs;
 }
 
-// Resolves once the watcher looks; its `seen` gives what it saw.
+// Resolves once the watcher looks. `failIfItEnded` throws the watcher's own error when it has failed by then, and
+// `seen` waits for it and gives what it saw, or throws that error.
 export async function watchJoin(release, { seconds = 150 } = {}) {
   const watcher = startOnLibrary(WATCH, [release, String(seconds)]);
-  const seen = watcher.then(lastLine);
-  // Handled here too, so that a watcher that fails while the page is awaited does not end the run unnamed.
-  seen.catch(() => {});
-  await Promise.race([seen, new Promise((resolve) => { watcher.child.stdout.once('data', resolve); })]);
-  return { seen };
+  let failure = null;
+  // Kept until the case asks: a rejection nobody waits for yet would end the run without naming the case.
+  const ended = watcher.then(lastLine).then(undefined, (error) => {
+    const reason = String(error.stderr || '').trim().split(/\r?\n/u).at(-1) || error.message;
+    failure = new Error(`The watcher of the join failed: ${reason}`);
+  });
+  const failIfItEnded = () => { if (failure) throw failure; };
+  await Promise.race([ended, new Promise((resolve) => { watcher.child.stdout.once('data', resolve); })]);
+  failIfItEnded();
+  return { failIfItEnded, seen: async () => { const saw = await ended; failIfItEnded(); return saw; } };
 }
